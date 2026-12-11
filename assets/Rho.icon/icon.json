@@ -1,0 +1,26 @@
+{
+  "fill-specializations": [
+    { "value": { "solid": "srgb:1.000,0.941,0.839,1.000" } },
+    { "appearance": "dark", "value": { "solid": "srgb:0.125,0.133,0.243,1.000" } }
+  ],
+  "groups": [
+    {
+      "name": "Rho",
+      "lighting": "individual",
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0 },
+      "shadow": { "kind": "none", "opacity": 0 },
+      "layers": [
+        {
+          "name": "Rho",
+          "glass": false,
+          "image-name-specializations": [
+            { "value": "Peach.png" },
+            { "appearance": "dark", "value": "Starlight.png" }
+          ]
+        }
+      ]
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}

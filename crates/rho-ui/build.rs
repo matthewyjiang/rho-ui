@@ -1,6 +1,6 @@
 //! On Windows, puts rho-ui's icon in `rho-ui.exe` as icon resource 1, the
-//! one GPUI gives its windows and Explorer, the taskbar and the Start menu
-//! show. The smallest sizes use their own drawings, so a one-pixel
+//! default for windows and shortcuts, with Starlight as resource 2.
+//! The smallest sizes use their own drawings, so a one-pixel
 //! outline in the full icon never vanishes when scaled down.
 use std::{env, fs, path::PathBuf};
 
@@ -9,16 +9,19 @@ use std::{env, fs, path::PathBuf};
 const SIZES: [u16; 7] = [16, 20, 24, 32, 40, 48, 256];
 
 fn main() {
-    for path in ["icon.svg", "icon-small.svg", "icon-toolbar.svg"] {
-        println!("cargo:rerun-if-changed=../../assets/{path}");
+    for suffix in ["", "-dark"] {
+        for stem in ["icon", "icon-small", "icon-toolbar"] {
+            println!("cargo:rerun-if-changed=../../assets/{stem}{suffix}.svg");
+        }
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    fs::write(out.join("rho-ui.ico"), ico()).expect("write rho-ui.ico");
+    fs::write(out.join("rho-ui.ico"), ico("")).expect("write rho-ui.ico");
+    fs::write(out.join("rho-ui-dark.ico"), ico("-dark")).expect("write rho-ui-dark.ico");
     let rc = out.join("rho-ui.rc");
-    fs::write(&rc, "1 ICON \"rho-ui.ico\"\n").expect("write rho-ui.rc");
+    fs::write(&rc, "1 ICON \"rho-ui.ico\"\n2 ICON \"rho-ui-dark.ico\"\n").expect("write rho-ui.rc");
     // "Required" fails the build when there's no resource compiler, rather
     // than leaving the icon out.
     embed_resource::compile(&rc, embed_resource::ParamsIncludeDirs([&out]))
@@ -27,13 +30,15 @@ fn main() {
 }
 
 /// Windows reads PNGs inside an ICO file since Vista.
-fn ico() -> Vec<u8> {
-    let parse = |svg: &[u8]| {
-        resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).expect("parse Rho icon")
+fn ico(suffix: &str) -> Vec<u8> {
+    let read = |stem: &str| {
+        let svg = fs::read(format!("../../assets/{stem}{suffix}.svg")).expect("read Rho icon");
+        resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
+            .expect("parse Rho icon")
     };
-    let small = parse(include_bytes!("../../assets/icon-small.svg"));
-    let toolbar = parse(include_bytes!("../../assets/icon-toolbar.svg"));
-    let full = parse(include_bytes!("../../assets/icon.svg"));
+    let small = read("icon-small");
+    let toolbar = read("icon-toolbar");
+    let full = read("icon");
     let pngs: Vec<(u16, Vec<u8>)> = SIZES
         .iter()
         .map(|&size| {

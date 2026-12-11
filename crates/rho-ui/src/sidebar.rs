@@ -1866,7 +1866,7 @@ impl SidebarView {
                 .overflow_hidden()
                 .font_semibold()
                 .moves_window(DragArea::SidebarTitle, window, cx)
-                .child(crate::brand::toolbar_icon())
+                .child(crate::brand::toolbar_icon(cx))
                 .child(
                     div()
                         .min_w_0()

@@ -190,7 +190,7 @@ impl Ui {
         v_flex()
             .items_center()
             .gap(rems(1.5))
-            .child(crate::brand::icon(rems(4.5)))
+            .child(crate::brand::icon(rems(4.5), cx))
             .child(heading("Welcome to Rho"))
             .child(
                 self.or_unreachable(
@@ -597,7 +597,7 @@ impl Ui {
         v_flex()
             .items_center()
             .gap(rems(1.25))
-            .child(crate::brand::icon(rems(3.75)))
+            .child(crate::brand::icon(rems(3.75), cx))
             .child(heading("You're set"))
             .child(
                 h_flex()

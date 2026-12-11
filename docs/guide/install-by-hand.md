@@ -23,7 +23,10 @@ BIN=~/.local/bin/rho-ui
 mkdir -p ~/.local/share/applications
 sed "s|^Exec=rho-ui|Exec=$BIN|" rho-ui.desktop > ~/.local/share/applications/rho-ui.desktop
 install -Dm644 icon.svg ~/.local/share/icons/hicolor/scalable/apps/rho-ui.svg
+install -Dm644 icon-dark.svg ~/.local/share/icons/hicolor/scalable/apps/rho-ui-dark.svg
 ```
+
+To use the dark icon in the app menu, set `Icon=rho-ui-dark` in `~/.local/share/applications/rho-ui.desktop`. The installer replaces that entry on update.
 
 ## macOS
 
