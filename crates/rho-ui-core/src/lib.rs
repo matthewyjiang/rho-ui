@@ -29,6 +29,7 @@ mod keychain;
 mod leads;
 mod link;
 mod machine;
+mod marks;
 mod mcp_draft;
 #[cfg(not(target_family = "wasm"))]
 mod oauth_redirect;
@@ -105,6 +106,7 @@ pub use keychain::KeychainError;
 pub use leads::Kind;
 pub use link::Link;
 pub use machine::{MachineId, Place, SessionKey, LOCAL};
+pub use marks::{provider_mark, Mark};
 pub use mcp_draft::{
     paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
     PasteError,
