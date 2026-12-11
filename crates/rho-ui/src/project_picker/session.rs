@@ -92,13 +92,22 @@ impl ProjectPicker {
         }
         self.list.update(cx, |list, cx| {
             list.set_query("", window, cx);
-            // A draft in several projects opens with them checked.
+            // A draft in several projects opens with them checked: those
+            // still on the list, as sync keeps them, since one removed has
+            // no row to uncheck.
             let this = list.delegate_mut();
-            this.checks = match this.checked {
-                Some(own) if !this.added().is_empty() => std::iter::once(own)
-                    .chain(this.added().iter().copied())
-                    .collect(),
-                _ => Vec::new(),
+            this.checks = if this.start_added().is_empty() {
+                Vec::new()
+            } else {
+                let workspaces = this.workspaces.read(cx);
+                let own = this
+                    .start()
+                    .and_then(Pick::folder)
+                    .and_then(|folder| workspaces.find(&[folder]));
+                own.into_iter()
+                    .chain(this.start_added().iter().copied())
+                    .filter(|ix| this.known.contains(ix))
+                    .collect()
             };
         });
         // Kit gives the keyboard back to what had it when the window closes.
@@ -117,10 +126,19 @@ impl ProjectPicker {
                 .p_0()
                 // Escape, or a click outside.
                 .on_close(move |_, _, cx| {
-                    let _ = closed.update(cx, |picker, _| picker.window_open = false);
+                    let _ = closed.update(cx, ProjectPicker::dismissed);
                 })
                 .content(move |this, _, _| this.child(content.clone()))
         });
+    }
+
+    /// Forgets the project window the user closed without picking, and the
+    /// projects checked in it, so a clone landing later doesn't start in
+    /// them.
+    pub(super) fn dismissed(&mut self, cx: &mut Context<'_, Self>) {
+        self.window_open = false;
+        self.list
+            .update(cx, |list, _| list.delegate_mut().checks.clear());
     }
 
     /// Closes the project window, if it is open: only then is the newest
@@ -462,9 +480,11 @@ impl ProjectList {
         self.takes_drafts(machine, cx) && first.is_none_or(|first| first == machine) && !repeats
     }
 
-    /// Whether the project at `ix` is checked, or can join those checked.
+    /// Whether the project at `ix` is checked, or can join those checked,
+    /// on a machine that takes drafts still.
     pub(super) fn joins(&self, ix: usize, cx: &App) -> bool {
-        self.checks.contains(&ix) || self.checkable(ix, cx)
+        let machine = self.workspaces.read(cx).get(ix).machine();
+        self.takes_drafts(machine, cx) && (self.checks.contains(&ix) || self.checkable(ix, cx))
     }
 
     /// Whether the search holds a path on the draft's machine.

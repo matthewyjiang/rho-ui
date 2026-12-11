@@ -307,7 +307,7 @@ impl ProjectPicker {
                     ListEvent::Cancel => {
                         list.update(cx, |list, cx| list.set_selected_index(None, window, cx));
                         // Kit closes the project window on the same Escape.
-                        this.window_open = false;
+                        this.dismissed(cx);
                         cx.emit(PickerEvent::Dismissed);
                     }
                     ListEvent::Select(_) => {}
@@ -377,7 +377,7 @@ impl ProjectPicker {
     /// Where a session's draft's session starts, as checked; `None` in a
     /// lead's draft.
     pub(crate) fn current<'a>(&self, cx: &'a App) -> Option<&'a Pick> {
-        self.list.read(cx).delegate().start()
+        self.current_start(cx).map(|start| &start.pick)
     }
 
     /// Where a session's draft's session starts, with what else it
@@ -1170,7 +1170,7 @@ impl ProjectList {
 
     /// The other projects a session's draft's session reaches; none in a
     /// lead's draft.
-    fn added(&self) -> &[usize] {
+    fn start_added(&self) -> &[usize] {
         match &self.mode {
             Mode::Start(start) => &start.added,
             Mode::Lead(_) => &[],
@@ -1270,7 +1270,7 @@ impl ProjectList {
         let workspaces = self.workspaces.read(cx);
         let candidates = Candidate::all(&self.known, workspaces);
         let mut added = Vec::new();
-        for &ix in self.added() {
+        for &ix in self.start_added() {
             let key = workspaces.get(ix).project_key();
             let Some(there) = newest_checkout(key, machine, &candidates) else {
                 continue;
