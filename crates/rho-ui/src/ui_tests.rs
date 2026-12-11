@@ -1352,10 +1352,12 @@ fn new_session_with(ui: &mut Harness, prompt: &str) {
 
 /// Starts a session with the prompt "report" and waits for its reply,
 /// and for the composer to offer Send again: the reply can end the turn
-/// before the prompt's own answer comes, and Enter steers until then.
+/// before the prompt's own answer comes, and until then Enter sends
+/// nothing and the text stays in the composer (#411).
 fn replied(ui: &mut Harness) {
     new_session_with(ui, "report");
-    // Idle alone holds before the prompt reaches the session, too.
+    // Idle alone holds before the prompt reaches the session, too, when
+    // a switch has nothing to hand off and asks nothing.
     ui.wait_for_session("the reply", |session| {
         session.state() == &RunState::Idle
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
