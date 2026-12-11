@@ -1198,17 +1198,7 @@ impl DraftView {
                     .w_full()
                     .p_4()
                     .pb(rems(PAGE_LIFT_REMS))
-                    // Split only the spare space. A tall draft shrinks the
-                    // picture, never the space the composer needs.
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .items_center()
-                            .justify_end()
-                            .pb(space::SIBLING)
-                            .child(crate::brand::landscape(cx)),
-                    )
+                    .child(crate::brand::landscape(cx))
                     .child(
                         v_flex()
                             .w_full()

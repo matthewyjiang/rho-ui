@@ -1,7 +1,7 @@
 //! On Windows, puts rho-ui's icon in `rho-ui.exe` as icon resource 1, the
 //! one GPUI gives its windows and Explorer, the taskbar and the Start menu
-//! show. It's drawn from `assets/icon.svg` here, so the SVG stays the one
-//! source of the icon, as on Linux and in the macOS bundle.
+//! show. The smallest sizes use their own drawings, so a one-pixel
+//! outline in the full icon never vanishes when scaled down.
 use std::{env, fs, path::PathBuf};
 
 /// The sizes Windows picks among, for 100% to 200% displays and the large
@@ -9,14 +9,14 @@ use std::{env, fs, path::PathBuf};
 const SIZES: [u16; 7] = [16, 20, 24, 32, 40, 48, 256];
 
 fn main() {
-    let svg = "../../assets/icon.svg";
-    println!("cargo:rerun-if-changed={svg}");
+    for path in ["icon.svg", "icon-small.svg", "icon-toolbar.svg"] {
+        println!("cargo:rerun-if-changed=../../assets/{path}");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    let svg = fs::read(svg).expect("read assets/icon.svg");
-    fs::write(out.join("rho-ui.ico"), ico(&svg)).expect("write rho-ui.ico");
+    fs::write(out.join("rho-ui.ico"), ico()).expect("write rho-ui.ico");
     let rc = out.join("rho-ui.rc");
     fs::write(&rc, "1 ICON \"rho-ui.ico\"\n").expect("write rho-ui.rc");
     // "Required" fails the build when there's no resource compiler, rather
@@ -26,19 +26,27 @@ fn main() {
         .expect("compile rho-ui.rc");
 }
 
-/// An ICO file of `svg` drawn at each of [`SIZES`], each image a PNG, as
-/// Windows reads since Vista.
-fn ico(svg: &[u8]) -> Vec<u8> {
-    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
-        .expect("parse assets/icon.svg");
+/// Windows reads PNGs inside an ICO file since Vista.
+fn ico() -> Vec<u8> {
+    let parse = |svg: &[u8]| {
+        resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).expect("parse Rho icon")
+    };
+    let small = parse(include_bytes!("../../assets/icon-small.svg"));
+    let toolbar = parse(include_bytes!("../../assets/icon-toolbar.svg"));
+    let full = parse(include_bytes!("../../assets/icon.svg"));
     let pngs: Vec<(u16, Vec<u8>)> = SIZES
         .iter()
         .map(|&size| {
+            let tree = match size {
+                16 | 20 => &small,
+                24 => &toolbar,
+                _ => &full,
+            };
             let side = u32::from(size);
             let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).expect("a nonzero size");
             let scale = f32::from(size) / tree.size().width();
             resvg::render(
-                &tree,
+                tree,
                 resvg::tiny_skia::Transform::from_scale(scale, scale),
                 &mut pixmap.as_mut(),
             );

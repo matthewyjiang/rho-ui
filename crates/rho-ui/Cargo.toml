@@ -129,7 +129,7 @@ tempfile = "3"
 # Reads back the QR code `rho-ui serve` prints (src/serve/qr.rs).
 rqrr = { version = "0.11", default-features = false }
 
-# build.rs: rho-ui.exe's icon, drawn from assets/icon.svg. The versions
+# build.rs: rho-ui.exe's icon, drawn from assets/icon*.svg. The versions
 # GPUI already builds.
 [build-dependencies]
 embed-resource = "3"
