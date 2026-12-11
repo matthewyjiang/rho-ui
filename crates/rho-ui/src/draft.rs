@@ -85,8 +85,8 @@ use crate::{
 const HEADLINE_REMS: f32 = 1.625;
 
 /// How far up from the middle the page's question and composer sit, in
-/// rems: as the approved mock lifts them, a little above center, where
-/// the eye starts.
+/// rems: the approved mock's 6 rem of padding under them, a little above
+/// center, where the eye starts.
 const PAGE_LIFT_REMS: f32 = 6.;
 
 /// What the draft asks of the app.
@@ -1066,7 +1066,7 @@ impl DraftView {
         let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
         let projects = session_projects(Kind::Session, own, [], None);
         let named = project_stack::names(&projects, Naming::Short);
-        let in_project = self.in_users_project(cx);
+        let in_project = self.picker.read(cx).in_project(cx);
         let view = cx.entity().downgrade();
         let mut title_bar = TitleBar::new(&projects, NEW_SESSION);
         if self.picker.read(cx).has_projects(cx) {
@@ -1141,19 +1141,13 @@ impl DraftView {
             )
     }
 
-    /// Whether a session's draft is in one of the user's projects, which
-    /// its question names; the title bar names the folder in any.
-    fn in_users_project(&self, cx: &App) -> bool {
-        self.picker.read(cx).in_project(cx)
-    }
-
     /// The way out under the page's question: to No project from a
     /// project, back to the project window from none, or with no project
     /// at all yet, Add a project….
     fn way_out(&self, cx: &mut Context<'_, Self>) -> Button {
         let muted = cx.theme().muted_foreground;
         let has_projects = self.picker.read(cx).has_projects(cx);
-        if self.in_users_project(cx) {
+        if self.picker.read(cx).in_project(cx) {
             Button::new("draft-no-project")
                 .label("or start without a project")
                 .on_click(cx.listener(|this, _, window, cx| {

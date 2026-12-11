@@ -1723,11 +1723,11 @@ impl RhoApp {
             .filtered_project()
             .cloned()
             .filter(|project| self.machines.read(cx).get(&project.machine).is_some());
-        self.new_draft(Kind::Session, Runtime::Rho, window, cx);
+        self.new_draft(Kind::Session, Runtime::Rho, filtered.clone(), window, cx);
         let Pane::Draft(view) = &self.pane else {
             return;
         };
-        let machine = &view.read(cx).request().0.machine;
+        let machine = &view.read(cx).cwd().machine;
         if filtered.is_none() && self.onboarding.read(cx).journey(machine).is_some() {
             return;
         }
@@ -1742,20 +1742,22 @@ impl RhoApp {
     /// draft on screen, with no project window: the session title bar's
     /// project does.
     fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Session, Runtime::Rho, window, cx);
+        self.new_draft(Kind::Session, Runtime::Rho, None, window, cx);
     }
 
     /// Shows a draft for a new lead and opens its session right away.
     fn new_lead(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Lead, Runtime::Rho, window, cx);
+        self.new_draft(Kind::Lead, Runtime::Rho, None, window, cx);
     }
 
     /// Shows a draft of `kind` and opens its session right away, on
-    /// `runtime`: a lead's on the machine a new session would start on.
+    /// `runtime`, in `start` if given, else where a new session starts
+    /// ([`Self::new_session_cwd`]): a lead's on that machine.
     fn new_draft(
         &mut self,
         kind: Kind,
         runtime: Runtime,
+        start: Option<Place>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1778,7 +1780,7 @@ impl RhoApp {
                 return;
             }
         }
-        let cwd = self.new_session_cwd(cx);
+        let cwd = start.unwrap_or_else(|| self.new_session_cwd(cx));
         self.make_draft(kind, runtime, cwd, window, cx);
     }
 
@@ -2971,7 +2973,7 @@ impl RhoApp {
                 // new one starts in its project.
                 SessionEvent::NewSession => this.new_session_here(window, cx),
                 SessionEvent::StartFresh(runtime) => {
-                    this.new_draft(Kind::Session, *runtime, window, cx);
+                    this.new_draft(Kind::Session, *runtime, None, window, cx);
                 }
                 SessionEvent::FollowAgain => {
                     let id = view.read(cx).key();

@@ -10138,18 +10138,15 @@ fn checked(window: &Window, id: &'static str) -> Option<bool> {
     window.try_find(id).and_then(|element| element.checked())
 }
 
-/// Opens the draft's project window, as its title bar's project does,
-/// unless it is open.
+/// Opens the draft's project window with a click on its title bar's
+/// project, unless it is open.
 fn open_project_window(ui: &mut Harness) {
-    let app = ui.app.clone();
-    ui.act(|window, cx| {
-        if is_visible(window, "project-picker") {
-            return;
-        }
-        if let Some(draft) = app.read(cx).draft() {
-            draft.update(cx, |draft, cx| draft.choose_project(window, cx));
-        }
+    let open = ui.cx.update_window(ui.window, |_, window, _| {
+        is_visible(window, "project-picker")
     });
+    if !open.expect("window is open") {
+        ui.click("title-project");
+    }
     ui.wait_until("the project window", |window, _, _| {
         is_visible(window, "project-picker")
     });

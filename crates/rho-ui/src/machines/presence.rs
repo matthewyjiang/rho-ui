@@ -151,15 +151,15 @@ impl Presence {
         }
     }
 
-    /// Whether a draft can move to the machine: one rho-ui reaches or is
-    /// connecting to, or one asleep, whose draft waits for it to wake; not
-    /// one it can't reach, which can't open the draft's session.
+    /// Whether a draft can move to the machine: one rho-ui reaches, or is
+    /// connecting to, whose draft's session opens once it connects. Not one
+    /// asleep or unreachable: rho-ui opens a draft's session through the
+    /// machine's own daemon, and fails at once without it.
     pub(crate) fn takes_drafts(self) -> bool {
         match self {
-            Self::Online
-            | Self::Asleep(_)
-            | Self::Down(Connection::Connected | Connection::Connecting) => true,
-            Self::UnreachableSince(_)
+            Self::Online | Self::Down(Connection::Connected | Connection::Connecting) => true,
+            Self::Asleep(_)
+            | Self::UnreachableSince(_)
             | Self::Down(Connection::Stopped | Connection::Outdated | Connection::Unreachable) => {
                 false
             }

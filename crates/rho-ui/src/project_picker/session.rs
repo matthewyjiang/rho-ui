@@ -1,24 +1,24 @@
-//! A session's draft's project window, over the New session page, and the
-//! quiet controls under the page's composer: the machine and the checkout.
+//! A session's draft's picker: its project window, over the New session
+//! page, and the quiet controls under the page's composer, the machine and
+//! the checkout. A lead's draft has its own ([`super::lead`]).
 //!
-//! The window lists every project once, on one line each: its checkout on
-//! the draft's machine if that machine has one and rho-ui reaches it, else
-//! its newest checkout on a machine rho-ui reaches, else its newest. A row
-//! on another machine says which, and picking it moves the draft there;
-//! one on a machine rho-ui can't reach is dimmed and can't be picked. The
-//! picker owns the window: it opens it, and closes it as it picks, so it
-//! never closes a dialog of anyone else's.
+//! The window lists, on one line each, every checkout on the draft's
+//! machine while that machine takes drafts, and each other project once:
+//! its newest checkout on a machine that takes drafts, else its newest
+//! ([`Presence::takes_drafts`]). A row on another machine says which, and
+//! picking it moves the draft there; one on a machine asleep or that
+//! rho-ui can't reach is dimmed and can't be picked. The picker owns the
+//! window: it opens it, and closes it as it picks, so it never closes a
+//! dialog of anyone else's.
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
-    label::Label,
     list::{List, ListItem, ListState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     separator::Separator,
@@ -26,25 +26,28 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    accesskit::Toggled, div, rems, Anchor, AnyElement, App, Context, Div, FocusHandle,
+    accesskit::Toggled, div, rems, Anchor, AnyElement, App, Context, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use super::{
-    element_id, machine_menu, with_remove, Pick, ProjectList, ProjectPicker, Row, SEARCH_BORDER,
-    SEARCH_REMS,
+    element_id, line, machine_menu, with_remove, Pick, ProjectList, ProjectPicker, Row,
+    LINE_TILE_REMS, SEARCH_BORDER, SEARCH_REMS,
 };
+use rho_ui_core::Checkout;
+
 use crate::{
     badge::Badge,
     cloning::Source,
-    design::{quiet, space, TOOL},
+    design::{quiet, TOOL},
     machines::{self, MachineId, Presence},
     session_list::contains_ignore_case,
 };
 
 /// The window's width, in rems: as wide as Search across sessions' less a
 /// tenth, which holds a project's name, path, machine and age on one line.
+/// It measured 574 px at a 16 px rem, in rho-ui's narrowest window, 720 px.
 const WINDOW_REMS: f32 = 36.;
 /// Rows the window shows before it scrolls: about a week of projects for
 /// someone in a handful. At eight, the window measured 333 px tall at a
@@ -54,8 +57,6 @@ const WINDOW_ROWS: u8 = 8;
 /// A row's height: measured at 32 px with a 16 px rem and 40 px with a
 /// 20 px rem.
 const LINE_ROW_REMS: f32 = 2.;
-/// A row's badge: it sits on a `text_sm` line.
-pub(super) const LINE_TILE_REMS: f32 = 1.25;
 /// The age column's width, which keeps the machine tags in line: the
 /// widest age, "11mo" in `text_xs`, measured 30.9 px at a 16 px rem.
 const AGE_REMS: f32 = 2.;
@@ -72,18 +73,16 @@ impl ProjectPicker {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.window_open() || window.has_active_dialog(cx) || !self.has_projects(cx) {
+        if self.window_open || window.has_active_dialog(cx) || !self.has_projects(cx) {
             return;
         }
         self.list
             .update(cx, |list, cx| list.set_query("", window, cx));
         // Kit gives the keyboard back to what had it when the window closes.
         window.focus(return_to, cx);
-        // The dialog holds whether it has yet to draw, so when anything
-        // closes the window, that goes with it.
-        let first = Rc::new(Cell::new(true));
-        self.window = Some(Rc::downgrade(&first));
+        self.window_open = true;
         let picker = cx.entity();
+        let first = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 picker.update(cx, |picker, cx| picker.focus(window, cx));
@@ -95,24 +94,17 @@ impl ProjectPicker {
                 .p_0()
                 // Escape, or a click outside.
                 .on_close(move |_, _, cx| {
-                    let _ = closed.update(cx, |picker, _| picker.window = None);
+                    let _ = closed.update(cx, |picker, _| picker.window_open = false);
                 })
                 .content(move |this, _, _| this.child(content.clone()))
         });
     }
 
-    /// Whether the project window is open, and not on its way out.
-    fn window_open(&self) -> bool {
-        self.window
-            .as_ref()
-            .is_some_and(|open| Weak::strong_count(open) > 0)
-    }
-
     /// Closes the project window, if it is open: only then is the newest
-    /// dialog the window.
+    /// dialog the window, as no dialog opens over another.
     pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut App) {
-        if self.window_open() {
-            self.window = None;
+        if self.window_open {
+            self.window_open = false;
             window.close_dialog(cx);
         }
     }
@@ -164,13 +156,56 @@ impl ProjectPicker {
         controls
     }
 
+    /// The button naming where the session works, with a menu to choose:
+    /// the project's checkout, or a new worktree. Nothing outside git.
+    fn render_checkout(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
+        if !self.in_repository(cx) {
+            return None;
+        }
+        let current = self.checkout(cx);
+        let label = match current {
+            Checkout::NewWorktree => "New worktree",
+            Checkout::Local => "Local",
+        };
+        let view = cx.entity().downgrade();
+        let button = Button::new("project-checkout")
+            .custom(quiet(cx))
+            .with_size(TOOL)
+            .flex_shrink_0()
+            .icon(
+                Icon::new(gpui_kit::assets::IconName::GitBranch)
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .label(label)
+            .accessibility_label("Checkout")
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                [
+                    (Checkout::Local, "Local"),
+                    (Checkout::NewWorktree, "New worktree"),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (checkout, name)| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(name)
+                            .checked(checkout == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |_, cx| Self::set_checkout(checkout, cx));
+                            }),
+                    )
+                })
+            });
+        Some(button)
+    }
+
     /// Why the draft's machine can't take its session, while rho-ui can't
-    /// reach it.
+    /// reach it. One asleep says so beside its name instead.
     pub(crate) fn reach_note(&self, cx: &App) -> Option<SharedString> {
         let list = self.list.read(cx).delegate();
         let machine = list.machine();
         let presence = list.presence(machine, cx);
-        if presence.takes_drafts() {
+        if presence.takes_drafts() || matches!(presence, Presence::Asleep(_)) {
             return None;
         }
         let machines = list.machines.read(cx);
@@ -260,23 +295,27 @@ impl ProjectList {
             .iter()
             .copied()
             .find(|&ix| current.as_ref() == Some(workspaces.get(ix).place()));
-        // Every checkout on the draft's machine, while rho-ui reaches it;
-        // for each other project, its newest checkout on a machine rho-ui
-        // reaches, else its newest.
-        let here_reached = self.presence(&machine, cx).takes_drafts();
-        let rank = |ix: usize| {
-            let held = workspaces.get(ix).machine();
-            if *held == machine && here_reached {
-                0
-            } else if self.presence(held, cx).takes_drafts() {
-                1
-            } else {
-                2
-            }
-        };
+        // Every checkout on the draft's machine, while it takes drafts; for
+        // each other project, its newest checkout on a machine that takes
+        // drafts, else its newest.
+        let here_takes = self.reached(&machine, cx);
+        let ranks: HashMap<usize, u8> = order
+            .iter()
+            .map(|&ix| {
+                let held = workspaces.get(ix).machine();
+                let rank = if *held == machine && here_takes {
+                    0
+                } else if self.reached(held, cx) {
+                    1
+                } else {
+                    2
+                };
+                (ix, rank)
+            })
+            .collect();
         let mut best: HashMap<&str, (u8, usize)> = HashMap::new();
         for &ix in order {
-            let rank = rank(ix);
+            let rank = ranks[&ix];
             let kept = best
                 .entry(workspaces.get(ix).project_key())
                 .or_insert((rank, ix));
@@ -287,7 +326,7 @@ impl ProjectList {
         let query = self.query.as_str();
         let listed = |ix: usize| {
             let workspace = workspaces.get(ix);
-            let first = rank(ix);
+            let first = ranks[&ix];
             (first == 0 || best.get(workspace.project_key()) == Some(&(first, ix)))
                 && !self.found.contains(&Row::Project(ix))
                 && (contains_ignore_case(&workspace.name, query)
@@ -323,6 +362,12 @@ impl ProjectList {
         let elsewhere = held != *self.machine();
         let tag = elsewhere.then(|| self.machine_tag(&held, presence, cx));
         let trailing = self.age_or_remove(ix, &root, Size::XSmall, cx);
+        // Cloned to the draft's machine from its right-click menu: says so
+        // until the clone lands.
+        let cloning = workspace
+            .origin()
+            .filter(|origin| self.cloning.as_deref() == Some(*origin))
+            .map(|origin| self.clone_tag(origin, cx));
         let projects = self.projects.clone();
         let clone = elsewhere
             .then(|| workspace.origin().and_then(Source::new))
@@ -339,7 +384,7 @@ impl ProjectList {
         ListItem::new(element_id(&root))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(toggled)
-            .disabled(!presence.takes_drafts())
+            .disabled(!self.reached(&held, cx))
             .on_hover(hover)
             .child(
                 line(
@@ -348,7 +393,7 @@ impl ProjectList {
                     workspace.path.clone(),
                     cx,
                 )
-                .when(!presence.takes_drafts(), |this| {
+                .when(!self.reached(&held, cx), |this| {
                     this.opacity(super::UNAVAILABLE_OPACITY)
                 })
                 .child(
@@ -357,6 +402,7 @@ impl ProjectList {
                         .gap_2()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
+                        .children(cloning)
                         .children(tag)
                         .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
                 )
@@ -380,13 +426,16 @@ impl ProjectList {
     }
 
     /// Another machine's tag on a row, `machine-tag-<machine>`: its icon
-    /// and label, its moon while it sleeps, and "can't reach" while rho-ui
-    /// can't.
+    /// and label, then its moon while it sleeps, or "can't reach" while
+    /// rho-ui can't reach it otherwise.
     fn machine_tag(&self, machine: &MachineId, presence: Presence, cx: &App) -> AnyElement {
         let machines = self.machines.read(cx);
         let label = machines.label(machine);
-        let unreachable = !presence.takes_drafts();
-        let says = if unreachable {
+        let asleep = matches!(presence, Presence::Asleep(_));
+        let unreachable = !asleep && !presence.takes_drafts();
+        let says = if asleep {
+            format!("{label}, asleep")
+        } else if unreachable {
             format!("{label} · can't reach")
         } else {
             label.to_string()
@@ -399,30 +448,8 @@ impl ProjectList {
             .gap_1()
             .child(Icon::new(machines.icon(machine)).xsmall())
             .child(label)
-            .when(matches!(presence, Presence::Asleep(_)), |tag| {
-                tag.child(machines::moon(cx.theme()))
-            })
+            .when(asleep, |tag| tag.child(machines::moon(cx.theme())))
             .when(unreachable, |tag| tag.child("· can't reach"))
             .into_any_element()
     }
-}
-
-/// One line of the project window: a tile, the name, and after it the
-/// path, muted. Callers add what goes on the right.
-pub(super) fn line(tile: AnyElement, name: SharedString, path: SharedString, cx: &App) -> Div {
-    h_flex()
-        .w_full()
-        .gap(space::SIBLING)
-        .py_0p5()
-        .child(tile)
-        .child(Label::new(name).text_sm().flex_shrink_0())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(path),
-        )
 }

@@ -143,7 +143,8 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
 
 /// The line under a field saying why what it holds won't do, in the
 /// danger color, as element `id`, which assistive technology and UI tests
-/// read `text` from: a settings dialog's field, a secret's box.
+/// read `text` from: a settings dialog's field, a secret's box, the New
+/// session page's machine.
 pub(crate) fn problem_line(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement {
     h_flex()
         .id(id)
