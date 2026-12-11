@@ -119,9 +119,6 @@ pub(crate) const TOOL: Size = Size::Small;
 /// A borderless button on a `secondary` surface (the composer, cards above
 /// it). Kit's `.ghost()` hovers with `accent`, which in dark themes can
 /// match `secondary`; tinting with `foreground` stays visible on any surface.
-/// On rho Dark's `secondary` (#1f1f23) the 0.08 hover comes to #2f2f33 and
-/// the 0.12 press to #37373b, as far apart as its list hover (#313136) is
-/// from the background; on rho Light's, #e3e3e5 and #dadadc.
 pub(crate) fn ghost_on_secondary(cx: &App) -> ButtonCustomVariant {
     let foreground = cx.theme().foreground;
     ButtonCustomVariant::new(cx)

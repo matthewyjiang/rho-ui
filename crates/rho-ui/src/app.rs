@@ -3231,15 +3231,19 @@ impl RhoApp {
     }
 
     fn render_no_session(cx: &mut Context<'_, Self>) -> impl IntoElement {
-        Empty::new().h_full().content(
-            EmptyContent::new().child(
-                Button::new("empty-new-session")
-                    .outline()
-                    .icon(IconName::Plus)
-                    .label("New session")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
-            ),
-        )
+        Empty::new()
+            .h_full()
+            .child(crate::brand::landscape(cx))
+            .child(
+                EmptyContent::new().child(
+                    Button::new("empty-new-session")
+                        .outline()
+                        .icon(IconName::Plus)
+                        .label("New session")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
+                ),
+            )
+            .child(div().flex_1().min_h_0())
     }
 }
 

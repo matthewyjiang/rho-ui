@@ -24,6 +24,7 @@ mod attention;
 mod auths;
 mod background;
 mod badge;
+mod brand;
 mod cloning;
 mod composer;
 mod configured;
@@ -324,7 +325,7 @@ impl AssetSource for Assets {
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
         }
-        if let Some(bundled) = onboarding::view::asset(path).or_else(|| logos::asset(path)) {
+        if let Some(bundled) = brand::asset(path).or_else(|| logos::asset(path)) {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {
@@ -693,7 +694,7 @@ fn window_options(cx: &App) -> WindowOptions {
     }
 }
 
-/// `assets/icon.svg` rasterized for the window icon, which GPUI sets on X11
+/// Rasterize the opening theme’s icon. GPUI sets the window icon on X11
 /// only; Wayland takes the icon from the desktop entry named by `app_id`.
 /// `None`, with a log line, if the SVG doesn't render.
 #[expect(
@@ -705,7 +706,7 @@ fn app_icon(cx: &App) -> Option<Arc<image::RgbaImage>> {
     const SIDE: i32 = 256;
     let svgs = cx.svg_renderer();
     let icon = svgs
-        .parse_svg(include_bytes!("../../../assets/icon.svg"))
+        .parse_svg(brand::window_icon(cx))
         .and_then(|svg| {
             let side = DevicePixels(SIDE);
             svgs.render_parsed(&svg, SvgSize::ExactSize(size(side, side)))

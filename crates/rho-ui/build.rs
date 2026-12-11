@@ -1,7 +1,7 @@
 //! On Windows, puts rho-ui's icon in `rho-ui.exe` as icon resource 1, the
-//! one GPUI gives its windows and Explorer, the taskbar and the Start menu
-//! show. It's drawn from `assets/icon.svg` here, so the SVG stays the one
-//! source of the icon, as on Linux and in the macOS bundle.
+//! default for windows and shortcuts, with Starlight as resource 2.
+//! The smallest sizes use their own drawings, so a one-pixel
+//! outline in the full icon never vanishes when scaled down.
 use std::{env, fs, path::PathBuf};
 
 /// The sizes Windows picks among, for 100% to 200% displays and the large
@@ -9,16 +9,19 @@ use std::{env, fs, path::PathBuf};
 const SIZES: [u16; 7] = [16, 20, 24, 32, 40, 48, 256];
 
 fn main() {
-    let svg = "../../assets/icon.svg";
-    println!("cargo:rerun-if-changed={svg}");
+    for suffix in ["", "-dark"] {
+        for stem in ["icon", "icon-small", "icon-toolbar"] {
+            println!("cargo:rerun-if-changed=../../assets/{stem}{suffix}.svg");
+        }
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    let svg = fs::read(svg).expect("read assets/icon.svg");
-    fs::write(out.join("rho-ui.ico"), ico(&svg)).expect("write rho-ui.ico");
+    fs::write(out.join("rho-ui.ico"), ico("")).expect("write rho-ui.ico");
+    fs::write(out.join("rho-ui-dark.ico"), ico("-dark")).expect("write rho-ui-dark.ico");
     let rc = out.join("rho-ui.rc");
-    fs::write(&rc, "1 ICON \"rho-ui.ico\"\n").expect("write rho-ui.rc");
+    fs::write(&rc, "1 ICON \"rho-ui.ico\"\n2 ICON \"rho-ui-dark.ico\"\n").expect("write rho-ui.rc");
     // "Required" fails the build when there's no resource compiler, rather
     // than leaving the icon out.
     embed_resource::compile(&rc, embed_resource::ParamsIncludeDirs([&out]))
@@ -26,19 +29,29 @@ fn main() {
         .expect("compile rho-ui.rc");
 }
 
-/// An ICO file of `svg` drawn at each of [`SIZES`], each image a PNG, as
-/// Windows reads since Vista.
-fn ico(svg: &[u8]) -> Vec<u8> {
-    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
-        .expect("parse assets/icon.svg");
+/// Windows reads PNGs inside an ICO file since Vista.
+fn ico(suffix: &str) -> Vec<u8> {
+    let read = |stem: &str| {
+        let svg = fs::read(format!("../../assets/{stem}{suffix}.svg")).expect("read Rho icon");
+        resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
+            .expect("parse Rho icon")
+    };
+    let small = read("icon-small");
+    let toolbar = read("icon-toolbar");
+    let full = read("icon");
     let pngs: Vec<(u16, Vec<u8>)> = SIZES
         .iter()
         .map(|&size| {
+            let tree = match size {
+                16 | 20 => &small,
+                24 => &toolbar,
+                _ => &full,
+            };
             let side = u32::from(size);
             let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).expect("a nonzero size");
             let scale = f32::from(size) / tree.size().width();
             resvg::render(
-                &tree,
+                tree,
                 resvg::tiny_skia::Transform::from_scale(scale, scale),
                 &mut pixmap.as_mut(),
             );

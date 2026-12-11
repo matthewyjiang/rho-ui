@@ -133,7 +133,12 @@ case "$target" in
     data="${XDG_DATA_HOME:-$HOME/.local/share}"
     mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
     sed "s|^Exec=rho-ui|Exec=$bin|" "$dir/rho-ui.desktop" > "$data/applications/rho-ui.desktop"
-    cp "$dir/icon.svg" "$data/icons/hicolor/scalable/apps/rho-ui.svg"
+    icons="$data/icons/hicolor/scalable/apps"
+    cp "$dir/icon.svg" "$icons/rho-ui.svg"
+    # Older releases only have the default icon.
+    if [ -f "$dir/icon-dark.svg" ]; then
+      cp "$dir/icon-dark.svg" "$icons/rho-ui-dark.svg"
+    fi
     ;;
   *-macos)
     if [ -n "${RHO_UI_APP_DIR:-}" ]; then

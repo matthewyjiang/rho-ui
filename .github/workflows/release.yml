@@ -95,7 +95,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p "$NAME" dist
-          cp target/release/rho-ui assets/rho-ui.desktop assets/icon.svg LICENSE "$NAME/"
+          cp target/release/rho-ui assets/rho-ui.desktop assets/icon.svg assets/icon-dark.svg LICENSE "$NAME/"
           tar -czf "dist/$NAME.tar.gz" "$NAME"
 
       # Rho.app, signed ad hoc only: docs/guide/install.md says how
@@ -107,14 +107,8 @@ jobs:
           mkdir -p "$app/MacOS" "$app/Resources" dist
           cp target/release/rho-ui "$app/MacOS/"
           sed "s/@VERSION@/$VERSION/" assets/Info.plist > "$app/Info.plist"
+          bash scripts/mac-icons.sh "$app"
           plutil -lint "$app/Info.plist"
-          icons="$RUNNER_TEMP/rho-ui.iconset"
-          mkdir -p "$icons"
-          for size in 16 32 128 256 512; do
-            sips -s format png -z "$size" "$size" assets/icon.svg --out "$icons/icon_${size}x${size}.png"
-            sips -s format png -z "$((size * 2))" "$((size * 2))" assets/icon.svg --out "$icons/icon_${size}x${size}@2x.png"
-          done
-          iconutil -c icns -o "$app/Resources/rho-ui.icns" "$icons"
           codesign --force --sign - "$NAME/Rho.app"
           codesign --verify --strict "$NAME/Rho.app"
           cp LICENSE "$NAME/"
