@@ -1,6 +1,6 @@
 //! One server's row: its name, how a session reaches it and why it stands
-//! as it does, then its status, Add key when it waits for one, its switch
-//! and its menu.
+//! as it does, then its status, Add key or Sign in when it waits for one,
+//! its switch and its menu.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -20,7 +20,7 @@ use gpui_kit::{
 use rho_ui_core::{ConfiguredMcpServer, Enablement, McpServerDraft, McpServerSource};
 
 use super::edit::{self, Opened, Where};
-use super::standing::Standing;
+use super::standing::{Standing, WaitsFor};
 use super::tested::Tested;
 use super::{reach, McpPage};
 use crate::settings_view::configured::form::confirm_removal;
@@ -104,7 +104,8 @@ impl Edit {
 /// `change` left it; its controls wait while a change to any server of its
 /// machine is on its way. With `edit`, its menu offers Edit…, and when a
 /// session found a key missing, an Add key button before its switch opens
-/// the same on that key.
+/// the same on that key, or when it found a sign-in missing, a Sign in
+/// button there starts one.
 pub(super) fn server_item(
     server: &ConfiguredMcpServer,
     standing: Standing,
@@ -160,16 +161,14 @@ pub(super) fn server_item(
         // controls outgrow their `CONTROL_REMS` column and push its switch
         // out of line with the other rows' (the `configured-mcp-seen`
         // shots).
-        let add_key = edit.clone().filter(|_| standing.needs_key).map(|edit| {
-            Button::new(id("add-key"))
-                .ghost()
-                .with_size(options.size())
-                .icon(Lucide::KeyRound)
-                .accessibility_label(format!("Add a key for {identity}"))
-                .tooltip("Add key")
-                .disabled(held)
-                .on_click(move |_, window, cx| edit.open(window, cx))
-        });
+        let fix = edit
+            .clone()
+            .zip(standing.waits_for)
+            .map(|(edit, waits_for)| {
+                fix_button(edit, waits_for, &identity)
+                    .with_size(options.size())
+                    .disabled(held)
+            });
         let toggle = toggles.then(|| {
             let target = target.clone();
             Switch::new(id("enabled"))
@@ -200,7 +199,7 @@ pub(super) fn server_item(
             .child(
                 h_flex()
                     .gap(space::SIBLING)
-                    .children(add_key)
+                    .children(fix)
                     .children(toggle)
                     .children(menu),
             )
@@ -213,6 +212,29 @@ pub(super) fn server_item(
         controls,
     )
     .item()
+}
+
+/// What a row offers for what its server `waits_for`: Add key, which
+/// opens `edit` on the key, or Sign in.
+fn fix_button(edit: Edit, waits_for: WaitsFor, identity: &str) -> Button {
+    let id = |part: &str| SharedString::from(format!("mcp-{part}-{identity}"));
+    let button = match waits_for {
+        WaitsFor::Key => Button::new(id("add-key"))
+            .icon(Lucide::KeyRound)
+            .accessibility_label(format!("Add a key for {identity}"))
+            .tooltip("Add key"),
+        WaitsFor::SignIn => Button::new(id("sign-in"))
+            .icon(Lucide::LogIn)
+            .accessibility_label(format!("Sign in to {identity}"))
+            .tooltip("Sign in"),
+    };
+    let identity = identity.to_owned();
+    button
+        .ghost()
+        .on_click(move |_, window, cx| match waits_for {
+            WaitsFor::Key => edit.open(window, cx),
+            WaitsFor::SignIn => edit.target.sign_in(&identity, window, cx),
+        })
 }
 
 /// `button` as a row's … menu: Test connection, which waits while the

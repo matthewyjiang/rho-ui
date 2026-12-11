@@ -333,6 +333,7 @@ impl SettingsView {
             &mcp::McpPage {
                 shown: &shown,
                 configured: &fields.configured,
+                auths: &self.providers.auths,
                 session,
                 held: head.configured.mcp_busy(machine),
                 entries: &reading.mcp_entries,

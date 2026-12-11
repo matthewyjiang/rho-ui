@@ -26,7 +26,7 @@ use rho_ui_core::agent_settings::{
 };
 use rho_ui_core::{AuthKind, AuthStatus, DaemonError, ModelRef, CONVERSATION_MODEL};
 
-use crate::auths::{Auths, AuthsEvent, Profiles, Providers};
+use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
@@ -396,15 +396,20 @@ impl Onboarding {
             } => (machine, Event::LoginPrompted { auth, prompt }),
             AuthsEvent::LoginEnded {
                 machine,
-                auth,
+                of: LoginOf::Provider(auth),
                 ended,
             } => (
                 machine,
                 Event::LoginEnded {
                     auth,
-                    ended: ended.map_err(String::from),
+                    ended: ended.map_err(|ended| ended.message().into()),
                 },
             ),
+            // The onboarding signs no MCP server in.
+            AuthsEvent::LoginEnded {
+                of: LoginOf::McpServer(_),
+                ..
+            } => return,
         };
         self.send(&machine, event, window, cx);
     }

@@ -161,7 +161,9 @@ impl ServerForm {
         );
         let testing = matches!(self.test, Test::Running { .. });
         let label = match self.save {
+            McpSave::Edit if self.signs_in() => "Save and sign in",
             McpSave::Edit => "Save",
+            McpSave::Add if self.signs_in() => "Add and sign in",
             McpSave::Add => "Add server",
         };
         DialogFooter::new()

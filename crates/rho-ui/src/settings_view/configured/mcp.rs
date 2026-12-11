@@ -16,7 +16,8 @@
 //! With a rho that reads servers' entries (`rho/mcp/config/get`), Add
 //! server… and Paste config… add one, and a row's Edit… changes it
 //! ([`edit`], [`paste`]), with a Test connection of its own; a server
-//! waiting for a key offers Add key, which opens Edit… on it.
+//! waiting for a key offers Add key, which opens Edit… on it, and one
+//! waiting for a sign-in offers Sign in ([`crate::mcp_sign_in`]).
 
 mod actions;
 mod edit;
@@ -40,6 +41,7 @@ use rho_ui_core::{
 
 use super::{redacted_url, unlisted, Shown};
 use crate::{
+    auths::Auths,
     configured::{Answer, Configured},
     design::space,
     mcp_status::McpStatus,
@@ -52,6 +54,8 @@ use standing::{standing, Found};
 pub(super) struct McpPage<'a> {
     pub(super) shown: &'a Shown<'a>,
     pub(super) configured: &'a Entity<Configured>,
+    /// What signs a server in.
+    pub(super) auths: &'a Entity<Auths>,
     /// The MCP mark of the session on screen, when it runs on the machine
     /// shown.
     pub(super) session: Option<&'a Entity<McpStatus>>,
@@ -98,6 +102,8 @@ pub(super) fn mcp_group(
             .map(|it| it.identity.clone())
             .collect(),
         configured: page.configured.clone(),
+        auths: page.auths.clone(),
+        session: page.session.cloned(),
     });
     if list.servers.is_empty() {
         return group.item(empty(&page.shown.place(), target));

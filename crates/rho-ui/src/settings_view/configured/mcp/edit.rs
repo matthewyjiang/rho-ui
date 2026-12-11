@@ -8,7 +8,8 @@
 //! or tried to save; what the daemon refused, it says above its buttons.
 //! Test connection starts the server as the fields hold it
 //! (`rho/mcp/probe`), saving nothing; its result shows until a field
-//! changes.
+//! changes. A server it found needing an OAuth sign-in is saved, then
+//! signed in ([`crate::mcp_sign_in`]).
 
 mod values;
 mod view;
@@ -30,8 +31,11 @@ use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 use super::tested::Tested;
 use crate::settings_view::configured::form::Tried;
 use crate::{
+    auths::Auths,
     configured::{Configured, Outcome},
     machines::MachineId,
+    mcp_sign_in,
+    mcp_status::McpStatus,
 };
 use values::{Held, Rows, Source};
 
@@ -51,6 +55,29 @@ pub(super) struct Where {
     /// The names its servers have, which a new one can't take.
     pub(super) taken: Vec<String>,
     pub(super) configured: Entity<Configured>,
+    pub(super) auths: Entity<Auths>,
+    /// The MCP mark of the session on screen, when it runs on the
+    /// machine, which reads its servers again once one signs in.
+    pub(super) session: Option<Entity<McpStatus>>,
+}
+
+impl Where {
+    /// Signs server `identity` in, then reads the servers again, here and
+    /// in the session on screen, which rho starts it again in.
+    pub(super) fn sign_in(&self, identity: &str, window: &mut Window, cx: &mut App) {
+        let (machine, configured, session) = (
+            self.machine.clone(),
+            self.configured.clone(),
+            self.session.clone(),
+        );
+        let after = move |_: &mut Window, cx: &mut App| {
+            configured.update(cx, |configured, cx| configured.reread(&machine, cx));
+            if let Some(session) = &session {
+                session.update(cx, McpStatus::refresh);
+            }
+        };
+        mcp_sign_in::open(&self.auths, &self.machine, identity, after, window, cx);
+    }
 }
 
 /// What the dialog opens on.
@@ -292,6 +319,7 @@ impl ServerForm {
             return;
         }
         let save = self.save;
+        let sign_in = self.signs_in().then(|| draft.identity.clone());
         let machine = self.target.machine.clone();
         let task = self.target.configured.update(cx, |configured, cx| {
             configured.save_mcp_server(&machine, draft, save, cx)
@@ -319,6 +347,12 @@ impl ServerForm {
                     Outcome::Done(_) => {
                         this.closed = true;
                         window.close_dialog(cx);
+                        if let Some(identity) = sign_in {
+                            let target = this.target.clone();
+                            window.defer(cx, move |window, cx| {
+                                target.sign_in(&identity, window, cx);
+                            });
+                        }
                     }
                     Outcome::Failed(why) if this.closed => {
                         // The dialog is gone; say it somewhere.
@@ -333,6 +367,12 @@ impl ServerForm {
             });
         })
         .detach();
+    }
+
+    /// Whether saving signs the server in after, as Test connection found
+    /// it needs a sign-in.
+    fn signs_in(&self) -> bool {
+        matches!(&self.test, Test::Said(tested) if tested.needs_sign_in())
     }
 
     /// Starts the server as the fields hold it (`rho/mcp/probe`), unless it

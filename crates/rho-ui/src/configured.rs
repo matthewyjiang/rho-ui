@@ -190,6 +190,16 @@ pub(crate) struct Configured {
     asks: u64,
 }
 
+impl MachineConfig {
+    /// The workspace it was last asked to read for, on its way or read.
+    fn last_asked(&self) -> Option<&Option<PathBuf>> {
+        match &self.asking {
+            Some((_, asked)) => Some(asked),
+            None => self.read.as_ref().map(|read| &read.workspace),
+        }
+    }
+}
+
 impl Configured {
     fn entry(&self, machine: &MachineId) -> Option<&MachineConfig> {
         self.machines.iter().find(|entry| entry.id == *machine)
@@ -265,13 +275,19 @@ impl Configured {
         let Some(entry) = self.entry(machine) else {
             return;
         };
-        let asked = match &entry.asking {
-            Some((_, asked)) => Some(asked),
-            None => entry.read.as_ref().map(|read| &read.workspace),
-        };
-        if asked != Some(&workspace) {
+        if entry.last_asked() != Some(&workspace) {
             self.read(machine, workspace, cx);
         }
+    }
+
+    /// Reads `machine`'s afresh for the workspace last asked for, as after
+    /// a change made elsewhere, unless nothing was read of it yet.
+    pub(crate) fn reread(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.entry(machine).and_then(MachineConfig::last_asked) else {
+            return;
+        };
+        let workspace = workspace.clone();
+        self.read(machine, workspace, cx);
     }
 
     /// Reads `machine`'s for `workspace` afresh, in place of any read on

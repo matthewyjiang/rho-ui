@@ -40,7 +40,7 @@ use super::{
     CONTROL_REMS,
 };
 use crate::{
-    auths::{Auths, Profiles},
+    auths::{Auths, Login, Profiles},
     design::space,
     machines::{unreachable_note, MachineId, Machines},
     model_refresh::ModelRefresh,
@@ -50,7 +50,9 @@ use crate::{
 /// The page's own state: which machine it shows, and the profiles being
 /// added there.
 pub(super) struct ProvidersFields {
-    auths: Entity<Auths>,
+    /// Every machine's sign-ins, which MCP & hooks signs servers in with
+    /// too.
+    pub(super) auths: Entity<Auths>,
     machine: PickedMachine,
     adding: Vec<Adding>,
     /// The machine whose profiles `adding` are.
@@ -163,11 +165,11 @@ impl SettingsView {
                 .is_some_and(|profile| profile.status != AuthStatus::SignedIn)
         };
         fields.adding.retain(|adding| signed_out(&adding.auth));
-        if let Some(login) = auths.login(machine) {
-            let listed = fields.adding.iter().any(|adding| adding.auth == login.auth);
-            if !listed && signed_out(&login.auth) {
+        if let Some(auth) = auths.login(machine).and_then(Login::auth) {
+            let listed = fields.adding.iter().any(|adding| adding.auth == auth);
+            if !listed && signed_out(auth) {
                 fields.adding.push(Adding {
-                    auth: login.auth.clone(),
+                    auth: auth.to_owned(),
                     key: None,
                 });
             }
@@ -360,7 +362,7 @@ impl SettingsView {
         let note = state.note(machine, &profile.auth).cloned();
         let logging_in = state
             .login(machine)
-            .is_some_and(|login| login.auth == profile.auth);
+            .is_some_and(|login| login.auth() == Some(profile.auth.as_str()));
         let keyword = profile_keyword(profile);
         let description = format!("{} · {}", profile.provider, how(profile.kind));
         let title = SharedString::from(profile.label.clone());

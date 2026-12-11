@@ -115,8 +115,10 @@ pub(crate) fn controls(
                 .into_any_element()
         }
         (AuthKind::Login, _) => match state.login(machine) {
-            Some(login) if login.auth == profile.auth => {
-                login_progress(ids, auths, machine, login.prompt(), size, cx)
+            Some(login) if login.auth() == Some(profile.auth.as_str()) => {
+                let prompt = login.prompt();
+                let elsewhere = prompt.and_then(|prompt| browser_elsewhere(machine, prompt));
+                login_progress(ids, auths, machine, prompt, elsewhere, size, cx)
             }
             other => {
                 let (auths, machine) = (auths.clone(), machine.clone());
@@ -136,24 +138,34 @@ pub(crate) fn controls(
     }
 }
 
-/// Why a login without a device code may not finish, for `machine`'s
-/// daemon reached through a link, a remote one or in a browser this
-/// machine's: it signs in with a device code where the provider has one
-/// (`Daemon::login`), and a provider without sends the browser back to the
-/// daemon's own machine, which a browser elsewhere can't reach. `None` for
-/// a daemon rho-ui reaches here.
-fn browser_elsewhere(machine: &MachineId) -> Option<String> {
-    if workspaces::reads_here(machine) {
+/// Why provider login `prompt`, without a device code, may not finish, for
+/// `machine`'s daemon reached through a link, a remote one or in a browser
+/// this machine's: it signs in with a device code where the provider has
+/// one (`Daemon::login`), and a provider without sends the browser back to
+/// the daemon's own machine, which a browser elsewhere can't reach. `None`
+/// for a daemon rho-ui reaches here.
+pub(crate) fn browser_elsewhere(machine: &MachineId, prompt: &LoginPrompt) -> Option<String> {
+    if prompt.user_code.is_some() {
         return None;
     }
-    let on = if machine.is_local() {
-        "the machine rho-ui serve runs on".to_owned()
-    } else {
-        machine.to_string()
-    };
+    let on = daemon_elsewhere(machine)?;
     Some(format!(
         "If browser sign-in fails, use an API key (this provider only redirects to {on})."
     ))
+}
+
+/// The machine `machine`'s daemon runs on, as a sentence names it, when
+/// rho-ui reaches it from elsewhere: through a link, on a remote machine,
+/// or in a browser.
+pub(crate) fn daemon_elsewhere(machine: &MachineId) -> Option<String> {
+    if workspaces::reads_here(machine) {
+        return None;
+    }
+    Some(if machine.is_local() {
+        "the machine rho-ui serve runs on".to_owned()
+    } else {
+        machine.to_string()
+    })
 }
 
 /// The page link or text of `prompt`, beside a button that copies its address.
@@ -191,13 +203,15 @@ fn login_page_row(ids: &str, prompt: &LoginPrompt, size: Size) -> impl IntoEleme
 
 /// A login under way: until its prompt arrives, that it is starting;
 /// then what to do, the page with a button to copy it, any code to enter
-/// there, also to copy, and a spinner while it waits. Cancel stops it.
-/// Its buttons take `size`.
-fn login_progress(
+/// there, also to copy, why a browser here may not finish it
+/// (`elsewhere`), and a spinner while it waits. Cancel stops it. Its
+/// buttons take `size`.
+pub(crate) fn login_progress(
     ids: &str,
     auths: &Entity<Auths>,
     machine: &MachineId,
     prompt: Option<&LoginPrompt>,
+    elsewhere: Option<String>,
     size: Size,
     cx: &App,
 ) -> AnyElement {
@@ -228,7 +242,7 @@ fn login_progress(
             .child(cancel)
             .into_any_element();
     };
-    prompt_details(ids, machine, prompt, size, cx)
+    prompt_details(ids, elsewhere, prompt, size, cx)
         .child(
             h_flex()
                 .gap(space::SIBLING)
@@ -239,21 +253,18 @@ fn login_progress(
         .into_any_element()
 }
 
-/// What a login's `prompt` asks, for `machine`'s daemon: what to do, the
-/// page with a button to copy it, any code to enter there, also to copy,
-/// and why a browser here may not finish it. Its buttons take `size`, and
-/// a large one draws the code large.
+/// What a login's `prompt` asks: what to do, the page with a button to
+/// copy it, any code to enter there, also to copy, and why a browser here
+/// may not finish it (`elsewhere`). Its buttons take `size`, and a large
+/// one draws the code large.
 pub(crate) fn prompt_details(
     ids: &str,
-    machine: &MachineId,
+    elsewhere: Option<String>,
     prompt: &LoginPrompt,
     size: Size,
     cx: &App,
 ) -> impl gpui_kit::ParentElement + IntoElement {
     let muted = cx.theme().muted_foreground;
-    let elsewhere = (prompt.user_code.is_none())
-        .then(|| browser_elsewhere(machine))
-        .flatten();
     v_flex()
         .id(SharedString::from(format!("{ids}-prompt")))
         .test_support()
@@ -354,6 +365,11 @@ impl SignInSlot {
             key,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The sign-ins it offers, and the machine it offers them on.
+    pub(crate) fn auths(&self) -> (&Entity<Auths>, &MachineId) {
+        (&self.auths, &self.machine)
     }
 
     /// Reads whether the profiles are signed in again, as after a turn

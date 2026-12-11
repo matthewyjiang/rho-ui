@@ -44,6 +44,7 @@ mod local;
 mod logos;
 mod machine_icon;
 mod machines;
+mod mcp_sign_in;
 mod mcp_status;
 mod model_refresh;
 mod motion;
@@ -229,6 +230,8 @@ gpui_kit::assets::icon_assets!(
         Link,
         Unlink,
         KeyRound,
+        // Sign in, on an MCP server that waits for an OAuth sign-in.
+        LogIn,
         TextQuote,
         FoldVertical,
         LayoutList,
