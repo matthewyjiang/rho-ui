@@ -61,6 +61,7 @@ mod bridge;
 mod devices;
 mod graph;
 mod inspector;
+mod join;
 mod link_dialog;
 mod link_inspector;
 mod links;
@@ -785,17 +786,6 @@ impl Field {
             Self::CloneFolder => "machine-clone-folder",
         }
     }
-}
-
-/// The bridge machine reached at `address`, if one is.
-fn bridge_machine_at(address: &rho_ui_core::BridgeAddress, cx: &App) -> Option<MachineId> {
-    cx.global::<Settings>()
-        .machines
-        .iter()
-        .find(
-            |machine| matches!(&machine.reach, Reach::Bridge { address: at, .. } if at == address),
-        )
-        .map(RemoteMachine::id)
 }
 
 /// Sets this machine's name, [`machines::LOCAL`] when emptied.

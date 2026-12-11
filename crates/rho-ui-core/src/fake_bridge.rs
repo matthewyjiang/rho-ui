@@ -224,6 +224,12 @@ impl FakeBridge {
         lock(&self.tokens).expire_codes();
     }
 
+    /// Has the next `codes` it mints, a vouched device's included, be
+    /// expired already, as if each waited past its time.
+    pub fn expire_next_codes(&self, codes: u32) {
+        lock(&self.tokens).expire_next(codes);
+    }
+
     /// Each device that redeemed a code, in order: the name and platform it
     /// gave.
     pub fn paired(&self) -> Vec<(String, Option<String>)> {

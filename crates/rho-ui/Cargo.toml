@@ -88,9 +88,11 @@ notify = "8"
 # Runs pele, vendored in vendor/pele, for Mermaid diagrams; see src/pele.rs.
 rquickjs = "0.11"
 # This machine's hostname, which a bridge names the token it pairs this
-# device with for (`settings_view/machines/bridge.rs`). Already in the
-# lock, under GPUI.
+# device with for (`machines.rs`). Already in the lock, under GPUI.
 gethostname = "1"
+# Random bytes: `rho-ui serve`'s token, and this client's id, which every
+# redeem sends (`machines/joins.rs`).
+getrandom = "0.3"
 
 # The Dock icon's badge, which GPUI doesn't offer (src/attention.rs). The
 # versions GPUI's Mac platform builds, so no new crates.
@@ -103,7 +105,6 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # token, and the runtime it all runs on. `query` reads `/socket?path=`.
 [target.'cfg(unix)'.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio", "ws"] }
-getrandom = "0.3"
 # `fs` reads the page's files, `net` listens and reaches the daemon's
 # socket, `process` runs scripts.
 tokio = { version = "1.36", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal"] }

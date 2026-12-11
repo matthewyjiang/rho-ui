@@ -266,7 +266,7 @@ fn problem(error: &LinkError, from: &str, to: &str) -> (String, Option<String>) 
         ),
         MeshError::AlreadyLinked => ("Already linked.".to_owned(), None),
         MeshError::SameMachine => (format!("{from} and {to} are one machine."), None),
-        why @ (MeshError::NotLinked(_) | MeshError::Daemon(_)) => {
+        why @ (MeshError::NotLinked(_) | MeshError::Refused { .. } | MeshError::Daemon(_)) => {
             (format!("Couldn't link: {why}"), None)
         }
     }

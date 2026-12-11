@@ -117,7 +117,7 @@ fn devbox(address: BridgeAddress) -> Vec<RemoteMachine> {
 
 /// Chooses what Add machine reaches the machine over, `label`: its radio,
 /// not a machine's "Reached over" row of the same words.
-fn choose_reach(ui: &mut Harness, label: &str) {
+pub(super) fn choose_reach(ui: &mut Harness, label: &str) {
     let center = ui
         .cx
         .update_window(ui.window, |_, window, _| {
@@ -135,7 +135,7 @@ fn choose_reach(ui: &mut Harness, label: &str) {
 }
 
 /// Pastes `text` into the field `id`, as from the clipboard.
-fn paste_into(ui: &mut Harness, id: &'static str, text: &str) {
+pub(super) fn paste_into(ui: &mut Harness, id: &'static str, text: &str) {
     ui.click(id);
     let text = text.to_owned();
     ui.act(|window, cx| {

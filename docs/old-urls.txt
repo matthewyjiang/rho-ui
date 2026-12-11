@@ -142,6 +142,8 @@
 /rho-ui/guide/pull-requests.html
 /rho-ui/guide/secrets
 /rho-ui/guide/secrets.html
+/rho-ui/guide/adding-linked-machines
+/rho-ui/guide/adding-linked-machines.html
 /rho-ui/guide/linked-machines
 /rho-ui/guide/linked-machines.html
 /rho-ui/guide/machine-access

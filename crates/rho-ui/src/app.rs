@@ -59,6 +59,8 @@ mod daemon_control;
 mod jobs;
 mod link;
 mod links;
+#[cfg(test)]
+pub(crate) use links::LINKS_POLL;
 mod opening;
 mod side_chat;
 
@@ -681,6 +683,7 @@ impl RhoApp {
                 .update(cx, |forges, cx| forges.forget(&gone.machine, cx));
             self.installs
                 .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
+            crate::machines::JoinStore::forget(&gone.machine, cx);
             self.projects.update(cx, |projects, cx| {
                 if projects.set_found(&gone.machine, Vec::new()) {
                     cx.notify();

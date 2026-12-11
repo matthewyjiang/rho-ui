@@ -26,7 +26,8 @@ use rho_protocol::{
     check_push_key, Caller, ConnectionId, Device, DeviceListParams, DeviceListResponse,
     DevicePairParams, DevicePairResponse, DevicePushRegisterParams, DevicePushRegisterResponse,
     DevicePushUnregisterParams, DevicePushUnregisterResponse, DeviceRevokeParams,
-    DeviceRevokeResponse, DeviceService, ErrorCode, PushEnvironment, RpcError,
+    DeviceRevokeResponse, DeviceService, DeviceVouchParams, ErrorCode, PushEnvironment, RpcError,
+    VouchedPairing,
 };
 
 use super::{host::HostMethods, service::Fake, FakeDaemon};
@@ -146,6 +147,8 @@ impl FakeDevices {
             .map(|token| {
                 let device = Device::new(token.name.clone())
                     .with_platform(token.platform.clone())
+                    .with_client_id(token.client_id.clone())
+                    .with_vouched_by(token.vouched_by.clone())
                     .with_paired_at(Some(token.paired_at))
                     .with_push(self.pushes.get(&token.name).map(|push| push.environment));
                 if self.bridged.values().any(|name| *name == token.name) {
@@ -295,6 +298,14 @@ impl DeviceService for Fake {
         self.lock().devices.revoke(&params.name)
     }
 
+    async fn vouch(
+        &self,
+        _: Caller,
+        params: DeviceVouchParams,
+    ) -> Result<VouchedPairing, RpcError> {
+        Fake::vouch(self, &params)
+    }
+
     async fn push_register(
         &self,
         caller: Caller,
@@ -318,6 +329,7 @@ impl FakeDaemon {
     /// Has the bridge at `address`, whose tokens are `tokens`, set up for
     /// this daemon.
     pub(crate) fn set_up_bridge(&self, address: String, tokens: SharedTokens) {
+        self.mint_on(address.clone(), std::sync::Arc::clone(&tokens));
         self.service.lock().devices.bridge = Some(SetUp { address, tokens });
     }
 }

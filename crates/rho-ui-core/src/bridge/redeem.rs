@@ -6,6 +6,12 @@
 //! connection's token does ([`BridgeRoute`]): `ws://` only where that may
 //! carry one, refused before anything is sent otherwise. The bridge spends
 //! the code on the first request that reaches it, whatever it answers.
+//!
+//! Every redeem names the client by its stable id ([`DeviceClientId`],
+//! rho 3.19), the same on each machine it pairs with, so a machine can
+//! revoke it everywhere and vouch for it to the others; a code a linked
+//! machine vouched for pairs only the client it was minted for. A bridge
+//! before 3.19 ignores it.
 
 use std::{
     net::SocketAddr,
@@ -19,7 +25,7 @@ use hyper::{
     Request, StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use rho_protocol::{BridgeUrl, CodePairing, PairRequest, PairResponse};
+use rho_protocol::{BridgeUrl, CodePairing, DeviceClientId, PairRequest, PairResponse};
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -40,9 +46,9 @@ pub enum PairError {
     /// The code expired before it reached the bridge (410).
     #[error("the pairing code expired")]
     Expired,
-    /// The bridge doesn't know the code (403): it was used already, or the
-    /// bridge never issued it. rho answers both alike, as it forgets a code
-    /// once used.
+    /// The bridge doesn't know the code (403): it was used already, the
+    /// bridge never issued it, or a linked machine vouched for another
+    /// client. rho answers each alike, as it forgets a code once used.
     #[error("the pairing code was used already, or isn't this bridge's")]
     Unknown,
     /// The bridge has no `/pair` (404): it runs a rho before 3.12.
@@ -69,7 +75,8 @@ impl From<DaemonError> for PairError {
 
 /// Redeems `code` on the bridge `route` leads to for a token of this
 /// device's own, which the bridge names for `device_name`, such as this
-/// machine's hostname. Runs on the I/O runtime.
+/// machine's hostname, and keeps with `client`, this client's id. Runs on
+/// the I/O runtime.
 ///
 /// # Errors
 ///
@@ -78,19 +85,23 @@ pub async fn redeem(
     route: BridgeRoute,
     code: PairingCode,
     device_name: String,
+    client: DeviceClientId,
 ) -> Result<BridgeToken, PairError> {
-    exec::on_io(async move { post(&route, &code, &device_name).await }).await?
+    exec::on_io(async move { post(&route, &code, &device_name, client).await }).await?
 }
 
 async fn post(
     route: &BridgeRoute,
     code: &PairingCode,
     device_name: &str,
+    client: DeviceClientId,
 ) -> Result<BridgeToken, PairError> {
     let address = route.address();
     let addrs = resolve(address).await?;
     check_network(route, addrs.clone()).await?;
-    let request = PairRequest::new(code, device_name).with_platform(std::env::consts::OS);
+    let request = PairRequest::new(code, device_name)
+        .with_platform(std::env::consts::OS)
+        .with_client_id(client);
     let sent = AtomicBool::new(false);
     let (status, body) = tokio::time::timeout(
         CONNECT_TIMEOUT,

@@ -361,7 +361,8 @@
 //!   [`DeviceMethods::Missing`] each answers `MethodNotFound`.
 //! - `rho/mesh/*` link this daemon's machine with another fake daemon's,
 //!   as `fake_daemon/mesh.rs` says, once [`Script::mesh`] is
-//!   [`MeshMethods::Served`].
+//!   [`MeshMethods::Served`]; with [`MeshMethods::JoinOnce`] it vouches
+//!   for devices too (`rho/device/vouch`).
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use rho_protocol::{
     methods, ClientError, DaemonId, ErrorCode, LinkGrant, LinkGrantFolders, LinkState,
     LinkedMachine, MeshGrantSetParams, MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkParams,
-    MeshListParams, MeshListenParams, MeshRenameParams, MeshUnlinkParams,
+    MeshListParams, MeshListenParams, MeshRenameParams, MeshUnlinkParams, VouchRefusal,
 };
 
 pub use rho_protocol::{LinkPath, ListenRefusal};
@@ -51,6 +51,15 @@ pub enum MeshError {
     /// after the other side unlinked.
     #[error("{0}")]
     NotLinked(String),
+    /// A machine made no pairing or link for a vouch (`VouchRefused`, rho
+    /// 3.19 on), as `refusal` says, in the daemon's `message`.
+    #[error("{message}")]
+    Refused {
+        /// Why.
+        refusal: VouchRefusal,
+        /// Why, in the daemon's words.
+        message: String,
+    },
     /// Any other failure, such as the connection is gone.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
@@ -64,6 +73,12 @@ impl From<ClientError> for MeshError {
         let message = refusal.message.clone();
         if ListenRefusal::of(refusal).is_some() {
             return Self::CannotListen(message);
+        }
+        if let Some(why) = VouchRefusal::of(refusal) {
+            return Self::Refused {
+                refusal: why,
+                message,
+            };
         }
         match refusal.error_code() {
             Some(ErrorCode::MethodNotFound | ErrorCode::MachineNeedsUpdate) => {
@@ -243,10 +258,13 @@ pub struct MachineLink {
     /// What the listing machine may do on it, as it last reported; `None`
     /// until it has.
     pub may_there: Option<Grant>,
+    /// Whether it accepts a device the listing machine vouches for, as it
+    /// last reported; `None` until it has, as a Rho before 3.19 never does.
+    pub vouch_accepted: Option<bool>,
 }
 
 impl MachineLink {
-    fn from_wire(machine: LinkedMachine) -> Self {
+    pub(super) fn from_wire(machine: LinkedMachine) -> Self {
         Self {
             machine: machine.identity.id,
             name: machine.name,
@@ -254,6 +272,7 @@ impl MachineLink {
             path: machine.path,
             may_here: Grant::from_wire(machine.may_here),
             may_there: machine.may_there.map(Grant::from_wire),
+            vouch_accepted: machine.vouch_accepted,
         }
     }
 }

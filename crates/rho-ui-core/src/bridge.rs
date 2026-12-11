@@ -248,9 +248,9 @@ impl BridgePaste {
     }
 }
 
-/// A machine's name from a pairing string, which is pasted, so untrusted:
-/// without control characters.
-fn shown_name(name: &str) -> String {
+/// A machine's name from a pairing string, which is pasted, or from
+/// another machine, so untrusted: without control characters.
+pub(crate) fn shown_name(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_control())
         .collect::<String>()

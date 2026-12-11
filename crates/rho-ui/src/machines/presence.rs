@@ -294,6 +294,7 @@ mod tests {
             path: None,
             may_here: rho_ui_core::Grant::default(),
             may_there: None,
+            vouch_accepted: None,
         };
         machines.set_links(&workstation, vec![mac_link]);
         machines

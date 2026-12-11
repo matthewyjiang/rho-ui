@@ -1,7 +1,9 @@
 //! The fake bridge's credential store: the one-time codes minted and the
 //! tokens it takes, each named for its device. A fake daemon the bridge
 //! was set up for ([`super::FakeBridge::set_up`]) mints, lists and revokes
-//! in it, as rho's daemon does in the store its bridge reads.
+//! in it, as rho's daemon does in the store its bridge reads. Each token
+//! keeps the client id its device sent, and a code a linked machine
+//! vouched for pairs only the client it was minted for, as rho 3.19's do.
 
 use std::{
     collections::HashMap,
@@ -10,7 +12,8 @@ use std::{
 };
 
 use rho_protocol::{
-    CodePairing, DevicePairResponse, PairRequest, PairResponse, PAIRING_CODE_TTL_SECS,
+    CodePairing, DaemonId, DeviceClientId, DevicePairResponse, PairRequest, PairResponse,
+    PAIRING_CODE_TTL_SECS,
 };
 
 /// The longest token name, as rho keeps it.
@@ -28,16 +31,27 @@ pub(crate) type SharedTokens = Arc<Mutex<Tokens>>;
 
 #[derive(Debug)]
 pub(crate) struct Tokens {
-    /// Each code not yet redeemed, and the Unix second after which it is
-    /// no longer good.
-    codes: HashMap<String, u64>,
+    /// Each code not yet redeemed.
+    codes: HashMap<String, Code>,
     /// How many codes were minted.
     minted: u64,
+    /// How many of the next codes minted are expired already.
+    expiring: u32,
     /// Every token it takes.
     held: Vec<Token>,
     /// Each device that redeemed a code, in order: the name and platform
     /// it gave.
     redeemed: Vec<(String, Option<String>)>,
+}
+
+/// A code minted and not yet redeemed.
+#[derive(Debug)]
+struct Code {
+    /// The Unix second after which it is no longer good.
+    expires_at: u64,
+    /// The linked machine that vouched for the client it pairs, which
+    /// alone may redeem it, and that client.
+    vouched: Option<(DaemonId, DeviceClientId)>,
 }
 
 /// One token, and the device it stands for.
@@ -48,6 +62,10 @@ pub(crate) struct Token {
     pub(crate) platform: Option<String>,
     /// Unix seconds when it got its secret.
     pub(crate) paired_at: u64,
+    /// The id its client sent as it redeemed its code.
+    pub(crate) client_id: Option<DeviceClientId>,
+    /// The linked machine that vouched for it here.
+    pub(crate) vouched_by: Option<DaemonId>,
 }
 
 /// Why a code got no token.
@@ -64,11 +82,14 @@ impl Tokens {
         Self {
             codes: HashMap::new(),
             minted: 0,
+            expiring: 0,
             held: vec![Token {
                 secret: secret.to_owned(),
                 name: name.to_owned(),
                 platform: None,
                 paired_at: unix_now(),
+                client_id: None,
+                vouched_by: None,
             }],
             redeemed: Vec::new(),
         }
@@ -78,6 +99,26 @@ impl Tokens {
     /// version-2 pairing string for the bridge at `address` on the machine
     /// `machine`.
     pub(crate) fn mint(&mut self, address: &str, machine: &str) -> DevicePairResponse {
+        self.mint_code(address, machine, None)
+    }
+
+    /// Mints a one-time code, as [`Self::mint`] does, that pairs only
+    /// `client`, which the linked machine `by` vouches for.
+    pub(crate) fn mint_vouched(
+        &mut self,
+        address: &str,
+        machine: &str,
+        (by, client): (DaemonId, DeviceClientId),
+    ) -> DevicePairResponse {
+        self.mint_code(address, machine, Some((by, client)))
+    }
+
+    fn mint_code(
+        &mut self,
+        address: &str,
+        machine: &str,
+        vouched: Option<(DaemonId, DeviceClientId)>,
+    ) -> DevicePairResponse {
         self.minted += 1;
         let code = format!("rho_code_{:032x}", self.minted);
         let pairing = CodePairing::new(
@@ -85,15 +126,32 @@ impl Tokens {
             code.parse().expect("a pairing code"),
             machine,
         );
-        let expires_at = unix_now() + PAIRING_CODE_TTL_SECS;
-        self.codes.insert(code, expires_at);
+        let expires_at = if self.expiring > 0 {
+            self.expiring -= 1;
+            0
+        } else {
+            unix_now() + PAIRING_CODE_TTL_SECS
+        };
+        self.codes.insert(
+            code,
+            Code {
+                expires_at,
+                vouched,
+            },
+        );
         DevicePairResponse::new(pairing.to_string(), expires_at)
+    }
+
+    /// Has the next `codes` minted be expired already, as if they waited
+    /// past their time.
+    pub(crate) fn expire_next(&mut self, codes: u32) {
+        self.expiring = codes;
     }
 
     /// Lets every code minted so far and not yet redeemed expire.
     pub(crate) fn expire_codes(&mut self) {
-        for expires_at in self.codes.values_mut() {
-            *expires_at = 0;
+        for code in self.codes.values_mut() {
+            code.expires_at = 0;
         }
     }
 
@@ -101,14 +159,20 @@ impl Tokens {
     /// token, as rho's bridge does: named for the device's own name, made
     /// fit for a token and kept off one another device holds.
     pub(crate) fn redeem(&mut self, request: &PairRequest) -> Result<PairResponse, Unredeemed> {
-        let expires_at = self
+        let code = self
             .codes
             .remove(&request.code)
             .ok_or(Unredeemed::Unknown)?;
         let now = unix_now();
-        if now > expires_at {
+        if now > code.expires_at {
             return Err(Unredeemed::Expired);
         }
+        // A vouched code pairs only the client it was minted for.
+        let vouched_by = match code.vouched {
+            Some((by, client)) if request.client_id.as_ref() == Some(&client) => Some(by),
+            Some(_) => return Err(Unredeemed::Unknown),
+            None => None,
+        };
         let name = self.unclaimed(&token_name(&request.device_name));
         self.redeemed
             .push((request.device_name.clone(), request.platform.clone()));
@@ -118,6 +182,8 @@ impl Tokens {
             name: name.clone(),
             platform: platform(request.platform.as_deref()),
             paired_at: now,
+            client_id: request.client_id.clone(),
+            vouched_by,
         });
         Ok(PairResponse::new(secret, name))
     }
@@ -129,6 +195,14 @@ impl Tokens {
             .iter()
             .find(|token| token.secret == secret)
             .map(|token| token.name.as_str())
+    }
+
+    /// Whether a device a person paired here directly redeemed its code
+    /// as `client`: one a linked machine may vouch for.
+    pub(crate) fn paired_directly(&self, client: &DeviceClientId) -> bool {
+        self.held
+            .iter()
+            .any(|token| token.client_id.as_ref() == Some(client) && token.vouched_by.is_none())
     }
 
     /// Deletes the token `name`: whether it held one.

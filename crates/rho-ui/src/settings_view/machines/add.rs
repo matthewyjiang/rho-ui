@@ -1,26 +1,29 @@
 //! The inspector's form to add a machine: over ssh by its host, or over
 //! its daemon's WebSocket bridge by its pairing string, or a token and the
-//! address it needs. Once added, the machine shows in the inspector.
+//! address it needs. Once added, the machine shows in the inspector. A
+//! one-time code's machine can add the machines it is linked with too
+//! ([`super::join`]), as the form offers, checked.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     radio::{Radio, RadioGroup},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, WeakEntity, Window,
+    div, rems, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{BridgeAddress, BridgePaste, LocalNetwork};
 
 use super::bridge::{note_trust, pair_and_keep, read_paste, Note, Paired, Unkept};
 use super::rows::section;
-use super::{bridge_machine_at, update, Inspected, SettingsView};
+use super::{update, Inspected, SettingsView};
 use crate::machines::{host_problem, Reach, RemoteMachine};
 use crate::settings::Settings;
 
@@ -47,6 +50,9 @@ pub(super) struct AddFields {
     /// Redeems a new bridge machine's code, then keeps its token in the
     /// keychain, before the machine joins the settings.
     keeping: Option<Task<()>>,
+    /// A one-time code's machine adds the machines it is linked with too,
+    /// as the form's option says.
+    also_add: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -98,6 +104,7 @@ impl AddFields {
             trusted: Vec::new(),
             unkept: Unkept::default(),
             keeping: None,
+            also_add: true,
             _subscriptions: subscriptions,
         }
     }
@@ -176,7 +183,11 @@ impl SettingsView {
                 }
             }
         };
-        if bridge_machine_at(&address, cx).is_some() {
+        if cx
+            .global::<Settings>()
+            .bridge_machine_at(&address)
+            .is_some()
+        {
             return self.say("That machine is on the list.", cx);
         }
         let base = if name.is_empty() {
@@ -186,6 +197,7 @@ impl SettingsView {
         };
         let id = cx.global::<Settings>().new_machine_id(&base);
         let add = &mut self.machines.add;
+        let join = add.also_add && matches!(paste, BridgePaste::Code { .. });
         let trusted = add.trusted.clone();
         let paired = pair_and_keep(&id, &paste, trusted.clone(), &add.unkept, cx);
         add.problem = None;
@@ -202,6 +214,11 @@ impl SettingsView {
                         ..RemoteMachine::bridge(id.clone(), address, trusted)
                     };
                     update(cx, |settings| settings.machines.push(machine));
+                    if join {
+                        this.machine_list
+                            .update(cx, |machines, cx| machines.start_join(&id, cx));
+                    }
+                    let add = &mut this.machines.add;
                     add.token_alone = false;
                     add.trusted.clear();
                     for input in [&add.paste, &add.address] {
@@ -228,6 +245,21 @@ impl SettingsView {
     ) {
         self.machines.add.trusted.push(network.clone());
         self.add_bridge_machine(window, cx);
+    }
+
+    /// The person checks or clears the option to add the machines a
+    /// one-time code's machine is linked with.
+    fn toggle_also_add(&mut self, cx: &mut Context<'_, Self>) {
+        self.machines.add.also_add = !self.machines.add.also_add;
+        cx.notify();
+    }
+
+    /// Opens the form to add a machine by its bridge's pairing string, as
+    /// for a machine that pairs only directly.
+    pub(super) fn pair_bridge_machine(&mut self, cx: &mut Context<'_, Self>) {
+        self.machines.add.adding = Adding::Bridge;
+        self.machines.add.problem = None;
+        self.inspect(Some(Inspected::AddMachine), cx);
     }
 
     /// Says `problem` under the form.
@@ -283,6 +315,12 @@ impl SettingsView {
                     _ => None,
                 };
                 let token_alone = matches!(pasted, Some(Ok(BridgePaste::Token(_))));
+                let also = match &pasted {
+                    Some(Ok(BridgePaste::Code { name, .. })) => {
+                        Some(also_add(fields, name, &view, cx))
+                    }
+                    _ => None,
+                };
                 v_flex()
                     .gap_2()
                     .child(
@@ -297,6 +335,13 @@ impl SettingsView {
                     )
                     .children(token_alone.then(|| field(&fields.address, "new-machine-address")))
                     .children(paired)
+                    .children(also.map(|also| {
+                        v_flex()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(also)
+                    }))
                     .into_any_element()
             }
         };
@@ -364,6 +409,38 @@ fn paired_line(
                 .text_color(muted)
                 .child(address.to_string()),
         )
+}
+
+/// The option to add the machines the machine `fields` pair with, `name`,
+/// is linked with, checked by default. How many there are isn't known
+/// until the pairing gives this client a token there.
+fn also_add(
+    fields: &AddFields,
+    name: &str,
+    view: &WeakEntity<SettingsView>,
+    cx: &App,
+) -> AnyElement {
+    let label = if name.is_empty() {
+        "Also add the machines it is linked with".to_owned()
+    } else {
+        format!("Also add the machines {name} is linked with")
+    };
+    let view = view.clone();
+    Checkbox::new("new-machine-also-add")
+        .checked(fields.also_add)
+        .label(label)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                "Each of them makes its own key for this app. You can remove any of them later.",
+            ),
+        )
+        .on_click(move |_, _, cx| {
+            let _ = view.update(cx, SettingsView::toggle_also_add);
+        })
+        .into_any_element()
 }
 
 /// Whether the machine being added is reached over ssh or its bridge. A
