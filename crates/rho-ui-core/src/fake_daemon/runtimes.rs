@@ -18,9 +18,10 @@
 //!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
 //!   fast mode or commands. It offers only the model it runs, named by its
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
-//!   Devin runs in Bypass alone: a session opens on it in Bypass, and rho
-//!   refuses a switch to it from any other mode
-//!   ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
+//!   Devin runs in Bypass alone: a session opens on it only while the
+//!   config's `general.permission_mode` is `bypass`
+//!   ([`DEVIN_NEEDS_BYPASS`]), and rho refuses a switch to it from any
+//!   other mode ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
 //!   [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose `devin` is
 //!   signed out.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
@@ -153,6 +154,12 @@ pub const DEVIN_SIGNED_OUT_PROMPT: &str = "devin signed out";
 /// words.
 pub const DEVIN_SIGNED_OUT: &str =
     "devin is not signed in: run /login devin, or `rho login devin` in a shell, then try again";
+
+/// Why rho 3.18 refuses to open a Devin session while the config's mode
+/// is Auto, the fake's, in its words.
+pub const DEVIN_NEEDS_BYPASS: &str = "could not open session: devin agents run only in Bypass, \
+    not auto: Devin runs every tool on its own cloud VM and asks no permission, so Rho cannot \
+    fence or approve its tool calls";
 
 /// Devin's model `name`.
 pub fn devin_model(name: &str) -> ModelRef {
@@ -474,14 +481,16 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
     })
 }
 
-/// What the turn of `prompt` fails with before its agent answers, if it
-/// is one that does: [`LOST_PROMPT`]'s as its agent could not resume its
-/// conversation, [`DEVIN_SIGNED_OUT_PROMPT`]'s as rho fails a Devin turn
-/// whose `devin` is signed out.
-pub(super) fn fails_at_once(prompt: &str) -> Option<TurnOutcome> {
-    let (kind, message) = match prompt {
-        LOST_PROMPT => (TurnErrorKind::ConversationNotRestored, LOST_CONVERSATION),
-        DEVIN_SIGNED_OUT_PROMPT => (TurnErrorKind::Configuration, DEVIN_SIGNED_OUT),
+/// What the turn of `prompt`, in a session `engine` runs, fails with
+/// before its agent answers, if it is one that does: [`LOST_PROMPT`]'s as
+/// its agent could not resume its conversation, and on Devin
+/// [`DEVIN_SIGNED_OUT_PROMPT`]'s as rho fails a turn whose `devin` is
+/// signed out.
+pub(super) fn fails_at_once(prompt: &str, engine: AgentRuntime) -> Option<TurnOutcome> {
+    let (kind, message) = match (prompt, engine) {
+        (LOST_PROMPT, _) => (TurnErrorKind::ConversationNotRestored, LOST_CONVERSATION),
+        // rho fails an agent's run as `Other` unless it lost its conversation.
+        (DEVIN_SIGNED_OUT_PROMPT, AgentRuntime::Devin) => (TurnErrorKind::Other, DEVIN_SIGNED_OUT),
         _ => return None,
     };
     Some(TurnOutcome::Failed {
@@ -569,14 +578,7 @@ fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRunti
             ErrorCode::InvalidParams,
             format!("a built-in agent runs only on its own runtime, {own:?}"),
         )),
-        (
-            Some(
-                runtime @ (AgentRuntime::ClaudeCli
-                | AgentRuntime::Antigravity
-                | AgentRuntime::Devin),
-            ),
-            _,
-        ) => match agent {
+        (Some(runtime), _) if AGENT_RUNTIMES.contains(&runtime) => match agent {
             Some(agent) if built_in_agent(runtime) != Some(agent) => Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 format!(
@@ -705,12 +707,6 @@ impl FakeSession {
         }
         if let Some(model) = opening_model(engine) {
             self.settings.model = model;
-        }
-        if let Some(&[only]) = (engine != AgentRuntime::Rho)
-            .then(|| agent_modes(engine))
-            .as_deref()
-        {
-            self.settings.mode = only;
         }
     }
 

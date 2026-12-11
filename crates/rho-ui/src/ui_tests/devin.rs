@@ -1,9 +1,12 @@
 //! Sessions on Devin, a preview runtime (rho 3.18): the picker, a draft
-//! opened on it, the switch rho refuses a Rho session outside Bypass,
+//! opened on it, the open and the switch rho refuses outside Bypass,
 //! rho's words when its `devin` is signed out, and the name it goes by
 //! (`fake_daemon/runtimes.rs`).
 
-use rho_ui_core::fake_daemon::runtimes::{DEVIN_SIGNED_OUT, DEVIN_SIGNED_OUT_PROMPT};
+use rho_ui_core::agent_settings::SettingValue;
+use rho_ui_core::fake_daemon::runtimes::{
+    DEVIN_NEEDS_BYPASS, DEVIN_SIGNED_OUT, DEVIN_SIGNED_OUT_PROMPT,
+};
 use rho_ui_core::{AgentRuntime, PermissionMode, Runtime};
 
 use super::*;
@@ -27,8 +30,9 @@ fn search_devin(ui: &mut Harness) {
 }
 
 /// A new session's picker lists Devin's models under "Devin preview", with
-/// its mark; picking one reopens the draft's session on Devin, in Bypass,
-/// the only mode it runs in, its button naming the runtime. A first turn
+/// its mark; picking one, with rho's mode Bypass, the only one Devin runs
+/// in, reopens the draft's session on Devin, its button naming the
+/// runtime. A first turn
 /// whose `devin` is signed out shows rho's words, which say how to sign
 /// in, and the session's marks name Devin as a preview.
 #[test]
@@ -46,6 +50,10 @@ fn a_devin_model_starts_a_devin_session() {
     ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "picker");
 
+    ui.fake().edit_agent_setting(
+        "general.permission_mode",
+        SettingValue::Text("bypass".to_owned()),
+    );
     ui.click("model-devin/devin-swe21-low");
     ui.wait_until("the draft on Devin", |window, cx, app| {
         app.draft().is_some_and(|draft| {
@@ -81,6 +89,32 @@ fn a_devin_model_starts_a_devin_session() {
     ui.act(|window, cx| window.hover(mark, cx));
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "mark");
+}
+
+/// A draft moved to Devin while rho's mode is Auto, which Devin can't
+/// open in, goes back to Rho with rho's words, so it can still start, not
+/// stuck on a runtime that refuses it.
+#[test]
+fn a_draft_devin_refuses_goes_back_to_rho() {
+    let mut ui = Harness::start("devin-refused-open", Script::default());
+    ui.open_draft();
+    ui.wait_until("the draft's session", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).session().is_some())
+    });
+    search_devin(&mut ui);
+    ui.click("model-devin/devin-swe21-low");
+    ui.wait_until("the draft back on Rho", |window, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.error() == Some(DEVIN_NEEDS_BYPASS)
+                && draft
+                    .session()
+                    .is_some_and(|session| session.engine().runtime() == Some(Runtime::Rho))
+        }) && is_visible(window, "draft-error-notice")
+    });
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(&mut ui, "back-on-rho");
 }
 
 /// A Rho session's picker lists Devin's models to switch to, and asks

@@ -190,14 +190,12 @@ impl FakeSession {
             self.model_handoffs.held.is_none(),
             "the fake daemon hands off once at a time: finish or cancel the held handoff first"
         );
-        let next = self.model_handoffs.next.take();
         let runtime = model_runtime(&to);
-        if let Some(refusal) = self.mode_unsupported(runtime) {
-            // The client may have gone.
-            let _ = answer.send(Err(refusal));
-            return;
-        }
-        if let Some(NextHandoff::Refused(why)) = next {
+        if let Some(NextHandoff::Refused(why)) = self
+            .model_handoffs
+            .next
+            .take_if(|next| matches!(next, NextHandoff::Refused(_)))
+        {
             // rho refuses a switch of runtime it can't make before anything
             // is handed off, and a handoff it can't begin as its failure.
             let code = if runtime == self.engine() {
@@ -209,6 +207,15 @@ impl FakeSession {
             let _ = answer.send(Err(RpcError::new(code, why)));
             return;
         }
+        // Then a mode the runtime can't run, as rho checks it after the
+        // runtime itself; the handoff scripted next waits for a switch
+        // that goes ahead.
+        if let Some(refusal) = self.mode_unsupported(runtime) {
+            // The client may have gone.
+            let _ = answer.send(Err(refusal));
+            return;
+        }
+        let next = self.model_handoffs.next.take();
         let mut handoff = ContextHandoff::new(
             HandoffSide::new(self.engine(), Some(self.settings.model.clone())),
             HandoffSide::new(runtime, Some(to)),
@@ -400,7 +407,7 @@ impl FakeSession {
 /// How rho refuses a switch to `to`'s runtime while the session has no
 /// reply to hand off.
 fn no_reply(to: &ModelRef) -> RpcError {
-    let runtime = Runtime::from_wire(model_runtime(to)).map_or("another runtime", Runtime::label);
+    let runtime = Runtime::from_wire(model_runtime(to)).map_or("another runtime", Runtime::name);
     RpcError::new(
         ErrorCode::InvalidParams,
         format!(
