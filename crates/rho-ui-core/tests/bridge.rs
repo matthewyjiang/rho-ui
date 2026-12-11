@@ -222,8 +222,9 @@ fn a_paired_device_is_this_device_until_revoked() {
 /// A device registers for push on its own token, as the hello offers it.
 /// A push token reaches one device, so registering one another device
 /// holds moves it from that one, as the device list shows; unregistering
-/// says whether the device was registered. A key rho refuses, padded, is refused as invalid, and
-/// a device revoked while connected is no device to register.
+/// says whether the device was registered. A key rho refuses, padded, is
+/// refused as invalid, and a device revoked while connected is no device
+/// to register.
 #[test]
 fn a_device_registers_for_push_on_its_own_token() {
     const KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
