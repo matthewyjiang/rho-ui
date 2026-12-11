@@ -205,6 +205,15 @@ impl Tokens {
             .any(|token| token.client_id.as_ref() == Some(client) && token.vouched_by.is_none())
     }
 
+    /// Deletes every token client `client` holds: their names.
+    pub(crate) fn revoke_client(&mut self, client: &DeviceClientId) -> Vec<String> {
+        let (gone, kept) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|token| token.client_id.as_ref() == Some(client));
+        self.held = kept;
+        gone.into_iter().map(|token: Token| token.name).collect()
+    }
+
     /// Deletes the token `name`: whether it held one.
     pub(crate) fn revoke(&mut self, name: &str) -> bool {
         let before = self.held.len();

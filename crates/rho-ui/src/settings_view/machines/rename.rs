@@ -32,15 +32,19 @@ struct Rename {
 
 impl SettingsView {
     /// The overflow menu of machine `machine`'s head: Rename…, while its
-    /// Rho links machines.
+    /// Rho links machines, and Remove from all machines, while a connected
+    /// machine linked with it can.
     pub(super) fn machine_menu(
         &self,
         machine: &MachineId,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        if !self.machines.links.links_machines(machine, cx) {
+        let renames = self.machines.links.links_machines(machine, cx);
+        let removal = self.removal(machine, cx);
+        if !renames && removal.is_none() {
             return None;
         }
+        let label = list::label(machine, cx);
         let name = self
             .machines
             .links
@@ -54,12 +58,19 @@ impl SettingsView {
                 .icon(Lucide::Ellipsis)
                 .accessibility_label(list::control_name("More", machine, cx))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let (weak, id, name) = (weak.clone(), id.clone(), name.clone());
-                    menu.item(
-                        PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
-                            open(&weak, &id, &name, window, cx);
-                        }),
-                    )
+                    let (view, id, name) = (weak.clone(), id.clone(), name.clone());
+                    let rename = PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                        open(&view, &id, &name, window, cx);
+                    });
+                    let menu = if renames { menu.item(rename) } else { menu };
+                    match removal.clone() {
+                        Some(removal) => menu.item(super::removal::menu_item(
+                            removal,
+                            weak.clone(),
+                            label.clone(),
+                        )),
+                        None => menu,
+                    }
                 })
                 .into_any_element(),
         )

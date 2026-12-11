@@ -2,7 +2,8 @@
 //! (`machines/joins.rs`, `settings_view/machines/join.rs`): each fake
 //! daemon sits behind a fake bridge of its own, as rho 3.19's do, and the
 //! machine paired with vouches for this app to each of the others, whose
-//! codes this app redeems at their own bridges.
+//! codes this app redeems at their own bridges. A toast says what was
+//! added.
 
 use rho_ui_core::{
     fake_bridge::FakeBridge, fake_daemon::MeshMethods, AwayReason, LinkState, VouchSetting,
@@ -42,7 +43,7 @@ fn row_says(window: &Window, id: &str) -> Option<String> {
 
 /// Scrolls the graph's view until the lowest of elements `ids` sits a rem
 /// above the view's foot, as a person scrolls the details into sight.
-fn scroll_to_foot_of(ui: &mut Harness, ids: &[&str]) {
+pub(super) fn scroll_to_foot_of(ui: &mut Harness, ids: &[&str]) {
     let by = ui
         .cx
         .update_window(ui.window, |_, window, _| {
@@ -76,6 +77,28 @@ fn kept(ui: &mut Harness, label: &str) -> Option<(MachineId, String)> {
                 Reach::Ssh { .. } => None,
             })
     })
+}
+
+/// The toast as the join ends counts only the machine it added, then
+/// names those still coming; nas, to pair directly, isn't.
+fn first_open(ui: &mut Harness) {
+    let (workstation_id, _) = kept(ui, "workstation").expect("workstation was added");
+    let toast = SharedString::from(format!("join-added-{workstation_id}"));
+    ui.wait_until("the toast", |window, _, _| {
+        window.try_find(toast.clone()).is_some()
+    });
+    ui.act(|window, _| {
+        assert_eq!(
+            window.find(toast.clone()).label(),
+            Some(
+                "Added mac through workstation lab-gpu-1 adds when it wakes. \
+                 vps adds once it runs Rho 3.19."
+            )
+        );
+    });
+    super::machine_links::to_graph(ui);
+    ui.cx.advance_clock(Duration::from_millis(500));
+    shots(ui, "first-open");
 }
 
 /// Pasting workstation's one-time pairing string offers to add the
@@ -148,6 +171,7 @@ fn pairing_with_one_machine_adds_the_others() {
         let count = window.find("join-count-workstation");
         assert_eq!(count.label(), Some("2 of 5 added"));
     });
+    first_open(&mut ui);
     let (mac_machine, mac_address) = kept(&mut ui, "mac").expect("mac joined the settings");
     assert_eq!(mac_address, mac.bridge.address().to_string());
     let token = keychain

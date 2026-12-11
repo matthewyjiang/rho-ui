@@ -62,6 +62,8 @@ use super::{
 };
 use crate::{Grant, GrantChange};
 
+mod everywhere;
+
 /// Whether the fake daemon links machines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MeshMethods {
@@ -145,6 +147,10 @@ struct Machine {
     /// says otherwise.
     refusal: Option<(ListenRefusal, String)>,
     links: Vec<Kept>,
+    /// The revokes it owes linked machines not yet connected.
+    owed_revokes: Vec<everywhere::OwedRevoke>,
+    /// The machines it removed that linked machines have yet to unlink.
+    owed_removals: Vec<everywhere::OwedRemoval>,
 }
 
 /// A machine linked with a fake machine, as that one keeps it.
@@ -242,6 +248,8 @@ impl FakeMesh {
             url: None,
             refusal: None,
             links: Vec::new(),
+            owed_revokes: Vec::new(),
+            owed_removals: Vec::new(),
         };
         Self {
             methods,
@@ -273,6 +281,11 @@ impl FakeMesh {
         let joining = [
             rho_protocol::DEVICE_VOUCH,
             rho_protocol::MESH_ACCEPT_VOUCHED,
+            rho_protocol::DEVICE_REVOKE_EVERYWHERE,
+            rho_protocol::DEVICE_REVOKES,
+            rho_protocol::DEVICE_REVOKES_DISMISS,
+            rho_protocol::MESH_LINK_ALL,
+            rho_protocol::MESH_REMOVE_EVERYWHERE,
         ]
         .contains(&method);
         let missing = match self.methods {
@@ -405,7 +418,9 @@ impl MeshService for Fake {
         };
         let mut links = with_vouches(links, &identity.id);
         links.sort_by(|a, b| a.name.cmp(&b.name));
-        let listed = MeshListResponse::new(identity, links).with_url(url);
+        let listed = MeshListResponse::new(identity, links)
+            .with_url(url)
+            .with_removals(everywhere::removals(&machine));
         let listed = match accepts {
             Some(accepts) => listed.with_vouch_accepted(accepts),
             None => listed,
@@ -508,6 +523,22 @@ impl MeshService for Fake {
         let machine = self.lock().mesh.served(rho_protocol::MESH_ACCEPT_VOUCHED)?;
         lock(&machine).accepts_vouched = params.accept;
         Ok(MeshAcceptVouchedResponse::new(params.accept))
+    }
+
+    async fn link_all(
+        &self,
+        _: Caller,
+        params: rho_protocol::MeshLinkAllParams,
+    ) -> Result<rho_protocol::MeshLinkAllResponse, RpcError> {
+        Fake::link_all(self, &params)
+    }
+
+    async fn remove_everywhere(
+        &self,
+        _: Caller,
+        params: rho_protocol::MeshRemoveEverywhereParams,
+    ) -> Result<rho_protocol::MeshRemoveEverywhereResponse, RpcError> {
+        Fake::remove_everywhere(self, &params)
     }
 
     async fn rename(
@@ -845,6 +876,11 @@ impl FakeDaemon {
                 kept.state = state.clone();
                 kept.path = path;
             }
+        }
+        // Connected, each hands the other what it owes it.
+        if matches!(state, LinkState::Online { .. }) {
+            everywhere::deliver(&a, &b);
+            everywhere::deliver(&b, &a);
         }
     }
 

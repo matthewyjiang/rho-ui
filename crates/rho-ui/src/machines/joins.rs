@@ -8,11 +8,22 @@
 //!
 //! A machine asleep, or on a Rho that takes no vouch, waits, across runs:
 //! [`JoinStore`] keeps those under [`Key::PendingJoins`].
+//!
+//! Each round that adds a machine says so in a toast ([`JoinToast`]),
+//! naming only the machines it added, then those it still waits on.
 
 use std::collections::BTreeMap;
 
-use gpui_kit::{App, Context, Global};
-use rho_ui_core::{Daemon, DaemonId, DaemonIdentity, Join, MachineLink};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    notification::{Notification, NotificationType},
+    v_flex, WindowExt as _,
+};
+use gpui_kit::{
+    div, App, Context, EventEmitter, Global, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+};
+use rho_ui_core::{Daemon, DaemonId, DaemonIdentity, Join, JoinStep, MachineLink, NotAdded};
 
 use super::{KnownDaemons, MachineId, Machines};
 use crate::store::{Key, StateDb};
@@ -97,6 +108,125 @@ impl JoinStore {
     }
 }
 
+/// A toast saying what a round of joining did: the machines a pairing's
+/// join added through a machine, or a machine's link-all linked it with
+/// ([`super::link_all`]), then a line for each still to come or refused.
+/// [`Machines`] emits it for [`crate::app::RhoApp`], which shows it.
+#[derive(Clone, Debug)]
+pub(crate) struct JoinToast {
+    /// Its element's id, for tests to find it by.
+    id: SharedString,
+    title: String,
+    lines: Vec<String>,
+    tone: NotificationType,
+}
+
+impl EventEmitter<JoinToast> for Machines {}
+
+/// `names` in a title: "mac", "mac and vps", or "3 machines".
+fn names_or_count(names: &[String]) -> String {
+    match names {
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        many => format!("{} machines", many.len()),
+    }
+}
+
+impl JoinToast {
+    /// What `join` through `via`, called `label`, added of `added` this
+    /// round, with what it waits on; `None` when it added none.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a browser pairs with no bridge, so joins none")
+    )]
+    fn added(via: &MachineId, label: &str, join: &Join, added: &[String]) -> Option<Self> {
+        if added.is_empty() {
+            return None;
+        }
+        let waiting = |why: NotAdded, line: &str| -> Vec<String> {
+            join.rows()
+                .iter()
+                .filter(|row| row.step == JoinStep::NotAdded(why.clone()))
+                .map(|row| format!("{} {line}", row.machine.name))
+                .collect()
+        };
+        let mut lines = waiting(NotAdded::Asleep, "adds when it wakes.");
+        lines.extend(waiting(
+            NotAdded::NeedsUpdate,
+            "adds once it runs Rho 3.19.",
+        ));
+        Some(Self {
+            id: format!("join-added-{via}").into(),
+            title: format!("Added {} through {label}", names_or_count(added)),
+            lines,
+            tone: NotificationType::Success,
+        })
+    }
+
+    /// What a round of `newcomer`'s link-all, `label` here, did: the
+    /// machines it `linked` with, then a line for each machine it waits on
+    /// (`later`) and each that `refused`; a warning where one refused.
+    pub(super) fn linked(
+        newcomer: &MachineId,
+        label: &str,
+        linked: &[String],
+        later: Vec<String>,
+        refused: Vec<String>,
+    ) -> Self {
+        let title = match (linked, later.is_empty()) {
+            ([], true) => format!("Couldn't link {label} with the rest"),
+            ([], false) => format!("Linking {label} with the rest"),
+            (linked, _) => format!("Linked {label} with {}", names_or_count(linked)),
+        };
+        let tone = if refused.is_empty() {
+            NotificationType::Success
+        } else {
+            NotificationType::Warning
+        };
+        Self {
+            id: format!("link-all-{newcomer}").into(),
+            title,
+            lines: later.into_iter().chain(refused).collect(),
+            tone,
+        }
+    }
+
+    /// `newcomer`'s link-all failed as a whole, as `title` and `lines` say.
+    pub(super) fn failed(newcomer: &MachineId, title: String, lines: Vec<String>) -> Self {
+        Self {
+            id: format!("link-all-{newcomer}").into(),
+            title,
+            lines,
+            tone: NotificationType::Warning,
+        }
+    }
+
+    /// Shows it in `window`'s toasts.
+    pub(crate) fn tell(&self, window: &mut Window, cx: &mut App) {
+        // Kit's toast says nothing to assistive tech itself: its lines
+        // carry its whole.
+        let said: SharedString = std::iter::once(self.title.clone())
+            .chain(self.lines.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into();
+        let (id, lines) = (self.id.clone(), self.lines.clone());
+        let notification = Notification::new()
+            .with_type(self.tone)
+            .title(self.title.clone())
+            .content(move |_, _, _| {
+                v_flex()
+                    .id(id.clone())
+                    .test_support()
+                    .aria_label(said.clone())
+                    .text_sm()
+                    .children(lines.iter().map(|line| div().child(line.clone())))
+                    .into_any_element()
+            });
+        window.push_notification(notification, cx);
+    }
+}
+
 /// Adding the machines one machine is linked with, through it.
 #[derive(Debug)]
 pub(crate) enum ViaJoin {
@@ -145,7 +275,7 @@ impl Machines {
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(links) = self.links.get(via).cloned() else {
+        let Some(links) = self.mesh.get(via).map(|mesh| mesh.links.clone()) else {
             return;
         };
         if !self.joins.contains_key(via) {
@@ -212,6 +342,7 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
     let (via, daemon) = (via.clone(), daemon.clone());
     cx.spawn(async move |this, cx| {
         let name = super::hostname();
+        let mut added_now = Vec::new();
         for link in due {
             let added = add_through(&daemon, &link, &client, &name, &trusted).await;
             let outcome = match added {
@@ -221,6 +352,13 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
             let went = this.update(cx, |this, cx| {
                 if let Some(ViaJoin::Running(join)) = this.joins.get_mut(&via) {
                     join.finish(&link.machine, outcome);
+                    let row = join
+                        .rows()
+                        .iter()
+                        .find(|row| row.machine.id == link.machine);
+                    if let Some(row) = row.filter(|row| row.step == JoinStep::Added) {
+                        added_now.push(row.machine.name.clone());
+                    }
                     let waiting = join.waiting();
                     JoinStore::save(&via, waiting, cx);
                     cx.notify();
@@ -230,6 +368,15 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
                 return;
             }
         }
+        let _ = this.update(cx, |this, cx| {
+            let Some(ViaJoin::Running(join)) = this.joins.get(&via) else {
+                return;
+            };
+            let label = this.label(&via);
+            if let Some(toast) = JoinToast::added(&via, &label, join, &added_now) {
+                cx.emit(toast);
+            }
+        });
     })
     .detach();
 }

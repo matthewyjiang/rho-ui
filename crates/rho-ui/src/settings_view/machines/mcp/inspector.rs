@@ -24,6 +24,7 @@ use super::super::graph::{chip_words, clock, item_label, Item};
 use super::super::link_inspector::element_key;
 use super::super::links::{machine_ids, Mesh};
 use super::super::rows::{section, Row};
+use super::super::words::listed;
 use super::super::{list, Inspected, SettingsView};
 use super::{ago, client_name, client_of, reach, seen, status_dot, tag_line, McpFields};
 use crate::{design::space, machines::MachineId, status_mark::StatusMark, time};
@@ -249,7 +250,7 @@ impl SettingsView {
         if !linked.is_empty() {
             let words = format!(
                 "Clients with a token here also reach {} through this machine's links, where the token names them. There, the link's grant applies too.",
-                and_list(&linked)
+                listed(&linked)
             );
             rows.push(
                 div()
@@ -361,7 +362,7 @@ impl SettingsView {
             let paths: Vec<SharedString> = (token.workspaces.iter())
                 .map(|path| mcp.path(machine, path, cx).into())
                 .collect();
-            format!("in {}", and_list(&paths))
+            format!("in {}", listed(&paths))
         };
         let mut rows = vec![Entry {
             id: format!("mcp-reach-{key}={machine}"),
@@ -392,7 +393,7 @@ impl SettingsView {
                             _ => path.display().to_string().into(),
                         })
                         .collect();
-                    format!("in {}", and_list(&shown))
+                    format!("in {}", listed(&shown))
                 }
             };
             let through = format!(
@@ -756,20 +757,8 @@ fn grant_sentence(grant: &Grant) -> String {
             let shown: Vec<SharedString> = (folders.iter())
                 .map(|folder| folder.display().to_string().into())
                 .collect();
-            format!("in {}", and_list(&shown))
+            format!("in {}", listed(&shown))
         }
     };
     format!("{may}, up to {up_to}, {folders}")
-}
-
-/// `items` as a person lists them: "a", "a and b", "a, b and c".
-fn and_list(items: &[SharedString]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [rest @ .., last] => {
-            let rest: Vec<&str> = rest.iter().map(SharedString::as_ref).collect();
-            format!("{} and {last}", rest.join(", "))
-        }
-    }
 }

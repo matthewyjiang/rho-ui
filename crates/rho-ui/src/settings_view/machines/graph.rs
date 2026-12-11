@@ -23,7 +23,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    h_flex, tag::Tag, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    badge::Badge, h_flex, tag::Tag, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
     Size as IconSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -525,6 +525,7 @@ pub(super) fn machine_graph(
         view: size(inside(room.width), inside(room.height)),
     };
     let any_mesh = view.machines.links.any_links_machines(cx);
+    let owing = Rc::new(view.owing(cx));
     let rules = Rc::new(Rules::new(view, &ids, mesh.clone(), cx));
     let listed: HashMap<MachineId, Vec<PairedDevice>> = ids
         .iter()
@@ -575,9 +576,9 @@ pub(super) fn machine_graph(
                     any_mesh,
                     mcp: &shown,
                 };
-                card.render(machines_entity.read(cx), cx)
+                marked(card.render(machines_entity.read(cx), cx), item, &owing, cx)
             }
-            Item::Peer(_) => peer_card(item, &state, &render_rules, cx),
+            Item::Peer(_) => marked(peer_card(item, &state, &render_rules, cx), item, &owing, cx),
             Item::Devices(id) => {
                 let paired = listed.get(id).map_or(&[][..], Vec::as_slice);
                 // Named as its machine's clients are, beside them.
@@ -846,6 +847,36 @@ impl Card<'_> {
             )
             .into_any_element()
     }
+}
+
+/// `item`'s card, with a warning clock on its corner while `owing` names
+/// its machine, as yet to make a revoke or a removal another machine sent
+/// everywhere.
+fn marked(card: AnyElement, item: &Item, owing: &[DaemonId], cx: &App) -> AnyElement {
+    let daemon = match item {
+        Item::Machine(id) => crate::machines::KnownDaemons::of(id, cx),
+        Item::Peer(daemon) => Some(daemon.clone()),
+        Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) => None,
+    };
+    let Some(daemon) = daemon.filter(|daemon| owing.contains(daemon)) else {
+        return card;
+    };
+    // Kit's badge can't be sized: a one-cell grid stretches it, and so
+    // the card, to the node.
+    div()
+        .id(SharedString::from(format!("machine-owes-{daemon}")))
+        .test_support()
+        .size_full()
+        .grid()
+        .grid_cols(1)
+        .grid_rows(1)
+        .child(
+            Badge::new()
+                .icon(Icon::new(Lucide::Clock))
+                .color(cx.theme().warning)
+                .child(card),
+        )
+        .into_any_element()
 }
 
 /// A tooltip that says `words`.

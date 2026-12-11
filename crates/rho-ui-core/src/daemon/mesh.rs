@@ -277,6 +277,21 @@ impl MachineLink {
     }
 }
 
+/// A daemon's machines, as `rho/mesh/list` lists them: its links, whether
+/// it accepts devices they vouch for, and the machines it removed that
+/// linked machines have yet to unlink.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mesh {
+    /// The machines it is linked with.
+    pub links: Vec<MachineLink>,
+    /// Whether it accepts devices its linked machines vouch for (rho 3.19
+    /// on); `None` from an older daemon.
+    pub vouch_accepted: Option<bool>,
+    /// Each machine removed everywhere that some linked machines have yet
+    /// to unlink (rho 3.19 on).
+    pub removals: Vec<rho_protocol::PendingRemoval>,
+}
+
 impl Daemon {
     /// The machines this daemon is linked with. Empty from a daemon that
     /// doesn't link machines, which isn't asked.
@@ -285,18 +300,32 @@ impl Daemon {
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn links(&self) -> Result<Vec<MachineLink>, DaemonError> {
+        Ok(self.mesh().await?.links)
+    }
+
+    /// This daemon's machines, as [`Mesh`] says. Empty from a daemon that
+    /// doesn't link machines, which isn't asked.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the request or the connection is gone.
+    pub async fn mesh(&self) -> Result<Mesh, DaemonError> {
         if !self.info.links_machines() {
-            return Ok(Vec::new());
+            return Ok(Mesh::default());
         }
         let list = self
             .client
             .request::<methods::MeshList>(&MeshListParams::default())
             .await?;
-        Ok(list
-            .machines
-            .into_iter()
-            .map(MachineLink::from_wire)
-            .collect())
+        Ok(Mesh {
+            links: list
+                .machines
+                .into_iter()
+                .map(MachineLink::from_wire)
+                .collect(),
+            vouch_accepted: list.vouch_accepted,
+            removals: list.removals,
+        })
     }
 
     /// Unlinks machine `name`, as [`MachineLink::name`] says it, on both

@@ -150,7 +150,12 @@ fn machine_row(
 ) -> AnyElement {
     let daemon = &row.machine.id;
     let presence = link.and_then(|link| Presence::of_link(&link.state));
-    let dot = presence.map_or(cx.theme().muted_foreground, |presence| presence.color(cx));
+    // A machine online but on a Rho too old: the warning, not online's
+    // green.
+    let dot = match &row.step {
+        JoinStep::NotAdded(NotAdded::NeedsUpdate) => cx.theme().warning,
+        _ => presence.map_or(cx.theme().muted_foreground, |presence| presence.color(cx)),
+    };
     let icon = MachineIcon::Server
         .with_status(Size::Medium, dot)
         .into_any_element();

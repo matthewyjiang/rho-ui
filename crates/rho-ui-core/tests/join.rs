@@ -202,3 +202,202 @@ fn an_expired_code_is_asked_for_again_once() {
         );
     });
 }
+
+fn asleep() -> LinkState {
+    LinkState::Asleep {
+        since: 1,
+        reason: rho_ui_core::AwayReason::Sleep,
+    }
+}
+
+fn online() -> LinkState {
+    LinkState::Online {
+        since: 2,
+        rtt_ms: None,
+    }
+}
+
+/// The names of the machines `daemon` is linked with.
+async fn linked(daemon: &Daemon) -> Vec<String> {
+    links(daemon)
+        .await
+        .into_iter()
+        .map(|link| link.name)
+        .collect()
+}
+
+/// Revoked everywhere from workstation, the client loses mac at once;
+/// lab-gpu-1, asleep, owes the revoke until it wakes; nas, unlinked before
+/// it took it, says so until a person dismisses it.
+#[test]
+fn revoking_a_client_everywhere_waits_for_each_machine_it_cant_tell_yet() {
+    let workstation = machine("workstation", MeshMethods::JoinOnce);
+    let mac = machine("mac", MeshMethods::JoinOnce);
+    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
+    let nas = machine("nas", MeshMethods::JoinOnce);
+    for other in [&mac, &lab, &nas] {
+        workstation.fake.link_with(&other.fake);
+    }
+    block_on(async {
+        let via = Box::pin(pair(&workstation)).await;
+        for other in [&mac, &lab, &nas] {
+            drop(Box::pin(pair(other)).await);
+        }
+        workstation.fake.set_link(&lab.fake, &asleep(), None);
+        workstation.fake.set_link(&nas.fake, &asleep(), None);
+        let sent = within(WAIT, "the revoke", via.revoke_everywhere(&client()))
+            .await
+            .expect("the revoke");
+        assert_eq!(sent.revoked, ["laptop"]);
+        let owed: Vec<&str> = sent
+            .owed
+            .iter()
+            .map(|machine| machine.name.as_str())
+            .collect();
+        assert_eq!(owed, ["mac", "lab-gpu-1", "nas"]);
+        assert_eq!(mac.fake.devices_of(&client()), Vec::<String>::new());
+        assert_eq!(lab.fake.devices_of(&client()), ["laptop"]);
+        let pending = |revokes: Vec<rho_ui_core::PendingRevoke>| {
+            revokes
+                .into_iter()
+                .flat_map(|revoke| revoke.pending_on)
+                .map(|on| (on.machine.name, on.state))
+                .collect::<Vec<_>>()
+        };
+        assert!(within(WAIT, "the unlink", via.unlink_machine("nas"))
+            .await
+            .expect("nas unlinks"));
+        let revokes = within(WAIT, "the revokes", via.revokes())
+            .await
+            .expect("revokes");
+        let pending = pending(revokes);
+        assert_eq!(
+            pending[0],
+            (
+                "lab-gpu-1".to_owned(),
+                rho_ui_core::PendingRevokeState::Waiting { link: asleep() }
+            )
+        );
+        assert!(
+            matches!(
+                &pending[1],
+                (name, rho_ui_core::PendingRevokeState::Unlinked { .. }) if name == "nas"
+            ),
+            "nas was unlinked first: {pending:?}"
+        );
+        let dismissed = within(
+            WAIT,
+            "the dismiss",
+            via.dismiss_revoke(&client(), &nas.fake.daemon_id()),
+        )
+        .await
+        .expect("the dismiss");
+        assert!(dismissed, "nas's revoke was listed");
+
+        workstation.fake.set_link(&lab.fake, &online(), None);
+        assert_eq!(lab.fake.devices_of(&client()), Vec::<String>::new());
+        let revokes = within(WAIT, "the revokes", via.revokes())
+            .await
+            .expect("revokes");
+        assert!(revokes.is_empty(), "lab-gpu-1 took it: {revokes:?}");
+    });
+}
+
+/// nas, linked with workstation alone, links with each machine
+/// workstation is linked with that takes the vouch: mac does; lab-gpu-1,
+/// asleep, and vps, on a Rho before vouching, say why not.
+#[test]
+fn a_machine_links_with_every_machine_another_is_linked_with() {
+    let workstation = machine("workstation", MeshMethods::JoinOnce);
+    let mac = machine("mac", MeshMethods::JoinOnce);
+    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
+    let vps = machine("vps", MeshMethods::Served);
+    let nas = machine("nas", MeshMethods::JoinOnce);
+    for other in [&mac, &lab, &vps, &nas] {
+        workstation.fake.link_with(&other.fake);
+    }
+    workstation.fake.set_link(&lab.fake, &asleep(), None);
+    block_on(async {
+        let on_nas = Box::pin(pair(&nas)).await;
+        let joined = within(
+            WAIT,
+            "the link all",
+            on_nas.link_all(&workstation.fake.daemon_id(), None),
+        )
+        .await
+        .expect("workstation vouches");
+        let said: Vec<(String, String)> = joined
+            .into_iter()
+            .map(|joined| {
+                let outcome = match joined.outcome {
+                    rho_ui_core::LinkAllOutcome::Linked(link) => format!("linked {}", link.name),
+                    rho_ui_core::LinkAllOutcome::Refused { refusal, .. } => format!("{refusal:?}"),
+                    rho_ui_core::LinkAllOutcome::Failed(why) => why,
+                };
+                (joined.machine.name, outcome)
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("mac".to_owned(), "linked mac".to_owned()),
+                (
+                    "lab-gpu-1".to_owned(),
+                    format!(
+                        "{:?}",
+                        rho_ui_core::VouchRefusal::Unavailable { state: asleep() }
+                    )
+                ),
+                ("vps".to_owned(), "NeedsUpdate".to_owned()),
+            ]
+        );
+        assert_eq!(linked(&on_nas).await, ["mac", "workstation"]);
+    });
+}
+
+/// Removed everywhere from workstation, nas is unlinked there and on mac
+/// at once; lab-gpu-1, asleep, is listed as owing the removal until it
+/// wakes.
+#[test]
+fn removing_a_machine_everywhere_waits_for_each_machine_asleep() {
+    let workstation = machine("workstation", MeshMethods::JoinOnce);
+    let mac = machine("mac", MeshMethods::JoinOnce);
+    let lab = machine("lab-gpu-1", MeshMethods::JoinOnce);
+    let nas = machine("nas", MeshMethods::JoinOnce);
+    for other in [&mac, &lab, &nas] {
+        workstation.fake.link_with(&other.fake);
+        other.fake.link_with(&nas.fake);
+    }
+    workstation.fake.set_link(&lab.fake, &asleep(), None);
+    block_on(async {
+        let via = Box::pin(pair(&workstation)).await;
+        let on_mac = Box::pin(pair(&mac)).await;
+        let on_lab = Box::pin(pair(&lab)).await;
+        let told = within(
+            WAIT,
+            "the removal",
+            via.remove_everywhere(&nas.fake.daemon_id()),
+        )
+        .await
+        .expect("nas is removed");
+        let told: Vec<&str> = told.iter().map(|machine| machine.name.as_str()).collect();
+        assert_eq!(told, ["mac", "lab-gpu-1"]);
+        assert_eq!(linked(&on_mac).await, ["workstation"]);
+        let mesh = within(WAIT, "the mesh", via.mesh())
+            .await
+            .expect("the mesh");
+        let removals: Vec<(String, Vec<rho_ui_core::DaemonId>)> = mesh
+            .removals
+            .into_iter()
+            .map(|removal| (removal.machine.name, removal.pending_on))
+            .collect();
+        assert_eq!(removals, [("nas".to_owned(), vec![lab.fake.daemon_id()])]);
+
+        workstation.fake.set_link(&lab.fake, &online(), None);
+        assert_eq!(linked(&on_lab).await, ["workstation"]);
+        let mesh = within(WAIT, "the mesh", via.mesh())
+            .await
+            .expect("the mesh");
+        assert!(mesh.removals.is_empty(), "lab-gpu-1 unlinked nas");
+    });
+}

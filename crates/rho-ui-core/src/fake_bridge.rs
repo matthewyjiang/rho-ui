@@ -58,7 +58,7 @@ use tokio_tungstenite::tungstenite::{
 pub(crate) use tokens::SharedTokens;
 use tokens::{Tokens, Unredeemed};
 
-use crate::{bridge::BridgeAddress, fake_daemon::FakeDaemon, platform};
+use crate::{bridge::BridgeAddress, fake_daemon::FakeDaemon, platform, DaemonId, DeviceClientId};
 
 /// The name of the token [`FakeBridge::start`] takes, as `rho daemon
 /// bridge setup` names the one it makes.
@@ -217,6 +217,24 @@ impl FakeBridge {
     /// If `address` isn't a bridge's.
     pub fn pairing_code(&self, address: &str, name: &str) -> String {
         lock(&self.tokens).mint(address, name).pairing
+    }
+
+    /// As [`Self::pairing_code`], a code that pairs only `client`, which
+    /// the linked machine `by` vouches for, as rho 3.19's vouch mints.
+    ///
+    /// # Panics
+    ///
+    /// If `address` isn't a bridge's.
+    pub fn vouched_code(
+        &self,
+        address: &str,
+        name: &str,
+        by: DaemonId,
+        client: DeviceClientId,
+    ) -> String {
+        lock(&self.tokens)
+            .mint_vouched(address, name, (by, client))
+            .pairing
     }
 
     /// Lets every code minted so far and not yet redeemed expire.

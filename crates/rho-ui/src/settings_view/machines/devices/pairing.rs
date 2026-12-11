@@ -146,7 +146,7 @@ impl Pairing {
         let code = match &self.minted {
             Minted::Waiting => return Spinner::new().small().into_any_element(),
             Minted::Failed(problem) => {
-                let words = problem.words(label, Doing::Pair);
+                let words = problem.words(label, &Doing::Pair);
                 let id = SharedString::from(format!("pairing-problem-{machine}"));
                 return v_flex()
                     .gap_2()

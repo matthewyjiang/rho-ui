@@ -136,7 +136,7 @@ pub use mcp_serve::{
 pub use mcp_servers::{LeftSecret, McpEditError, McpSave, SecretStep};
 pub use mesh::{
     link_machines, Folders, Grant, GrantChange, LinkError, LinkPath, LinkSide, ListenRefusal,
-    MachineLink, MeshError,
+    MachineLink, Mesh, MeshError,
 };
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;

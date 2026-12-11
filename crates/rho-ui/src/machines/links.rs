@@ -12,7 +12,7 @@ use std::fmt;
 
 use futures::channel::oneshot;
 use gpui_kit::{Context, SharedString};
-use rho_ui_core::{Daemon, DaemonError, DaemonId, Grant, GrantChange, MachineLink};
+use rho_ui_core::{Daemon, DaemonError, DaemonId, Grant, GrantChange, MachineLink, PendingRemoval};
 
 use super::{MachineId, Machines};
 
@@ -84,11 +84,48 @@ impl fmt::Debug for LinkWork {
 }
 
 impl Machines {
+    /// Whether `machine` accepts devices its linked machines vouch for, as
+    /// its daemon last said; `None` from a Rho before 3.19, or unread.
+    pub(crate) fn vouch_accepted(&self, machine: &MachineId) -> Option<bool> {
+        self.mesh.get(machine)?.vouch_accepted
+    }
+
+    /// The machines `machine` removed everywhere that some machines linked
+    /// with it have yet to unlink, as its daemon last listed them.
+    pub(crate) fn removals(&self, machine: &MachineId) -> &[PendingRemoval] {
+        self.mesh
+            .get(machine)
+            .map_or(&[], |mesh| mesh.removals.as_slice())
+    }
+
+    /// Each machine that has yet to unlink a machine another removed
+    /// everywhere.
+    pub(crate) fn owing_removals(&self) -> Vec<DaemonId> {
+        self.mesh
+            .values()
+            .flat_map(|mesh| &mesh.removals)
+            .flat_map(|removal| removal.pending_on.iter().cloned())
+            .collect()
+    }
+
+    /// The machines `reporter`'s daemon says are linked with it now, not
+    /// those it shows unlinked: those a revoke, a removal or a join
+    /// reaches. Empty before a read lands.
+    pub(crate) fn live_links(&self, reporter: &MachineId) -> Vec<MachineLink> {
+        let links = self.mesh.get(reporter).map(|mesh| mesh.links.iter());
+        links
+            .into_iter()
+            .flatten()
+            .filter(|link| !matches!(link.state, rho_ui_core::LinkState::Unlinked { .. }))
+            .cloned()
+            .collect()
+    }
+
     /// What machine `reporter`'s daemon says of the machines linked with
     /// it, with the grant changes asked of it since; `None` before a read
     /// lands.
     pub(crate) fn links_of(&self, reporter: &MachineId) -> Option<Vec<MachineLink>> {
-        let mut links = self.links.get(reporter)?.clone();
+        let mut links = self.mesh.get(reporter)?.links.clone();
         if let Some(writing) = self
             .work
             .get(reporter)
@@ -173,18 +210,19 @@ impl Machines {
         let generation = work.generation;
         let (machine, daemon) = (machine.clone(), daemon.clone());
         cx.spawn(async move |this, cx| {
-            let read = daemon.links().await;
+            let read = daemon.mesh().await;
             let _ = this.update(cx, |this, cx| {
                 let Some(work) = this.work.get_mut(&machine) else {
                     return;
                 };
                 let again = work.reading.take().and_then(|reading| reading.again);
                 let current = work.generation == generation;
-                if let (Ok(links), true) = (&read, current) {
-                    if this.set_links(&machine, links.clone()) {
+                if let (Ok(mesh), true) = (&read, current) {
+                    if this.set_mesh(&machine, mesh.clone()) {
                         cx.notify();
                     }
                     this.drive_join(&machine, &daemon, cx);
+                    this.drive_link_all(&machine, cx);
                 }
                 if let Some(daemon) = again {
                     drop(this.read_links(&machine, &daemon, cx));
@@ -242,9 +280,9 @@ impl Machines {
         cx: &mut Context<'_, Self>,
     ) {
         let link = self
-            .links
+            .mesh
             .get(keeper)
-            .and_then(|links| links.iter().find(|link| link.machine == peer))
+            .and_then(|mesh| mesh.links.iter().find(|link| link.machine == peer))
             .cloned();
         let Some(link) = link else {
             self.grant_written(keeper, peer, Err("no longer linked".into()), cx);
@@ -291,9 +329,9 @@ impl Machines {
                     }
                 }
                 let link = self
-                    .links
+                    .mesh
                     .get_mut(keeper)
-                    .and_then(|links| links.iter_mut().find(|link| link.machine == peer));
+                    .and_then(|mesh| mesh.links.iter_mut().find(|link| link.machine == peer));
                 if let Some(link) = link {
                     link.may_here = grant;
                 }

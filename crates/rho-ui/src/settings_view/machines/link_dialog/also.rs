@@ -1,0 +1,216 @@
+//! Machine join (rho 3.19): linking a machine with no links yet with one
+//! that has some offers to link it with each of those too, through the
+//! one (`rho/mesh/link_all`). Each machine is ticked but one on an older
+//! Rho or that takes no vouched machine, listed so it shows why. Once Link
+//! is done, [`Machines::link_all`] links the ticked ones, each in full or
+//! not at all, and says what came of each.
+
+use std::collections::HashSet;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{checkbox::Checkbox, v_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::{
+    div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _,
+};
+use rho_ui_core::{Daemon, DaemonId, Grant, LinkState};
+
+use super::LinkDialog;
+use crate::machines::{KnownDaemons, MachineId, Machines};
+use crate::settings_view::machines::link_inspector::grant_words;
+use crate::settings_view::machines::words::{following, listed};
+use crate::settings_view::machines::{list, SettingsView};
+
+/// What the person unticked of "Also link": all of it, or some machines.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Unticked {
+    all: bool,
+    machines: HashSet<DaemonId>,
+}
+
+/// One machine a join may link the newcomer with.
+struct Other {
+    id: DaemonId,
+    name: SharedString,
+    can: Can,
+}
+
+/// Whether a join can link the newcomer with a machine, as the machine
+/// vouching last heard from it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Can {
+    /// It takes vouched machines, or hasn't said since the vouching
+    /// machine started: it's asked once it is online.
+    Link,
+    /// Online, and never said whether it takes vouches, as a Rho before
+    /// 3.19 never does.
+    OlderRho,
+    /// A person there turned vouches off, or lowered what the vouching
+    /// machine may do there.
+    Refuses,
+}
+
+impl Can {
+    fn of(link: &rho_ui_core::MachineLink) -> Self {
+        match (link.vouch_accepted, &link.state) {
+            (Some(false), _) => Self::Refuses,
+            (None, LinkState::Online { .. }) => Self::OlderRho,
+            (Some(true) | None, _) => Self::Link,
+        }
+    }
+}
+
+/// Linking `newcomer`, with no links yet, with what `via` is linked with.
+pub(super) struct Join {
+    newcomer: MachineId,
+    newcomer_daemon: Daemon,
+    via: (MachineId, DaemonId),
+    others: Vec<Other>,
+}
+
+impl Join {
+    /// Linking `from` with `to` as a join: one has no link yet, the other
+    /// has some, and both Rhos join once; `None` otherwise.
+    pub(super) fn of(
+        view: &SettingsView,
+        from: &MachineId,
+        to: &MachineId,
+        cx: &App,
+    ) -> Option<Self> {
+        let machines = view.machine_list.read(cx);
+        let linked = |machine: &MachineId| machines.live_links(machine);
+        let (newcomer, via, others) = match (linked(from), linked(to)) {
+            (none, others) if none.is_empty() && !others.is_empty() => (from, to, others),
+            (others, none) if none.is_empty() && !others.is_empty() => (to, from, others),
+            _ => return None,
+        };
+        let links = &view.machines.links;
+        let newcomer_daemon = links.daemon(newcomer, cx)?;
+        let joins = |daemon: &Daemon| daemon.info().joins_once();
+        if !joins(&newcomer_daemon) || !links.daemon(via, cx).is_some_and(|via| joins(&via)) {
+            return None;
+        }
+        let newcomer_id = KnownDaemons::of(newcomer, cx);
+        let others: Vec<Other> = others
+            .into_iter()
+            .filter(|link| Some(&link.machine) != newcomer_id.as_ref())
+            .map(|link| Other {
+                can: Can::of(&link),
+                id: link.machine,
+                name: link.name.into(),
+            })
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        Some(Self {
+            newcomer: newcomer.clone(),
+            newcomer_daemon,
+            via: (via.clone(), KnownDaemons::of(via, cx)?),
+            others,
+        })
+    }
+
+    /// Once the link is made, has `machines` link the newcomer with each
+    /// machine `unticked` leaves; nothing with none.
+    pub(super) fn start(self, unticked: &Unticked, machines: &Entity<Machines>, cx: &mut App) {
+        if unticked.all {
+            return;
+        }
+        let only: Vec<(DaemonId, String)> = (self.others.into_iter())
+            .filter(|other| other.can == Can::Link && !unticked.machines.contains(&other.id))
+            .map(|other| (other.id, other.name.to_string()))
+            .collect();
+        if only.is_empty() {
+            return;
+        }
+        let newcomer = (self.newcomer, self.newcomer_daemon);
+        machines.update(cx, |machines, cx| {
+            machines.link_all(newcomer, self.via, only, cx);
+        });
+    }
+
+    /// The option and a row for each machine, ticked as `unticked` says.
+    pub(super) fn render(
+        &self,
+        unticked: &Unticked,
+        cx: &mut Context<'_, LinkDialog>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let newcomer = list::label(&self.newcomer, cx);
+        let able: Vec<SharedString> = self
+            .others
+            .iter()
+            .filter(|other| other.can == Can::Link)
+            .map(|other| other.name.clone())
+            .collect();
+        let access = access();
+        let rows: Vec<AnyElement> = self
+            .others
+            .iter()
+            .map(|other| {
+                let can = other.can == Can::Link;
+                let ticked = can && !unticked.all && !unticked.machines.contains(&other.id);
+                let under = match other.can {
+                    Can::Link => access.clone(),
+                    Can::OlderRho => format!("Update Rho on {} first", other.name),
+                    Can::Refuses => {
+                        format!("Takes no vouched machine: link it with {newcomer} directly")
+                    }
+                };
+                let id = other.id.clone();
+                Checkbox::new(SharedString::from(format!("link-also-{}", other.name)))
+                    .label(other.name.clone())
+                    .checked(ticked)
+                    .disabled(!can || unticked.all)
+                    .child(div().text_xs().text_color(muted).child(under))
+                    .on_click(cx.listener(move |this, ticked: &bool, _, cx| {
+                        if *ticked {
+                            this.unticked.machines.remove(&id);
+                        } else {
+                            this.unticked.machines.insert(id.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .id("link-also")
+            .test_support()
+            .gap_3()
+            .pt_4()
+            .border_t_1()
+            .border_color(border)
+            .child(
+                Checkbox::new("link-also-all")
+                    .label(format!("Also link {newcomer} with {}", listed(&able)))
+                    .checked(!unticked.all && !able.is_empty())
+                    .disabled(able.is_empty())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Each link is its own, with the same access both ways:"),
+                    )
+                    .on_click(cx.listener(|this, ticked: &bool, _, cx| {
+                        this.unticked.all = !*ticked;
+                        cx.notify();
+                    })),
+            )
+            .child(v_flex().pl_6().gap_3().children(rows))
+            .into_any_element()
+    }
+}
+
+/// What a link a join makes allows each way, by default: "up to Bypass,
+/// any folder · change after linking".
+fn access() -> String {
+    let [_, up_to, folders] = grant_words(&Grant::default());
+    format!(
+        "{}, {} · change after linking",
+        following(&up_to),
+        following(&folders)
+    )
+}

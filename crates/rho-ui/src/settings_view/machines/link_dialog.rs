@@ -9,6 +9,11 @@
 //! in the dialog, on the machine it failed on: a Rho too old, a machine
 //! that couldn't reach the other, or one that can't listen yet, with what
 //! to enable there. The dialog stays to try again.
+//!
+//! Linking a machine with no links yet offers to link it with the rest
+//! too ([`also`]).
+
+mod also;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -47,6 +52,8 @@ struct LinkDialog {
     /// The pickers of the two machines, when they weren't both given.
     pickers: Option<Pickers>,
     phase: Phase,
+    /// What the person unticked of linking with the rest too.
+    unticked: also::Unticked,
 }
 
 /// A select for each machine to link, and what follows each.
@@ -93,6 +100,7 @@ pub(super) fn open(
             to,
             pickers: None,
             phase: Phase::Ready,
+            unticked: also::Unticked::default(),
         };
         if picking {
             dialog.add_pickers(window, cx);
@@ -212,6 +220,8 @@ impl LinkDialog {
         let Some(view) = self.view.upgrade() else {
             return;
         };
+        let join = also::Join::of(view.read(cx), &from, &to, cx);
+        let (machines, unticked) = (view.read(cx).machine_list.clone(), self.unticked.clone());
         let links = &view.read(cx).machines.links;
         let (Some(from_daemon), Some(to_daemon)) = (links.daemon(&from, cx), links.daemon(&to, cx))
         else {
@@ -225,6 +235,10 @@ impl LinkDialog {
         let labels = (list::label(&from, cx), list::label(&to, cx));
         cx.spawn_in(window, async move |this, cx| {
             let linked = link_machines(&from_daemon, &to_daemon).await;
+            // The join goes on in `Machines`, even if the dialog closed.
+            if let (Ok(_), Some(join)) = (&linked, join) {
+                cx.update(|_, cx| join.start(&unticked, &machines, cx)).ok();
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 let _ = this.view.update(cx, SettingsView::links_changed);
                 match linked {
@@ -306,6 +320,10 @@ impl Render for LinkDialog {
             .pair(&mesh)
             .filter(|_| linked.is_none())
             .map(|(from, to)| preview(&from, &to, cx));
+        let join = (self.pair(&mesh).filter(|_| linked.is_none()))
+            .zip(self.view.upgrade())
+            .and_then(|((from, to), view)| also::Join::of(view.read(cx), &from, &to, cx))
+            .map(|join| join.render(&self.unticked, cx));
         let problem = match &self.phase {
             Phase::Failed(said, details) => {
                 let details = details.clone().unwrap_or_default();
@@ -337,6 +355,7 @@ impl Render for LinkDialog {
             .children(pickers)
             .children(already)
             .children(columns)
+            .children(join)
             .children(problem)
             .child(
                 h_flex()
