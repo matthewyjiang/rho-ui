@@ -403,8 +403,10 @@ fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
     );
     open_project_window(&mut ui);
     let row: &'static str = format!("project-local:{}", repo.display()).leak();
-    ui.wait_until("this machine's checkout", |window, _, _| {
-        is_visible(window, row)
+    // Named after its origin once git read it: the menu offers a clone
+    // only then, and is built as it opens.
+    ui.wait_until("this machine's checkout, read", |window, _, _| {
+        label_of(window, row).is_some_and(|name| name.ends_with("widgets"))
     });
     ui.act(|window, _| {
         let tag = window.within(row).try_find("machine-tag-local");
