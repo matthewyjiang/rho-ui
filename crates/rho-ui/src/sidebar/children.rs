@@ -170,11 +170,6 @@ impl SidebarView {
     pub(super) fn render_fold(&self, line: FoldLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let starter = self.list.row_at(line.starter);
-        let chevron = match line.fold {
-            Fold::Open => Some(IconName::ChevronDown),
-            Fold::Closed => Some(IconName::ChevronRight),
-            Fold::Showing => None,
-        };
         let counts = line.counts;
         // As their rows say it, in their colors.
         let (label, words) = tally_words(
@@ -189,37 +184,32 @@ impl SidebarView {
         let line = nested_line(
             SharedString::from(format!("{}-fold", starter.element_id)),
             label,
-            chevron,
+            line.fold,
+            move |this, cx| this.toggle_fold(&key, cx),
             cx,
         )
-        .when(line.fold != Fold::Showing, |this| {
-            this.on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&key, cx)))
-        })
         .children(words);
         nested_slot(line)
     }
 
     /// "› 12 settled": the line over the sessions of an active family
     /// settled or snoozed on their own ([`SettledLine`]), indented as they
-    /// are. A click shows them under it, or hides them.
+    /// are. A click shows them under it, or hides them, unless the session
+    /// on screen is one of them, which holds it open and leaves out the
+    /// chevron.
     pub(super) fn render_settled(&self, line: SettledLine, cx: &Context<'_, Self>) -> AnyElement {
         let starter = self.list.row_at(line.starter);
-        let chevron = if line.open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
         let label = format!("{} settled", line.count);
         let key = starter.id.clone();
-        let line = nested_line(
+        let settled = nested_line(
             SharedString::from(format!("{}-settled", starter.element_id)),
             label.clone(),
-            Some(chevron),
+            line.fold,
+            move |this, cx| this.toggle_settled(&key, cx),
             cx,
         )
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
         .child(label);
-        nested_slot(line)
+        nested_slot(settled)
     }
 }
 
@@ -314,16 +304,23 @@ pub(crate) fn child_marks(
         .collect()
 }
 
-/// A line nested under a row, named `label`, with `chevron` when a click
-/// opens or closes what it heads.
+/// A line nested under a row, named `label`, that heads what `fold` says
+/// shows: a click calls `toggle`, with a chevron, unless something holds
+/// it open ([`Fold::Showing`]), which leaves out both.
 pub(super) fn nested_line(
     id: SharedString,
     label: String,
-    chevron: Option<IconName>,
+    fold: Fold,
+    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
     cx: &Context<'_, SidebarView>,
-) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement {
+) -> impl ParentElement + Styled + IntoElement {
     let theme = cx.theme();
     let hover = theme.sidebar_accent.opacity(0.5);
+    let chevron = match fold {
+        Fold::Open => Some(IconName::ChevronDown),
+        Fold::Closed => Some(IconName::ChevronRight),
+        Fold::Showing => None,
+    };
     h_flex()
         .id(id)
         .test_support()
@@ -337,6 +334,7 @@ pub(super) fn nested_line(
         .when_some(chevron, |this, chevron| {
             this.cursor_pointer()
                 .hover(move |style| style.bg(hover))
+                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
                 .child(Icon::new(chevron).xsmall())
         })
 }

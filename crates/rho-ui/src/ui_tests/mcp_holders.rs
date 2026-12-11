@@ -115,8 +115,14 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
 
 /// node0's daemon, linked with the mac, which lists the sessions its agent
 /// started there: "w1", which the mac lists too, and "w2", which it
-/// doesn't. rho-ui reaches both; node0's daemon answers as `rho` says.
-fn open_node0_and_the_mac(name: &'static str, mac_daemon: &FakeDaemon, rho: Rho) -> Harness {
+/// doesn't, then `held`, by ID and title. rho-ui reaches both; node0's
+/// daemon answers as `rho` says.
+fn open_node0_and_the_mac(
+    name: &'static str,
+    mac_daemon: &FakeDaemon,
+    rho: Rho,
+    held: &[(&str, &str)],
+) -> Harness {
     let local = FakeDaemon::start(Script::default());
     if rho == Rho::Before3_18 {
         local.predate_machine_starters();
@@ -128,6 +134,9 @@ fn open_node0_and_the_mac(name: &'static str, mac_daemon: &FakeDaemon, rho: Rho)
     let there = DaemonIdentity::new(mac(), "mac");
     local.hear_of_held(&there, ("w1", "grok"), "e2e", ago(60));
     local.hear_of_held(&there, ("w2", "grok"), "Bump the deps", ago(120));
+    for &(id, title) in held {
+        local.hear_of_held(&there, (id, "grok"), title, ago(30));
+    }
     local.set_links(vec![(there, online())]);
     let DaemonTarget::Socket(mac_socket) = mac_daemon.target() else {
         panic!("a fake daemon listens on a socket");
@@ -159,7 +168,7 @@ fn an_mcp_tokens_sessions_fold_under_its_row() {
         DaemonIdentity::new(node0(), "workstation"),
         online(),
     )]);
-    let mut ui = open_node0_and_the_mac("mcp-holders-holder", &mac_daemon, Rho::Current);
+    let mut ui = open_node0_and_the_mac("mcp-holders-holder", &mac_daemon, Rho::Current, &[]);
     ui.wait_until("the holder's row", |window, _, _| {
         label_of(window, "holder-local-grok").as_deref() == Some("grok via MCP")
     });
@@ -195,7 +204,7 @@ fn an_mcp_tokens_sessions_fold_under_its_row() {
 fn before_rho_3_18_neither_shows() {
     let mac_daemon = the_mac();
     mac_daemon.predate_machine_starters();
-    let mut ui = open_node0_and_the_mac("mcp-holders-before", &mac_daemon, Rho::Before3_18);
+    let mut ui = open_node0_and_the_mac("mcp-holders-before", &mac_daemon, Rho::Before3_18, &[]);
     ui.wait_until("both machines' sessions", |window, _, _| {
         is_visible(window, "session-mac-w1") && is_visible(window, "session-local-s1")
     });
@@ -204,5 +213,55 @@ fn before_rho_3_18_neither_shows() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "session-mac-w1-from"));
         assert!(!is_visible(window, "holder-local-grok"));
+    });
+}
+
+/// Settled while it's on screen, a session under the holder leaves the fold
+/// for the settled line, held open over it until another session is: it
+/// moves in view, as a settled session does, and stays where it is open.
+/// The mark goes to the mac, whose session it is.
+#[test]
+fn settling_the_open_session_moves_it_under_the_settled_line() {
+    let mac_daemon = the_mac();
+    let title = "Print the system hostname";
+    mac_daemon.start_for(for_grok(), "w3", title, Started::Idle);
+    let mut ui = open_node0_and_the_mac(
+        "mcp-holders-settle-open",
+        &mac_daemon,
+        Rho::Current,
+        // As node0 last heard it titled, which tells its row from the mac's.
+        &[("w3", "Print the hostname")],
+    );
+    ui.click("holder-local-grok-fold");
+    // Only the mac's own row opens.
+    ui.wait_until("w3 as the mac lists it", |window, _, _| {
+        labels(window).iter().any(|label| label == title)
+    });
+    ui.click("session-mac-w3");
+    ui.wait_for_session("w3, loaded", |session| !session.is_replaying());
+    ui.act(|window, cx| window.hover("session-mac-w3", cx));
+    ui.click("settle");
+    ui.poll(
+        WAIT,
+        "w3 settled on the mac",
+        |_| matches!(mac_daemon.mark("w3"), Some(SessionMark::Done { .. })),
+        Harness::labels_seen,
+    );
+    ui.wait_until("w3 under the settled line", |window, _, _| {
+        label_of(window, "holder-local-grok-settled").as_deref() == Some("1 settled")
+            && is_visible(window, "session-mac-w3")
+    });
+    // The fold line no longer counts it.
+    ui.wait_for_label("holder-local-grok-fold", "2 agents · 1 working");
+    let line = ui.bounds_of("holder-local-grok-settled");
+    let row = ui.bounds_of("session-mac-w3");
+    assert!(row.top() >= line.bottom(), "{row:?} under {line:?}");
+    // Off the sidebar, so the shot shows the selection and no hover.
+    ui.act(|window, cx| window.hover("session-view", cx));
+    shots(&mut ui, "settled-open");
+
+    ui.click("session-local-s1");
+    ui.wait_until("w3 folded away with the line", |window, _, _| {
+        !is_visible(window, "session-mac-w3") && is_visible(window, "holder-local-grok-settled")
     });
 }

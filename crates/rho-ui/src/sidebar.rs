@@ -20,7 +20,8 @@
 //! opens on a click, or by itself when one of them comes on screen, or
 //! while the search or the filter shows some of them and not their starter.
 //! Hovering one offers Settle; settled, it moves to a line at the fold's
-//! end that opens into them, each offering Restore.
+//! end that opens into them, each offering Restore, and stays open while
+//! one of them is on screen.
 //! Hovering a row shows its details in a card. The filter beside the
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
@@ -810,8 +811,9 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    /// Puts session `id` on screen, opening the fold it is under and
-    /// showing it there while it is on screen.
+    /// Puts session `id` on screen, opening the fold it is under and, for
+    /// one settled on its own, holding the settled line open while it is
+    /// on screen.
     pub(crate) fn set_active(&mut self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);

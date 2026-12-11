@@ -9,8 +9,8 @@
 //! comes to ([`FamilyMarks`]), which shelves, ranks and dates it, and
 //! [`SessionList::push_family`] lays one out under its starter. An active
 //! family's fold leaves out the sessions of it that are settled or snoozed
-//! on their own ([`Row::away`]), but for the one on screen: a line at its
-//! end ([`SettledLine`]) holds them.
+//! on their own ([`Row::away`]): a line at its end ([`SettledLine`]) holds
+//! them, held open while one of them is on screen.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,8 +30,9 @@ pub struct SettledLine {
     pub starter: usize,
     /// How many it holds.
     pub count: usize,
-    /// Whether they show under it.
-    pub open: bool,
+    /// Whether they show under it: held open while one of them is on
+    /// screen, so a session settled there moves under it in view.
+    pub fold: Fold,
 }
 
 /// Where a row sits in the list, as of the last rebuild.
@@ -111,21 +112,22 @@ impl Counts {
     }
 }
 
-/// Whether a starter's fold shows the sessions it started.
+/// Whether a folding line, a family's fold, settled or done line or the
+/// Leads header, shows what it heads. Each line's own field says what
+/// holds it open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
     /// The user opened it.
     Open,
     /// The user hasn't opened it, or closed it again.
     Closed,
-    /// Held open by the search or the filter, as when they show some of
-    /// a starter's sessions and not the starter, which shows only for
-    /// them: the user can't close it.
+    /// Held open: the user can't close it.
     Showing,
 }
 
 /// The session on screen, as the sidebar last said: its row shows under
-/// its starter even when it is away from the fold ([`Row::away`]).
+/// its starter, under the settled line when it is away from the fold
+/// ([`Row::away`]).
 #[derive(Debug)]
 pub(super) struct OnScreen {
     pub(super) id: SessionKey,
@@ -142,7 +144,9 @@ pub struct FoldLine {
     pub starter: usize,
     /// What they come to.
     pub counts: Counts,
-    /// Whether they show.
+    /// Whether they show: held open by the search or the filter, as when
+    /// they show some of a starter's sessions and not the starter, which
+    /// shows only for them.
     pub fold: Fold,
 }
 
@@ -171,8 +175,7 @@ impl Row {
 
     /// Whether it is settled or snoozed apart from its family (`Row::apart`)
     /// while the family shows on the active list: its starter's fold leaves
-    /// it out, but for a search or while it is on screen, and nothing counts
-    /// it as wanting the user.
+    /// it out, but for a search, and nothing counts it as wanting the user.
     pub fn away(&self) -> bool {
         self.shelf == Shelf::Active && self.apart.is_some()
     }
@@ -290,8 +293,8 @@ impl SessionList {
     /// Puts session `id` on screen, or none. The fold it is under opens at
     /// the first rebuild that lists it under its starter, which may come a
     /// poll later, and the user can close it again. While it is on screen
-    /// the fold shows and counts it even when it is away ([`Row::away`]),
-    /// as when it was opened from its lead's Work.
+    /// and away ([`Row::away`]), as when it was opened from its starter's
+    /// Agents or settled there, the settled line is held open over it.
     pub fn set_on_screen(&mut self, id: Option<&SessionKey>) {
         self.on_screen = id.map(|id| OnScreen {
             id: id.clone(),
@@ -373,7 +376,7 @@ impl SessionList {
     /// the filter shows and that match the search, or whose starter does,
     /// by `passes`: those its fold draws, then those away from it
     /// ([`Row::away`]), which its settled line holds instead, but for a
-    /// search, which opens every shelf, or while one is on screen.
+    /// search, which opens every shelf.
     pub(super) fn under(
         &self,
         families: &Families,
@@ -381,7 +384,6 @@ impl SessionList {
         passes: &[Passes],
     ) -> (Vec<usize>, Vec<usize>) {
         let searching = !self.query.is_empty();
-        let on_screen = self.on_screen();
         families
             .members(top)
             .iter()
@@ -391,17 +393,26 @@ impl SessionList {
                     && passes[ix].filter
                     && (passes[ix].search || passes[top].search)
             })
-            .partition(|&ix| {
-                let row = &self.rows[ix];
-                !row.away() || searching || on_screen == Some(&row.id)
-            })
+            .partition(|&ix| !self.rows[ix].away() || searching)
+    }
+
+    /// Whether top row `top`'s family shows, by `passes`: when its starter
+    /// passes the filter and the search, or any session under it shows,
+    /// or is on screen; a holder's only for its sessions, settled ones too.
+    pub(super) fn family_shows(&self, families: &Families, top: usize, passes: &[Passes]) -> bool {
+        let (drawn, away) = self.under(families, top, passes);
+        if self.rows[top].holder.is_some() {
+            return !drawn.is_empty() || !away.is_empty();
+        }
+        passes[top].both() || !drawn.is_empty() || away.iter().any(|&ix| self.is_on_screen(ix))
     }
 
     /// Pushes the fold line under top row `top` when its fold draws any of
     /// the sessions under it ([`Self::under`]), then, while it's open,
     /// those, laid out on its shelf; then, unless the fold is closed, the
-    /// settled line over those away from it, with them while that is open.
-    /// With none to draw, the settled line stands alone under the starter.
+    /// settled line over those away from it, with them while that is open
+    /// or the session on screen is one of them. With none to draw, the
+    /// settled line stands alone under the starter.
     pub(super) fn push_family(
         &self,
         items: &mut Vec<Item>,
@@ -414,15 +425,34 @@ impl SessionList {
         if away.is_empty() || fold == Some(Fold::Closed) {
             return;
         }
-        let open = self.open_settled.contains(&self.rows[top].id);
+        let settled = if away.iter().any(|&ix| self.is_on_screen(ix)) {
+            Fold::Showing
+        } else {
+            self.settled_fold(top)
+        };
         items.push(Item::Settled(SettledLine {
             starter: top,
             count: away.len(),
-            open,
+            fold: settled,
         }));
-        if open {
+        if settled != Fold::Closed {
             items.extend(away.into_iter().map(|ix| self.child_item(top, ix)));
         }
+    }
+
+    /// Where top row `top`'s settled line, or a lead's done line, is when
+    /// nothing holds it open: as the user left it ([`Self::toggle_settled`]).
+    pub(super) fn settled_fold(&self, top: usize) -> Fold {
+        if self.open_settled.contains(&self.rows[top].id) {
+            Fold::Open
+        } else {
+            Fold::Closed
+        }
+    }
+
+    /// Whether row `ix` is the session on screen.
+    pub(super) fn is_on_screen(&self, ix: usize) -> bool {
+        self.on_screen() == Some(&self.rows[ix].id)
     }
 
     /// Row `ix`, under top row `top` on the active shelf: a holder's session
@@ -720,7 +750,8 @@ mod tests {
     /// draws nor counts it, its line says
     /// nothing of it, it doesn't rank the family, and it isn't on the
     /// active list that the title's count reads. A search finds it in the
-    /// fold, and it shows there while it is on screen; the end of its
+    /// fold; while it is on screen, as when settled there, the settled line
+    /// is held open over it and the fold still leaves it out; the end of its
     /// snooze or new activity brings it back, by its shelf's rule; a family
     /// off the active shelf shows all of it, and so does one snoozed
     /// together that a busy session wakes.
@@ -763,16 +794,18 @@ mod tests {
         rebuild(&mut list, 100);
         assert_eq!(shown(&list), ["Lead", "• 1 agents, 1 done", "  Test"]);
         list.set_query("");
-        // Opened from elsewhere, as from the lead's Work, until another is.
+        // Opened from elsewhere, as from the lead's Agents, until another
+        // is.
         list.set_on_screen(Some(&id("w2")));
         rebuild(&mut list, 100);
         let opened = [
             "Other",
             "Lead",
-            "⌄ 2 agents, 1 done",
-            "  Test",
+            "⌄ 1 agents",
             "  Write",
-            "› 1 settled",
+            "• 2 settled",
+            "  Review",
+            "  Test",
         ];
         assert_eq!(shown(&list), opened);
         list.set_on_screen(Some(&id("other")));
