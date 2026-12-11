@@ -15,7 +15,7 @@ use gpui_kit::{
     div, relative, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
-use rho_ui_core::{Child, ChildRole, Runtime};
+use rho_ui_core::{Child, ChildRole, Runtime, SessionKey};
 
 use super::{
     status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS, NEST_REMS,
@@ -170,11 +170,6 @@ impl SidebarView {
     pub(super) fn render_fold(&self, line: FoldLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let starter = self.list.row_at(line.starter);
-        let chevron = match line.fold {
-            Fold::Open => Some(IconName::ChevronDown),
-            Fold::Closed => Some(IconName::ChevronRight),
-            Fold::Showing => None,
-        };
         let counts = line.counts;
         // As their rows say it, in their colors.
         let (label, words) = tally_words(
@@ -185,16 +180,13 @@ impl SidebarView {
                 (counts.working, theme.blue, "working", "working"),
             ],
         );
-        let key = starter.id.clone();
         let line = nested_line(
             SharedString::from(format!("{}-fold", starter.element_id)),
             label,
-            chevron,
+            line.fold,
+            (starter.id.clone(), Self::toggle_fold),
             cx,
         )
-        .when(line.fold != Fold::Showing, |this| {
-            this.on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&key, cx)))
-        })
         .children(words);
         nested_slot(line)
     }
@@ -206,22 +198,14 @@ impl SidebarView {
     /// chevron.
     pub(super) fn render_settled(&self, line: SettledLine, cx: &Context<'_, Self>) -> AnyElement {
         let starter = self.list.row_at(line.starter);
-        let chevron = match line.fold {
-            Fold::Open => Some(IconName::ChevronDown),
-            Fold::Closed => Some(IconName::ChevronRight),
-            Fold::Showing => None,
-        };
         let label = format!("{} settled", line.count);
-        let key = starter.id.clone();
         let settled = nested_line(
             SharedString::from(format!("{}-settled", starter.element_id)),
             label.clone(),
-            chevron,
+            line.fold,
+            (starter.id.clone(), Self::toggle_settled),
             cx,
         )
-        .when(line.fold != Fold::Showing, |this| {
-            this.on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
-        })
         .child(label);
         nested_slot(settled)
     }
@@ -318,16 +302,24 @@ pub(crate) fn child_marks(
         .collect()
 }
 
-/// A line nested under a row, named `label`, with `chevron` when a click
-/// opens or closes what it heads.
+/// A line nested under starter `key`'s row, named `label`, that heads
+/// what `fold` says shows: a click `toggle`s it open or closed, with a
+/// chevron, unless something holds it open ([`Fold::Showing`]), which
+/// leaves out both.
 pub(super) fn nested_line(
     id: SharedString,
     label: String,
-    chevron: Option<IconName>,
+    fold: Fold,
+    (key, toggle): (SessionKey, Toggle),
     cx: &Context<'_, SidebarView>,
-) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement {
+) -> impl ParentElement + Styled + IntoElement {
     let theme = cx.theme();
     let hover = theme.sidebar_accent.opacity(0.5);
+    let chevron = match fold {
+        Fold::Open => Some(IconName::ChevronDown),
+        Fold::Closed => Some(IconName::ChevronRight),
+        Fold::Showing => None,
+    };
     h_flex()
         .id(id)
         .test_support()
@@ -341,9 +333,14 @@ pub(super) fn nested_line(
         .when_some(chevron, |this, chevron| {
             this.cursor_pointer()
                 .hover(move |style| style.bg(hover))
+                .on_click(cx.listener(move |this, _, _, cx| toggle(this, &key, cx)))
                 .child(Icon::new(chevron).xsmall())
         })
 }
+
+/// What a click on a nested line does to its starter's lines:
+/// [`SidebarView::toggle_fold`] or [`SidebarView::toggle_settled`].
+pub(super) type Toggle = fn(&mut SidebarView, &SessionKey, &mut Context<'_, SidebarView>);
 
 /// `line` in its slot of the list, indented as the children are.
 pub(super) fn nested_slot(line: impl IntoElement) -> AnyElement {

@@ -692,7 +692,8 @@ pub struct SessionList {
     /// The starters whose settled line ([`Item::Settled`]), or a lead's
     /// done line ([`Item::LeadDone`]), the user opened, for this run.
     open_settled: HashSet<SessionKey>,
-    /// The session on screen, which its starter's fold shows and opens for.
+    /// The session on screen, which its starter's fold opens for, and its
+    /// settled line holds open over it when it is away from the fold.
     on_screen: Option<OnScreen>,
     /// The active leads' workstreams that [`Item::Stream`] points at, as of
     /// the last rebuild.
@@ -1311,21 +1312,9 @@ impl SessionList {
                 })
                 .map(|(ix, _)| Item::Draft(ix)),
         );
-        // A family shows when its starter passes the filter and the search,
-        // or when any session under it shows, or is on screen; a holder's
-        // only for its sessions, settled ones too. Worked out up front, as
-        // the loop below folds emptied shelves.
+        // Worked out up front, as the loop below folds emptied shelves.
         let visible: Vec<bool> = (0..self.rows.len())
-            .map(|ix| {
-                let (drawn, away) = self.under(&families, ix, &passes);
-                if self.rows[ix].holder.is_some() {
-                    !drawn.is_empty() || !away.is_empty()
-                } else {
-                    passes[ix].both()
-                        || !drawn.is_empty()
-                        || away.iter().any(|&ix| self.is_on_screen(ix))
-                }
-            })
+            .map(|ix| self.family_shows(&families, ix, &passes))
             .collect();
         let mut counts = [0; 3];
         for shelf in [Shelf::Active, Shelf::Snoozed, Shelf::Settled] {
@@ -1426,8 +1415,7 @@ impl SessionList {
             fold,
         }));
         let on_screen = |ix: usize| {
-            let shown = |ix: usize| self.on_screen() == Some(&self.rows[ix].id);
-            shown(ix) || families.members(ix).iter().copied().any(shown)
+            self.is_on_screen(ix) || families.members(ix).iter().any(|&ix| self.is_on_screen(ix))
         };
         for &(ix, _) in &leads {
             if fold == Fold::Closed && !on_screen(ix) {

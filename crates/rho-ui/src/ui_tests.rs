@@ -2563,7 +2563,8 @@ fn a_move_marks_a_whole_family_in_the_daemon() {
 /// them: closed at first, opened by a click, and opened by itself when one
 /// of them comes on screen from elsewhere. A row under the fold opens its
 /// session as any row does, and one rho settled on its own, as it does when
-/// its pull request merges, shows there while it is on screen.
+/// its pull request merges, shows under the settled line, held open, while
+/// it is on screen.
 #[test]
 fn sessions_a_session_started_fold_under_it() {
     let fake = FakeDaemon::start(Script::default());

@@ -112,16 +112,16 @@ impl Counts {
     }
 }
 
-/// Whether a starter's fold shows the sessions it started.
+/// Whether a line nested under a starter, its fold line, its settled line
+/// or a lead's done line, shows the sessions it heads. Each line's own
+/// field says what holds it open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
     /// The user opened it.
     Open,
     /// The user hasn't opened it, or closed it again.
     Closed,
-    /// Held open by the search or the filter, as when they show some of
-    /// a starter's sessions and not the starter, which shows only for
-    /// them, or by the session on screen: the user can't close it.
+    /// Held open: the user can't close it.
     Showing,
 }
 
@@ -144,7 +144,9 @@ pub struct FoldLine {
     pub starter: usize,
     /// What they come to.
     pub counts: Counts,
-    /// Whether they show.
+    /// Whether they show: held open by the search or the filter, as when
+    /// they show some of a starter's sessions and not the starter, which
+    /// shows only for them.
     pub fold: Fold,
 }
 
@@ -394,6 +396,17 @@ impl SessionList {
             .partition(|&ix| !self.rows[ix].away() || searching)
     }
 
+    /// Whether top row `top`'s family shows, by `passes`: when its starter
+    /// passes the filter and the search, or any session under it shows,
+    /// or is on screen; a holder's only for its sessions, settled ones too.
+    pub(super) fn family_shows(&self, families: &Families, top: usize, passes: &[Passes]) -> bool {
+        let (drawn, away) = self.under(families, top, passes);
+        if self.rows[top].holder.is_some() {
+            return !drawn.is_empty() || !away.is_empty();
+        }
+        passes[top].both() || !drawn.is_empty() || away.iter().any(|&ix| self.is_on_screen(ix))
+    }
+
     /// Pushes the fold line under top row `top` when its fold draws any of
     /// the sessions under it ([`Self::under`]), then, while it's open,
     /// those, laid out on its shelf; then, unless the fold is closed, the
@@ -412,20 +425,28 @@ impl SessionList {
         if away.is_empty() || fold == Some(Fold::Closed) {
             return;
         }
-        let fold = if away.iter().any(|&ix| self.is_on_screen(ix)) {
+        let settled = if away.iter().any(|&ix| self.is_on_screen(ix)) {
             Fold::Showing
-        } else if self.open_settled.contains(&self.rows[top].id) {
-            Fold::Open
         } else {
-            Fold::Closed
+            self.settled_fold(top)
         };
         items.push(Item::Settled(SettledLine {
             starter: top,
             count: away.len(),
-            fold,
+            fold: settled,
         }));
-        if fold != Fold::Closed {
+        if settled != Fold::Closed {
             items.extend(away.into_iter().map(|ix| self.child_item(top, ix)));
+        }
+    }
+
+    /// Where top row `top`'s settled line, or a lead's done line, is when
+    /// nothing holds it open: as the user left it ([`Self::toggle_settled`]).
+    pub(super) fn settled_fold(&self, top: usize) -> Fold {
+        if self.open_settled.contains(&self.rows[top].id) {
+            Fold::Open
+        } else {
+            Fold::Closed
         }
     }
 

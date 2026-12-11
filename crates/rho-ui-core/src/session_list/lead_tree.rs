@@ -292,15 +292,12 @@ impl SessionList {
             return;
         }
         let on_screen = |stream: &Stream| {
-            let shown = |ix: usize| self.on_screen() == Some(&self.rows[ix].id);
-            shown(stream.row) || stream.workers.iter().copied().any(shown)
+            self.is_on_screen(stream.row) || stream.workers.iter().any(|&ix| self.is_on_screen(ix))
         };
         let fold = if !self.query.is_empty() || tree.done.iter().any(on_screen) {
             Fold::Showing
-        } else if self.open_settled.contains(&self.rows[top].id) {
-            Fold::Open
         } else {
-            Fold::Closed
+            self.settled_fold(top)
         };
         items.push(Item::LeadDone(DoneLine {
             lead: top,

@@ -811,8 +811,9 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    /// Puts session `id` on screen, opening the fold it is under, or for
-    /// one settled on its own the settled line, while it is on screen.
+    /// Puts session `id` on screen, opening the fold it is under and, for
+    /// one settled on its own, holding the settled line open while it is
+    /// on screen.
     pub(crate) fn set_active(&mut self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);

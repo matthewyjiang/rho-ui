@@ -251,6 +251,8 @@ fn settling_the_open_session_moves_it_under_the_settled_line() {
         label_of(window, "holder-local-grok-settled").as_deref() == Some("1 settled")
             && is_visible(window, "session-mac-w3")
     });
+    // The fold line no longer counts it.
+    ui.wait_for_label("holder-local-grok-fold", "2 agents · 1 working");
     let line = ui.bounds_of("holder-local-grok-settled");
     let row = ui.bounds_of("session-mac-w3");
     assert!(row.top() >= line.bottom(), "{row:?} under {line:?}");

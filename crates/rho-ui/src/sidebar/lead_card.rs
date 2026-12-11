@@ -11,7 +11,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement,
@@ -30,7 +30,7 @@ use crate::motion;
 use crate::pr_mark::state_shown;
 use crate::pull_requests::PullRequests;
 use crate::session_list::{
-    Activity, AskLine, DoneLine, Fold, Phase, PrState, Progress, Rollup, Row, StreamKind,
+    Activity, AskLine, DoneLine, Phase, PrState, Progress, Rollup, Row, StreamKind,
 };
 use rho_ui_core::{InputRequest, PullRequestState};
 
@@ -306,22 +306,19 @@ impl SidebarView {
     /// on screen holds them open, which leaves out the chevron.
     pub(super) fn render_lead_done(&self, line: DoneLine, cx: &Context<'_, Self>) -> AnyElement {
         let lead = self.list.row_at(line.lead);
-        let chevron = match line.fold {
-            Fold::Open => Some(IconName::ChevronDown),
-            Fold::Closed => Some(IconName::ChevronRight),
-            Fold::Showing => None,
-        };
-        let key = lead.id.clone();
         let id = SharedString::from(format!("{}-done", lead.element_id));
         let label = format!("{} done", line.count);
         // Its chevron under the rows' glyphs: the line's own inset, its
         // `px_2` (0.5 rem), and theirs.
-        let done = nested_line(id, label.clone(), chevron, cx)
-            .pl(rems(0.5 + UNDER.0))
-            .when(line.fold != Fold::Showing, |this| {
-                this.on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
-            })
-            .child(label);
+        let done = nested_line(
+            id,
+            label.clone(),
+            line.fold,
+            (lead.id.clone(), Self::toggle_settled),
+            cx,
+        )
+        .pl(rems(0.5 + UNDER.0))
+        .child(label);
         let slot = div()
             .h(rems(FOLD_REMS))
             .px_2()
