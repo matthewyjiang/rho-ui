@@ -1160,9 +1160,12 @@ impl Service for Fake {
             features.insert(DaemonFeature::HostStreamQueuedReads);
             features.insert(DaemonFeature::HostShellForeground);
         }
-        if state.devices.methods == DeviceMethods::Served {
+        if state.devices.methods != DeviceMethods::Missing {
             features.insert(DaemonFeature::Devices);
             features.insert(DaemonFeature::DevicesInBridgeStore);
+        }
+        if state.devices.methods == DeviceMethods::Served {
+            features.insert(DaemonFeature::Push);
         }
         if state.mesh.identity().is_some() {
             features.insert(DaemonFeature::Mesh);

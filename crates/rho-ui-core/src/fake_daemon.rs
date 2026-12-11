@@ -351,8 +351,11 @@
 //!   (`fake_daemon/models.rs`).
 //! - `rho/device/*` pair, list and revoke the devices whose tokens the
 //!   bridge set up for it takes ([`crate::fake_bridge::FakeBridge::set_up`]),
-//!   as `fake_daemon/devices.rs` says, and refuse each as
-//!   `BridgeNotSetUp` until one is. With [`Script::devices`]
+//!   and register and unregister the caller's own for push, refused as
+//!   `NotABridgeDevice` on a connection the bridge didn't open, as
+//!   `fake_daemon/devices.rs` says; each is refused as `BridgeNotSetUp`
+//!   until a bridge is set up. The hello names `push` unless
+//!   [`Script::devices`] is [`DeviceMethods::NoPush`]; with
 //!   [`DeviceMethods::Missing`] each answers `MethodNotFound`.
 //! - `rho/mesh/*` link this daemon's machine with another fake daemon's,
 //!   as `fake_daemon/mesh.rs` says, once [`Script::mesh`] is

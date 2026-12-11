@@ -14,7 +14,8 @@ use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
     fake_daemon::{FakeDaemon, HostMethods, Script},
     redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
-    CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, PairError, PairingCode,
+    CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DevicePushRegisterParams,
+    DevicePushRegisterResponse, PairError, PairingCode, PushEnvironment, PushError,
 };
 use smol::block_on;
 
@@ -214,6 +215,93 @@ fn a_paired_device_is_this_device_until_revoked() {
                 .await
                 .err(),
             Some(DaemonError::Bridge(BridgeRefusal::Token))
+        );
+    });
+}
+
+/// A device registers for push on its own token, as the hello offers it.
+/// A push token reaches one device, so registering one another device
+/// holds moves it from that one, as the device list shows; unregistering
+/// says whether the device was registered. A key rho refuses, padded, is
+/// refused as invalid, and a device revoked while connected is no device
+/// to register.
+#[test]
+fn a_device_registers_for_push_on_its_own_token() {
+    const KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
+    async fn register(daemon: &Daemon, key: &str) -> Result<DevicePushRegisterResponse, PushError> {
+        let registration =
+            DevicePushRegisterParams::new("0a1b2c3d", PushEnvironment::Production, key);
+        within(WAIT, "a registration", daemon.register_push(&registration)).await
+    }
+    async fn unregister(daemon: &Daemon) -> Result<bool, PushError> {
+        within(WAIT, "an unregistration", daemon.unregister_push()).await
+    }
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::set_up(&fake, TOKEN);
+    let at = bridge.address().to_string();
+    let connect = |token: BridgeToken| {
+        let target = DaemonTarget::Bridge(BridgeTarget::with_token(bridge.address(), token));
+        Box::pin(Daemon::connect(target))
+    };
+    block_on(async {
+        let phone_token = within(
+            WAIT,
+            "the redeem",
+            redeem(
+                bridge.address().into(),
+                code_of(&bridge.pairing_code(&at, "devbox")),
+                "phone".to_owned(),
+            ),
+        )
+        .await
+        .expect("the code redeems");
+        let (desktop, _events) =
+            within(WAIT, "the hello", connect(TOKEN.parse().expect("a token")))
+                .await
+                .expect("the desktop's token reaches the daemon");
+        let (phone, _events) = within(WAIT, "the phone's hello", connect(phone_token))
+            .await
+            .expect("the phone's token reaches the daemon");
+        assert!(phone.info().sends_push(), "push is set up");
+
+        assert_eq!(
+            register(&desktop, KEY).await,
+            Ok(DevicePushRegisterResponse::registered(fake_bridge::DEVICE))
+        );
+        assert_eq!(
+            register(&phone, KEY).await,
+            Ok(DevicePushRegisterResponse::registered("phone")
+                .with_moved_from(Some(fake_bridge::DEVICE.to_owned())))
+        );
+        let pushes = within(WAIT, "a device list", phone.devices())
+            .await
+            .expect("a device list")
+            .into_iter()
+            .map(|paired| (paired.device.name, paired.device.push))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pushes,
+            [
+                ("phone".to_owned(), Some(PushEnvironment::Production)),
+                (fake_bridge::DEVICE.to_owned(), None),
+            ]
+        );
+        assert_eq!(unregister(&desktop).await, Ok(false), "the token moved");
+        assert_eq!(unregister(&phone).await, Ok(true));
+        assert_eq!(unregister(&phone).await, Ok(false), "and is gone");
+        assert!(
+            matches!(
+                register(&phone, &format!("{KEY}=")).await,
+                Err(PushError::Invalid(message)) if !message.is_empty()
+            ),
+            "a padded key is refused"
+        );
+        within(WAIT, "a revoke", desktop.revoke_device("phone"))
+            .await
+            .expect("the desktop revokes the phone");
+        assert_eq!(
+            register(&phone, KEY).await,
+            Err(PushError::NotABridgeDevice)
         );
     });
 }
