@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button, clipboard::Clipboard, h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
+    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
 };
 use rho_ui_core::{
     Folders, Grant, GrantAccess, GrantWorkspaces, McpServeDelivery, McpServeDeliveryResult,
@@ -191,8 +193,9 @@ impl SettingsView {
     pub(in super::super) fn mcp_section(
         &self,
         machine: &MachineId,
-        cx: &App,
+        cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
+        let view = cx.entity().downgrade();
         let mcp = &self.machines.mcp;
         let serve = mcp
             .read(machine)
@@ -230,7 +233,9 @@ impl SettingsView {
         }
         if !serve.tokens.is_empty() {
             rows.push(subheading("Tokens", cx));
-            rows.extend((serve.tokens.iter()).map(|token| token_row(mcp, machine, token, now, cx)));
+            rows.extend(
+                (serve.tokens.iter()).map(|token| token_row(mcp, machine, token, &view, cx)),
+            );
         }
         if !serve.webhooks.is_empty() {
             rows.push(subheading("Webhooks", cx));
@@ -426,12 +431,22 @@ impl SettingsView {
                 .render(cx),
             );
         }
+        // The name a token gives a machine is the one its Rho goes by.
+        let links = &self.machines.links;
+        let rho_name = |item: &Item| match item {
+            Item::Machine(id) => links.daemon_name(id, cx),
+            Item::Peer(daemon) => (mesh.peers.iter())
+                .find(|(id, _)| id == daemon)
+                .map(|(_, name)| name.clone()),
+            Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) => None,
+        };
         rows.extend(out_of_reach(
             &server_item,
             &reached,
             &unlinked,
             &mesh,
             client,
+            rho_name,
             cx,
         ));
         rows
@@ -442,13 +457,14 @@ impl SettingsView {
 /// doesn't reach, all but `reached`, is out of its reach: its token
 /// doesn't name it, or `server` isn't linked with it; then each name its
 /// token gives that no link of `server`'s keeps, `unlinked`, where no
-/// machine in the graph goes by it.
+/// machine in the graph goes by it in Rho, as `rho_name` says.
 fn out_of_reach(
     server: &Item,
     reached: &[Item],
     unlinked: &[String],
     mesh: &Mesh,
     client: &str,
+    rho_name: impl Fn(&Item) -> Option<String>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let server_label = item_label(server, mesh, cx);
@@ -464,7 +480,10 @@ fn out_of_reach(
         })
         .collect();
     let unseen = (unlinked.iter())
-        .filter(|name| !out.iter().any(|(_, label)| label == name.as_str()))
+        .filter(|name| {
+            !out.iter()
+                .any(|(item, _)| rho_name(item).as_ref() == Some(*name))
+        })
         .map(|name| {
             format!("{name} isn't linked with {server_label} now, so {client} can't reach it.")
         });
@@ -585,9 +604,10 @@ fn token_row(
     mcp: &McpFields,
     machine: &MachineId,
     token: &McpServeToken,
-    now: i64,
+    view: &WeakEntity<SettingsView>,
     cx: &App,
 ) -> AnyElement {
+    let now = time::now_unix();
     let muted = cx.theme().muted_foreground;
     let client = client_of(token).map(|client| client.name.clone());
     let name = h_flex()
@@ -614,7 +634,32 @@ fn token_row(
         .last_use
         .as_ref()
         .map_or_else(|| "Never used".to_owned(), |used| ago("Used", used.at, now));
-    let spoken = [Some(token.name.clone()), client, Some(used.clone())]
+    // A used token's client opens from here too, as from its satellite,
+    // which may be folded into its machine's count.
+    let show = client.clone().map(|client| {
+        let (view, inspected) = (
+            view.clone(),
+            Inspected::Client(machine.clone(), token.name.clone()),
+        );
+        Button::new(SharedString::from(format!(
+            "mcp-token-client-{machine}={}",
+            token.name
+        )))
+        .ghost()
+        .xsmall()
+        .icon(Lucide::Bot)
+        .accessibility_label(format!("Show {client}"))
+        .tooltip(format!("Show {client}"))
+        .on_click(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| this.inspect(Some(inspected.clone()), cx));
+        })
+    });
+    let end = h_flex()
+        .gap_2()
+        .child(used.clone())
+        .children(show)
+        .into_any_element();
+    let spoken = [Some(token.name.clone()), client, Some(used)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -625,7 +670,7 @@ fn token_row(
         icon: Lucide::KeyRound,
         name: name.into_any_element(),
         details: vec![tags(chips)],
-        end: Some(used.into_any_element()),
+        end: Some(end),
     }
     .render(cx)
 }

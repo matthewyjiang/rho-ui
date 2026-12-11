@@ -314,55 +314,88 @@ fn cover(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
         && b.top() + slack < a.bottom()
 }
 
+/// The Machines page in `window` with this machine alone, a phone paired
+/// and its server saying `serve`, once its tag shows.
+fn open_alone(
+    name: &'static str,
+    serve: McpServe,
+    window: Size<Pixels>,
+) -> (Harness, (FakeDaemon, FakeBridge)) {
+    let local = FakeDaemon::start(linking());
+    let bridge = FakeBridge::set_up(&local, TOKEN);
+    local.report_mcp_serve(serve);
+    let mut ui = open_machines(name, &local, &[], window, StateDb::in_memory());
+    ui.wait_until("the MCP tag", |window, _, _| window.try_find(TAG).is_some());
+    (ui, (local, bridge))
+}
+
 /// With twelve clients, this machine shows the most recently used beside
-/// its phone and one satellite counting the rest, in the mockups' window
-/// (`shown` of them, in a line with their names) and in the smallest one
-/// (`shown`, fanned out, unnamed); no client's satellite or name covers
-/// another, a card, a chip or the phone, or leaves the graph. Selecting
-/// the count shows every token.
+/// its phone and one satellite counting the rest: named, in a line on its
+/// left, beside three machines in the mockups' window and alone in the
+/// shortest; fanned out, unnamed, in the smallest window, where only the
+/// count has room. No client's square or name covers another, a card, a
+/// chip or the phone, or leaves the graph. Selecting the count shows
+/// every token, and a folded client opened from there selects the count.
 #[test]
 fn twelve_clients_fold_into_a_count_that_shows_every_token() {
     let smallest = size(px(720.), px(480.));
-    for (window, name, shown, labelled) in [
-        (WIDE, "machine-mcp-twelve", 6, true),
-        (smallest, "machine-mcp-twelve-smallest", 0, false),
+    let shortest = size(px(1366.), px(480.));
+    for (window, name, alone, labelled) in [
+        (WIDE, "machine-mcp-twelve", false, true),
+        (smallest, "machine-mcp-twelve-smallest", false, false),
+        (shortest, "machine-mcp-twelve-alone", true, true),
     ] {
-        let (mut ui, _kept) = open_serving(name, twelve_clients(), window);
-        let more = graph_element_id(GraphItem::MoreClients(MachineId::local()));
-        let count = if shown == 0 {
-            "12 clients".to_owned()
+        // The daemons the page talks to, kept until it is done.
+        let (mut ui, kept): (Harness, Box<dyn std::any::Any>) = if alone {
+            let (ui, kept) = open_alone(name, twelve_clients(), window);
+            (ui, Box::new(kept))
         } else {
-            format!("{} more clients", 12 - shown)
+            let (ui, kept) = open_serving(name, twelve_clients(), window);
+            (ui, Box::new(kept))
         };
+        let more = graph_element_id(GraphItem::MoreClients(MachineId::local()));
         ui.wait_until("the count", |window, _, _| {
-            window
-                .try_find(more.clone())
-                .is_some_and(|more| more.label() == Some(count.as_str()))
+            window.try_find(more.clone()).is_some()
         });
         ui.settle();
         ui.act(|window, _| {
             let graph = window.find("machine-graph").bounds();
+            let shown: Vec<usize> = (0..12)
+                .filter(|index| window.try_find(client(&format!("t{index}"))).is_some())
+                .collect();
+            // The most recently used, t0 first, beside the count.
+            assert_eq!(shown, (0..shown.len()).collect::<Vec<_>>(), "{name}");
+            assert_eq!(shown.is_empty(), !labelled, "{name}: clients of their own");
+            let count = if shown.is_empty() {
+                "12 clients".to_owned()
+            } else {
+                format!("{} more clients", 12 - shown.len())
+            };
+            assert_eq!(window.find(more.clone()).label(), Some(count.as_str()));
             // What was there before the clients: cards, chips, the phone.
-            let mut fixed: Vec<(String, Bounds<Pixels>)> = ["local", "mac", "vps", "lab-gpu-1"]
-                .map(|id| (id.to_owned(), window.find(node(id)).bounds()))
-                .into();
-            for far in ["mac", "lab-gpu-1"] {
-                fixed.push((
-                    format!("chip {far}"),
-                    window.find(chip("local", far)).bounds(),
-                ));
-            }
             let devices = graph_element_id(GraphItem::Devices(MachineId::local()));
-            fixed.push(("devices".to_owned(), window.find(devices).bounds()));
+            let mut fixed: Vec<(String, Bounds<Pixels>)> =
+                vec![("devices".to_owned(), window.find(devices).bounds())];
+            for id in ["local", "mac", "vps", "lab-gpu-1"] {
+                let card = window.try_find(node(id)).map(|found| found.bounds());
+                fixed.extend(card.map(|bounds| (id.to_owned(), bounds)));
+            }
+            for far in ["mac", "lab-gpu-1"] {
+                let found = window
+                    .try_find(chip("local", far))
+                    .map(|found| found.bounds());
+                fixed.extend(found.map(|bounds| (format!("chip {far}"), bounds)));
+            }
             let mut drawn = vec![("count".to_owned(), window.find(more.clone()).bounds())];
-            for index in 0..12 {
+            let count_name = window.try_find("mcp-client-label-local=more-clients");
+            assert_eq!(count_name.is_some(), labelled, "{name}: the count's name");
+            drawn.extend(count_name.map(|found| ("count's name".to_owned(), found.bounds())));
+            for index in shown {
                 let token = format!("t{index}");
-                let present = window.try_find(client(&token)).map(|found| found.bounds());
-                assert_eq!(present.is_some(), index < shown, "{token} shown");
-                drawn.extend(present.map(|bounds| (token.clone(), bounds)));
-                let words = SharedString::from(format!("mcp-client-label-local={token}"));
+                drawn.push((token.clone(), window.find(client(&token)).bounds()));
+                let words = SharedString::from(format!("mcp-client-label-local=client-{token}"));
                 let label = window.try_find(words).map(|found| found.bounds());
-                assert_eq!(label.is_some(), labelled && index < shown, "{token}'s name");
+                assert_eq!(label.is_some(), labelled, "{name}: {token}'s name");
                 drawn.extend(label.map(|bounds| (format!("{token}'s name"), bounds)));
             }
             // Each client's square or name clears the others and all of
@@ -376,10 +409,10 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
                         && at.right() <= graph.right()
                         && at.top() >= graph.top()
                         && at.bottom() <= graph.bottom(),
-                    "{a} leaves the graph: {at:?} in {graph:?}"
+                    "{name}: {a} leaves the graph: {at:?} in {graph:?}"
                 );
                 for (b, bt) in &drawn[index + 1..] {
-                    assert!(!cover(*at, *bt), "{a} covers {b}");
+                    assert!(!cover(*at, *bt), "{name}: {a} covers {b}");
                 }
             }
         });
@@ -396,5 +429,20 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
             }
         });
         ui.shot("count-selected");
+        // t11, used longest ago, is always folded, and its row is last.
+        super::machine_links::to_details(&mut ui);
+        ui.act(|window, cx| window.click("mcp-token-client-local=t11", cx));
+        let about = "mcp-client-about-local=t11";
+        ui.wait_until("the folded client in the inspector", |window, _, _| {
+            window.try_find(about).is_some()
+        });
+        ui.act(|window, _| {
+            assert_eq!(
+                window.find(more.clone()).selected(),
+                Some(true),
+                "{name}: a folded client selects its count"
+            );
+        });
+        drop(kept);
     }
 }

@@ -397,9 +397,55 @@ pub(super) struct Drawn {
     pub(super) element: AnyElement,
     pub(super) height: Rems,
     pub(super) selected: Option<Rems>,
-    /// Where this machine's satellites stand, and so whose clients are
-    /// named.
+}
+
+/// Where the graph puts the page's machines in a room, worked out before
+/// it is drawn: the links, the machines, their cards' spots, and where
+/// this machine's satellites stand, which sets how many clients show.
+pub(super) struct Arranged {
+    mesh: Mesh,
+    ids: Vec<MachineId>,
+    placed: Spread<Item>,
     pub(super) labels: Labels,
+}
+
+/// Where the page's machines go in `room`: see [`Arranged`].
+pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arranged {
+    let (devices, mcp) = (&view.machines.devices, &view.machines.mcp);
+    let mesh = view.mesh(cx);
+    let ids = machine_ids(cx);
+    let this = Item::Machine(MachineId::local());
+    let mut others: Vec<Item> = ids
+        .iter()
+        .skip(1)
+        .map(|id| Item::Machine(id.clone()))
+        .chain(mesh.peers.iter().map(|(id, _)| Item::Peer(id.clone())))
+        .collect();
+    others.sort_by_key(|item| item_label(item, &mesh, cx).to_lowercase());
+    // Satellites go round their machine's card, above or below it too.
+    let satellites_room = if ids
+        .iter()
+        .any(|id| !devices.listed(id).is_empty() || mcp.has_clients(id))
+    {
+        SATELLITE_ROOM * 2.
+    } else {
+        rems(0.)
+    };
+    // This machine's satellites go on its left where there is room: its
+    // clients' names need more.
+    let left = if mcp.has_clients(&MachineId::local()) {
+        SATELLITE_ROOM + CLIENT_LABEL_ROOM
+    } else {
+        SATELLITE_ROOM
+    };
+    let placed = place(&this, &others, &mesh, room, satellites_room, left);
+    let labels = left_clear(&this, &placed, &mesh, left);
+    Arranged {
+        mesh,
+        ids,
+        placed,
+        labels,
+    }
 }
 
 /// How far down the graph's box, with `placed`'s cards in it, `selection`
@@ -435,6 +481,7 @@ fn selected_top(
 /// from a machine links it.
 pub(super) fn machine_graph(
     view: &SettingsView,
+    arranged: Arranged,
     selected: Option<&Inspected>,
     room: Size<Rems>,
     entity: &WeakEntity<SettingsView>,
@@ -444,37 +491,16 @@ pub(super) fn machine_graph(
     let machines_entity = view.machine_list.clone();
     let devices = &view.machines.devices;
     let mcp = &view.machines.mcp;
-    let mesh = view.mesh(cx);
-    let ids = machine_ids(cx);
-    let this = Item::Machine(MachineId::local());
-    let mut others: Vec<Item> = ids
-        .iter()
-        .skip(1)
-        .map(|id| Item::Machine(id.clone()))
-        .chain(mesh.peers.iter().map(|(id, _)| Item::Peer(id.clone())))
-        .collect();
-    others.sort_by_key(|item| item_label(item, &mesh, cx).to_lowercase());
+    let Arranged {
+        mesh,
+        ids,
+        placed,
+        labels,
+    } = arranged;
     let has_satellites = |item: &Item| match item {
         Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
         Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) | Item::Peer(_) => false,
     };
-    // Satellites go round their machine's card, above or below it too.
-    let satellites_room = if ids
-        .iter()
-        .any(|id| has_satellites(&Item::Machine(id.clone())))
-    {
-        SATELLITE_ROOM * 2.
-    } else {
-        rems(0.)
-    };
-    // This machine's satellites go on its left where there is room: its
-    // clients' labels need more.
-    let left = if mcp.has_clients(&MachineId::local()) {
-        SATELLITE_ROOM + CLIENT_LABEL_ROOM
-    } else {
-        SATELLITE_ROOM
-    };
-    let placed = place(&this, &others, &mesh, room, satellites_room, left);
     let canvas = size(
         placed.canvas.width + PADDING * 2.,
         placed.canvas.height + PADDING * 2.,
@@ -485,24 +511,36 @@ pub(super) fn machine_graph(
         .iter()
         .map(|machine| (machine.clone(), devices.listed(machine).to_vec()))
         .collect();
-    let selection = selected.and_then(|inspected| selection_of(inspected, &mesh));
+    let has_devices = |machine: &MachineId| !devices.listed(machine).is_empty();
+    let shown = mcp.shown(selected, labels, has_devices, entity);
+    // A client folded into its machine's count is selected as the count.
+    let folded = match selected {
+        Some(Inspected::Client(machine, token)) if shown.folded(machine, token) => {
+            Some(Selection::Node(Item::MoreClients(machine.clone())))
+        }
+        _ => None,
+    };
+    let selection =
+        (folded.clone()).or_else(|| selected.and_then(|inspected| selection_of(inspected, &mesh)));
     let selected_at = selection
         .as_ref()
         .and_then(|selection| selected_top(&placed, selection, has_satellites));
-    let labels = left_clear(&this, &placed, &mesh, left);
     // A client selected lights its way to the machines it reaches.
     let spotlight = match selected {
-        Some(Inspected::Client(machine, token)) => view.client_spotlight(machine, token, &mesh),
+        Some(Inspected::Client(machine, token)) => view
+            .client_spotlight(machine, token, &mesh)
+            .map(|mut spotlight| {
+                spotlight.lit.extend(folded);
+                spotlight
+            }),
         _ => None,
     };
-    let has_devices = |machine: &MachineId| !devices.listed(machine).is_empty();
-    let shown = mcp.shown(selected, labels, has_devices, entity);
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
     let (select_view, connect_view) = (entity.clone(), entity.clone());
     let graph = Graph::new(state, Layout::Fixed(placed.spots))
-        .when(labels == Labels::ThisMachine, |graph| {
-            graph.satellite_side(this, Side::Left)
+        .when(matches!(labels, Labels::InALine(_)), |graph| {
+            graph.satellite_side(Item::Machine(MachineId::local()), Side::Left)
         })
         .aria_label("Machines")
         .node_size(placed.card)
@@ -540,30 +578,56 @@ pub(super) fn machine_graph(
         element: framed(graph, canvas, room, cx),
         height: canvas.height,
         selected: selected_at,
-        labels,
     }
 }
 
 /// Whether `this` machine's satellites, `room` wide, go on its left, in a
 /// line with their names: all its links run to its right, as where few
 /// machines stand in their slots, and its card leaves them room there
-/// inside the graph's box.
+/// inside the graph's box, across and for at least [`mcp::FANNED`] of
+/// them down ([`line_holds`]).
 fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Labels {
     let Some(spot) = placed.spots.get(this) else {
-        return Labels::None;
+        return Labels::OnHover;
     };
     let left = spot.x * (placed.canvas.width.0 - placed.card.width.0);
+    let holds = line_holds(spot.y, placed);
     let links_right = mesh.links_of(this).all(|(link, far)| {
         placed
             .spots
             .get(&link.ends[far])
             .is_some_and(|other| other.x > spot.x)
     });
-    if links_right && left >= room.0 {
-        Labels::ThisMachine
+    if links_right && left >= room.0 && holds >= mcp::FANNED {
+        Labels::InALine(holds)
     } else {
-        Labels::None
+        Labels::OnHover
     }
+}
+
+/// How many satellites a line beside a card `down` of the way down
+/// `placed`'s canvas holds inside the graph's box: the line is centred on
+/// the card, a satellite and its gap ([`SATELLITE_ROOM`]) a step, and
+/// each end keeps 1 rem for half a client's two-line name. Checked by
+/// rendering twelve clients and a phone on this machine
+/// (`ui_tests/machine_mcp.rs`): beside three machines in a 1366×1000
+/// window the line holds 12, and alone in a 1366×480 one, the shortest
+/// window, 5, each clear of the rest and inside the graph.
+fn line_holds(down: f32, placed: &Spread<Item>) -> usize {
+    let card = placed.card.height.0;
+    let above = PADDING.0 + down * (placed.canvas.height.0 - card) + card / 2.;
+    let below = PADDING.0 * 2. + placed.canvas.height.0 - above;
+    let span = (above.min(below) - 1.) * 2.;
+    if span < 0. {
+        return 0;
+    }
+    // One satellite, then one more for each step the span holds.
+    let (mut holds, mut taken) = (1, SATELLITE_ROOM.0);
+    while taken <= span {
+        holds += 1;
+        taken += SATELLITE_ROOM.0;
+    }
+    holds
 }
 
 /// What selecting `selection` in the graph shows in the inspector: a

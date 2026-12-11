@@ -9,9 +9,9 @@
 //! tether ([`satellite`]), named beside it where its machine's satellites
 //! stand in a line with room for names ([`Labels`]). Past the room round
 //! its machine, the clients used longest ago fold into one satellite
-//! counting them, which shows the machine's tokens ([`IN_A_LINE`],
-//! [`FANNED`]). Selecting a client lights its way to the machines its
-//! token reaches through the links of the machine it calls
+//! counting them, which shows the machine's tokens ([`FANNED`]).
+//! Selecting a client lights its way to the machines its token reaches
+//! through the links of the machine it calls
 //! ([`SettingsView::client_spotlight`]), and the inspector shows the
 //! token and those machines, each held to what that link lets the
 //! serving machine do there ([`SettingsView::client_inspector`]).
@@ -62,21 +62,44 @@ pub(super) const CLIENT_LABEL_WIDTH: Rems = rems(6.);
 pub(super) const CLIENT_LABEL_GAP: Rems = rems(0.375);
 
 /// The most satellites, its devices' included, a machine shows where
-/// they stand in a line on its left: this machine, with room there. Past
-/// it, the clients used longest ago fold into one satellite counting them
-/// ([`ClientSatellite::More`]). Measured by rendering 1 to 12 clients and
-/// a paired phone on this machine, and checking every satellite, label,
-/// card and chip for overlap and for leaving the graph: the line holds 12
-/// in a 1366×1000 window and 8 in a 1366×480 one, the shortest
-/// (`window_min_size` in `main.rs`).
-const IN_A_LINE: usize = 8;
-
-/// The most satellites, its devices' included, a machine shows where
 /// they fan out round it: any other machine, or this one without room on
-/// its left. Measured as [`IN_A_LINE`] is: in a 720×480 window, the
-/// smallest, a third covers a link's chip, on this machine and on one
-/// linked with it; at 1366×1000 and 1024×768, a fourth.
-const FANNED: usize = 2;
+/// its left. Past it, the clients used longest ago fold into one
+/// satellite counting them ([`ClientSatellite::More`]); where they stand
+/// in a line, the line's room sets the most ([`Labels::InALine`]).
+/// Measured by rendering 1 to 12 clients and a paired phone on this
+/// machine and on one linked with it, and checking every satellite, name,
+/// card and chip for overlap and for leaving the graph: in a 720×480
+/// window, the smallest, a third covers a link's chip; at 1366×1000 and
+/// 1024×768, a fourth.
+pub(super) const FANNED: usize = 2;
+
+// A machine with devices keeps room for one client's satellite, or for
+// the count of all of them.
+const _: () = assert!(
+    FANNED >= 2,
+    "a machine with devices needs room for its count"
+);
+
+/// The clients of `used`, in their order, that `room` satellites show:
+/// all of them where they fit, else the most recently used, as many as
+/// leave room for one more satellite counting the rest.
+fn fold(used: Vec<&McpServeToken>, room: usize) -> (Vec<&McpServeToken>, Option<Folded>) {
+    if used.len() <= room {
+        return (used, None);
+    }
+    let mut recent: Vec<usize> = (0..used.len()).collect();
+    recent.sort_by_key(|&index| {
+        std::cmp::Reverse(used[index].last_use.as_ref().map_or(0, |used| used.at))
+    });
+    recent.truncate(room.saturating_sub(1));
+    recent.sort_unstable();
+    let shown: Vec<&McpServeToken> = recent.into_iter().map(|index| used[index]).collect();
+    let folded = Folded {
+        count: used.len() - shown.len(),
+        all: shown.is_empty(),
+    };
+    (shown, Some(folded))
+}
 
 /// How long after its last call a client counts as active, its
 /// satellite's dot green: 5 minutes. A server writes a token's last use at
@@ -113,7 +136,7 @@ impl McpFields {
             machines: HashMap::new(),
             rho_settings: rho_settings.clone(),
             workspaces: workspaces.clone(),
-            labels: Labels::None,
+            labels: Labels::OnHover,
         }
     }
 
@@ -152,7 +175,7 @@ impl McpFields {
     /// The satellites of each machine's clients, by machine: one for each
     /// token a client has used, as its daemon lists them, as many as the
     /// room round it holds beside its devices, if `has_devices` says it
-    /// has any ([`IN_A_LINE`], [`FANNED`]); past that, the clients used
+    /// has any ([`Labels::InALine`], [`FANNED`]); past that, the clients used
     /// most recently, then one counting the rest.
     pub(super) fn clients(
         &self,
@@ -168,29 +191,8 @@ impl McpFields {
                 let used: Vec<&McpServeToken> = (serve.tokens.iter())
                     .filter(|token| token.last_use.is_some())
                     .collect();
-                let room = if self.labels.of(machine) {
-                    IN_A_LINE
-                } else {
-                    FANNED
-                };
-                let room = room - usize::from(has_devices(machine));
-                let (shown, more) = if used.len() > room {
-                    let mut recent = used.clone();
-                    recent.sort_by_key(|token| {
-                        std::cmp::Reverse(token.last_use.as_ref().map_or(0, |used| used.at))
-                    });
-                    recent.truncate(room - 1);
-                    let shown: Vec<&McpServeToken> = (used.iter().copied())
-                        .filter(|token| recent.iter().any(|kept| kept.name == token.name))
-                        .collect();
-                    let more = Folded {
-                        count: used.len() - shown.len(),
-                        all: shown.is_empty(),
-                    };
-                    (shown, Some(more))
-                } else {
-                    (used, None)
-                };
+                let room = self.labels.line(machine).unwrap_or(FANNED);
+                let (shown, more) = fold(used, room - usize::from(has_devices(machine)));
                 (shown.into_iter())
                     .map(|token| ClientSatellite::One(machine.clone(), token))
                     .chain(more.map(|more| ClientSatellite::More(machine.clone(), more)))
@@ -347,7 +349,7 @@ impl McpShown {
         };
         let now = time::now_unix();
         let lines = [client_name(token), seen(token, now)];
-        let id = format!("{machine}={name}");
+        let id = format!("{machine}=client-{name}");
         let labelled = self.labelled.of(machine);
         let mark = status_dot(token, now, cx)
             .child(Icon::new(Lucide::Bot).small())
@@ -381,13 +383,20 @@ impl McpShown {
             .child(folded.mark())
             .into_any_element();
         let square = Square {
-            id: format!("{machine}=more"),
+            id: format!("{machine}=more-clients"),
             mark,
             lines: &lines,
             labelled: self.labelled.of(machine),
         };
         let select = self.select(Inspected::Clients(machine.clone()));
         satellite(square, state, select, cx)
+    }
+
+    /// Whether the client of `machine`'s token `name` is folded into its
+    /// machine's count.
+    pub(super) fn folded(&self, machine: &MachineId, name: &str) -> bool {
+        self.more.contains_key(machine)
+            && !(self.clients).contains_key(&(machine.clone(), name.to_owned()))
     }
 
     /// What selecting `inspected` does from the graph.
@@ -439,15 +448,25 @@ impl Folded {
 /// so it shows on hover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Labels {
-    /// This machine's satellites stand in a line on its left.
-    ThisMachine,
+    /// This machine's satellites stand in a line on its left, which holds
+    /// this many, its devices' included.
+    InALine(usize),
     /// No machine's satellites have room beside them.
-    None,
+    OnHover,
 }
 
 impl Labels {
+    /// How many satellites `machine`'s line holds, where they stand in
+    /// one.
+    fn line(self, machine: &MachineId) -> Option<usize> {
+        match self {
+            Self::InALine(holds) if machine.is_local() => Some(holds),
+            _ => None,
+        }
+    }
+
     fn of(self, machine: &MachineId) -> bool {
-        self == Self::ThisMachine && machine.is_local()
+        self.line(machine).is_some()
     }
 }
 
@@ -728,5 +747,54 @@ impl SettingsView {
             lit_description: format!("On {client}'s path").into(),
             faded_description: format!("Off {client}'s path").into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_ui_core::{GrantAccess, McpServeTokenUse};
+
+    use super::*;
+
+    /// Tokens `t0`, `t1`, … used at the times in `at`.
+    fn used(at: &[u64]) -> Vec<McpServeToken> {
+        (at.iter().enumerate())
+            .map(|(index, &at)| {
+                McpServeToken::new(
+                    format!("t{index}"),
+                    GrantAccess::Read,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .with_last_use(Some(McpServeTokenUse::new(at, None)))
+            })
+            .collect()
+    }
+
+    fn names(shown: &[&McpServeToken]) -> Vec<String> {
+        shown.iter().map(|token| token.name.clone()).collect()
+    }
+
+    /// As many clients as the room holds all show; one more folds all
+    /// but the most recently used into a count, which takes a satellite
+    /// of its own, and the rest keep the daemon's order.
+    #[test]
+    fn clients_past_the_room_fold_into_a_count() {
+        let tokens = used(&[10, 40, 30]);
+        let (shown, folded) = fold(tokens.iter().collect(), 3);
+        assert_eq!(names(&shown), ["t0", "t1", "t2"]);
+        assert!(folded.is_none());
+
+        let (shown, folded) = fold(tokens.iter().collect(), 2);
+        assert_eq!(names(&shown), ["t1"], "the most recent, beside the count");
+        assert_eq!(folded.expect("folded").spoken(), "2 more clients");
+
+        let (shown, folded) = fold(tokens.iter().collect(), 1);
+        assert!(shown.is_empty(), "only the count has room");
+        assert_eq!(folded.expect("folded").spoken(), "3 clients");
+
+        let tokens = used(&[10, 40, 30, 20]);
+        let (shown, _) = fold(tokens.iter().collect(), 3);
+        assert_eq!(names(&shown), ["t1", "t2"], "in the daemon's order");
     }
 }

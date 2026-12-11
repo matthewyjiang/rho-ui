@@ -498,14 +498,15 @@ impl SettingsView {
                     .into_any_element()
             }
             View::Graph => {
-                let drawn =
-                    graph::machine_graph(self, inspected.as_ref(), size(across, fill), &entity, cx);
+                let room = size(across, fill);
                 // How many clients this machine shows depends on where its
-                // satellites stand, which only drawing finds.
-                if self.machines.mcp.set_labels(drawn.labels) {
+                // satellites stand in this room.
+                let arranged = graph::arrange(self, room, cx);
+                if self.machines.mcp.set_labels(arranged.labels) {
                     self.sync_graph(cx);
-                    cx.notify();
                 }
+                let drawn =
+                    graph::machine_graph(self, arranged, inspected.as_ref(), room, &entity, cx);
                 let scroll = &self.machines.view_scroll;
                 // The reveal waits for the graph, as after a selection made
                 // in the list, and for the inspector it scrolls to: a link
