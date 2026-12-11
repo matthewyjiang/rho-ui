@@ -256,6 +256,8 @@ fn settling_the_open_session_moves_it_under_the_settled_line() {
     let line = ui.bounds_of("holder-local-grok-settled");
     let row = ui.bounds_of("session-mac-w3");
     assert!(row.top() >= line.bottom(), "{row:?} under {line:?}");
+    // Off the sidebar, so the shot shows the selection and no hover.
+    ui.act(|window, cx| window.hover("session-view", cx));
     shots(&mut ui, "settled-open");
 
     ui.click("session-local-s1");
