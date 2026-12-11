@@ -11,8 +11,8 @@
 //!   the one it links with; the machines linked with none sit in a tray
 //!   along the bottom.
 //!
-//! In less room than its layout needs, the graph grows to what it needs
-//! and the page scrolls to it; it never falls back to a column.
+//! In less room than its layout needs, the graph keeps the layout on a
+//! canvas that zooms out to fit it; it never falls back to a column.
 //!
 //! Lengths are in rems, so the layout follows the UI scale; the graph
 //! widget takes a node's spot as a fraction of its canvas

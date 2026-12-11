@@ -4,7 +4,9 @@
 //! satellite, as is each client of its MCP server ([`super::mcp`]). Each link between two machines is an edge, with a chip that
 //! says how it is doing and selects it ([`super::links`]); a machine linked
 //! with one in Rho UI that Rho UI doesn't have is a node of its own,
-//! outlined. The machines stand where [`spread`] puts them.
+//! outlined. The machines stand where [`spread`] puts them, on a canvas
+//! as big as the page leaves it, which pans and zooms; zoomed out below
+//! 75%, cards show their names alone and chips their icons.
 //!
 //! Selecting a machine, or its devices, shows the machine in the
 //! inspector, as picking its row does, so the two views share one
@@ -21,8 +23,8 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    badge::Badge, h_flex, scroll::ScrollableElement as _, tag::Tag, tooltip::Tooltip, v_flex,
-    ActiveTheme as _, Icon, Sizable as _, Size as IconSize,
+    h_flex, tag::Tag, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    Size as IconSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -32,8 +34,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
-    ConnectRole, ConnectTarget, Edge, Emphasis, Graph, GraphModel, ItemState, Layout, Node,
-    Satellite, Selection, Side, Tone, Verdict,
+    Canvas, ConnectRole, ConnectTarget, Detail, Edge, Emphasis, Graph, GraphModel, ItemState,
+    Layout, Node, Satellite, Selection, Side, Tone, Verdict, View,
 };
 
 use super::devices::{self, DeviceFields};
@@ -46,10 +48,18 @@ use super::spread::{spread, Spread};
 use super::{link_dialog, Inspected, SettingsView};
 use crate::machines::{MachineId, Machines, Presence};
 use crate::settings::Settings;
+use crate::status_mark::{Mark, StatusMark};
 use crate::time;
 
 /// Between the graph's edge and the cards.
 const PADDING: Rems = rems(0.5);
+
+/// A card's name's text size, `text_sm`'s, which zooming out shrinks no
+/// further than [`ItemState::legible`] lets it.
+const NAME_TEXT: Rems = rems(0.875);
+
+/// A card's status line's text size, `text_xs`'s, as [`NAME_TEXT`].
+const STATUS_TEXT: Rems = rems(0.75);
 
 /// How far a machine's devices reach out from its card, 46 pixels: the
 /// graph widget's 30-pixel satellite and the 16 pixels between it and
@@ -376,19 +386,18 @@ fn place(
     satellites_room: Rems,
     left: Rems,
 ) -> Spread<Item> {
-    let inner = |length: Rems| rems((length - PADDING * 2.).0.max(0.));
     let spread_in = |height: Rems| {
         spread(
             this,
             others,
             // As the edges are drawn: a duplicate's card has none.
             |a, b| mesh.links.iter().any(|link| link.joins(a, b)),
-            size(inner(room.width), height),
+            size(inside(room.width), height),
             left,
         )
     };
     let least = spread_in(rems(0.)).canvas.height.0 + satellites_room.0;
-    spread_in(rems(inner(room.height).0.max(least)))
+    spread_in(rems(inside(room.height).0.max(least)))
 }
 
 /// The graph's box drawn, how tall it is, and how far down it what is
@@ -409,8 +418,16 @@ pub(super) struct Arranged {
     pub(super) labels: Labels,
 }
 
-/// Where the page's machines go in `room`: see [`Arranged`].
+/// What of `length` the graph's box's padding leaves inside it.
+fn inside(length: Rems) -> Rems {
+    rems((length - PADDING * 2.).0.max(0.))
+}
+
+/// Where the page's machines go in `room`, above the canvas's zoom
+/// controls: see [`Arranged`].
 pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arranged {
+    // At 100% the cards keep clear of the controls, as a fit does.
+    let room = Canvas::room(room);
     let (devices, mcp) = (&view.machines.devices, &view.machines.mcp);
     let mesh = view.mesh(cx);
     let ids = machine_ids(cx);
@@ -450,20 +467,21 @@ pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arrang
     }
 }
 
-/// How far down the graph's box, with `placed`'s cards in it, `selection`
-/// starts: a machine's card, or above it its satellites, which can go round
-/// it, where `has_satellites`; a client, its machine's satellites; a link,
-/// both its cards, as its chip sits between them, at the midpoint of their
-/// centres. The graph widget puts a card's top `spot` of the way down what
-/// its height leaves.
+/// How far down the graph's box, with `placed`'s cards in it shown as
+/// `view` shows them, `selection` starts: a machine's card, or above it
+/// its satellites, which can go round it, where `has_satellites`; a
+/// client, its machine's satellites; a link, both its cards, as its chip
+/// sits between them, at the midpoint of their centres. The graph widget
+/// puts a card's top `spot` of the way down what its height leaves.
 fn selected_top(
     placed: &Spread<Item>,
+    view: View,
     selection: &Selection<Item>,
     has_satellites: impl Fn(&Item) -> bool,
 ) -> Option<Rems> {
     let card_top = |item: &Item| {
         let spot = placed.spots.get(item)?;
-        Some(PADDING.0 + spot.y * (placed.canvas.height.0 - placed.card.height.0))
+        Some(spot.y * (placed.canvas.height.0 - placed.card.height.0))
     };
     let top = match selection {
         Selection::Node(Item::Client(machine, _) | Item::MoreClients(machine)) => {
@@ -473,12 +491,11 @@ fn selected_top(
         Selection::Node(item) => card_top(item)?,
         Selection::Edge(a, b) => card_top(a)?.min(card_top(b)?),
     };
-    Some(rems(top))
+    Some(rems(PADDING.0 + view.shown(gpui_kit::point(0., top)).y))
 }
 
-/// The graph's box in `room`, or as much more as its layout needs,
-/// scrolling across where that is wider: the graph of the page's machines
-/// in it, `selected` shown selected. Selecting a machine, its devices, a
+/// The graph's box, `room` big: the graph of the page's machines on a
+/// canvas in it, `selected` shown selected. Selecting a machine, its devices, a
 /// client of its MCP server or a link shows it in the inspector; dragging
 /// from a machine links it.
 pub(super) fn machine_graph(
@@ -503,10 +520,10 @@ pub(super) fn machine_graph(
         Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
         Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) | Item::Peer(_) => false,
     };
-    let canvas = size(
-        placed.canvas.width + PADDING * 2.,
-        placed.canvas.height + PADDING * 2.,
-    );
+    let canvas = Canvas {
+        world: placed.canvas,
+        view: size(inside(room.width), inside(room.height)),
+    };
     let any_mesh = view.machines.links.any_links_machines(cx);
     let rules = Rc::new(Rules::new(view, &ids, mesh.clone(), cx));
     let listed: HashMap<MachineId, Vec<PairedDevice>> = ids
@@ -524,9 +541,10 @@ pub(super) fn machine_graph(
     };
     let selection =
         (folded.clone()).or_else(|| selected.and_then(|inspected| selection_of(inspected, &mesh)));
+    let on_view = state.read(cx).view(canvas);
     let selected_at = selection
         .as_ref()
-        .and_then(|selection| selected_top(&placed, selection, has_satellites));
+        .and_then(|selection| selected_top(&placed, on_view, selection, has_satellites));
     // A client selected lights its way to the machines it reaches.
     let spotlight = match selected {
         Some(Inspected::Client(machine, token)) => view
@@ -540,7 +558,7 @@ pub(super) fn machine_graph(
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
     let (select_view, connect_view, name_view) = (entity.clone(), entity.clone(), entity.clone());
-    let graph = Graph::new(state, Layout::Fixed(placed.spots))
+    let graph = Graph::new(state, Layout::Fixed(placed.spots), canvas)
         .when(matches!(labels, Labels::InALine { .. }), |graph| {
             graph.satellite_side(Item::Machine(MachineId::local()), Side::Left)
         })
@@ -563,7 +581,9 @@ pub(super) fn machine_graph(
             Item::Devices(id) => {
                 let paired = listed.get(id).map_or(&[][..], Vec::as_slice);
                 // Named as its machine's clients are, beside them.
-                let named = labels.named(id).then(|| {
+                // Zoomed out, the words beside would be too small: on hover
+                // instead.
+                let named = (labels.named(id) && state.detail() == Detail::Full).then(|| {
                     let (view, selection) = (name_view.clone(), Selection::Node(item.clone()));
                     let select = move |cx: &mut App| inspect_from(&view, &selection, cx);
                     (state.side.unwrap_or(Side::Left), select)
@@ -580,8 +600,8 @@ pub(super) fn machine_graph(
         })
         .on_select(move |selection, _, cx| inspect_from(&select_view, selection, cx));
     Drawn {
-        element: framed(graph, canvas, room, cx),
-        height: canvas.height,
+        element: framed(graph, room, cx),
+        height: room.height,
         selected: selected_at,
     }
 }
@@ -610,8 +630,9 @@ fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Op
 /// each end keeps 1 rem for half a client's two-line name. Checked by
 /// rendering twelve clients and a phone on this machine
 /// (`ui_tests/machine_mcp.rs`): beside three machines in a 1366×1000
-/// window the line holds 12, and alone in a 1366×480 one, the shortest
-/// window, 5, each clear of the rest and inside the graph.
+/// window the line holds 11, and alone in a 1366×480 one, the shortest
+/// window, 4, each clear of the rest and inside the graph, above the
+/// canvas's zoom controls.
 fn line_holds(down: f32, placed: &Spread<Item>) -> usize {
     let card = placed.card.height.0;
     let above = PADDING.0 + down * (placed.canvas.height.0 - card) + card / 2.;
@@ -667,41 +688,23 @@ fn selection_of(inspected: &Inspected, mesh: &Mesh) -> Option<Selection<Item>> {
     }
 }
 
-/// The graph's box, `canvas` big, padding included, in `room`: scrolling
-/// across where it is wider.
-fn framed(graph: Graph<Item>, canvas: Size<Rems>, room: Size<Rems>, cx: &App) -> AnyElement {
-    let across = canvas.width.0 > room.width.0;
-    let column = v_flex()
+/// The graph's box, `room` big, its padding around the canvas.
+fn framed(graph: Graph<Item>, room: Size<Rems>, cx: &App) -> AnyElement {
+    v_flex()
         .id("machine-graph")
         .test_support()
-        .map(|column| {
-            if across {
-                column.w(canvas.width)
-            } else {
-                column.w_full()
-            }
-        })
-        .h(canvas.height)
+        .w_full()
+        .h(room.height)
         .flex_shrink_0()
         .p(PADDING)
         .rounded(cx.theme().radius)
         .bg(cx.theme().tokens.group_box)
-        .child(div().size_full().child(graph));
-    if across {
-        h_flex()
-            .id("machine-graph-across")
-            .w_full()
-            .flex_shrink_0()
-            .overflow_x_scrollbar()
-            .child(column)
-            .into_any_element()
-    } else {
-        column.into_any_element()
-    }
+        .child(div().size_full().child(graph))
+        .into_any_element()
 }
 
 /// A link's chip: which ways it lets sessions be driven, and
-/// [`chip_words`]; in the ring colour while selected or on a selected
+/// [`chip_words`] unless zoomed out; in the ring colour while selected or on a selected
 /// client's way, the danger colour while it needs attention.
 fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyElement {
     let theme = cx.theme();
@@ -741,7 +744,9 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
             h_flex()
                 .gap_1()
                 .child(Icon::new(icon).xsmall())
-                .child(words),
+                // Zoomed out, the icon alone: its colour says the link is in
+                // trouble, and the words are in its label.
+                .when(state.detail() == Detail::Full, |chip| chip.child(words)),
         )
         .into_any_element()
 }
@@ -778,69 +783,88 @@ impl Card<'_> {
         let this = Item::Machine(id.clone());
         let asleep = matches!(state, State::Is(Presence::Asleep(_)));
         let linkable = rules.linkable.get(&this).map(|(linkable, _)| linkable);
+        let refused = matches!(item.connect, Some(ConnectRole::Target(Verdict::Refuse(_))));
+        let too_old = state.online() && matches!(linkable, Some(Linkable::TooOld)) && any_mesh;
         let (words, color): (Option<SharedString>, Hsla) = match &item.connect {
             Some(ConnectRole::Target(Verdict::Refuse(why))) => {
                 (Some(why.clone()), theme.muted_foreground)
             }
-            _ if state.online() && matches!(linkable, Some(Linkable::TooOld)) && any_mesh => {
-                (Some("Update Rho to link".into()), theme.warning)
-            }
+            _ if too_old => (Some("Update Rho to link".into()), theme.warning),
             _ if state.online() && id.is_local() => {
                 (Some("This machine".into()), state.text_color(cx))
             }
             _ => (state.words().map(Into::into), state.text_color(cx)),
         };
-        let dimmed = matches!(item.connect, Some(ConnectRole::Target(Verdict::Refuse(_))));
+        // Zoomed out, one line, as two don't fit: the name, in the warning's
+        // colour where there is one, which the line says on hover; while a
+        // drop here is refused, why instead. The status is the icon's mark,
+        // and the whole of it is in the card's label.
+        let brief = item.detail() == Detail::Brief;
+        let named = !(brief && refused);
+        let words = words.filter(|_| !brief || refused);
+        let warning = (brief && too_old).then(|| words_tip("Update Rho to link".into()));
         let icon = cx.global::<Settings>().icon(id);
         let mark = if asleep {
-            Badge::new()
-                .icon(Lucide::Moon)
-                .color(theme.muted_foreground)
-                .child(Icon::new(icon).with_size(IconSize::Medium))
-                .into_any_element()
+            StatusMark::new(
+                Icon::new(icon).with_size(IconSize::Medium),
+                Mark::Icon(Lucide::Moon, theme.muted_foreground),
+            )
+            .into_any_element()
         } else {
             icon.with_status(IconSize::Medium, state.color(cx))
                 .into_any_element()
         };
         let name = div()
+            .id(SharedString::from(format!("machine-node-name-{id}")))
             .min_w_0()
             .truncate()
-            .text_sm()
+            .text_size(item.legible(NAME_TEXT))
             .font_weight(FontWeight::MEDIUM)
             .when(asleep, |name| name.text_color(theme.muted_foreground))
+            .when_some(warning, |name, tip| {
+                name.text_color(theme.warning).tooltip(tip)
+            })
             .child(list::label(id, cx));
         frame(item, Border::Solid, cx)
             .when(mcp.via(id), |card| card.border_color(theme.ring))
-            .when(dimmed, |card| card.opacity(0.5))
+            .when(refused, |card| card.opacity(0.5))
             .child(mark)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(name)
-                            .children(mcp.tag(id, cx)),
-                    )
-                    .children(words.map(|words| status(id.as_str(), words, color))),
+                    .when(named, |lines| {
+                        lines.child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_1p5()
+                                .child(name)
+                                .children(mcp.tag(id, cx)),
+                        )
+                    })
+                    .children(words.map(|words| status(id.as_str(), words, color, item))),
             )
             .into_any_element()
     }
 }
 
-/// A card's status line, `words` in `color`, whose whole shows on hover.
-fn status(id: &str, words: SharedString, color: Hsla) -> impl IntoElement {
-    let tip = words.clone();
+/// A tooltip that says `words`.
+fn words_tip(words: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView {
+    move |window, cx| Tooltip::new(words.clone()).build(window, cx)
+}
+
+/// A card's status line, `words` in `color`, whose whole shows on hover;
+/// legible at `item`'s zoom.
+fn status(id: &str, words: SharedString, color: Hsla, item: &ItemState) -> impl IntoElement {
+    let tip = words_tip(words.clone());
     div()
         .id(SharedString::from(format!("machine-node-state-{id}")))
         .test_support()
         .aria_label(words.clone())
         .truncate()
-        .text_xs()
+        .text_size(item.legible(STATUS_TEXT))
         .text_color(color)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(tip)
         .child(words)
 }
 
@@ -898,15 +922,18 @@ fn peer_card(item: &Item, state: &ItemState, rules: &Rules, cx: &App) -> AnyElem
                 .child(
                     div()
                         .truncate()
-                        .text_sm()
+                        .text_size(state.legible(NAME_TEXT))
                         .font_weight(FontWeight::MEDIUM)
                         .child(name),
                 )
-                .child(status(
-                    &format!("peer-{daemon}"),
-                    "Not in Rho UI".into(),
-                    theme.muted_foreground,
-                )),
+                .when(state.detail() == Detail::Full, |card| {
+                    card.child(status(
+                        &format!("peer-{daemon}"),
+                        "Not in Rho UI".into(),
+                        theme.muted_foreground,
+                        state,
+                    ))
+                }),
         )
         .into_any_element()
 }
@@ -943,11 +970,11 @@ fn satellite(
     // A device's icon is marked as a machine's is; a count, which the mark
     // would cover, is in green instead.
     let mark = match paired {
-        [one] => Badge::new()
-            .dot()
-            .color(status)
-            .child(Icon::new(devices::icon(&one.device)).small())
-            .into_any_element(),
+        [one] => StatusMark::new(
+            Icon::new(devices::icon(&one.device)).small(),
+            Mark::Dot(status),
+        )
+        .into_any_element(),
         all => div()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)

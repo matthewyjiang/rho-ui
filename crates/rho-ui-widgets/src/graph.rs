@@ -21,8 +21,16 @@
 //!
 //! An owner can light a path through the graph ([`Graph::spotlight`]): its
 //! items and lines take the ring colour, and everything else fades.
+//!
+//! A graph is a canvas ([`Canvas`]): a world of a fixed size, shown in a
+//! view that a drag on empty canvas pans, and that Ctrl+wheel (Cmd on
+//! macOS), a pinch, the zoom controls in its corner, or `=`/`+`, `-`, `1`
+//! (actual size) and `0` (fit) zoom. A plain wheel is left to whatever
+//! holds the graph. It fits the world until a person pans or zooms, and an
+//! arrow to an item out of sight pans to it.
 
 mod behavior;
+mod canvas;
 mod layout;
 mod nav;
 mod paint;
@@ -43,6 +51,8 @@ use gpui_kit::{
 };
 
 use behavior::{CanConnect, OnConnect, OnSelect};
+pub use canvas::{Canvas, Detail, View, MOST_ZOOM};
+use canvas::{BRIEF_BELOW, LEAST_TEXT};
 pub use state::GraphState;
 
 actions!(
@@ -60,6 +70,14 @@ actions!(
         Connect,
         /// Cancels a connect under way.
         Cancel,
+        /// Zooms in a step.
+        ZoomIn,
+        /// Zooms out a step.
+        ZoomOut,
+        /// Zooms to 100%.
+        ActualSize,
+        /// Fits the world in the view.
+        Fit,
     ]
 );
 
@@ -75,6 +93,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", FocusDown, Some(CONTEXT)),
         KeyBinding::new("c", Connect, Some(CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+        KeyBinding::new("=", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("+", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("-", ZoomOut, Some(CONTEXT)),
+        KeyBinding::new("1", ActualSize, Some(CONTEXT)),
+        KeyBinding::new("0", Fit, Some(CONTEXT)),
     ]);
 }
 
@@ -332,7 +355,7 @@ pub enum ConnectRole {
 }
 
 /// How an item is to look this frame, for the owner's renderer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemState {
     /// The item is the selection.
     pub selected: bool,
@@ -347,6 +370,25 @@ pub struct ItemState {
     /// For a satellite, the side of its node it sits on, which a label
     /// beside it goes past; `None` for nodes and chips.
     pub side: Option<Side>,
+    /// The canvas's zoom, 1 at 100%.
+    pub zoom: f32,
+}
+
+impl ItemState {
+    /// How much the item shows at its zoom.
+    pub fn detail(&self) -> Detail {
+        if self.zoom < BRIEF_BELOW {
+            Detail::Brief
+        } else {
+            Detail::Full
+        }
+    }
+
+    /// A text size of `size` that zooming out never shrinks below 60% of
+    /// it, so text stays legible: larger in rems the further out.
+    pub fn legible(&self, size: Rems) -> Rems {
+        rems(size.0 * (LEAST_TEXT / self.zoom).max(1.))
+    }
 }
 
 type RenderItem<Id> = dyn Fn(&Id, ItemState, &mut Window, &mut App) -> AnyElement;
@@ -372,6 +414,7 @@ pub struct Graph<Id: 'static> {
     on_select: Option<Rc<OnSelect<Id>>>,
     can_connect: Option<Rc<CanConnect<Id>>>,
     on_connect: Option<Rc<OnConnect<Id>>>,
+    canvas: Canvas,
 }
 
 impl<Id: fmt::Debug + 'static> fmt::Debug for Graph<Id> {
@@ -395,8 +438,10 @@ const NODE_SIZE: Size<Rems> = Size {
 const SATELLITE_SIZE: Rems = rems(1.875);
 
 impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
-    /// Draws `state`, its nodes placed by `layout`.
-    pub fn new(state: &Entity<GraphState<Id>>, layout: Layout<Id>) -> Self {
+    /// Draws `state` on `canvas`, its nodes placed by `layout` in its
+    /// world, with zoom controls in its bottom-right corner, which a fit
+    /// keeps clear ([`Canvas::room`]).
+    pub fn new(state: &Entity<GraphState<Id>>, layout: Layout<Id>, canvas: Canvas) -> Self {
         Self {
             state: state.clone(),
             layout,
@@ -411,6 +456,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
             on_select: None,
             can_connect: None,
             on_connect: None,
+            canvas,
         }
     }
 

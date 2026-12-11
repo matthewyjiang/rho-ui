@@ -7,7 +7,10 @@ use gpui_kit::{
     Context, ElementId, FocusHandle, Pixels, Point, SharedString, Subscription, Window,
 };
 
-use super::{GraphModel, Selection};
+use super::{
+    canvas::{Canvas, Placing, View},
+    GraphModel, Selection,
+};
 
 /// A graph's retained state, which its owner keeps as an entity and draws
 /// with [`Graph`](super::Graph).
@@ -23,6 +26,11 @@ pub struct GraphState<Id> {
     current: Option<Item<Id>>,
     connecting: Option<Connecting<Id>>,
     announcement: Announcement,
+    /// How the view is placed.
+    placing: Placing,
+    /// Where a pan's pointer last was, from the press on empty canvas
+    /// that every pan drag follows.
+    pointer: Option<Point<Pixels>>,
     _focus_out: Subscription,
 }
 
@@ -130,6 +138,8 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
             current: None,
             connecting: None,
             announcement: Announcement::default(),
+            placing: Placing::Fitted,
+            pointer: None,
             _focus_out: focus_out,
         };
         state.set_model(model, cx);
@@ -183,6 +193,55 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
         );
         self.model = model;
         cx.notify();
+    }
+
+    /// What part of `canvas`'s world shows.
+    pub fn view(&self, canvas: Canvas) -> View {
+        self.placing.view(canvas)
+    }
+
+    /// Shows `view` of `canvas` from now on; a view that changes nothing
+    /// leaves a fitted one fitting.
+    pub(super) fn set_view(&mut self, view: View, canvas: Canvas, cx: &mut Context<'_, Self>) {
+        if self.view(canvas) != view {
+            self.placing = Placing::Placed(view);
+            cx.notify();
+        }
+    }
+
+    /// Fits the world in the view from now on.
+    pub(super) fn fit(&mut self, cx: &mut Context<'_, Self>) {
+        if self.placing != Placing::Fitted {
+            self.placing = Placing::Fitted;
+            cx.notify();
+        }
+    }
+
+    /// Notes where the left button went down on empty canvas, `at`, where
+    /// a pan starts: the drag itself starts only once the pointer has
+    /// moved, and every pan drag follows such a press.
+    pub(super) fn press(&mut self, at: Point<Pixels>) {
+        self.pointer = Some(at);
+    }
+
+    /// Follows a pan's pointer to `at`, `rem` pixels to the rem, moving
+    /// `canvas`'s view as far as the pointer moved since last, so a zoom
+    /// during the pan holds.
+    pub(super) fn pan_to(
+        &mut self,
+        at: Point<Pixels>,
+        rem: Pixels,
+        canvas: Canvas,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(last) = self.pointer.replace(at) else {
+            return;
+        };
+        let by = at - last;
+        let view = self
+            .view(canvas)
+            .panned(gpui_kit::point(by.x / rem, by.y / rem));
+        self.set_view(view, canvas, cx);
     }
 
     /// What the graph last told assistive technology.

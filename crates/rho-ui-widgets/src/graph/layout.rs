@@ -48,6 +48,7 @@ pub(super) struct Placement<Id> {
     /// and the side of it the satellite sits on.
     satellites: HashMap<Id, (Id, Point<f32>, Side)>,
     node_size: Size<Rems>,
+    satellite: Rems,
 }
 
 impl<Id: Clone + Eq + Hash> Placement<Id> {
@@ -77,6 +78,7 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
             nodes,
             satellites,
             node_size,
+            satellite,
         }
     }
 
@@ -113,6 +115,28 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
     pub(super) fn handle(&self, id: &Id) -> Option<(Spot, Point<f32>)> {
         let offset = self.node_size.width.0 / 2. - HANDLE_INSET.0;
         Some((self.spot(id)?, point(offset, 0.)))
+    }
+
+    /// Where `item`'s centre is in a world `world` big, in rems from its
+    /// top-left corner.
+    pub(super) fn center_in(&self, item: &Item<Id>, world: Size<Rems>) -> Option<Point<f32>> {
+        let (spot, offset) = self.locate(item)?;
+        let inset = self.inset();
+        let across = world.width.0 - inset.width.0 * 2.;
+        let down = world.height.0 - inset.height.0 * 2.;
+        Some(point(
+            inset.width.0 + across * spot.x + offset.x,
+            inset.height.0 + down * spot.y + offset.y,
+        ))
+    }
+
+    /// How big `item` is drawn: a node, a satellite, or an edge's chip,
+    /// which its owner draws and is taken as big as a node.
+    pub(super) fn size_of(&self, item: &Item<Id>) -> Size<Rems> {
+        match item {
+            Item::Satellite(_) => size(self.satellite, self.satellite),
+            Item::Node(_) | Item::Edge(..) => self.node_size,
+        }
     }
 
     /// How far the area is inset from the canvas: half a node each way.

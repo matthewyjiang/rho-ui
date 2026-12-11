@@ -3,10 +3,11 @@
 //! machine. The settings file keeps a chosen one by its Lucide name.
 
 use gpui_kit::assets::{IconName as Lucide, IconNamed};
-use gpui_kit::component::{badge::Badge, Icon, Sizable as _, Size};
-use gpui_kit::{Hsla, ParentElement as _, SharedString};
+use gpui_kit::component::{Icon, Sizable as _, Size};
+use gpui_kit::{Hsla, SharedString};
 
 use crate::machines::MachineId;
+use crate::status_mark::{Mark, StatusMark};
 
 /// An icon a machine can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,11 +158,8 @@ impl MachineIcon {
 
     /// Its glyph at `size`, marked with a dot of `status`, the colour that
     /// says how the machine's connection is doing.
-    pub(crate) fn with_status(self, size: Size, status: Hsla) -> Badge {
-        Badge::new()
-            .dot()
-            .color(status)
-            .child(Icon::new(self.lucide()).with_size(size))
+    pub(crate) fn with_status(self, size: Size, status: Hsla) -> StatusMark {
+        StatusMark::new(Icon::new(self.lucide()).with_size(size), Mark::Dot(status))
     }
 }
 

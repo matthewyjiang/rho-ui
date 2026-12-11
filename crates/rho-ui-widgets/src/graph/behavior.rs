@@ -6,28 +6,36 @@ use std::{cell::Cell, hash::Hash, rc::Rc};
 use gpui_kit::{point, rems, App, Bounds, ClickEvent, Entity, Pixels, Point, Window};
 
 use super::{
+    canvas::Step,
     layout::{Placement, Spot},
     nav::{self, Direction},
     state::{items, By, Chips, Item},
-    ConnectTarget, GraphState, Selection, Verdict,
+    Canvas, ConnectTarget, GraphState, Selection, Verdict, View,
 };
 
 pub(super) type OnSelect<Id> = dyn Fn(&Selection<Id>, &mut Window, &mut App);
 pub(super) type CanConnect<Id> = dyn Fn(&Id, &Id, &App) -> Verdict;
 pub(super) type OnConnect<Id> = dyn Fn(&Id, &ConnectTarget<Id>, &mut Window, &mut App);
 
-/// Where one frame put things: the layout, and the canvas's bounds once it
-/// is laid out, which the painter, the arrow keys and the drops share.
+/// Where one frame put things: the layout, and where the canvas was
+/// drawn once it is, which the painter, the arrow keys and the drops share.
 pub(super) struct Frame<Id> {
     pub(super) placement: Placement<Id>,
-    pub(super) bounds: Cell<Option<Bounds<Pixels>>>,
+    pub(super) drawn: Cell<Option<Drawn>>,
+}
+
+/// Where a frame's canvas was drawn: its bounds, and the rem it was drawn
+/// at, which a zoom scales from the window's.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Drawn {
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) rem: Pixels,
 }
 
 impl<Id: Clone + Eq + Hash> Frame<Id> {
-    /// Where a spot plus an offset in rems is in the window, with one rem
-    /// of `rem`.
-    fn at(&self, (spot, offset): (Spot, Point<f32>), rem: Pixels) -> Option<Point<Pixels>> {
-        let bounds = self.bounds.get()?;
+    /// Where a spot plus an offset in rems is in the window.
+    fn at(&self, (spot, offset): (Spot, Point<f32>)) -> Option<Point<Pixels>> {
+        let Drawn { bounds, rem } = self.drawn.get()?;
         let inset = self.placement.inset();
         let inset = point(inset.width.to_pixels(rem), inset.height.to_pixels(rem));
         let size = bounds.size - gpui_kit::size(inset.x * 2., inset.y * 2.);
@@ -36,13 +44,13 @@ impl<Id: Clone + Eq + Hash> Frame<Id> {
     }
 
     /// The centre of `item` in the window.
-    pub(super) fn center(&self, item: &Item<Id>, rem: Pixels) -> Option<Point<Pixels>> {
-        self.at(self.placement.locate(item)?, rem)
+    pub(super) fn center(&self, item: &Item<Id>) -> Option<Point<Pixels>> {
+        self.at(self.placement.locate(item)?)
     }
 
     /// Where a connect's rubber band leaves node `id`.
-    pub(super) fn handle(&self, id: &Id, rem: Pixels) -> Option<Point<Pixels>> {
-        self.at(self.placement.handle(id)?, rem)
+    pub(super) fn handle(&self, id: &Id) -> Option<Point<Pixels>> {
+        self.at(self.placement.handle(id)?)
     }
 }
 
@@ -57,6 +65,10 @@ pub(super) struct Behavior<Id> {
     pub(super) on_select: Option<Rc<OnSelect<Id>>>,
     pub(super) can_connect: Option<Rc<CanConnect<Id>>>,
     pub(super) on_connect: Option<Rc<OnConnect<Id>>>,
+    pub(super) canvas: Canvas,
+    /// The view this frame showed the canvas in, which where the frame drew
+    /// things is measured from.
+    pub(super) shown: View,
 }
 
 impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
@@ -101,6 +113,71 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
         } else if let Some(on_select) = &self.on_select {
             on_select(&item.selection(), window, cx);
         }
+    }
+
+    /// Where the view's top-left corner is in the window, `rem` pixels to
+    /// the window's rem: where this frame drew the world, less the pan it
+    /// drew it at, which later events this frame may have changed. `None`
+    /// before the frame is drawn.
+    fn view_origin(&self, rem: Pixels) -> Option<Point<Pixels>> {
+        let world = self.frame.drawn.get()?.bounds;
+        let pan = self.shown.pan();
+        Some(world.origin - point(rem * pan.x, rem * pan.y))
+    }
+
+    /// Zooms by `factor` about the window's point `at`.
+    pub(super) fn zoom_at(&self, factor: f32, at: Point<Pixels>, window: &Window, cx: &mut App) {
+        let canvas = self.canvas;
+        let rem = window.rem_size();
+        let Some(origin) = self.view_origin(rem) else {
+            return;
+        };
+        let about = point((at.x - origin.x) / rem, (at.y - origin.y) / rem);
+        self.state.update(cx, |state, cx| {
+            state.set_view(state.view(canvas).zoomed(factor, about), canvas, cx);
+        });
+    }
+
+    /// Zooms a `step` about the middle of the view above its controls, as
+    /// a button or key does, then brings the focused item back into sight
+    /// if the zoom took it out.
+    pub(super) fn step(&self, step: Step, window: &Window, cx: &mut App) {
+        let canvas = self.canvas;
+        let focused = self.state.update(cx, |state, cx| {
+            let view = state.view(canvas).stepped(step, canvas.middle());
+            state.set_view(view, canvas, cx);
+            state.focused(window)
+        });
+        if let Some(item) = focused {
+            self.reveal(&item, cx);
+        }
+    }
+
+    /// Follows a pan's pointer to the window's point `at`.
+    pub(super) fn pan_to(&self, at: Point<Pixels>, window: &Window, cx: &mut App) {
+        let (canvas, rem) = (self.canvas, window.rem_size());
+        self.state
+            .update(cx, |state, cx| state.pan_to(at, rem, canvas, cx));
+    }
+
+    /// Fits the world in the view, and keeps it fitted.
+    pub(super) fn fit(&self, cx: &mut App) {
+        self.state.update(cx, GraphState::fit);
+    }
+
+    /// Pans just far enough to show `item` whole, above the controls, as
+    /// when an arrow focuses an item out of sight.
+    fn reveal(&self, item: &Item<Id>, cx: &mut App) {
+        let (canvas, placement) = (self.canvas, &self.frame.placement);
+        let Some(center) = placement.center_in(item, canvas.world) else {
+            return;
+        };
+        let box_size = placement.size_of(item);
+        let half = gpui_kit::size(box_size.width / 2., box_size.height / 2.);
+        self.state.update(cx, |state, cx| {
+            let view = state.view(canvas).revealing(center, half, canvas);
+            state.set_view(view, canvas, cx);
+        });
     }
 
     /// Starts a drag's connect from `from`.
@@ -159,10 +236,9 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
     /// among nodes alone during a connect; with the graph focused but no
     /// item, to the Tab stop. Ties go to the first in model order.
     pub(super) fn move_focus(&self, direction: Direction, window: &mut Window, cx: &mut App) {
-        let rem = window.rem_size();
         let state = self.state.read(cx);
         let next = if let Some(from) = state.focused(window) {
-            let Some(at) = self.frame.center(&from, rem) else {
+            let Some(at) = self.frame.center(&from) else {
                 return;
             };
             let connecting = state.connecting().is_some();
@@ -173,7 +249,7 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
                 Item::Edge(..) => self.chips.reach(item) && !connecting,
             });
             let placed =
-                reachable.filter_map(|item| Some((item.clone(), self.frame.center(item, rem)?)));
+                reachable.filter_map(|item| Some((item.clone(), self.frame.center(item)?)));
             // At the graph's edge the arrow stops, rather than reaching
             // whatever holds the graph.
             let Some(next) = nav::nearest(at, direction, placed) else {
@@ -191,11 +267,12 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
         let handle = state.focus.get(&next).cloned();
         self.state.update(cx, |state, cx| {
             state.hush();
-            state.set_current(next, cx);
+            state.set_current(next.clone(), cx);
         });
         if let Some(handle) = handle {
             handle.focus(window, cx);
         }
+        self.reveal(&next, cx);
     }
 
     /// Starts a keyboard connect from the focused node.
