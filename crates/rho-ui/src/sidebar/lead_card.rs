@@ -310,15 +310,12 @@ impl SidebarView {
         let label = format!("{} done", line.count);
         // Its chevron under the rows' glyphs: the line's own inset, its
         // `px_2` (0.5 rem), and theirs.
-        let done = nested_line(
-            id,
-            label.clone(),
-            line.fold,
-            (lead.id.clone(), Self::toggle_settled),
-            cx,
-        )
-        .pl(rems(0.5 + UNDER.0))
-        .child(label);
+        let key = lead.id.clone();
+        let toggle =
+            move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle_settled(&key, cx);
+        let done = nested_line(id, label.clone(), line.fold, toggle, cx)
+            .pl(rems(0.5 + UNDER.0))
+            .child(label);
         let slot = div()
             .h(rems(FOLD_REMS))
             .px_2()

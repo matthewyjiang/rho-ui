@@ -112,9 +112,9 @@ impl Counts {
     }
 }
 
-/// Whether a line nested under a starter, its fold line, its settled line
-/// or a lead's done line, shows the sessions it heads. Each line's own
-/// field says what holds it open.
+/// Whether a folding line, a family's fold, settled or done line or the
+/// Leads header, shows what it heads. Each line's own field says what
+/// holds it open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
     /// The user opened it.

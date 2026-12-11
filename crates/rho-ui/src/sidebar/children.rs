@@ -15,7 +15,7 @@ use gpui_kit::{
     div, relative, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
-use rho_ui_core::{Child, ChildRole, Runtime, SessionKey};
+use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
     status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS, NEST_REMS,
@@ -180,11 +180,12 @@ impl SidebarView {
                 (counts.working, theme.blue, "working", "working"),
             ],
         );
+        let key = starter.id.clone();
         let line = nested_line(
             SharedString::from(format!("{}-fold", starter.element_id)),
             label,
             line.fold,
-            (starter.id.clone(), Self::toggle_fold),
+            move |this, cx| this.toggle_fold(&key, cx),
             cx,
         )
         .children(words);
@@ -199,11 +200,12 @@ impl SidebarView {
     pub(super) fn render_settled(&self, line: SettledLine, cx: &Context<'_, Self>) -> AnyElement {
         let starter = self.list.row_at(line.starter);
         let label = format!("{} settled", line.count);
+        let key = starter.id.clone();
         let settled = nested_line(
             SharedString::from(format!("{}-settled", starter.element_id)),
             label.clone(),
             line.fold,
-            (starter.id.clone(), Self::toggle_settled),
+            move |this, cx| this.toggle_settled(&key, cx),
             cx,
         )
         .child(label);
@@ -302,15 +304,14 @@ pub(crate) fn child_marks(
         .collect()
 }
 
-/// A line nested under starter `key`'s row, named `label`, that heads
-/// what `fold` says shows: a click `toggle`s it open or closed, with a
-/// chevron, unless something holds it open ([`Fold::Showing`]), which
-/// leaves out both.
+/// A line nested under a row, named `label`, that heads what `fold` says
+/// shows: a click calls `toggle`, with a chevron, unless something holds
+/// it open ([`Fold::Showing`]), which leaves out both.
 pub(super) fn nested_line(
     id: SharedString,
     label: String,
     fold: Fold,
-    (key, toggle): (SessionKey, Toggle),
+    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
     cx: &Context<'_, SidebarView>,
 ) -> impl ParentElement + Styled + IntoElement {
     let theme = cx.theme();
@@ -333,14 +334,10 @@ pub(super) fn nested_line(
         .when_some(chevron, |this, chevron| {
             this.cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(move |this, _, _, cx| toggle(this, &key, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
                 .child(Icon::new(chevron).xsmall())
         })
 }
-
-/// What a click on a nested line does to its starter's lines:
-/// [`SidebarView::toggle_fold`] or [`SidebarView::toggle_settled`].
-pub(super) type Toggle = fn(&mut SidebarView, &SessionKey, &mut Context<'_, SidebarView>);
 
 /// `line` in its slot of the list, indented as the children are.
 pub(super) fn nested_slot(line: impl IntoElement) -> AnyElement {

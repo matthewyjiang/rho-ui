@@ -582,7 +582,8 @@ pub enum Item {
     Child(usize),
     /// The line over the sessions of an active family settled or snoozed
     /// on their own ([`Row::away`]), under it as [`Item::Child`] while it
-    /// is open; see [`SettledLine`]. A click opens or closes it.
+    /// is open; see [`SettledLine`]. A click opens or closes it, unless
+    /// the session on screen is one of them, which holds it open.
     Settled(SettledLine),
     /// A shelf's header, with its count; it opens and folds the shelf.
     Header(Shelf),
