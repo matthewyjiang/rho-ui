@@ -64,8 +64,9 @@ rust-version = "1.100"
 # the parts of a link's grant a client names (`rho/mesh/grant/update`, the
 # `grant_updates` feature). 1.18 lists the reasoning levels each model takes
 # (`ModelChoice::reasoning`), and chooses the level of the sessions a session
-# starts (`started_session_reasoning`).
-rho-protocol = "1.18.0"
+# starts (`started_session_reasoning`). 1.19 reads a loaded session's
+# commands again from their files (`rho/session/commands/refresh`).
+rho-protocol = "1.19"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 
