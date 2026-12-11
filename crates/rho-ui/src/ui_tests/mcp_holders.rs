@@ -107,6 +107,9 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
     ui.wait_until("the tag in the header", |window, _, _| {
         label_of(window, "title-from").as_deref() == Some("from node0 · grok")
     });
+    ui.wait_for_session("its turn, loaded", |session| {
+        session.state().is_busy() && !session.entries().is_empty()
+    });
     ui.shot("header");
 }
 
