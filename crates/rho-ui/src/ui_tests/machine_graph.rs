@@ -4,6 +4,7 @@
 //! are and how they are linked, and each machine's devices are its
 //! satellites (`settings_view/machines/graph.rs`, `spread.rs`).
 
+use gpui_kit::component::{scroll::ScrollbarMode, Theme};
 use gpui_kit::{point, Point, ScrollDelta};
 use rho_ui_core::fake_bridge::{FakeBridge, DEVICE};
 use rho_ui_core::{LinkPath, LinkState};
@@ -584,4 +585,61 @@ fn a_graph_wider_than_the_page_scrolls_across() {
     let across = ScrollDelta::Pixels(point(px(-5000.), px(0.)));
     ui.act(|window, cx| window.scroll(node("local"), across, cx));
     ui.wait_until("i scrolled to", |window, _, _| !right_of_the_page(window));
+}
+
+/// The graph's view scrolls as the page, under the page's scrollbar: a
+/// wheel over the graph, which fits across, scrolls the view down to the
+/// inspector's foot, and the bar then sits at the page's right edge, beside
+/// the graph and the inspector rather than over them, its thumb at the
+/// view's foot and not at its top.
+#[test]
+fn the_view_scrolls_under_the_pages_scrollbar() {
+    let (mut ui, _daemons) = ten_machines("machine-graph-scrollbar", size(px(1200.), px(800.)));
+    ui.act(|window, cx| window.click(node("lab-gpu-2"), cx));
+    ui.wait_until("lab-gpu-2 in the inspector", |window, _, _| {
+        window.try_find("machine-head-state-lab-gpu-2").is_some()
+    });
+    ui.settle();
+    let before = ui.bounds_of("machine-inspector").bottom();
+    // Always shown, as on Windows, rather than faded in and out by the
+    // wall clock, as on Linux.
+    ui.cx
+        .update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    ui.act(|window, cx| window.scroll(node("local"), down, cx));
+    ui.shot("scrolled");
+    let view = ui.bounds_of("machine-graph-view");
+    let graph = ui.bounds_of("machine-graph");
+    let inspector = ui.bounds_of("machine-inspector");
+    assert!(
+        inspector.bottom() < before,
+        "the wheel over the graph scrolled the view"
+    );
+    assert!(
+        (inspector.bottom() - view.bottom()).abs() <= px(1.),
+        "the view at the inspector's foot: {inspector:?} in {view:?}"
+    );
+    // The graph, as tall as the view, and the inspector below it are over
+    // 4/3 of the view, so the thumb is under 3/4 of it: at the foot, it is
+    // clear of the view's top quarter.
+    assert!(
+        graph.size.height + inspector.size.height > view.size.height * (4. / 3.),
+        "the view's content too short to tell where its thumb is"
+    );
+    // Kit's bar is 16 pixels wide, its thumb inset from its edges: the
+    // middle of the page's right padding, beside the graph.
+    let edge = f64::from(graph.right());
+    let (top, bottom) = (f64::from(view.top()), f64::from(view.bottom()));
+    // The page's left padding, one flat color.
+    let blank = f64::from(view.left()) - 8.;
+    let rows = ui.drawn_rows(blank, edge + 2.0..edge + 14.0, top..bottom);
+    let quarter = (bottom - top) / 4.;
+    assert!(
+        rows.iter().any(|&y| y > bottom - quarter),
+        "no bar at the page's edge by the view's foot: rows {rows:?} in {view:?}"
+    );
+    assert!(
+        rows.iter().all(|&y| y > top + quarter),
+        "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
+    );
 }
