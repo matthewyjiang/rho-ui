@@ -50,9 +50,10 @@ use crate::{
 /// It measured 574 px at a 16 px rem, in rho-ui's narrowest window, 720 px.
 const WINDOW_REMS: f32 = 36.;
 /// Rows the window shows before it scrolls: about a week of projects for
-/// someone in a handful. At eight, the window measured 333 px tall at a
-/// 16 px rem, and in rho-ui's smallest window, 720 by 480 px, ran from
-/// 48.5 px (Kit's offset of a tenth) to 381.5 px.
+/// someone in a handful. At eight, with No project and Add project… under
+/// them, the window measured 369 px tall at a 16 px rem, and in rho-ui's
+/// smallest window, 720 by 480 px, ran from 48.5 px (Kit's offset of a
+/// tenth) to 417.5 px.
 const WINDOW_ROWS: u8 = 8;
 /// A row's height: measured at 32 px with a 16 px rem and 40 px with a
 /// 20 px rem.
@@ -109,9 +110,9 @@ impl ProjectPicker {
         }
     }
 
-    /// The window's content: the search and the projects, then Add
-    /// project…. The list is as tall as its matches, up to
-    /// [`WINDOW_ROWS`].
+    /// The window's content: the search and the projects, then No project
+    /// and Add project…, which stay in sight however long the list. The
+    /// list is as tall as its matches, up to [`WINDOW_ROWS`].
     pub(super) fn render_window(
         &mut self,
         window: &mut Window,
@@ -139,7 +140,22 @@ impl ProjectPicker {
                 ),
             )
             .child(Separator::horizontal())
+            .child(div().px_1().pt_1().child(self.render_no_project(cx)))
             .child(h_flex().px_2().py_1p5().child(self.render_add(cx)))
+    }
+
+    /// No project's row, under the list: picks it.
+    fn render_no_project(&self, cx: &mut Context<'_, Self>) -> ListItem {
+        let radius = cx.theme().radius;
+        self.list
+            .read(cx)
+            .delegate()
+            .no_project_item(cx)
+            .rounded(radius)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let machine = this.list.read(cx).delegate().machine().clone();
+                this.picked(Pick::NoProject(machine), window, cx);
+            }))
     }
 
     /// The quiet controls under a session's draft's composer: with more
@@ -205,7 +221,7 @@ impl ProjectPicker {
         let list = self.list.read(cx).delegate();
         let machine = list.machine();
         let presence = list.presence(machine, cx);
-        if presence.takes_drafts() || matches!(presence, Presence::Asleep(_)) {
+        if presence.takes_drafts() || presence.is_asleep() {
             return None;
         }
         let machines = list.machines.read(cx);
@@ -252,9 +268,7 @@ impl ProjectPicker {
         } else {
             button.into_any_element()
         };
-        let asleep = presence
-            .words()
-            .filter(|_| matches!(presence, Presence::Asleep(_)));
+        let asleep = presence.words().filter(|_| presence.is_asleep());
         Some(
             h_flex()
                 .gap_1()
@@ -298,14 +312,14 @@ impl ProjectList {
         // Every checkout on the draft's machine, while it takes drafts; for
         // each other project, its newest checkout on a machine that takes
         // drafts, else its newest.
-        let here_takes = self.reached(&machine, cx);
+        let here_takes = self.takes_drafts(&machine, cx);
         let ranks: HashMap<usize, u8> = order
             .iter()
             .map(|&ix| {
                 let held = workspaces.get(ix).machine();
                 let rank = if *held == machine && here_takes {
                     0
-                } else if self.reached(held, cx) {
+                } else if self.takes_drafts(held, cx) {
                     1
                 } else {
                     2
@@ -345,7 +359,6 @@ impl ProjectList {
                     .filter(|&ix| Some(ix) != own && listed(ix))
                     .map(Row::Project),
             )
-            .chain(contains_ignore_case(super::NO_PROJECT, query).then_some(Row::NoProject))
             .collect()
     }
 
@@ -358,6 +371,7 @@ impl ProjectList {
         let workspace = self.workspaces.read(cx).get(ix);
         let held = workspace.machine().clone();
         let presence = self.presence(&held, cx);
+        let takes = presence.takes_drafts();
         let root = workspace.place().clone();
         let elsewhere = held != *self.machine();
         let tag = elsewhere.then(|| self.machine_tag(&held, presence, cx));
@@ -366,8 +380,8 @@ impl ProjectList {
         // until the clone lands.
         let cloning = workspace
             .origin()
-            .filter(|origin| self.cloning.as_deref() == Some(*origin))
-            .map(|origin| self.clone_tag(origin, cx));
+            .filter(|origin| self.clones(origin))
+            .map(|_| Self::cloning_tag(cx));
         let projects = self.projects.clone();
         let clone = elsewhere
             .then(|| workspace.origin().and_then(Source::new))
@@ -384,7 +398,7 @@ impl ProjectList {
         ListItem::new(element_id(&root))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(toggled)
-            .disabled(!self.reached(&held, cx))
+            .disabled(!takes)
             .on_hover(hover)
             .child(
                 line(
@@ -393,9 +407,7 @@ impl ProjectList {
                     workspace.path.clone(),
                     cx,
                 )
-                .when(!self.reached(&held, cx), |this| {
-                    this.opacity(super::UNAVAILABLE_OPACITY)
-                })
+                .when(!takes, |this| this.opacity(super::UNAVAILABLE_OPACITY))
                 .child(
                     h_flex()
                         .flex_shrink_0()
@@ -431,7 +443,7 @@ impl ProjectList {
     fn machine_tag(&self, machine: &MachineId, presence: Presence, cx: &App) -> AnyElement {
         let machines = self.machines.read(cx);
         let label = machines.label(machine);
-        let asleep = matches!(presence, Presence::Asleep(_));
+        let asleep = presence.is_asleep();
         let unreachable = !asleep && !presence.takes_drafts();
         let says = if asleep {
             format!("{label}, asleep")

@@ -1,8 +1,8 @@
 //! The project a new session starts in, chosen in the project window that
 //! New session opens over the draft ([`crate::draft::DraftView`]): a
 //! searchable list of the user's [`Projects`] on every machine, the draft's
-//! own first, then the rest most recently used first, with No project
-//! last (see [`session`]). A project is one repository, whichever machines
+//! own first, then the rest most recently used first, and under them No
+//! project, in sight however long the list (see [`session`]). A project is one repository, whichever machines
 //! hold a checkout of it and whatever branch each is on, so it lists once.
 //! Right-click one on another machine to clone it to the draft's machine
 //! instead, from its origin remote, into that machine's clone folder (see
@@ -22,8 +22,7 @@
 //! the session instead of its checkout; see [`Checkout`]. The choice holds
 //! for new sessions after it, across runs too ([`LastCheckout`]).
 //!
-//! After the projects, No project starts the session in a scratch folder of
-//! its own instead (see [`crate::no_project`]), for work that belongs to no
+//! No project starts the session in a scratch folder of its own instead (see [`crate::no_project`]), for work that belongs to no
 //! repository. It is never the draft's default.
 //!
 //! A project's age and the check read [`Workspaces`]: the saved sessions
@@ -520,17 +519,17 @@ impl ProjectPicker {
         }
     }
 
-    /// Puts the keyboard in the search field, the current project
-    /// selected, else the first project: Enter never takes No project
-    /// unless the draft is in no project already. A lead's draft selects
-    /// its first project.
+    /// Puts the keyboard in the search field, the draft's project
+    /// selected, else the first project: Enter takes a project, and No
+    /// project is a click under the list. A lead's draft selects its first
+    /// project.
     pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.list.update(cx, |list, cx| {
             let delegate = list.delegate();
             let first = delegate
                 .rows
                 .iter()
-                .position(|row| !matches!(row, Row::NoProject | Row::NoneHere))
+                .position(|row| *row != Row::NoneHere)
                 .map(|row| IndexPath::default().row(row));
             let row = delegate
                 .current_row()
@@ -549,11 +548,6 @@ impl ProjectPicker {
     fn pick(&mut self, ix: IndexPath, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         let root = match list.rows.get(ix.row).cloned() {
-            Some(Row::NoProject) => {
-                let machine = list.machine().clone();
-                self.picked(Pick::NoProject(machine), window, cx);
-                return;
-            }
             Some(Row::Project(ix)) if list.lead().is_some() => {
                 self.change_picks(window, cx, |picks, landing, _| picks.toggle(ix, landing));
                 return;
@@ -565,7 +559,7 @@ impl ProjectPicker {
             // A session's draft moves there, whichever machine holds it.
             Some(Row::Project(ix)) => {
                 let workspace = list.workspaces.read(cx).get(ix);
-                if !list.reached(workspace.machine(), cx) {
+                if !list.takes_drafts(workspace.machine(), cx) {
                     return;
                 }
                 workspace.place().clone()
@@ -645,7 +639,7 @@ impl ProjectPicker {
         let host = list.workspaces.read(cx).host(&machine);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
         let style = PathStyle::of(&machine);
-        self.set_cloning(Some(source.url.clone()), cx);
+        self.set_cloning(Some((machine.clone(), source.url.clone())), cx);
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let cloned = cloning::clone(host, source.clone(), folder, style).await;
@@ -663,9 +657,9 @@ impl ProjectPicker {
         .detach();
     }
 
-    fn set_cloning(&mut self, url: Option<String>, cx: &mut Context<'_, Self>) {
+    fn set_cloning(&mut self, clone: Option<(MachineId, String)>, cx: &mut Context<'_, Self>) {
         self.list.update(cx, |list, cx| {
-            list.delegate_mut().cloning = url;
+            list.delegate_mut().cloning = clone;
             cx.notify();
         });
         cx.notify();
@@ -849,7 +843,7 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         let color = presence.color(cx);
         let theme = cx.theme();
-        let asleep = matches!(presence, Presence::Asleep(_));
+        let asleep = presence.is_asleep();
         h_flex()
             .id(id.clone())
             .test_support()
@@ -887,7 +881,6 @@ impl ProjectPicker {
         let list = self.list.read(cx);
         let delegate = list.delegate();
         Some(match delegate.rows.get(list.selected_index()?.row)? {
-            Row::NoProject => NO_PROJECT_ID.to_owned(),
             Row::Project(ix) => {
                 element_id(delegate.workspaces.read(cx).get(*ix).place()).to_string()
             }
@@ -1080,8 +1073,6 @@ struct Folder {
 /// One row of the list.
 #[derive(Clone, PartialEq)]
 enum Row {
-    /// No project: a scratch folder of the session's own.
-    NoProject,
     /// A project's checkout: the index of its folder in the workspaces. On
     /// the draft's machine in a lead's draft; on any in a session's.
     Project(usize),
@@ -1133,8 +1124,8 @@ struct ProjectList {
     rows: Vec<Row>,
     /// How many rows a lead's draft's list holds with no search.
     listed: usize,
-    /// The URL of the repository being cloned.
-    cloning: Option<String>,
+    /// The machine a repository is being cloned to, and its URL.
+    cloning: Option<(MachineId, String)>,
     /// Unix seconds of each listed project's newest session, by workspace
     /// index; 0 with none.
     last_used: Vec<(usize, i64)>,
@@ -1224,25 +1215,33 @@ impl ProjectList {
         self.refilter(cx);
     }
 
+    /// Whether `url` is cloning to the draft's machine.
+    fn clones(&self, url: &str) -> bool {
+        self.cloning
+            .as_ref()
+            .is_some_and(|(machine, cloning)| machine == self.machine() && cloning == url)
+    }
+
     /// What a row that clones `url` shows on its right, muted: Clone to the
-    /// draft's machine, or while it clones, a spinner.
+    /// draft's machine, or while it clones there, [`Self::cloning_tag`].
     fn clone_tag(&self, url: &str, cx: &App) -> AnyElement {
-        let tag = h_flex()
-            .flex_shrink_0()
-            .gap_1()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground);
-        if self.cloning.as_deref() == Some(url) {
-            return tag
-                .id("project-cloning")
-                .test_support()
-                .child(Spinner::new().xsmall())
-                .child("Cloning…")
-                .into_any_element();
+        if self.clones(url) {
+            return Self::cloning_tag(cx);
         }
         let machine = self.machines.read(cx).label(self.machine());
-        tag.child(Icon::new(gpui_kit::assets::IconName::Download).xsmall())
+        tag(cx)
+            .child(Icon::new(gpui_kit::assets::IconName::Download).xsmall())
             .child(format!("Clone to {machine}"))
+            .into_any_element()
+    }
+
+    /// A spinner and "Cloning…", muted, `project-cloning`.
+    fn cloning_tag(cx: &App) -> AnyElement {
+        tag(cx)
+            .id("project-cloning")
+            .test_support()
+            .child(Spinner::new().xsmall())
+            .child("Cloning…")
             .into_any_element()
     }
 
@@ -1344,18 +1343,13 @@ impl ProjectList {
             .collect()
     }
 
-    /// The row of the draft's project, or No project, if it matches the
-    /// search.
+    /// The row of the draft's project, if it matches the search.
     fn current_row(&self) -> Option<IndexPath> {
-        let row = match self.start()? {
-            Pick::NoProject(_) => self.rows.iter().position(|row| *row == Row::NoProject)?,
-            Pick::Folder(_) => {
-                let checked = self.checked?;
-                self.rows
-                    .iter()
-                    .position(|row| matches!(row, Row::Project(ix) if *ix == checked))?
-            }
-        };
+        let checked = self.checked?;
+        let row = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Project(ix) if *ix == checked))?;
         Some(IndexPath::default().row(row))
     }
 
@@ -1369,7 +1363,7 @@ impl ProjectList {
     }
 
     /// No project's row: a tile without a badge, and its scratch root.
-    fn no_project_item(&self, cx: &App) -> ListItem {
+    pub(super) fn no_project_item(&self, cx: &App) -> ListItem {
         let toggled = if matches!(self.start(), Some(Pick::NoProject(_))) {
             Toggled::True
         } else {
@@ -1391,9 +1385,9 @@ impl ProjectList {
             ))
     }
 
-    /// Whether rho-ui can start a session on `machine` now, or once it
-    /// wakes: not one it can't reach.
-    fn reached(&self, machine: &MachineId, cx: &App) -> bool {
+    /// Whether a draft can move to `machine` ([`Presence::takes_drafts`]):
+    /// not one asleep or unreachable.
+    fn takes_drafts(&self, machine: &MachineId, cx: &App) -> bool {
         self.presence(machine, cx).takes_drafts()
     }
 
@@ -1649,7 +1643,6 @@ impl ListDelegate for ProjectList {
     ) -> Option<ListItem> {
         let radius = cx.theme().radius;
         let item = match self.rows.get(ix.row)? {
-            Row::NoProject => self.no_project_item(cx),
             Row::Add(folder) => ListItem::new("project-typed")
                 .accessibility_label(folder.shown.clone())
                 .child(self.folder_row(
@@ -1703,8 +1696,8 @@ impl ListDelegate for ProjectList {
         _: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> impl IntoElement {
-        // No project lists for an empty search, so only a search empties
-        // the list.
+        // The window opens only with a project to list, so only a search
+        // empties it.
         v_flex()
             .size_full()
             .items_center()
@@ -1740,6 +1733,15 @@ pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
         div().truncate().child(workspace.path.clone()),
         cx,
     )
+}
+
+/// A muted tag on a row's right: [`ProjectList::clone_tag`].
+fn tag(cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
 }
 
 /// One line of the project window: a tile, the name, and after it the

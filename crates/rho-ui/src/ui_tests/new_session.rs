@@ -56,6 +56,50 @@ fn the_way_out_leaves_the_project_and_the_window_brings_one_back() {
     shots(&mut ui, "narrow-window");
 }
 
+/// However many projects the window lists, No project stays in sight
+/// under them, and picks no project.
+#[test]
+fn no_project_stays_in_sight_under_a_long_list() {
+    let paths: Vec<String> = (0..12).map(|n| format!("/w/p{n:02}")).collect();
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "ns-long-list",
+        daemon.target(),
+        Some(daemon),
+        Projects::of(paths.iter().map(String::as_str)),
+    );
+    ui.click("new-session");
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-picker")
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    ui.frame();
+    ui.act(|window, _| {
+        let picker = bounds(window, "project-picker").expect("the window");
+        let rows: Vec<_> = paths
+            .iter()
+            .filter_map(|path| window.try_find(format!("project-local:{path}")))
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .map(|row| row.bounds())
+            .collect();
+        assert!(rows.len() < paths.len(), "the list scrolls");
+        let none = bounds(window, "project-none").expect("No project");
+        assert!(none.bottom() <= picker.bottom(), "in the window");
+        assert!(
+            rows.iter().all(|row| row.bottom() <= none.top()),
+            "under the projects"
+        );
+    });
+    ui.click("project-none");
+    ui.settle();
+    ui.wait_until("the draft in no project", |window, cx, app| {
+        !is_visible(window, "project-picker")
+            && app
+                .draft()
+                .is_some_and(|draft| draft.read(cx).in_no_project(cx))
+    });
+}
+
 /// With no project yet, New session opens no window: the page asks what
 /// to build, and offers to add a project, which opens the folder chooser.
 #[test]
@@ -104,6 +148,8 @@ fn the_sidebar_filtered_to_one_project_skips_the_window() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "project-picker"), "no window");
     });
+    // Its one session opened there, not elsewhere first.
+    assert_eq!(ui.fake().cwd("new-1").as_deref(), Some(Path::new("/w/b")));
 }
 
 /// Opens the app on this machine and `gone`, whose socket no daemon
@@ -241,9 +287,12 @@ fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
     let repo = rho_ui_core::platform::canonicalize(checkout.path()).expect("it resolves");
     let git = |args: &[&str]| crate::local::test::git(&repo, args);
     git(&["init", "-q", "-b", "main"]);
-    git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
+    // Never fetched: the workstation holds its clones.
+    let origin = format!("file://{}/widgets", repo.display());
+    git(&["remote", "add", "origin", &origin]);
     let local = FakeDaemon::start(Script::default());
     let remote = FakeDaemon::start(Script::default());
+    remote.hold(Answers::Clones);
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -295,6 +344,9 @@ fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
     ui.frame();
     shots(&mut ui, "menu");
     click_menu_item(&mut ui, "Clone to Workstation");
+    ui.wait_until("the clone asked", |_, _, _| {
+        remote.waiting(Answers::Clones) == 1
+    });
     ui.act(|window, _| {
         let cloning = window.within(row).try_find("project-cloning");
         assert!(cloning.is_some(), "the row says it clones");
@@ -382,11 +434,18 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     ui.act(|window, cx| window.input(&url, cx));
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     // Enter clones; before it lands, the draft leaves for No project.
+    ui.fake().hold(Answers::Clones);
     ui.act(|window, cx| {
         window.press("enter", cx);
         window.press("escape", cx);
     });
+    ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.act(|window, cx| window.click("draft-no-project", cx));
+    ui.wait_until("the draft in no project", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).in_no_project(cx))
+    });
+    ui.fake().release(Answers::Clones);
     let clone = folder.join("thing");
     ui.wait_until("the clone on the list", move |_, cx, app| {
         app.projects(cx).contains(&Place::local(&clone))

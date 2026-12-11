@@ -1723,19 +1723,16 @@ impl RhoApp {
             .filtered_project()
             .cloned()
             .filter(|project| self.machines.read(cx).get(&project.machine).is_some());
-        self.new_draft(Kind::Session, Runtime::Rho, filtered.clone(), window, cx);
+        let skip_window = filtered.is_some();
+        self.new_draft(Kind::Session, Runtime::Rho, filtered, window, cx);
         let Pane::Draft(view) = &self.pane else {
             return;
         };
         let machine = &view.read(cx).cwd().machine;
-        if filtered.is_none() && self.onboarding.read(cx).journey(machine).is_some() {
+        if skip_window || self.onboarding.read(cx).journey(machine).is_some() {
             return;
         }
-        view.update(cx, |draft, cx| match filtered {
-            // An empty draft reused may be in another.
-            Some(project) => draft.move_to_project(project, window, cx),
-            None => draft.choose_project(window, cx),
-        });
+        view.update(cx, |draft, cx| draft.choose_project(window, cx));
     }
 
     /// Shows a draft for a new session in the project of the session or
@@ -1752,7 +1749,8 @@ impl RhoApp {
 
     /// Shows a draft of `kind` and opens its session right away, on
     /// `runtime`, in `start` if given, else where a new session starts
-    /// ([`Self::new_session_cwd`]): a lead's on that machine.
+    /// ([`Self::new_session_cwd`]): a lead's on that machine. An empty
+    /// draft reused moves to `start`.
     fn new_draft(
         &mut self,
         kind: Kind,
@@ -1776,6 +1774,9 @@ impl RhoApp {
             let same_runtime = draft.runtime() == runtime;
             if draft.kind() == kind && !draft.has_message(cx) && !scratch && same_runtime {
                 let view = view.clone();
+                if let Some(start) = start {
+                    view.update(cx, |draft, cx| draft.move_to_project(start, window, cx));
+                }
                 self.show(Pane::Draft(view), window, cx);
                 return;
             }

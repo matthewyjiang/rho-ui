@@ -17,8 +17,10 @@ use rho_protocol::{
 };
 
 use super::{
+    hold,
     host::{blocking, checkout, failed, git_dir, git_line, host_path, path, project, stream_out},
     service::Fake,
+    Answers,
 };
 
 /// `git diff` as rho runs it, for a patch that keeps git's own bytes.
@@ -264,6 +266,8 @@ impl GitService for Fake {
         let GitCloneParams {
             url, folder, name, ..
         } = params;
+        let wait = self.lock().answer_holds.of(Answers::Clones).arrive();
+        hold::released(wait).await?;
         let folder = path(&folder);
         let (dest, cloned) = blocking(move || clone(&url, &folder, &name))
             .await

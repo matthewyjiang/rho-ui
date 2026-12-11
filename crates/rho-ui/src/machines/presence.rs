@@ -166,6 +166,10 @@ impl Presence {
         }
     }
 
+    pub(crate) fn is_asleep(self) -> bool {
+        matches!(self, Self::Asleep(_))
+    }
+
     /// The colour of its dot, for all but [`Self::Asleep`], which a moon
     /// marks: as the Machines page colours a machine's.
     pub(crate) fn color(self, cx: &App) -> Hsla {
