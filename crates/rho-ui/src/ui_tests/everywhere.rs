@@ -15,7 +15,7 @@ use rho_ui_core::{
 use super::devices::{redeem_as, TOKEN};
 use super::join::scroll_to_foot_of;
 use super::machine_graph::WIDE;
-use super::machine_links::{node, open_machines, to_details, to_graph, two_hours_ago};
+use super::machine_links::{handle, node, open_machines, to_details, to_graph, two_hours_ago};
 use super::*;
 
 /// A fake machine on rho 3.19 named `name`.
@@ -354,7 +354,7 @@ fn a_new_machine_links_with_every_machine_another_is_linked_with() {
     ui.wait_until("both machines' nodes", |window, _, _| {
         is_visible(window, node("local")) && is_visible(window, node("nas"))
     });
-    ui.act(|window, cx| window.drag_to(node("nas"), node("local"), cx));
+    ui.act(|window, cx| window.drag_to(handle("nas"), node("local"), cx));
     ui.wait_until("the offer to link the rest", |window, _, _| {
         window.try_find("link-also-all").is_some()
     });

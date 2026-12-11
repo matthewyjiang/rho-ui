@@ -13,14 +13,17 @@ use gpui_kit::{
     WindowHandle, WindowOptions,
 };
 use rho_ui_widgets::graph::{
-    Canvas, ConnectRole, ConnectTarget, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState,
-    Layout, Node, Satellite, Selection, Spotlight, Verdict, MOST_ZOOM,
+    Canvas, ConnectRole, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout, Node,
+    Satellite, Selection, Spotlight, Verdict, MOST_ZOOM,
 };
 
 type Id = &'static str;
 
-/// Each connect the graph asked for: from where, to what.
-type Connects = Rc<RefCell<Vec<(Id, ConnectTarget<Id>)>>>;
+/// Each connect the graph asked for: from where, to where.
+type Connects = Rc<RefCell<Vec<(Id, Id)>>>;
+
+/// Each move the graph told of: the node, and how far it went in rems.
+type Moves = Rc<RefCell<Vec<(Id, Point<f32>)>>>;
 
 /// Why `vps` refuses every connect.
 const REFUSED: &str = "vps takes no connects";
@@ -33,16 +36,18 @@ struct Fixture {
     selected: Option<Selection<Id>>,
     spotlight: Option<Spotlight<Id>>,
     connects: Connects,
+    moves: Moves,
+    canvas: Canvas,
     /// Each node's state as last drawn.
     drawn: Rc<RefCell<Vec<(Id, ItemState)>>>,
 }
 
 impl Render for Fixture {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let connects = Rc::clone(&self.connects);
+        let (connects, moves) = (Rc::clone(&self.connects), Rc::clone(&self.moves));
         let drawn = Rc::clone(&self.drawn);
         drawn.borrow_mut().clear();
-        Graph::new(&self.graph, self.layout.clone(), CANVAS)
+        Graph::new(&self.graph, self.layout.clone(), self.canvas)
             .node_size(size(rems(11.25), rems(2.75)))
             .selected(self.selected.clone())
             .spotlight(self.spotlight.clone())
@@ -62,9 +67,10 @@ impl Render for Fixture {
                     Verdict::Allow
                 }
             })
-            .on_connect(move |from, target, _, _| {
-                connects.borrow_mut().push((*from, target.clone()));
+            .on_connect(move |from, to, _, _| {
+                connects.borrow_mut().push((*from, *to));
             })
+            .on_move(move |id, by, _| moves.borrow_mut().push((*id, by)))
     }
 }
 
@@ -82,6 +88,7 @@ fn mesh() -> GraphModel<Id> {
 
 /// A canvas as big as the window, 784 by 560 pixels, its world too.
 const CANVAS: Canvas = Canvas {
+    origin: Point { x: 0., y: 0. },
     world: Size {
         width: rems(49.),
         height: rems(35.),
@@ -116,6 +123,8 @@ fn open(cx: &mut TestAppContext, model: GraphModel<Id>) -> (WindowHandle<Root>, 
                     selected: None,
                     spotlight: None,
                     connects: Rc::default(),
+                    moves: Rc::default(),
+                    canvas: CANVAS,
                     drawn: Rc::default(),
                 })
             },
@@ -127,6 +136,11 @@ fn open(cx: &mut TestAppContext, model: GraphModel<Id>) -> (WindowHandle<Root>, 
 
 fn node(id: Id) -> ElementId {
     Selection::Node(id).element_id()
+}
+
+/// Node `id`'s connect handle.
+fn handle(id: Id) -> ElementId {
+    Selection::handle_element_id(id)
 }
 
 fn edge(a: Id, b: Id) -> ElementId {
@@ -263,31 +277,172 @@ fn a_spotlight_lights_its_path_and_fades_the_rest(cx: &mut TestAppContext) {
     }
 }
 
-/// A drag from one node onto another connects them when the owner allows
-/// it, and says why not, without connecting, when it doesn't. Off every
-/// node it connects to the empty canvas where it was dropped.
+/// A drag from one node's handle onto another node connects them when the
+/// owner allows it, and says why not, without connecting, when it doesn't.
+/// Off every node it connects nothing.
 #[gpui_kit::test]
 fn a_drag_connects_where_the_owner_allows(cx: &mut TestAppContext) {
     let (window, fixture) = open(cx, mesh());
     let connects = cx.read(|cx| Rc::clone(&fixture.read(cx).connects));
 
     on_window(cx, window, |window, cx| {
-        window.drag_to(node("hub"), node("lab"), cx);
+        window.drag_to(handle("hub"), node("lab"), cx);
     });
-    assert_eq!(*connects.borrow(), [("hub", ConnectTarget::Node("lab"))]);
+    assert_eq!(*connects.borrow(), [("hub", "lab")]);
 
     on_window(cx, window, |window, cx| {
-        window.drag_to(node("hub"), node("vps"), cx);
+        window.drag_to(handle("hub"), node("vps"), cx);
     });
     assert_eq!(connects.borrow().len(), 1, "a refused drop connected");
     assert_eq!(announcement(cx, &fixture), REFUSED);
 
     let empty = point(px(40.), px(500.));
     on_window(cx, window, |window, cx| {
-        let from = window.find(node("mac")).bounds().center();
+        let from = window.find(handle("mac")).bounds().center();
         window.drag(from, empty, cx);
     });
-    assert_eq!(connects.borrow()[1], ("mac", ConnectTarget::Empty(empty)));
+    assert_eq!(
+        connects.borrow().len(),
+        1,
+        "a drop on empty canvas connected"
+    );
+}
+
+/// A drag on a node's body moves it and its satellite with the pointer,
+/// and connects nothing; let go, the owner learns how far it went in the
+/// world's rems, which at a zoom under 100% is further than the pointer
+/// went. A press that wanders a few pixels is a click: it moves nothing.
+#[gpui_kit::test]
+fn a_drag_on_a_node_moves_it_and_its_satellites(cx: &mut TestAppContext) {
+    let (window, fixture) = open(cx, mesh());
+    let (connects, moves) = cx.read(|cx| {
+        let fixture = fixture.read(cx);
+        (Rc::clone(&fixture.connects), Rc::clone(&fixture.moves))
+    });
+    // Past GPUI's 2-pixel drag threshold, short of a move.
+    on_window(cx, window, |window, cx| {
+        let from = window.find(node("hub")).bounds().center() - point(px(40.), px(0.));
+        // The first step starts the drag, the second moves it: 3.5 pixels
+        // from the press in all.
+        mouse_down(window, from, cx);
+        mouse_drag(window, from + point(px(2.5), px(0.)), cx);
+        mouse_drag(window, from + point(px(3.5), px(0.)), cx);
+        mouse_up(window, from + point(px(3.5), px(0.)), cx);
+    });
+    on_window(cx, window, |_, _| {});
+    assert!(moves.borrow().is_empty(), "a wandering click moved");
+    let zoom = zoom(cx, &fixture);
+    assert!(zoom < 1., "fitted at {zoom}");
+    let by = point(px(60.), px(30.));
+    let boxes = |window: &mut Window| {
+        [node("hub"), node("phone")].map(|id| window.find(id).bounds().center())
+    };
+    let (before, during) = on_window(cx, window, |window, cx| {
+        let before = boxes(window);
+        // Left of the middle, clear of the handle on the right edge.
+        let from = before[0] - point(px(40.), px(0.));
+        mouse_down(window, from, cx);
+        mouse_drag(window, from + point(px(30.), px(15.)), cx);
+        mouse_drag(window, from + by, cx);
+        window.render_frame(cx);
+        let during = boxes(window);
+        mouse_up(window, from + by, cx);
+        (before, during)
+    });
+    let after = on_window(cx, window, |window, _| boxes(window));
+    for (was, now) in before.iter().zip(&during) {
+        assert!(close(*now, *was + by), "at {now:?}, was at {was:?}");
+    }
+    assert!(connects.borrow().is_empty(), "a move connected");
+    let moves = moves.borrow().clone();
+    let [(id, went)] = moves[..] else {
+        panic!("moves: {moves:?}");
+    };
+    assert_eq!(id, "hub");
+    let rem = 16. * zoom;
+    assert!(
+        (went.x - 60. / rem).abs() < 0.01 && (went.y - 30. / rem).abs() < 0.01,
+        "went {went:?} at {zoom}"
+    );
+    // This owner keeps no place, so hub goes back to its spot.
+    assert_eq!(after, before);
+}
+
+/// A move that ends in a fitted view holds the view as its last step
+/// showed it, though the world grew during the move, and grows again once
+/// the owner keeps the node where it went.
+#[gpui_kit::test]
+fn a_move_holds_the_view_it_ends_in(cx: &mut TestAppContext) {
+    let (window, fixture) = open(cx, mesh());
+    let from = on_window(cx, window, |window, cx| {
+        let from = window.find(node("hub")).bounds().center() - point(px(40.), px(0.));
+        mouse_down(window, from, cx);
+        mouse_drag(window, from + point(px(20.), px(0.)), cx);
+        from
+    });
+    let fitted = zoom(cx, &fixture);
+    cx.update(|cx| {
+        fixture.update(cx, |fixture, cx| {
+            fixture.canvas.world.width = fixture.canvas.world.width * 2.;
+            cx.notify();
+        });
+    });
+    let to = from + point(px(30.), px(0.));
+    on_window(cx, window, |window, cx| mouse_drag(window, to, cx));
+    let grown = zoom(cx, &fixture);
+    assert!(grown < fitted, "{grown} at {fitted}");
+    on_window(cx, window, |window, cx| mouse_up(window, to, cx));
+    on_window(cx, window, |_, _| {});
+    assert_eq!(zoom(cx, &fixture), grown);
+    // The owner keeps the node where it went, and the world grows again:
+    // the view holds, where a fit would shrink it.
+    cx.update(|cx| {
+        fixture.update(cx, |fixture, cx| {
+            fixture.canvas.world.width = fixture.canvas.world.width * 2.;
+            cx.notify();
+        });
+    });
+    on_window(cx, window, |_, _| {});
+    assert_eq!(zoom(cx, &fixture), grown);
+}
+
+/// Escape during a drag, from a node's handle or its body, cancels it and
+/// says so, with focus anywhere before the press: nothing connects, nothing
+/// moves, and the view still fits.
+#[gpui_kit::test]
+fn escape_cancels_a_drag_from_a_handle_or_a_body(cx: &mut TestAppContext) {
+    for from_handle in [true, false] {
+        let (window, fixture) = open(cx, mesh());
+        let (connects, moves) = cx.read(|cx| {
+            let fixture = fixture.read(cx);
+            (Rc::clone(&fixture.connects), Rc::clone(&fixture.moves))
+        });
+        let fitted = zoom(cx, &fixture);
+        let lab = on_window(cx, window, |window, cx| {
+            let from = if from_handle {
+                window.find(handle("hub")).bounds().center()
+            } else {
+                window.find(node("hub")).bounds().center() - point(px(40.), px(0.))
+            };
+            let lab = window.find(node("lab")).bounds().center();
+            mouse_down(window, from, cx);
+            mouse_drag(window, from + point(px(20.), px(20.)), cx);
+            mouse_drag(window, lab, cx);
+            window.press("escape", cx);
+            mouse_up(window, lab, cx);
+            lab
+        });
+        on_window(cx, window, |window, _| {
+            assert!(window.find(node("lab")).bounds().contains(&lab));
+        });
+        assert!(
+            connects.borrow().is_empty(),
+            "a cancelled connect connected"
+        );
+        assert!(moves.borrow().is_empty(), "a cancelled move moved");
+        assert_eq!(announcement(cx, &fixture), "Cancelled");
+        assert_eq!(zoom(cx, &fixture), fitted);
+    }
 }
 
 /// While a drag is under way, every other node shows whether it would take
@@ -296,7 +451,7 @@ fn a_drag_connects_where_the_owner_allows(cx: &mut TestAppContext) {
 fn a_drag_shows_each_node_whether_it_takes_the_drop(cx: &mut TestAppContext) {
     let (window, fixture) = open(cx, mesh());
     on_window(cx, window, |window, cx| {
-        let from = window.find(node("hub")).bounds().center();
+        let from = window.find(handle("hub")).bounds().center();
         mouse_down(window, from, cx);
         mouse_drag(window, from + point(px(40.), px(40.)), cx);
         window.render_frame(cx);
@@ -362,7 +517,7 @@ fn the_keyboard_selects_and_connects(cx: &mut TestAppContext) {
         "a connect moves between nodes"
     );
     on_window(cx, window, |window, cx| window.press("enter", cx));
-    assert_eq!(*connects.borrow(), [("mac", ConnectTarget::Node("hub"))]);
+    assert_eq!(*connects.borrow(), [("mac", "hub")]);
 
     on_window(cx, window, |window, cx| {
         window.press("c", cx);
@@ -412,7 +567,7 @@ fn a_drag_let_go_outside_the_graph_ends_its_connect(cx: &mut TestAppContext) {
     let (window, fixture) = open(cx, mesh());
     let connects = cx.read(|cx| Rc::clone(&fixture.read(cx).connects));
     on_window(cx, window, |window, cx| {
-        let from = window.find(node("hub")).bounds().center();
+        let from = window.find(handle("hub")).bounds().center();
         window.drag(from, point(px(900.), px(900.)), cx);
         window.render_frame(cx);
     });
@@ -425,30 +580,42 @@ fn a_drag_let_go_outside_the_graph_ends_its_connect(cx: &mut TestAppContext) {
 }
 
 /// A drag whose node goes from the model before its drop connects
-/// nothing.
+/// nothing, from its handle, and moves nothing, from its body.
 #[gpui_kit::test]
-fn a_drag_from_a_node_that_went_connects_nothing(cx: &mut TestAppContext) {
-    let (window, fixture) = open(cx, mesh());
-    let connects = cx.read(|cx| Rc::clone(&fixture.read(cx).connects));
-    let lab = on_window(cx, window, |window, cx| {
-        let from = window.find(node("hub")).bounds().center();
-        mouse_down(window, from, cx);
-        mouse_drag(window, from + point(px(40.), px(40.)), cx);
-        window.find(node("lab")).bounds().center()
-    });
-    cx.update(|cx| {
-        let graph = fixture.read(cx).graph.clone();
-        graph.update(cx, |graph, cx| {
-            let mut model = mesh();
-            model.nodes.retain(|node| node.id != "hub");
-            graph.set_model(model, cx);
+fn a_drag_from_a_node_that_went_connects_or_moves_nothing(cx: &mut TestAppContext) {
+    for from_handle in [true, false] {
+        let (window, fixture) = open(cx, mesh());
+        let (connects, moves) = cx.read(|cx| {
+            let fixture = fixture.read(cx);
+            (Rc::clone(&fixture.connects), Rc::clone(&fixture.moves))
         });
-    });
-    on_window(cx, window, |window, cx| {
-        mouse_drag(window, lab, cx);
-        mouse_up(window, lab, cx);
-    });
-    assert!(connects.borrow().is_empty(), "a gone node connected");
+        let lab = on_window(cx, window, |window, cx| {
+            let from = if from_handle {
+                window.find(handle("hub")).bounds().center()
+            } else {
+                window.find(node("hub")).bounds().center() - point(px(40.), px(0.))
+            };
+            mouse_down(window, from, cx);
+            mouse_drag(window, from + point(px(40.), px(40.)), cx);
+            window.find(node("lab")).bounds().center()
+        });
+        cx.update(|cx| {
+            let graph = fixture.read(cx).graph.clone();
+            graph.update(cx, |graph, cx| {
+                let mut model = mesh();
+                model.nodes.retain(|node| node.id != "hub");
+                graph.set_model(model, cx);
+            });
+        });
+        on_window(cx, window, |window, cx| {
+            mouse_drag(window, lab, cx);
+            mouse_up(window, lab, cx);
+        });
+        // A frame, for the drag's release to run.
+        on_window(cx, window, |_, _| {});
+        assert!(connects.borrow().is_empty(), "a gone node connected");
+        assert!(moves.borrow().is_empty(), "a gone node moved");
+    }
 }
 
 /// After a click on empty canvas, which focuses the graph but no item, an
@@ -516,8 +683,8 @@ fn ten_nodes_keep_apart_inside_the_canvas(cx: &mut TestAppContext) {
 /// The canvas's zoom now.
 fn zoom(cx: &mut TestAppContext, fixture: &Entity<Fixture>) -> f32 {
     cx.read(|cx| {
-        let graph = fixture.read(cx).graph.clone();
-        graph.read(cx).view(CANVAS).zoom()
+        let fixture = fixture.read(cx);
+        fixture.graph.read(cx).view(fixture.canvas).zoom()
     })
 }
 

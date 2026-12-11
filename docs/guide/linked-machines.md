@@ -10,7 +10,7 @@ Adding a machine to Rho UI doesn't link it, and removing one doesn't unlink it. 
 
 ## Linking
 
-In **Settings → Machines**, **Link…** picks two machines, or drag one machine onto another. Rho UI first shows what each side's agents will be allowed to do.
+In **Settings → Machines**, **Link…** picks two machines, or drag from the ring on a machine's edge onto another. Rho UI first shows what each side's agents will be allowed to do.
 
 ![What each machine may do, before linking](/shots/machines-link-preview.webp)
 
@@ -23,7 +23,7 @@ For a machine that isn't in Rho UI, run `rho machines link HOST` on the other, w
 
 The graph also shows machines linked with yours that aren't in Rho UI, read-only until you add them. The list leaves links out.
 
-The graph zooms with Ctrl+wheel (Cmd+wheel on macOS) or a pinch; a plain wheel scrolls the page. Drag its empty space to pan it.
+The graph zooms with Ctrl+wheel (Cmd+wheel on macOS) or a pinch; a plain wheel scrolls the page. Drag its empty space to pan it. Drag a machine to move it: where you put each one is kept on this computer only, and isn't synced to other machines.
 
 ![The list of machines](/shots/machines-list.webp)
 

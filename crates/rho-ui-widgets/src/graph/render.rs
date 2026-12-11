@@ -6,7 +6,13 @@
 mod pan_zoom;
 mod zoom;
 
-use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui_kit::{
     base::ObservedElement,
@@ -14,27 +20,45 @@ use gpui_kit::{
     component::{live_region::LiveRegion, ActiveTheme as _},
     div,
     prelude::*,
-    relative, rems, App, Context, Div, DragMoveEvent, ElementId, EntityId, FocusHandle, Hsla,
-    Pixels, Point, Rems, Role, SharedString, Size, Stateful, TestSupportExt as _, WeakEntity,
-    Window,
+    relative, rems, App, Context, Div, DragMoveEvent, ElementId, Entity, EntityId, FocusHandle,
+    Hsla, MouseButton, Pixels, Point, Rems, Role, SharedString, Size, Stateful,
+    TestSupportExt as _, Window,
 };
 
 use super::{
     behavior::{Behavior, Drawn, Frame},
-    layout::{Placement, Spot, HANDLE_INSET, HANDLE_SIZE},
+    layout::{Placement, Spot, HANDLE_HIT, HANDLE_SIZE},
     nav::Direction,
     paint::{self, Ink, Palette, FADED},
-    state::{By, Chips, Connecting, GraphState, Item},
-    Cancel, Connect, ConnectRole, ConnectTarget, Edge, Emphasis, FocusDown, FocusLeft, FocusRight,
-    FocusUp, Graph, ItemState, RenderChip, RenderItem, Satellite, Selection, Spotlight, Verdict,
-    CONTEXT,
+    state::{By, Chips, Connecting, Item},
+    Cancel, Connect, ConnectRole, Edge, Emphasis, FocusDown, FocusLeft, FocusRight, FocusUp, Graph,
+    ItemState, RenderChip, RenderItem, Satellite, Selection, Spotlight, Verdict, CONTEXT,
 };
 
 /// The group every node's element is in, for its handle's hover style.
 const NODE_GROUP: &str = "graph-node";
 
-/// What a drag from a node carries: the node, and the graph it is in, so
-/// another graph ignores it.
+/// The group of a node's handle, which shows while hovered itself, as half
+/// of it is outside the node.
+const HANDLE_GROUP: &str = "graph-handle";
+
+/// What a drag on a node's body carries: the node, and the graph it is
+/// in, so another graph ignores it.
+#[derive(Debug, Clone)]
+struct MoveDrag<Id> {
+    id: Id,
+    graph: EntityId,
+}
+
+impl<Id> MoveDrag<Id> {
+    /// Whether the drag started in `graph`.
+    fn is_from(&self, graph: EntityId) -> bool {
+        self.graph == graph
+    }
+}
+
+/// What a drag from a node's handle carries: the node, and the graph it
+/// is in, so another graph ignores it.
 #[derive(Debug, Clone)]
 struct ConnectDrag<Id> {
     from: Id,
@@ -48,12 +72,26 @@ impl<Id> ConnectDrag<Id> {
     }
 }
 
-/// What a connect or pan drag shows under the pointer: nothing, as the
-/// rubber band or the moving canvas is the drag's mark. A connect's lives
-/// as long as the drag, so its release ends a connect whose drag ended off
-/// every drop target.
+/// What a connect, move or pan drag shows under the pointer: nothing, as
+/// the rubber band, the moving node or the moving canvas is the drag's
+/// mark. A connect's or a move's lives as long as the drag, so its release
+/// ends a connect whose drag ended off every drop target, or ends a move
+/// and reports it.
 #[derive(Debug)]
 struct DragMark;
+
+/// A drag's mark, which tells `behavior` the drag ended through `end` once
+/// it is let go.
+fn drag_mark<Id: Clone + Eq + Hash + 'static>(
+    behavior: Rc<Behavior<Id>>,
+    end: fn(&Behavior<Id>, &mut App),
+    cx: &mut App,
+) -> Entity<DragMark> {
+    cx.new(|cx| {
+        cx.on_release(move |_, cx| end(&behavior, cx)).detach();
+        DragMark
+    })
+}
 
 impl Render for DragMark {
     fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
@@ -73,7 +111,11 @@ struct Scene<Id: 'static> {
     selected: Option<Selection<Id>>,
     spotlight: Option<Spotlight<Id>>,
     connecting: Option<Connecting<Id>>,
+    /// Whether a node is being moved, which hides every connect's handle.
+    moving: bool,
     render_node: Rc<RenderItem<Id>>,
+    /// The nodes that show a connect's handle; `None` for every node.
+    connects_from: Option<HashSet<Id>>,
     theme: Theme,
     /// The canvas's zoom.
     zoom: f32,
@@ -129,7 +171,8 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             self.node_size,
             self.satellite_size,
             &self.satellite_sides,
-        );
+        )
+        .moved(state.moving());
         let inset = placement.inset();
         let model = state.model.clone();
         let root = state.root.clone();
@@ -148,6 +191,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
                 on_select: self.on_select,
                 can_connect: self.can_connect,
                 on_connect: self.on_connect,
+                on_move: self.on_move,
                 canvas,
                 shown: view,
             }),
@@ -156,7 +200,9 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             selected: self.selected,
             spotlight: self.spotlight,
             connecting: state.connecting().cloned(),
+            moving: state.moving().is_some(),
             render_node: self.render_node.unwrap_or_else(|| label_only(labels)),
+            connects_from: self.connects_from,
             theme: Theme::read(cx),
             zoom: view.zoom(),
         };
@@ -191,7 +237,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
                     .children(nodes),
             );
         let content = pan_zoom::on_canvas(world, canvas, view);
-        let controls = scene.controls(view.zoom());
+        let controls = scene.controls(view.zoom(), self.tools);
         let graph = scene
             .root(&root, self.label)
             .child(scene.pinch_area())
@@ -378,6 +424,11 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             .h(size.height);
         let content = (self.render_node)(id, state.clone(), window, cx);
         let element = element.child(content);
+        let element = if self.behavior.moves() {
+            self.movable(element, id)
+        } else {
+            element
+        };
         let element = if self.behavior.connects() {
             self.connectable(element, id, &state)
         } else {
@@ -386,9 +437,29 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
         Some(anchor(at).child(element))
     }
 
-    /// Makes a node's `element` a connect's source and target: a drag
-    /// starts a connect, a drop ends one, and a handle just inside its
-    /// right edge shows where the rubber band leaves.
+    /// Makes a node's `element` move with a drag on it, and once let go,
+    /// tells the owner how far it went.
+    fn movable(&self, element: ItemElement, id: &Id) -> ItemElement {
+        let (pressing, starting) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        let drag = MoveDrag {
+            id: id.clone(),
+            graph: self.graph,
+        };
+        element
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                pressing
+                    .state
+                    .update(cx, |state, _| state.press(event.position));
+            })
+            .on_drag(drag, move |drag: &MoveDrag<Id>, _, window, cx| {
+                starting.start_move(&drag.id, window, cx);
+                drag_mark(Rc::clone(&starting), Behavior::end_move, cx)
+            })
+    }
+
+    /// Makes a node's `element` a connect's source and target: a drag from
+    /// the handle on its right edge starts a connect, and a drop on it
+    /// ends one.
     fn connectable(&self, element: ItemElement, id: &Id, state: &ItemState) -> ItemElement {
         let theme = self.theme;
         let allowed = matches!(state.connect, Some(ConnectRole::Target(Verdict::Allow)));
@@ -397,33 +468,20 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
                 .connecting
                 .as_ref()
                 .is_some_and(Connecting::by_keyboard);
-        let handle_shown =
-            state.selected || state.focused || state.connect == Some(ConnectRole::Source);
         let graph = self.graph;
-        let (starting, dropping) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
-        let weak: WeakEntity<GraphState<Id>> = self.behavior.state.downgrade();
+        let dropping = Rc::clone(&self.behavior);
         let target = id.clone();
+        // During a connect only its source keeps its handle; during a move,
+        // none.
+        let handle = !self.moving
+            && self
+                .connects_from
+                .as_ref()
+                .is_none_or(|from| from.contains(id))
+            && !matches!(state.connect, Some(ConnectRole::Target(_)));
         element
-            .on_drag(
-                ConnectDrag {
-                    from: id.clone(),
-                    graph,
-                },
-                move |drag: &ConnectDrag<Id>, _, _, cx| {
-                    starting.start_drag(&drag.from, cx);
-                    let weak = weak.clone();
-                    cx.new(|cx| {
-                        cx.on_release(move |_, cx| {
-                            let _ = weak.update(cx, GraphState::end_pointer);
-                        })
-                        .detach();
-                        DragMark
-                    })
-                },
-            )
             .on_drop(move |drag: &ConnectDrag<Id>, window, cx| {
                 if drag.is_from(graph) {
-                    let target = ConnectTarget::Node(target.clone());
                     dropping.land(&drag.from, &target, window, cx);
                 }
             })
@@ -439,22 +497,66 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
                         .drag_over::<ConnectDrag<Id>>(move |style, _, _, _| theme.drop_tint(style)),
                 )
             })
-            .child(
-                centring().right(HANDLE_INSET).top(relative(0.5)).child(
-                    div()
-                        .flex_none()
-                        .size(HANDLE_SIZE)
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.lines.selected)
-                        .bg(theme.background)
-                        .when(!handle_shown, |handle| {
-                            handle
-                                .opacity(0.)
-                                .group_hover(NODE_GROUP, |style| style.opacity(1.))
-                        }),
-                ),
+            .when(handle, |element| element.child(self.handle(id, state)))
+    }
+
+    /// Node `id`'s connect handle: a ring centred on its right edge, shown
+    /// while the node is hovered, focused or selected, or the handle itself
+    /// is hovered; a drag from round it starts a connect. A style takes one
+    /// group's hover, so a ring for each group stack there.
+    fn handle(&self, id: &Id, state: &ItemState) -> Div {
+        let theme = self.theme;
+        let shown = state.selected || state.focused || state.connect == Some(ConnectRole::Source);
+        let (starting, clicking) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        let clicked = Item::Node(id.clone());
+        let focus = self.focus.get(&clicked).cloned();
+        let drag = ConnectDrag {
+            from: id.clone(),
+            graph: self.graph,
+        };
+        let ring = |group: &'static str| {
+            centring().size_full().child(
+                div()
+                    .flex_none()
+                    .size(HANDLE_SIZE)
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.lines.selected)
+                    .bg(theme.background)
+                    .when(!shown, |ring| {
+                        ring.opacity(0.)
+                            .group_hover(group, |style| style.opacity(1.))
+                    }),
             )
+        };
+        let hit = div()
+            .id(Selection::handle_element_id(id.clone()))
+            .test_support()
+            .group(HANDLE_GROUP)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(HANDLE_HIT)
+            .cursor_crosshair()
+            // Its outer half is over the canvas, which doesn't pan from it;
+            // a click on it is its node's, whose edge its inner half covers.
+            .block_mouse_except_scroll()
+            // A press here is its node's, which takes focus as a press on
+            // it does, so Escape cancels the connect it may start.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if let Some(focus) = &focus {
+                    focus.focus(window, cx);
+                }
+            })
+            .on_click(move |event, window, cx| clicking.activate(&clicked, event, window, cx))
+            .on_drag(drag, move |drag: &ConnectDrag<Id>, _, _, cx| {
+                starting.start_drag(&drag.from, cx);
+                drag_mark(Rc::clone(&starting), Behavior::end_pointer, cx)
+            })
+            .child(ring(NODE_GROUP))
+            .child(ring(HANDLE_GROUP));
+        centring().left(relative(1.)).top(relative(0.5)).child(hit)
     }
 
     /// The canvas: tethers, then edges, then a connect's rubber band.
@@ -539,7 +641,8 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             arrow(Direction::Down),
         );
         let (connect, cancel) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
-        let (moving, dropping) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        let (banding, dropping) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        let moving = Rc::clone(&self.behavior);
         div()
             .id(("graph", graph))
             .key_context(CONTEXT)
@@ -558,13 +661,20 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             .when(self.behavior.connects(), |root| {
                 root.on_drag_move(move |event: &DragMoveEvent<ConnectDrag<Id>>, _, cx| {
                     if event.drag(cx).is_from(graph) {
-                        moving.drag_moved(event.event.position, cx);
+                        banding.drag_moved(event.event.position, cx);
                     }
                 })
-                .on_drop(move |drag: &ConnectDrag<Id>, window, cx| {
+                // Let go on empty canvas, a connect does nothing.
+                .on_drop(move |drag: &ConnectDrag<Id>, _, cx| {
                     if drag.is_from(graph) {
-                        let at = ConnectTarget::Empty(window.mouse_position());
-                        dropping.land(&drag.from, &at, window, cx);
+                        dropping.drop_elsewhere(cx);
+                    }
+                })
+            })
+            .when(self.behavior.moves(), |root| {
+                root.on_drag_move(move |event: &DragMoveEvent<MoveDrag<Id>>, window, cx| {
+                    if event.drag(cx).is_from(graph) {
+                        moving.move_to(event.event.position, window, cx);
                     }
                 })
             })

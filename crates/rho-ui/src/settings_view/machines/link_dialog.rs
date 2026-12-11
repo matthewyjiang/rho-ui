@@ -1,7 +1,7 @@
 //! The Link dialog: linking two machines in one action, after showing what
-//! the link will allow. A drag from one machine onto another opens it on
-//! the two; a drop on empty canvas, or the toolbar's Link…, opens it with
-//! the machines to pick. Link is never silent: nothing links until the
+//! the link will allow. A drag from one machine's handle onto another
+//! opens it on the two; the toolbar's Link… opens it with the machines to
+//! pick. Link is never silent: nothing links until the
 //! person presses it.
 //!
 //! Linking turns each machine's bridge on unless it listens already, then

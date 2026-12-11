@@ -258,21 +258,23 @@ impl State {
         }
     }
 
-    /// The colour of its words: muted unless something is wrong.
-    pub(super) fn text_color(self, cx: &App) -> Hsla {
-        match self {
-            Self::Is(
-                Presence::Online
-                | Presence::Asleep(_)
-                | Presence::Down(
-                    Connection::Connected | Connection::Connecting | Connection::Stopped,
-                ),
-            )
-            | Self::NotReached => cx.theme().muted_foreground,
+    /// Whether something is wrong with it, which its words' colour says.
+    pub(super) fn wrong(self) -> bool {
+        matches!(
+            self,
             Self::Is(
                 Presence::UnreachableSince(_)
-                | Presence::Down(Connection::Outdated | Connection::Unreachable),
-            ) => self.color(cx),
+                    | Presence::Down(Connection::Outdated | Connection::Unreachable),
+            )
+        )
+    }
+
+    /// The colour of its words: muted unless something is [wrong](Self::wrong).
+    pub(super) fn text_color(self, cx: &App) -> Hsla {
+        if self.wrong() {
+            self.color(cx)
+        } else {
+            cx.theme().muted_foreground
         }
     }
 }

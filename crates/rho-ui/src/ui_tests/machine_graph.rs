@@ -10,7 +10,7 @@ use rho_ui_core::fake_bridge::{FakeBridge, DEVICE};
 use rho_ui_core::{LinkPath, LinkState};
 
 use super::devices::{redeem_as, TOKEN};
-use super::machine_links::{chip, linking, node, open_machines};
+use super::machine_links::{chip, linking, node, open_machines, to_details};
 use super::*;
 use crate::settings_view::{graph_element_id, GraphItem};
 
@@ -544,6 +544,98 @@ fn devices_are_satellites_of_their_machine() {
     ui.act(|window, _| {
         assert_eq!(window.find(node("box")).selected(), Some(true));
     });
+}
+
+/// The nodes the state database keeps a card's place for.
+fn kept_places(state: &StateDb) -> Vec<String> {
+    state.query(
+        "SELECT node FROM graph_positions ORDER BY node",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// Where box's card is from this machine's.
+fn box_from_local(window: &Window) -> Point<Pixels> {
+    center(window, node("box")) - center(window, node("local"))
+}
+
+/// A card dragged by its body stays where it was let go, and so does
+/// every other card: the state database keeps each one's place, and the
+/// page opens on them again. Reset layout puts the cards back in their
+/// slots and forgets every place, and removing a machine forgets its.
+#[test]
+fn a_moved_machine_stays_where_it_was_put() {
+    let remote = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(linking());
+    let state = StateDb::in_memory();
+    let open = |name| {
+        let mut ui = open_machines(name, &local, &[("box", Some(&remote))], WIDE, state.clone());
+        ui.wait_until("both machines' cards", |window, _, _| {
+            is_visible(window, node("local")) && is_visible(window, node("box"))
+        });
+        ui.settle();
+        ui
+    };
+    let mut ui = open("machine-graph-moved");
+    let mut slot = None;
+    ui.act(|window, cx| {
+        assert!(window.try_find("graph-reset").is_none(), "nothing moved");
+        slot = Some(box_from_local(window));
+        // Left of the middle, clear of the link handle on the right edge.
+        let from = center(window, node("box")) - point(px(60.), px(0.));
+        window.drag(from, from + point(px(0.), px(150.)), cx);
+    });
+    let slot = slot.expect("measured");
+    let moved = slot + point(px(0.), px(150.));
+    ui.wait_until("Reset layout", |window, _, _| {
+        is_visible(window, "graph-reset")
+    });
+    ui.act(|window, _| {
+        let at = box_from_local(window);
+        assert!(
+            (at - moved).x.abs() <= px(1.) && (at - moved).y.abs() <= px(1.),
+            "{at:?}"
+        );
+    });
+    assert_eq!(kept_places(&state), ["machine:box", "machine:local"]);
+    ui.shot("moved");
+    drop(ui);
+
+    // Opened again, the view fits the world, which now reaches down to
+    // box: box keeps its place from this machine at that zoom.
+    let mut ui = open("machine-graph-moved-again");
+    ui.act(|window, _| {
+        let at = box_from_local(window);
+        let zoom = f32::from(at.y) / f32::from(moved.y);
+        assert!(zoom <= 1., "zoomed in to {zoom}");
+        let want = moved * zoom;
+        assert!(
+            (at - want).x.abs() <= px(1.) && (at - want).y.abs() <= px(1.),
+            "{at:?}, not {want:?} at {zoom}"
+        );
+    });
+    ui.click("graph-reset");
+    ui.wait_until("box back in its slot", |window, _, _| {
+        let at = box_from_local(window);
+        !is_visible(window, "graph-reset")
+            && (at - slot).x.abs() <= px(1.)
+            && (at - slot).y.abs() <= px(1.)
+    });
+    assert_eq!(kept_places(&state), Vec::<String>::new());
+
+    ui.act(|window, cx| {
+        let from = center(window, node("box")) - point(px(60.), px(0.));
+        window.drag(from, from + point(px(0.), px(150.)), cx);
+    });
+    ui.wait_until("Reset layout", |window, _, _| {
+        is_visible(window, "graph-reset")
+    });
+    ui.act(|window, cx| window.click(node("box"), cx));
+    to_details(&mut ui);
+    ui.click("remove-machine-box");
+    ui.wait_until("box gone", |window, _, _| !is_visible(window, node("box")));
+    assert_eq!(kept_places(&state), ["machine:local"]);
 }
 
 /// The zoom its button says, as "40%".

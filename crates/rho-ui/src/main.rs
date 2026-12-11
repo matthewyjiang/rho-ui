@@ -218,6 +218,7 @@ gpui_kit::assets::icon_assets!(
         ZoomIn,
         ZoomOut,
         Scan,
+        RotateCcw,
         ImageOff,
         Hourglass,
         GitPullRequest,
@@ -518,6 +519,7 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(session_settings::ModelGroups::load(db));
     cx.set_global(settings_sync::SyncSnapshots::load(db));
     cx.set_global(settings_view::MachinesView::load(db));
+    cx.set_global(settings_view::Places::load(db));
     cx.set_global(machines::KnownDaemons::load(db));
     cx.set_global(machines::JoinStore::load(db));
     #[cfg(not(target_family = "wasm"))]

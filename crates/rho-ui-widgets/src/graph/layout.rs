@@ -15,7 +15,7 @@ use std::{
 
 use gpui_kit::{point, rems, size, Point, Rems, Size};
 
-use super::{state::Item, GraphModel, Layout, Side};
+use super::{state::Item, Canvas, GraphModel, Layout, Side};
 
 /// A point in the graph's area, each axis from 0 to 1.
 pub(super) type Spot = Point<f32>;
@@ -32,12 +32,13 @@ const SATELLITE_GAP: f32 = 1.0;
 /// radial layout does. Further out that side is often off the canvas.
 const NEAR_MIDDLE: f32 = 0.25;
 
-/// The diameter of a node's connect handle, 12 pixels. It sits just
-/// inside the node's right edge, so all of it starts a drag.
+/// The diameter of a node's connect handle, 12 pixels, centred on its
+/// right edge.
 pub(super) const HANDLE_SIZE: Rems = rems(0.75);
 
-/// How far the handle's centre sits in from the node's right edge.
-pub(super) const HANDLE_INSET: Rems = rems(HANDLE_SIZE.0 / 2.);
+/// How far round the handle a press starts a connect, 24 pixels across:
+/// a target a pointer finds, round a mark that stays small.
+pub(super) const HANDLE_HIT: Rems = rems(1.5);
 
 /// Where everything of one model goes.
 #[derive(Debug, Clone)]
@@ -49,6 +50,9 @@ pub(super) struct Placement<Id> {
     satellites: HashMap<Id, (Id, Point<f32>, Side)>,
     node_size: Size<Rems>,
     satellite: Rems,
+    /// A node being moved, and how far it has gone from its spot, in rems:
+    /// what sits around it goes with it.
+    moved: Option<(Id, Point<f32>)>,
 }
 
 impl<Id: Clone + Eq + Hash> Placement<Id> {
@@ -79,6 +83,22 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
             satellites,
             node_size,
             satellite,
+            moved: None,
+        }
+    }
+
+    /// The same, with `moved`'s node that far from its spot.
+    #[must_use]
+    pub(super) fn moved(mut self, moved: Option<(Id, Point<f32>)>) -> Self {
+        self.moved = moved;
+        self
+    }
+
+    /// How far node `id` has been moved from its spot.
+    fn shift(&self, id: &Id) -> Point<f32> {
+        match &self.moved {
+            Some((moved, by)) if moved == id => *by,
+            _ => point(0., 0.),
         }
     }
 
@@ -93,15 +113,20 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
     /// Where `item`'s centre is: a spot, and an offset from it in rems.
     pub(super) fn locate(&self, item: &Item<Id>) -> Option<(Spot, Point<f32>)> {
         match item {
-            Item::Node(id) => Some((self.spot(id)?, point(0., 0.))),
+            Item::Node(id) => Some((self.spot(id)?, self.shift(id))),
             Item::Satellite(id) => {
                 let (parent, offset, _) = self.satellites.get(id)?;
-                Some((self.spot(parent)?, *offset))
+                Some((self.spot(parent)?, *offset + self.shift(parent)))
             }
             Item::Edge(a, b) => {
+                let (shift_a, shift_b) = (self.shift(a), self.shift(b));
                 let (a, b) = (self.spot(a)?, self.spot(b)?);
                 let middle = point(f32::midpoint(a.x, b.x), f32::midpoint(a.y, b.y));
-                Some((middle, point(0., 0.)))
+                let shift = point(
+                    f32::midpoint(shift_a.x, shift_b.x),
+                    f32::midpoint(shift_a.y, shift_b.y),
+                );
+                Some((middle, shift))
             }
         }
     }
@@ -111,22 +136,23 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
         self.satellites.get(id).map(|(_, _, side)| *side)
     }
 
-    /// Where the centre of node `id`'s connect handle is.
+    /// Where the centre of node `id`'s connect handle is: the middle of
+    /// its right edge.
     pub(super) fn handle(&self, id: &Id) -> Option<(Spot, Point<f32>)> {
-        let offset = self.node_size.width.0 / 2. - HANDLE_INSET.0;
-        Some((self.spot(id)?, point(offset, 0.)))
+        let offset = point(self.node_size.width.0 / 2., 0.);
+        Some((self.spot(id)?, offset + self.shift(id)))
     }
 
-    /// Where `item`'s centre is in a world `world` big, in rems from its
-    /// top-left corner.
-    pub(super) fn center_in(&self, item: &Item<Id>, world: Size<Rems>) -> Option<Point<f32>> {
+    /// Where `item`'s centre is in `canvas`'s world, in rems from the
+    /// point its origin is from.
+    pub(super) fn center_in(&self, item: &Item<Id>, canvas: Canvas) -> Option<Point<f32>> {
         let (spot, offset) = self.locate(item)?;
-        let inset = self.inset();
+        let (inset, world, origin) = (self.inset(), canvas.world, canvas.origin);
         let across = world.width.0 - inset.width.0 * 2.;
         let down = world.height.0 - inset.height.0 * 2.;
         Some(point(
-            inset.width.0 + across * spot.x + offset.x,
-            inset.height.0 + down * spot.y + offset.y,
+            origin.x + inset.width.0 + across * spot.x + offset.x,
+            origin.y + inset.height.0 + down * spot.y + offset.y,
         ))
     }
 
