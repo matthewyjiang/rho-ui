@@ -19,14 +19,15 @@ use rho_ui_core::{
     AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
     BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
     BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, Grant,
-    GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide, LoginOutcome, MeshError,
-    ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey,
-    PullRequestError, PullRequestId, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
-    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
-    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, DevicePushRegisterParams,
+    Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide,
+    LoginOutcome, MeshError, ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode,
+    Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment, PushError, ReasoningLevel,
+    ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime, Session,
+    SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
+    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
+    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
+    MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -829,6 +830,39 @@ fn device_refusals_read_as_what_they_are() {
             matches!(&refusal, DeviceError::NoBridge(message) if !message.is_empty()),
             "no bridge, not {refusal:?}"
         );
+    }
+}
+
+/// The hello says whether the machine sends push. Off the bridge, as over
+/// the daemon's socket, push is refused as the connection's being no
+/// device's, whether or not push is set up; a daemon from before paired
+/// devices reads as one from before push.
+#[test]
+fn push_is_as_the_hello_says_and_refused_off_the_bridge() {
+    let registration = DevicePushRegisterParams::new(
+        "0a1b2c3d",
+        PushEnvironment::Sandbox,
+        "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    );
+    for (methods, sends, refused) in [
+        (DeviceMethods::Served, true, PushError::NotABridgeDevice),
+        (DeviceMethods::NoPush, false, PushError::NotABridgeDevice),
+        (DeviceMethods::Missing, false, PushError::Unserved),
+    ] {
+        let fake = FakeDaemon::start(Script {
+            devices: methods,
+            ..Script::default()
+        });
+        block_on(async {
+            let (daemon, _events) = connect(&fake).await;
+            assert_eq!(daemon.info().sends_push(), sends, "{methods:?}");
+            assert_eq!(
+                daemon.register_push(&registration).await,
+                Err(refused.clone()),
+                "{methods:?}"
+            );
+            assert_eq!(daemon.unregister_push().await, Err(refused), "{methods:?}");
+        });
     }
 }
 

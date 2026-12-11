@@ -102,6 +102,7 @@ mod models;
 mod plugins;
 mod processes;
 mod pull_requests;
+mod push;
 mod reports;
 mod search;
 mod seen;
@@ -134,6 +135,7 @@ pub use mesh::{
 };
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
+pub use push::PushError;
 pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use tool_output::OutputError;
