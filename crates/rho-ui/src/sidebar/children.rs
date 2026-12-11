@@ -109,8 +109,8 @@ impl SidebarView {
                     .child(state_icon(&mark, theme))
             });
             // "Asking" and a starter's title, often long, gives way to the
-            // child's own title: at most two fifths of the row, so the title
-            // keeps more than it after the glyph and gaps.
+            // child's own title: at most two fifths of its line, so the
+            // title keeps more than it after the glyph and gaps.
             let asking = !state.hovered && row.status() == Some(Status::Asking);
             let right = div()
                 .map(|this| {

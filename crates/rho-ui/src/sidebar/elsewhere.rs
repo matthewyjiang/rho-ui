@@ -154,15 +154,11 @@ impl SidebarView {
         };
         let id = SharedString::from(format!("{}-machine", row.element_id));
         Some(
-            h_flex()
-                .id(id.clone())
+            tag.element(format!("{id}-tag").into(), None, theme)
+                .id(id)
                 .test_support()
                 .aria_label(elsewhere.spoken())
-                .min_w_0()
-                .gap_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(tag.element(format!("{id}-tag").into(), None, theme))
+                // A moon or the state: never both.
                 .children(
                     elsewhere
                         .state()
@@ -202,7 +198,9 @@ pub(crate) fn origin_tag(
         .name
         .as_deref()
         .map(SharedString::from)
-        .or_else(|| (*machine != MachineId::local()).then(|| machines.name(machine))?)
+        .or_else(|| machines.name(machine).filter(|_| !machine.is_local()))
+        // One rho-ui reaches by no daemon of its own (`machine` is then
+        // this machine, or one gone from the settings), as a link names it.
         .or_else(|| machines.name(&MachineId::linked(&origin.daemon)))
         .unwrap_or_else(|| "another machine".into());
     let label = match &origin.via {
