@@ -9,13 +9,21 @@
 //!   session on it ran or a full `rho/model/refresh` asked agy, as rho
 //!   3.17 does. With [`super::Script::antigravity`] [`Antigravity::Missing`], it
 //!   is not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and opens no
-//!   session.
-//! - A session on Claude Code or Antigravity runs as the runtime's
-//!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`]), on its
+//!   session. Devin follows, on the models its last session offered
+//!   ([`DEVIN_MODELS`]), as rho 3.18 lists them once a run saw them.
+//! - A session on Claude Code, Antigravity or Devin runs as the runtime's
+//!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
+//!   [`DEVIN_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
 //!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
 //!   fast mode or commands. It offers only the model it runs, named by its
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
+//!   Devin runs in Bypass alone: a session opens on it only while the
+//!   config's `general.permission_mode` is `bypass`
+//!   ([`DEVIN_NEEDS_BYPASS`]), and rho refuses a switch to it from any
+//!   other mode ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
+//!   [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose `devin` is
+//!   signed out.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree.
@@ -123,6 +131,44 @@ pub const LOST_PROMPT: &str = "lost";
 /// The error of the turn [`LOST_PROMPT`] fails.
 pub const LOST_CONVERSATION: &str = "Claude Code couldn't resume its session 7f3c9a: not found";
 
+/// The provider Devin's models are named under.
+pub const DEVIN_PROVIDER: &str = "devin";
+
+/// The built-in agent a Devin session runs as: the runtime's name.
+pub const DEVIN_AGENT: &str = "devin";
+
+/// Devin's models, `(model, label)`, its default first, as a Devin Cloud
+/// session offered them (rho's `tests/fixtures/devin_acp`, 2026-12-08),
+/// some of them.
+pub const DEVIN_MODELS: [(&str, &str); 4] = [
+    ("devin-2-5", "devin-2-5"),
+    ("devin_lite", "Lite"),
+    ("devin-swe21-low", "SWE-2.1 Low (Preview)"),
+    ("devin-swe21-high", "SWE-2.1 High (Preview)"),
+];
+
+/// The prompt whose turn on Devin fails as signed out ([`DEVIN_SIGNED_OUT`]).
+pub const DEVIN_SIGNED_OUT_PROMPT: &str = "devin signed out";
+
+/// Why rho 3.18 fails a Devin turn whose `devin` is signed out, in its
+/// words.
+pub const DEVIN_SIGNED_OUT: &str =
+    "devin is not signed in: run /login devin, or `rho login devin` in a shell, then try again";
+
+/// Why rho 3.18 refuses to open a Devin session while the config's mode
+/// is Auto, the fake's, in its words.
+pub const DEVIN_NEEDS_BYPASS: &str = "could not open session: devin agents run only in Bypass, \
+    not auto: Devin runs every tool on its own cloud VM and asks no permission, so Rho cannot \
+    fence or approve its tool calls";
+
+/// Devin's model `name`.
+pub fn devin_model(name: &str) -> ModelRef {
+    ModelRef {
+        provider: DEVIN_PROVIDER.to_owned(),
+        model: name.to_owned(),
+    }
+}
+
 /// Claude Code's model `name`.
 pub fn claude_model(name: &str) -> ModelRef {
     ModelRef {
@@ -162,6 +208,7 @@ fn built_in_agent(runtime: AgentRuntime) -> Option<&'static str> {
     match runtime {
         AgentRuntime::ClaudeCli => Some(CLAUDE_AGENT),
         AgentRuntime::Antigravity => Some(ANTIGRAVITY_AGENT),
+        AgentRuntime::Devin => Some(DEVIN_AGENT),
         _ => None,
     }
 }
@@ -172,14 +219,22 @@ fn model_provider(runtime: AgentRuntime) -> Option<&'static str> {
     match runtime {
         AgentRuntime::ClaudeCli => Some(CLAUDE_PROVIDER),
         AgentRuntime::Antigravity => Some(ANTIGRAVITY_PROVIDER),
+        AgentRuntime::Devin => Some(DEVIN_PROVIDER),
         _ => None,
     }
 }
 
+/// The runtimes whose built-in agent a session may run as.
+const AGENT_RUNTIMES: [AgentRuntime; 3] = [
+    AgentRuntime::ClaudeCli,
+    AgentRuntime::Antigravity,
+    AgentRuntime::Devin,
+];
+
 /// The runtime that runs `model`: the agent's whose provider names it,
 /// else rho's own loop.
 pub(super) fn model_runtime(model: &ModelRef) -> AgentRuntime {
-    [AgentRuntime::ClaudeCli, AgentRuntime::Antigravity]
+    AGENT_RUNTIMES
         .into_iter()
         .find(|runtime| model_provider(*runtime) == Some(model.provider.as_str()))
         .unwrap_or(AgentRuntime::Rho)
@@ -202,6 +257,7 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
     match runtime {
         AgentRuntime::ClaudeCli => Some(claude_default()),
         AgentRuntime::Antigravity => Some(antigravity_model("default")),
+        AgentRuntime::Devin => Some(devin_model(DEVIN_MODELS[0].0)),
         _ => None,
     }
 }
@@ -250,10 +306,27 @@ fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> Runti
             RuntimeInfo::new(AgentRuntime::Antigravity, None, seen)
         }
     };
+    let devin = RuntimeInfo::new(
+        AgentRuntime::Devin,
+        None,
+        RuntimeModels::LastSeen {
+            models: DEVIN_MODELS
+                .iter()
+                .map(|(name, label)| ModelChoice {
+                    model: devin_model(name),
+                    label: (*label).to_owned(),
+                    reasoning: None,
+                })
+                .collect(),
+            default: devin_model(DEVIN_MODELS[0].0),
+            seen_at: 1_767_225_600,
+        },
+    );
     RuntimeListResponse::new(vec![
         RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
         claude,
         antigravity,
+        devin,
     ])
 }
 
@@ -321,6 +394,7 @@ macro_rules! agent_reasons {
 
 agent_reasons!(claude_code_reason, "Claude Code");
 agent_reasons!(antigravity_reason, "Antigravity");
+agent_reasons!(devin_reason, "Devin");
 
 /// Why a session `engine` runs can't do `capability`, for a person, as the
 /// `engine` event and the refusal say it; `None` when it can.
@@ -328,6 +402,7 @@ pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Optio
     match engine {
         AgentRuntime::ClaudeCli => claude_code_reason(capability),
         AgentRuntime::Antigravity => antigravity_reason(capability),
+        AgentRuntime::Devin => devin_reason(capability),
         // rho's own loop does everything, a switch to another runtime
         // included.
         _ => None,
@@ -406,14 +481,24 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
     })
 }
 
-/// What a lost conversation fails a turn with.
-fn lost_conversation() -> TurnOutcome {
-    TurnOutcome::Failed {
+/// What the turn of `prompt`, in a session `engine` runs, fails with
+/// before its agent answers, if it is one that does: [`LOST_PROMPT`]'s as
+/// its agent could not resume its conversation, and on Devin
+/// [`DEVIN_SIGNED_OUT_PROMPT`]'s as rho fails a turn whose `devin` is
+/// signed out.
+pub(super) fn fails_at_once(prompt: &str, engine: AgentRuntime) -> Option<TurnOutcome> {
+    let (kind, message) = match (prompt, engine) {
+        (LOST_PROMPT, _) => (TurnErrorKind::ConversationNotRestored, LOST_CONVERSATION),
+        // rho fails an agent's run as `Other` unless it lost its conversation.
+        (DEVIN_SIGNED_OUT_PROMPT, AgentRuntime::Devin) => (TurnErrorKind::Other, DEVIN_SIGNED_OUT),
+        _ => return None,
+    };
+    Some(TurnOutcome::Failed {
         error: TurnError {
-            kind: TurnErrorKind::ConversationNotRestored,
-            message: LOST_CONVERSATION.to_owned(),
+            kind,
+            message: message.to_owned(),
         },
-    }
+    })
 }
 
 /// The options of a session on an agent's runtime, as rho reports one: its
@@ -436,15 +521,24 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
         fast_mode: None,
         permission_mode: PermissionModeOptions {
             current: settings.mode,
-            available: vec![
-                PermissionMode::Auto,
-                PermissionMode::Plan,
-                PermissionMode::AllowEdits,
-                PermissionMode::Supervised,
-            ],
+            available: agent_modes(settings.engine),
         },
         commands: Vec::new(),
         added_dirs: settings.added_dirs.clone(),
+    }
+}
+
+/// The permission modes a session `engine`, an agent's, runs in: Devin's
+/// Bypass alone, as it asks no permission, else rho's stricter ones.
+pub(super) fn agent_modes(engine: AgentRuntime) -> Vec<PermissionMode> {
+    match engine {
+        AgentRuntime::Devin => vec![PermissionMode::Bypass],
+        _ => vec![
+            PermissionMode::Auto,
+            PermissionMode::Plan,
+            PermissionMode::AllowEdits,
+            PermissionMode::Supervised,
+        ],
     }
 }
 
@@ -473,7 +567,7 @@ pub(super) fn opened_on(
 fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRuntime, RpcError> {
     // The runtime whose built-in agent `agent` is, if it is one.
     let agents_runtime = agent.and_then(|agent| {
-        [AgentRuntime::ClaudeCli, AgentRuntime::Antigravity]
+        AGENT_RUNTIMES
             .into_iter()
             .find(|runtime| built_in_agent(*runtime) == Some(agent))
     });
@@ -484,7 +578,7 @@ fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRunti
             ErrorCode::InvalidParams,
             format!("a built-in agent runs only on its own runtime, {own:?}"),
         )),
-        (Some(runtime @ (AgentRuntime::ClaudeCli | AgentRuntime::Antigravity)), _) => match agent {
+        (Some(runtime), _) if AGENT_RUNTIMES.contains(&runtime) => match agent {
             Some(agent) if built_in_agent(runtime) != Some(agent) => Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 format!(
@@ -632,13 +726,13 @@ impl FakeSession {
         Ok(())
     }
 
-    /// Runs `turn` for [`LOST_PROMPT`]: the prompt, `echo`, is saved, then
-    /// the turn fails, as its agent could not resume its conversation.
-    pub(super) fn lose_conversation(&mut self, turn: Turn, echo: SessionEvent) {
+    /// Runs `turn` to `outcome` at once ([`fails_at_once`]): the prompt,
+    /// `echo`, is saved, then the turn fails.
+    pub(super) fn fail_at_once(&mut self, turn: Turn, echo: SessionEvent, outcome: TurnOutcome) {
         self.turn = Some(turn);
         self.state(JobState::Running);
         self.publish(echo);
-        self.end_turn(lost_conversation(), JobState::Failed);
+        self.end_turn(outcome, JobState::Failed);
     }
 }
 

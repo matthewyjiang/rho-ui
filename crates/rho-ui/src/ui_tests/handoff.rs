@@ -8,9 +8,7 @@ use rho_ui_core::{
     Entry, HandoffState, ModelRef, PermissionMode, RunState, Session,
 };
 
-use super::{
-    active_key, confirm_switch, is_usable, is_visible, label_of, new_session_with, Harness,
-};
+use super::{active_key, confirm_switch, is_usable, is_visible, label_of, replied, Harness};
 
 /// The index and state of every handoff in `session`, oldest first.
 fn handoffs(session: &Session) -> Vec<(usize, HandoffState)> {
@@ -69,8 +67,7 @@ fn find_opens(ui: &mut Harness, summary_text: &'static str) {
 #[test]
 fn a_model_switch_leaves_a_handoff_notice() {
     let mut ui = Harness::start("handoff", Script::default());
-    new_session_with(&mut ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(&mut ui);
     let key = active_key(&mut ui);
     ui.fake().hand_off_model_changes(&key.id);
 
@@ -184,8 +181,7 @@ fn a_model_switch_leaves_a_handoff_notice() {
 #[test]
 fn a_handoff_names_the_mode_it_moved_to() {
     let mut ui = Harness::start("handoff-mode", Script::default());
-    new_session_with(&mut ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(&mut ui);
     let key = active_key(&mut ui);
     let was = ui
         .session()
@@ -219,8 +215,7 @@ fn a_handoff_names_the_mode_it_moved_to() {
 #[test]
 fn handoff_starts_over_on_the_same_model() {
     let mut ui = Harness::start("handoff-command", Script::default());
-    new_session_with(&mut ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(&mut ui);
     ui.type_in("/hand");
     ui.wait_until("the command", |window, _, _| {
         is_visible(window, "completion-handoff")

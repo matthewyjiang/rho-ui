@@ -557,7 +557,7 @@ fn unlisted_section(runtime: Runtime, probe: Probe) -> Section {
         Probe::Failed => (
             HeadingState::Refused,
             vec![Row::Reason(
-                format!("Couldn't list {}'s models", runtime.label()).into(),
+                format!("Couldn't list {}'s models", runtime.name()).into(),
             )],
         ),
     };
@@ -1371,6 +1371,7 @@ pub(crate) fn runtime_id(runtime: Runtime) -> &'static str {
         Runtime::Rho => "rho",
         Runtime::ClaudeCode => "claude-code",
         Runtime::Antigravity => "antigravity",
+        Runtime::Devin => "devin",
     }
 }
 

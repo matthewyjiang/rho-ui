@@ -63,7 +63,9 @@ use rho_protocol::{
     UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
-use rho_protocol::{methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse};
+use rho_protocol::{
+    methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse, SettingValue,
+};
 use rho_protocol::{
     BrowserCloseParams, BrowserCloseResponse, BrowserControlDriver, BrowserControlParams,
     BrowserControlResponse, BrowserDriver, BrowserFrameAckParams, BrowserFrameAckResponse,
@@ -304,8 +306,8 @@ pub(super) fn start_prompt(
     if prompt == "agents" {
         return agents_turn(state, params, turn);
     }
-    if prompt == runtimes::LOST_PROMPT {
-        session.lose_conversation(turn, echo(&turn_id, params));
+    if let Some(outcome) = runtimes::fails_at_once(&prompt, session.engine()) {
+        session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
     if let Some((start, reply)) = starts_process(&prompt) {
@@ -1005,8 +1007,23 @@ fn open_session(
             format!("sign in to {KEY_AUTH} first"),
         ));
     }
+    // rho opens a session in the config's mode; the fake's open in Auto
+    // unless it says Bypass.
+    let bypass = matches!(
+        state.config.value("general.permission_mode"),
+        Some(SettingValue::Text(mode)) if mode == "bypass"
+    );
+    if engine == AgentRuntime::Devin && !bypass {
+        return Err(RpcError::new(
+            ErrorCode::SessionOpenFailed,
+            runtimes::DEVIN_NEEDS_BYPASS,
+        ));
+    }
     let secret_asks = super::SecretAsksShown::of(&params.setup);
-    let settings = Settings::opened_with(params.setup.additional_directories)?;
+    let mut settings = Settings::opened_with(params.setup.additional_directories)?;
+    if bypass {
+        settings.mode = PermissionMode::Bypass;
+    }
     state.new_sessions += 1;
     state.new_session_environment = Some(params.environment.clone());
     let id = format!("new-{}", state.new_sessions);

@@ -21,6 +21,6 @@ Rho UI works with Rho 3 or later, and leaves out what a machine's Rho is too old
 | 3.15 | **Settings → Agents**. |
 | 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. |
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
-| 3.18 | Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). |
+| 3.18 | [Devin](./runtimes). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). |
 
 Sessions a session started fold under it in the sidebar only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

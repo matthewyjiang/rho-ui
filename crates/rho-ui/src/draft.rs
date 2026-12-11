@@ -164,6 +164,12 @@ pub(crate) struct DraftView {
     /// The model picked with `runtime`, to switch the session to once it
     /// opens there; `None` keeps the runtime's default.
     picked: Option<ModelRef>,
+    /// The runtime of the session that was open before a move to another,
+    /// until the session on that one opens: a refused open goes back to it.
+    fallback: Option<Runtime>,
+    /// Why the runtime the draft moved to refused to open, to show once the
+    /// session on its `fallback` opens.
+    refused: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -280,6 +286,8 @@ impl DraftView {
             error: None,
             runtime: Runtime::Rho,
             picked: None,
+            fallback: None,
+            refused: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -403,6 +411,12 @@ impl DraftView {
         }
     }
 
+    /// Why the session couldn't start, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Where the session will work, for UI tests.
     #[cfg(test)]
     pub(crate) fn checkout(&self, cx: &App) -> Checkout {
@@ -488,6 +502,7 @@ impl DraftView {
         }
         self.cwd = cwd;
         self.workspace = workspace;
+        self.fallback = None;
         self.replace_session(cx);
         window.focus(&self.composer.focus_handle(cx), cx);
     }
@@ -500,6 +515,7 @@ impl DraftView {
             cx,
         );
         self.error = None;
+        self.refused = None;
         self.reopen(cx);
         cx.notify();
     }
@@ -620,11 +636,34 @@ impl DraftView {
             sign_in,
             _subscription: subscription,
         };
-        self.error = None;
+        self.fallback = None;
+        self.error = self.refused.take();
         if std::mem::take(&mut self.queued) {
             self.send(cx);
         }
         cx.notify();
+    }
+
+    /// The daemon refused to open the session. A draft that moved to
+    /// another runtime goes back to the one it was on, and says why, so it
+    /// can still start; any other fails.
+    pub(crate) fn refuse(
+        &mut self,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(runtime) = self.fallback.take() else {
+            self.fail(error, cx);
+            return;
+        };
+        self.set_runtime(runtime, window, cx);
+        self.picked = None;
+        // A message sent meanwhile was for the runtime that refused.
+        self.queued = false;
+        self.in_checkout = false;
+        self.replace_session(cx);
+        self.refused = Some(error);
     }
 
     /// The session couldn't be opened. The text stays; Send tries again.
@@ -766,6 +805,9 @@ impl DraftView {
     ) {
         if self.sent() {
             return;
+        }
+        if matches!(self.state, SessionState::Open { .. }) {
+            self.fallback = Some(self.runtime);
         }
         self.set_runtime(runtime, window, cx);
         self.picked = model;

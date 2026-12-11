@@ -559,7 +559,7 @@ impl SessionSettings {
             }
             (runtime, to) => (
                 format!("{} · {to}", runtime.label()),
-                format!("{} starts fresh from the summary", runtime.label()),
+                format!("{} starts fresh from the summary", runtime.name()),
             ),
         };
         let when = if ask.after_turn() {

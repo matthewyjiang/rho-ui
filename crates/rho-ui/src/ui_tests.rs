@@ -78,6 +78,7 @@ mod composer_footer;
 mod configured;
 mod cross_machine;
 mod devices;
+mod devin;
 mod draft_settings;
 mod ended_background;
 mod endings;
@@ -1354,7 +1355,11 @@ fn new_session_with(ui: &mut Harness, prompt: &str) {
 /// before the prompt's own answer comes, and Enter steers until then.
 fn replied(ui: &mut Harness) {
     new_session_with(ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    // Idle alone holds before the prompt reaches the session, too.
+    ui.wait_for_session("the reply", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
     ui.wait_until("Send", |window, _, _| is_visible(window, "composer-send"));
 }
 

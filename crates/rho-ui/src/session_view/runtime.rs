@@ -39,7 +39,7 @@ impl SessionView {
                     cx.emit(SessionEvent::StartFresh(runtime));
                 }))
         });
-        let name = runtime.map_or("Its runtime", Runtime::label);
+        let name = runtime.map_or("Its runtime", Runtime::name);
         let theme = cx.theme();
         let card = v_flex()
             .id("not-restored")

@@ -305,7 +305,7 @@ impl Notice<'_> {
             .runtime
             .filter(|_| moves.from.runtime != moves.to.runtime);
         let why = match moved_to {
-            Some(runtime) => format!("{from} → {to}: {} can't run {from}", runtime.label()),
+            Some(runtime) => format!("{from} → {to}: {} can't run {from}", runtime.name()),
             None => format!("{from} → {to}"),
         };
         Some(

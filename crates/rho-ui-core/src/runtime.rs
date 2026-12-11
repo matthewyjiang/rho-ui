@@ -1,5 +1,5 @@
-//! What runs a session's turns: rho's own loop, or Claude Code or
-//! Antigravity over ACP. [`crate::Daemon::list_runtimes`] lists the
+//! What runs a session's turns: rho's own loop, or Claude Code,
+//! Antigravity or Devin over ACP. [`crate::Daemon::list_runtimes`] lists the
 //! runtimes a new session may run on, each with the models it offers and
 //! why this machine can't run it, if it can't (`rho/runtime/list`). A
 //! loaded session says what runs it, and what it can't do and why, in its
@@ -23,15 +23,30 @@ pub enum Runtime {
     ClaudeCode,
     /// Antigravity, running rho's built-in session agent for it.
     Antigravity,
+    /// Devin, in Devin Cloud, running rho's built-in session agent for it
+    /// (rho 3.18). A preview runtime: [`Self::label`] says so.
+    Devin,
 }
 
 impl Runtime {
-    /// The runtime's name, for people.
+    /// The runtime's name, for people, marked `preview` while rho ships it
+    /// as one, as rho's own labels do: where rho-ui names what runs a
+    /// session or what it would switch to.
     pub fn label(self) -> &'static str {
+        match self {
+            Self::Devin => "Devin preview",
+            other => other.name(),
+        }
+    }
+
+    /// The runtime's bare name, where a sentence speaks of it: "Ask Devin
+    /// to do something".
+    pub fn name(self) -> &'static str {
         match self {
             Self::Rho => "Rho",
             Self::ClaudeCode => "Claude Code",
             Self::Antigravity => "Antigravity",
+            Self::Devin => "Devin",
         }
     }
 
@@ -42,11 +57,12 @@ impl Runtime {
     }
 
     /// `None` for a runtime a newer daemon added.
-    pub(crate) fn from_wire(runtime: AgentRuntime) -> Option<Self> {
+    pub fn from_wire(runtime: AgentRuntime) -> Option<Self> {
         match runtime {
             AgentRuntime::Rho => Some(Self::Rho),
             AgentRuntime::ClaudeCli => Some(Self::ClaudeCode),
             AgentRuntime::Antigravity => Some(Self::Antigravity),
+            AgentRuntime::Devin => Some(Self::Devin),
             _ => None,
         }
     }
@@ -56,6 +72,7 @@ impl Runtime {
             Self::Rho => AgentRuntime::Rho,
             Self::ClaudeCode => AgentRuntime::ClaudeCli,
             Self::Antigravity => AgentRuntime::Antigravity,
+            Self::Devin => AgentRuntime::Devin,
         }
     }
 }
@@ -127,7 +144,7 @@ fn warn_unread_models(runtime: Runtime) {
         eprintln!(
             "rho-ui: the daemon lists {}'s models in a way this rho-ui can't read; \
              it offers the runtime's default alone",
-            runtime.label()
+            runtime.name()
         );
     }
 }

@@ -2121,7 +2121,7 @@ impl RhoApp {
                         Some(id)
                     }
                     Err(error) => {
-                        draft.update(cx, |draft, cx| draft.fail(error, cx));
+                        draft.update(cx, |draft, cx| draft.refuse(error, window, cx));
                         None
                     }
                 }

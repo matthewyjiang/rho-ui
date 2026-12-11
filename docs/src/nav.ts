@@ -26,7 +26,7 @@ export const sidebar = [
       { label: 'Worktrees', slug: 'guide/worktrees' },
       { label: 'Attachments', slug: 'guide/attachments' },
       { label: 'Commands and skills', slug: 'guide/commands' },
-      { label: 'Claude Code and Antigravity', slug: 'guide/runtimes' },
+      { label: 'Claude Code, Antigravity and Devin', slug: 'guide/runtimes' },
       { label: 'Switching models', slug: 'guide/switching-models' },
     ],
   },

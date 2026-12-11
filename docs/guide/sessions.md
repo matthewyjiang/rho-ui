@@ -22,7 +22,7 @@ Sessions belong to the Rho daemon on their machine, not to Rho UI. Rho UI lists 
 - <a id="worktrees" href="./worktrees">Worktrees</a>
 - <a id="attachments" href="./attachments">Attachments</a>
 - <a id="commands-skills-and-agents" href="./commands">Commands and skills</a>
-- <a id="claude-code-and-antigravity" href="./runtimes">Claude Code and Antigravity</a>
+- <a id="claude-code-and-antigravity" href="./runtimes">Claude Code, Antigravity and Devin</a>
 - <a href="./switching-models">Switching models</a>
 - <a id="a-session-s-agents" href="./child-sessions">Child sessions and subagents</a><a id="sessions-a-session-starts"></a>
 - <a id="leads" href="./leads">Leads</a>

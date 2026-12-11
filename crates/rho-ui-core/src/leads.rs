@@ -38,7 +38,7 @@ impl Kind {
     pub fn placeholder_on(self, external: Option<Runtime>) -> String {
         match (self, external) {
             (Kind::Session, Some(runtime)) => {
-                format!("Ask {} to do something", runtime.label())
+                format!("Ask {} to do something", runtime.name())
             }
             _ => self.placeholder().to_owned(),
         }

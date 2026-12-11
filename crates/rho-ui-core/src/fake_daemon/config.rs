@@ -77,6 +77,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
                 "general.permission_mode",
                 SettingKind::Choice {
                     choices: vec![
+                        choice("bypass", "Bypass"),
                         choice("auto", "Auto"),
                         choice("plan", "Plan"),
                         choice("supervised", "Supervised"),
