@@ -32,35 +32,37 @@ use rho_protocol::{
     HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
     InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
     ListedSessionBackground, LoginStream, McpConfigGetParams, McpConfigGetResponse,
-    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse, McpProbeParams,
-    McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse, McpSecretSetParams,
-    McpSecretSetResponse, ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk,
-    PluginsInstallParams, PluginsInstallResponse, PluginsListParams, PluginsListResponse,
-    PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse,
-    PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams,
-    ReplaceResponse, RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsk,
-    Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachAnswer, SessionAttachQuery,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundListAnswer,
-    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
-    SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams,
-    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
-    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
-    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpCompleteResponse, SessionMcpInventoryAnswer, SessionMcpParams,
-    SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams,
-    SessionMcpResourceResponse, SessionNewParams, SessionNewQuery, SessionNewResponse,
-    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
-    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
-    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
-    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSecretAsk, SessionSeenParams, SessionSeenResponse,
-    SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
-    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, StreamEvent,
-    Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
-    SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
-    SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
-    SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
-    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
+    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
+    McpLoginCompleteParams, McpLoginCompleteResponse, McpLoginParams, McpLoginResponse,
+    McpProbeParams, McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse,
+    McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation,
+    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
+    PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
+    PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
+    ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
+    RuntimeListParams, RuntimeListResponse, SecretAsk, Service, SessionAnswerParams,
+    SessionAnswerResponse, SessionAttachAnswer, SessionAttachQuery, SessionBackgroundEndedParams,
+    SessionBackgroundEndedResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
+    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
+    SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams,
+    SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
+    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
+    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
+    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
+    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
+    SessionNewResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams,
+    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
+    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
+    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
+    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse, SessionSecretAsk,
+    SessionSeenParams, SessionSeenResponse, SessionSteerQuery, SessionSteerResponse,
+    SessionSurfaceActionParams, SessionSurfaceActionResponse, SessionWorktree, SettingsService,
+    SignIn, StreamEvent, Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams,
+    SyncDiscardResponse, SyncExportParams, SyncExportResponse, SyncImportKeysParams,
+    SyncImportKeysResponse, SyncRecipientParams, SyncRecipientResponse, SyncRevertParams,
+    SyncRevertResponse, SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus,
+    TurnOutcome, UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict,
+    PROTOCOL_VERSION,
 };
 
 use rho_protocol::{
@@ -1995,7 +1997,11 @@ impl Service for Fake {
         &self,
         params: AuthLoginCancelParams,
     ) -> Result<AuthLoginCancelResponse, RpcError> {
-        self.lock().auth.cancel_login(&params)
+        let mut state = self.lock();
+        if state.cancel_mcp_login(&params.login) {
+            return Ok(AuthLoginCancelResponse {});
+        }
+        state.auth.cancel_login(&params)
     }
 
     async fn choose_store(
@@ -2667,6 +2673,26 @@ impl SettingsService for Fake {
         let wait = self.lock().answer_holds.of(Answers::McpProbes).arrive();
         hold::released(wait).await?;
         self.lock().probe_mcp(params)
+    }
+
+    async fn mcp_login(
+        &self,
+        params: McpLoginParams,
+    ) -> Result<(McpLoginResponse, LoginStream), RpcError> {
+        let (started, wait) = {
+            let mut state = self.lock();
+            let started = state.mcp_login(&params);
+            (started, state.answer_holds.of(Answers::McpLogins).arrive())
+        };
+        hold::released(wait).await?;
+        started
+    }
+
+    async fn complete_mcp_login(
+        &self,
+        params: McpLoginCompleteParams,
+    ) -> Result<McpLoginCompleteResponse, RpcError> {
+        self.lock().complete_mcp_login(&params)
     }
 
     async fn mcp_config_get(

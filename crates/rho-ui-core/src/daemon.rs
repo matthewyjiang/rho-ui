@@ -95,6 +95,7 @@ mod hooks_config;
 mod jobs;
 mod marks;
 mod mcp;
+mod mcp_login;
 mod mcp_probe;
 mod mcp_serve;
 mod mcp_servers;
@@ -123,6 +124,7 @@ use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
+pub use mcp_login::{McpLogin, McpLoginError};
 pub use mcp_probe::McpProbeError;
 pub use mcp_serve::{
     GrantAccess, GrantWorkspaces, McpServe, McpServeClient, McpServeDelivery,
