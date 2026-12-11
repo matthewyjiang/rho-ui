@@ -2,9 +2,7 @@
 //! machine's setup lists them (`rho/provider/list`), with their marks.
 
 use gpui_kit::SharedString;
-use rho_ui_core::ProviderEntry;
-
-use crate::logos;
+use rho_ui_core::{provider_mark, Mark, ProviderEntry};
 
 /// The providers the session's machine lists, to name the model list's
 /// provider groups by. Empty until they're read, or from a rho too old to
@@ -19,8 +17,8 @@ pub(super) struct ProviderLabel {
     pub(super) id: SharedString,
     /// What a person reads, such as `OpenAI`.
     pub(super) name: SharedString,
-    /// Its mark's asset path, when one is bundled.
-    pub(super) mark: Option<&'static str>,
+    /// Its mark, when one is bundled.
+    pub(super) mark: Option<Mark>,
 }
 
 impl ProviderNames {
@@ -29,7 +27,7 @@ impl ProviderNames {
     /// and `openai-codex` share `openai`'s, the way to it, so the groups
     /// differ.
     ///
-    /// Its mark is its own, else its entry's.
+    /// Its mark is as [`provider_mark`] names it.
     pub(super) fn label(&self, id: &str) -> ProviderLabel {
         let found = self.0.iter().find_map(|entry| {
             let method = entry.methods.iter().find(|method| method.provider == id)?;
@@ -45,8 +43,7 @@ impl ProviderNames {
         ProviderLabel {
             id: SharedString::from(id.to_owned()),
             name: name.into(),
-            mark: logos::provider(id)
-                .or_else(|| found.and_then(|(entry, _)| logos::provider(&entry.id))),
+            mark: provider_mark(id, &self.0),
         }
     }
 }
@@ -95,9 +92,9 @@ mod tests {
             (
                 "openai-codex",
                 "OpenAI · ChatGPT account",
-                Some("logos/openai.svg"),
+                Some(Mark::Codex),
             ),
-            ("ollama", "Ollama", Some("logos/ollama.svg")),
+            ("ollama", "Ollama", Some(Mark::Ollama)),
             ("cliproxyapi", "cliproxyapi", None),
         ];
         for (id, name, mark) in cases {
