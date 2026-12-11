@@ -1,10 +1,10 @@
-//! Which brand mark names what serves a model: its provider's, or the
-//! runtime's that runs it, keyed on the provider id each [`ModelRef`]
-//! carries and never on a display name. GUI-free, so rho-ui and rho-mobile
-//! draw the same marks; each app bundles the assets, from lobe-icons (MIT),
-//! filed by [`Mark::name`].
+//! Which brand mark names what serves a model: its provider's, a runtime's
+//! for that runtime's models, keyed on the provider id each
+//! [`ModelRef`](crate::ModelRef) carries and never on a display name.
+//! GUI-free, so rho-ui and rho-mobile draw the same marks; each app bundles
+//! the assets, from lobe-icons (MIT), filed by [`Mark::name`].
 
-use crate::{ModelRef, ProviderEntry, Runtime};
+use crate::{ProviderEntry, Runtime};
 
 /// A brand mark a client draws, by name: the client bundles its asset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,14 +79,15 @@ impl Mark {
         }
     }
 
-    /// The mark of rho provider `id` itself, by the ids of rho's provider
-    /// table: `openai-codex` and `openai` take different marks.
+    /// The mark of rho provider `id` itself, by the names of rho's provider
+    /// table and its runtimes: `openai-codex` and `openai` take different
+    /// marks.
     fn of_provider(id: &str) -> Option<Self> {
         Some(match id {
             "anthropic" => Self::Anthropic,
             "openai" => Self::OpenAi,
             "openai-codex" => Self::Codex,
-            "google" | "gemini" => Self::Gemini,
+            "google" => Self::Gemini,
             "github-copilot" => Self::GithubCopilot,
             "kimi-code" => Self::Kimi,
             "meta" => Self::Meta,
@@ -100,6 +101,11 @@ impl Mark {
             "qwen-token-plan" => Self::Qwen,
             "typesafe" => Self::TypeSafe,
             "xai" => Self::Xai,
+            // A runtime's models name it as their provider: rho keeps
+            // these names from custom providers.
+            "claude-code" => Self::Claude,
+            "antigravity" => Self::Antigravity,
+            "devin" => Self::Devin,
             _ => return None,
         })
     }
@@ -117,30 +123,22 @@ impl Runtime {
     }
 }
 
-/// The mark of what serves `model`, which `runtime` runs: its provider's
-/// own; else that of the `rho/provider/list` entry in `entries` that signs
-/// in to it; else the runtime's, whose models name the runtime as their
-/// provider. `None` for a custom or unknown provider on rho's loop, which
-/// a client draws as its neutral glyph.
-pub fn provider_mark(
-    model: &ModelRef,
-    runtime: Runtime,
-    entries: &[ProviderEntry],
-) -> Option<Mark> {
-    let provider = model.provider();
-    Mark::of_provider(provider)
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|entry| {
-                    entry
-                        .methods
-                        .iter()
-                        .any(|method| method.provider == provider)
-                })
-                .and_then(|entry| Mark::of_provider(&entry.id))
-        })
-        .or_else(|| runtime.mark())
+/// The mark of rho provider `provider`, as a model's
+/// [`ModelRef`](crate::ModelRef) names it: its own, else that of the
+/// `rho/provider/list` entry in `entries` that signs in to it. `None` for a
+/// custom or unknown provider, which a client draws as its neutral glyph.
+pub fn provider_mark(provider: &str, entries: &[ProviderEntry]) -> Option<Mark> {
+    Mark::of_provider(provider).or_else(|| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .methods
+                    .iter()
+                    .any(|method| method.provider == provider)
+            })
+            .and_then(|entry| Mark::of_provider(&entry.id))
+    })
 }
 
 #[cfg(test)]
@@ -149,8 +147,8 @@ mod tests {
 
     use super::*;
 
-    /// A model takes its provider's mark, then its sign-in entry's, then
-    /// its runtime's, and none where nothing names one.
+    /// A model takes its provider's mark, else its sign-in entry's, and
+    /// none where neither names one.
     #[test]
     fn a_model_takes_the_first_mark_that_names_its_provider() {
         let entries = [
@@ -184,23 +182,16 @@ mod tests {
             ),
         ];
         let cases = [
-            ("openai-codex", Runtime::Rho, Some(Mark::Codex)),
-            ("openai", Runtime::Rho, Some(Mark::OpenAi)),
+            ("openai-codex", Some(Mark::Codex)),
+            ("openai", Some(Mark::OpenAi)),
             // No mark of its own: its entry's.
-            ("mistral-eu", Runtime::Rho, Some(Mark::Mistral)),
+            ("mistral-eu", Some(Mark::Mistral)),
             // A runtime's models name the runtime as their provider.
-            ("claude-code", Runtime::ClaudeCode, Some(Mark::Claude)),
-            // The provider's own mark comes before the runtime's.
-            ("anthropic", Runtime::ClaudeCode, Some(Mark::Anthropic)),
-            ("cliproxyapi", Runtime::Rho, None),
+            ("claude-code", Some(Mark::Claude)),
+            ("cliproxyapi", None),
         ];
-        for (provider, runtime, mark) in cases {
-            let model = ModelRef::new(provider, "m");
-            assert_eq!(
-                provider_mark(&model, runtime, &entries),
-                mark,
-                "{provider} on {runtime:?}"
-            );
+        for (provider, mark) in cases {
+            assert_eq!(provider_mark(provider, &entries), mark, "{provider}");
         }
     }
 }

@@ -44,7 +44,7 @@ pub const SAVED_KEY: &str = "fake-key-0";
 /// list is longer than a window shows at once, as rho's is.
 const MORE_PROVIDERS: [(&str, &str); 10] = [
     ("anthropic", "Anthropic"),
-    ("gemini", "Google Gemini"),
+    ("google", "Google"),
     ("github-copilot", "GitHub Copilot"),
     ("kimi-code", "Kimi Code"),
     ("minimax", "MiniMax"),
