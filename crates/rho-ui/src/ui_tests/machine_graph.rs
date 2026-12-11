@@ -531,6 +531,8 @@ fn devices_are_satellites_of_their_machine() {
             satellite.bounds()
         );
         assert_eq!(window.find(devices("box")).label(), Some("3 devices"));
+        // Without clients the graph keeps no room for names beside them.
+        assert!(window.try_find("machine-devices-label-local").is_none());
     });
     ui.settle();
     ui.shot("devices");

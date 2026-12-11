@@ -350,7 +350,7 @@ impl McpShown {
         let now = time::now_unix();
         let lines = [client_name(token), seen(token, now)];
         let id = format!("{machine}=client-{name}");
-        let labelled = self.labelled.of(machine);
+        let labelled = self.labelled.named(machine);
         let mark = status_dot(token, now, cx)
             .child(Icon::new(Lucide::Bot).small())
             .into_any_element();
@@ -386,7 +386,7 @@ impl McpShown {
             id: format!("{machine}=more-clients"),
             mark,
             lines: &lines,
-            labelled: self.labelled.of(machine),
+            labelled: self.labelled.named(machine),
         };
         let select = self.select(Inspected::Clients(machine.clone()));
         satellite(square, state, select, cx)
@@ -399,19 +399,8 @@ impl McpShown {
             && !(self.clients).contains_key(&(machine.clone(), name.to_owned()))
     }
 
-    /// Whether `machine`'s satellites are named beside them: where they
-    /// stand in a line with room for names, which its clients keep.
-    pub(super) fn names(&self, machine: &MachineId) -> bool {
-        let has_clients = self.more.contains_key(machine)
-            || self
-                .clients
-                .keys()
-                .any(|(client_of, _)| client_of == machine);
-        self.labelled.of(machine) && has_clients
-    }
-
     /// What selecting `inspected` does from the graph.
-    pub(super) fn select(&self, inspected: Inspected) -> impl Fn(&mut App) + 'static {
+    fn select(&self, inspected: Inspected) -> impl Fn(&mut App) + 'static {
         let view = self.view.clone();
         move |cx: &mut App| {
             let inspected = inspected.clone();
@@ -453,15 +442,16 @@ impl Folded {
     }
 }
 
-/// Which machine's clients show their names beside them: only this
-/// machine's, and only where they stand in a line on its left, which the
-/// graph keeps room for. Elsewhere a name would cover a card or a chip,
-/// so it shows on hover.
+/// Which machine's satellites show their names beside them: only this
+/// machine's, and only where they stand in a line on its left with the
+/// room for names the graph keeps while it has clients. Elsewhere a name
+/// would cover a card or a chip, so it shows on hover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Labels {
     /// This machine's satellites stand in a line on its left, which holds
-    /// this many, its devices' included.
-    InALine(usize),
+    /// `holds`, its devices' included; `named` where the graph kept room
+    /// for their names.
+    InALine { holds: usize, named: bool },
     /// No machine's satellites have room beside them.
     OnHover,
 }
@@ -471,13 +461,14 @@ impl Labels {
     /// one.
     fn line(self, machine: &MachineId) -> Option<usize> {
         match self {
-            Self::InALine(holds) if machine.is_local() => Some(holds),
-            _ => None,
+            Self::InALine { holds, .. } if machine.is_local() => Some(holds),
+            Self::InALine { .. } | Self::OnHover => None,
         }
     }
 
-    fn of(self, machine: &MachineId) -> bool {
-        self.line(machine).is_some()
+    /// Whether `machine`'s satellites are named beside them.
+    pub(super) fn named(self, machine: &MachineId) -> bool {
+        matches!(self, Self::InALine { named: true, .. }) && machine.is_local()
     }
 }
 

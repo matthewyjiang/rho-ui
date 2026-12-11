@@ -160,7 +160,7 @@ const TAG: &str = "machine-mcp-tag-local";
 /// Desktop are satellites beside the phone; ci, never used, isn't. The
 /// inspector shows the server, every token and the webhook's host alone,
 /// with no field a secret could be in. The phone, in the clients' line, is
-/// named as they are.
+/// named as they are, and its name selects workstation.
 #[test]
 fn a_machine_serving_mcp_shows_its_server_and_clients() {
     let started = ago(5 * 3600);
@@ -186,11 +186,13 @@ fn a_machine_serving_mcp_shows_its_server_and_clients() {
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("tag-tooltip");
 
-    ui.act(|window, cx| window.click(node("local"), cx));
+    // The phone's name selects its machine, as the phone does.
+    ui.act(|window, cx| window.click("machine-devices-label-local", cx));
     ui.wait_until("the MCP server in the inspector", |window, _, _| {
         window.try_find("mcp-token-local=ci").is_some()
     });
     ui.act(|window, _| {
+        assert_eq!(window.find(node("local")).selected(), Some(true));
         assert_eq!(window.find("mcp-address-local=0").label(), Some(ADDRESS));
         assert!(window.try_find("mcp-token-local=grok").is_some());
         assert!(window.try_find("mcp-token-local=claude-desktop").is_some());
@@ -310,6 +312,24 @@ fn twelve_clients() -> McpServe {
     McpServe::new(vec![server], tokens, Vec::new())
 }
 
+/// What the graph in `window` draws whatever its clients: the cards, the
+/// chips of this machine's links and the phone, each by name.
+fn before_clients(window: &Window) -> Vec<(String, Bounds<Pixels>)> {
+    let devices = graph_element_id(GraphItem::Devices(MachineId::local()));
+    let mut fixed = vec![("devices".to_owned(), window.find(devices).bounds())];
+    for id in ["local", "mac", "vps", "lab-gpu-1"] {
+        let card = window.try_find(node(id)).map(|found| found.bounds());
+        fixed.extend(card.map(|bounds| (id.to_owned(), bounds)));
+    }
+    for far in ["mac", "lab-gpu-1"] {
+        let found = window
+            .try_find(chip("local", far))
+            .map(|found| found.bounds());
+        fixed.extend(found.map(|bounds| (format!("chip {far}"), bounds)));
+    }
+    fixed
+}
+
 /// Whether `a` and `b` cover each other, by more than half a pixel.
 fn cover(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     let slack = px(0.5);
@@ -377,20 +397,6 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
                 format!("{} more clients", 12 - shown.len())
             };
             assert_eq!(window.find(more.clone()).label(), Some(count.as_str()));
-            // What was there before the clients: cards, chips, the phone.
-            let devices = graph_element_id(GraphItem::Devices(MachineId::local()));
-            let mut fixed: Vec<(String, Bounds<Pixels>)> =
-                vec![("devices".to_owned(), window.find(devices).bounds())];
-            for id in ["local", "mac", "vps", "lab-gpu-1"] {
-                let card = window.try_find(node(id)).map(|found| found.bounds());
-                fixed.extend(card.map(|bounds| (id.to_owned(), bounds)));
-            }
-            for far in ["mac", "lab-gpu-1"] {
-                let found = window
-                    .try_find(chip("local", far))
-                    .map(|found| found.bounds());
-                fixed.extend(found.map(|bounds| (format!("chip {far}"), bounds)));
-            }
             let mut drawn = vec![("count".to_owned(), window.find(more.clone()).bounds())];
             let count_name = window.try_find("mcp-client-label-local=more-clients");
             assert_eq!(count_name.is_some(), labelled, "{name}: the count's name");
@@ -411,7 +417,7 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
             // that; how the cards and chips clear one another is the
             // machine graph's own (`machine_graph.rs`).
             let clients = drawn.len();
-            drawn.extend(fixed);
+            drawn.extend(before_clients(window));
             for (index, (a, at)) in drawn.iter().enumerate().take(clients) {
                 assert!(
                     at.left() >= graph.left()

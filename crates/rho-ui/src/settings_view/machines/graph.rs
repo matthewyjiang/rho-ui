@@ -147,11 +147,11 @@ fn model(mesh: &Mesh, devices: &DeviceFields, mcp: &McpFields, cx: &App) -> Grap
     let satellites = machines
         .iter()
         .filter_map(|machine| {
-            let label = match devices.listed(machine) {
-                [] => return None,
-                [paired] => devices::spoken(&paired.device, &devices::seen(&paired.device, now)),
-                all => format!("{} devices", all.len()),
-            };
+            let paired = devices.listed(machine);
+            if paired.is_empty() {
+                return None;
+            }
+            let label = device_lines(paired, now).join(", ");
             let parent = Item::Machine(machine.clone());
             Some(Satellite::new(
                 Item::Devices(machine.clone()),
@@ -433,13 +433,15 @@ pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arrang
     };
     // This machine's satellites go on its left where there is room: its
     // clients' names need more.
-    let left = if mcp.has_clients(&MachineId::local()) {
+    let named = mcp.has_clients(&MachineId::local());
+    let left = if named {
         SATELLITE_ROOM + CLIENT_LABEL_ROOM
     } else {
         SATELLITE_ROOM
     };
     let placed = place(&this, &others, &mesh, room, satellites_room, left);
-    let labels = left_clear(&this, &placed, &mesh, left);
+    let labels = left_clear(&this, &placed, &mesh, left)
+        .map_or(Labels::OnHover, |holds| Labels::InALine { holds, named });
     Arranged {
         mesh,
         ids,
@@ -537,9 +539,9 @@ pub(super) fn machine_graph(
     };
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
-    let (select_view, connect_view) = (entity.clone(), entity.clone());
+    let (select_view, connect_view, name_view) = (entity.clone(), entity.clone(), entity.clone());
     let graph = Graph::new(state, Layout::Fixed(placed.spots))
-        .when(matches!(labels, Labels::InALine(_)), |graph| {
+        .when(matches!(labels, Labels::InALine { .. }), |graph| {
             graph.satellite_side(Item::Machine(MachineId::local()), Side::Left)
         })
         .aria_label("Machines")
@@ -561,8 +563,9 @@ pub(super) fn machine_graph(
             Item::Devices(id) => {
                 let paired = listed.get(id).map_or(&[][..], Vec::as_slice);
                 // Named as its machine's clients are, beside them.
-                let named = shown.names(id).then(|| {
-                    let select = shown.select(Inspected::Machine(id.clone()));
+                let named = labels.named(id).then(|| {
+                    let (view, selection) = (name_view.clone(), Selection::Node(item.clone()));
+                    let select = move |cx: &mut App| inspect_from(&view, &selection, cx);
                     (state.side.unwrap_or(Side::Left), select)
                 });
                 satellite(id, paired, named, cx)
@@ -575,10 +578,7 @@ pub(super) fn machine_graph(
         .on_connect(move |from, target, window, cx| {
             connect(&connect_rules, &connect_view, from, target, window, cx);
         })
-        .on_select(move |selection, _, cx| {
-            let inspected = inspected_of(selection);
-            let _ = select_view.update(cx, |this, cx| this.inspect(Some(inspected), cx));
-        });
+        .on_select(move |selection, _, cx| inspect_from(&select_view, selection, cx));
     Drawn {
         element: framed(graph, canvas, room, cx),
         height: canvas.height,
@@ -586,15 +586,13 @@ pub(super) fn machine_graph(
     }
 }
 
-/// Whether `this` machine's satellites, `room` wide, go on its left, in a
-/// line with their names: all its links run to its right, as where few
-/// machines stand in their slots, and its card leaves them room there
-/// inside the graph's box, across and for at least [`mcp::FANNED`] of
-/// them down ([`line_holds`]).
-fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Labels {
-    let Some(spot) = placed.spots.get(this) else {
-        return Labels::OnHover;
-    };
+/// How many of `this` machine's satellites, `room` wide, a line on its
+/// left holds, where they go there: all its links run to its right, as
+/// where few machines stand in their slots, and its card leaves them room
+/// there inside the graph's box, across and for at least [`mcp::FANNED`]
+/// of them down ([`line_holds`]).
+fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Option<usize> {
+    let spot = placed.spots.get(this)?;
     let left = spot.x * (placed.canvas.width.0 - placed.card.width.0);
     let holds = line_holds(spot.y, placed);
     let links_right = mesh.links_of(this).all(|(link, far)| {
@@ -603,11 +601,7 @@ fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> La
             .get(&link.ends[far])
             .is_some_and(|other| other.x > spot.x)
     });
-    if links_right && left >= room.0 && holds >= mcp::FANNED {
-        Labels::InALine(holds)
-    } else {
-        Labels::OnHover
-    }
+    (links_right && left >= room.0 && holds >= mcp::FANNED).then_some(holds)
 }
 
 /// How many satellites a line beside a card `down` of the way down
@@ -637,6 +631,13 @@ fn line_holds(down: f32, placed: &Spread<Item>) -> usize {
 
 /// What selecting `selection` in the graph shows in the inspector: a
 /// machine's devices show the machine.
+/// Shows `selection` in `view`'s inspector, as selecting it in the graph
+/// does.
+fn inspect_from(view: &WeakEntity<SettingsView>, selection: &Selection<Item>, cx: &mut App) {
+    let inspected = inspected_of(selection);
+    let _ = view.update(cx, |this, cx| this.inspect(Some(inspected), cx));
+}
+
 fn inspected_of(selection: &Selection<Item>) -> Inspected {
     match selection {
         Selection::Node(Item::Machine(id) | Item::Devices(id)) => Inspected::Machine(id.clone()),
@@ -972,11 +973,24 @@ fn satellite(
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .into_any_element();
     };
-    let lines = match paired {
+    let id = SharedString::from(format!("machine-devices-label-{machine}"));
+    base.child(mcp::beside(
+        id,
+        &device_lines(paired, now),
+        side,
+        select,
+        cx,
+    ))
+    .into_any_element()
+}
+
+/// What a machine's `paired` devices' satellite says, as of `now`: the
+/// device and whether it is connected or when it was last seen, or how
+/// many there are. Its words beside it are these lines; its spoken label,
+/// them joined.
+fn device_lines(paired: &[PairedDevice], now: i64) -> Vec<String> {
+    match paired {
         [one] => vec![one.device.name.clone(), devices::seen(&one.device, now)],
         all => vec![format!("{} devices", all.len())],
-    };
-    let id = SharedString::from(format!("machine-devices-label-{machine}"));
-    base.child(mcp::beside(id, &lines, side, select, cx))
-        .into_any_element()
+    }
 }
