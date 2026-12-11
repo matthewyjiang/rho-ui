@@ -1,7 +1,7 @@
-//! The project window, over the draft's page, and the quiet controls under
-//! the page's composer, the machine and the checkout. A lead's draft's
-//! window checks its picks ([`super::lead`]); the rest of this is a
-//! session's draft's.
+//! The project window, over the draft's page, which both kinds of draft
+//! share, with its checkboxes and Space; and the quiet controls under the
+//! page's composer, the machine and, for a session's draft, the checkout.
+//! What a lead's draft's checks mean is [`super::lead`]'s.
 //!
 //! The window lists, on one line each, every checkout on the draft's
 //! machine while that machine takes drafts, and each other project once:
@@ -37,10 +37,9 @@ use gpui_kit::{
 };
 
 use super::{
-    element_id, folder_tile,
-    lead::{checkbox, Tone},
-    line, machine_menu, with_remove, CheckProject, Pick, ProjectList, ProjectPicker, Row, CONTEXT,
-    LINE_TILE_REMS, SEARCH_BORDER, SEARCH_REMS,
+    checkbox, element_id, folder_tile, line, machine_menu, with_remove, CheckProject, Pick,
+    ProjectList, ProjectPicker, Row, Start, Tone, CONTEXT, LINE_TILE_REMS, SEARCH_BORDER,
+    SEARCH_REMS,
 };
 use rho_ui_core::Checkout;
 
@@ -96,8 +95,8 @@ impl ProjectPicker {
             // A draft in several projects opens with them checked.
             let this = list.delegate_mut();
             this.checks = match this.checked {
-                Some(own) if !this.added.is_empty() => std::iter::once(own)
-                    .chain(this.added.iter().copied())
+                Some(own) if !this.added().is_empty() => std::iter::once(own)
+                    .chain(this.added().iter().copied())
                     .collect(),
                 _ => Vec::new(),
             };
@@ -237,12 +236,9 @@ impl ProjectPicker {
             return;
         }
         match (row, selected) {
-            (Some(Row::Project(ix)), _) if delegate.lead().is_none() => {
-                self.toggle_check(ix, window, cx);
-            }
-            (Some(Row::Project(_) | Row::Missing(_)), Some(selected)) => {
-                self.pick(selected, window, cx);
-            }
+            (Some(Row::Project(ix)), _) => self.toggle_check(ix, window, cx),
+            // A lead's pick its machine lacks: unchecks it.
+            (Some(Row::Missing(_)), Some(selected)) => self.pick(selected, window, cx),
             _ => cx.propagate(),
         }
     }
@@ -278,16 +274,26 @@ impl ProjectPicker {
         cx: &mut Context<'_, Self>,
     ) {
         let list = self.list.read(cx).delegate();
-        let mut checks = list.checks.clone();
-        if let Some(ix) = also.filter(|ix| !checks.contains(ix) && list.checkable(*ix, cx)) {
+        // One checked whose machine went to sleep since can't be reached.
+        let workspaces = list.workspaces.read(cx);
+        let mut checks: Vec<usize> = list
+            .checks
+            .iter()
+            .copied()
+            .filter(|&ix| list.takes_drafts(workspaces.get(ix).machine(), cx))
+            .collect();
+        if let Some(ix) = also.filter(|ix| !checks.contains(ix) && list.joins(*ix, cx)) {
             checks.push(ix);
         }
         let Some((&first, added)) = checks.split_first() else {
             return;
         };
         let place = list.workspaces.read(cx).get(first).place().clone();
-        let added = added.to_vec();
-        self.picked(Pick::Folder(place), added, window, cx);
+        let start = Start {
+            pick: Pick::Folder(place),
+            added: added.to_vec(),
+        };
+        self.picked(start, window, cx);
     }
 
     /// No project's row, under the list: picks it.
@@ -300,7 +306,7 @@ impl ProjectPicker {
             .rounded(radius)
             .on_click(cx.listener(|this, _, window, cx| {
                 let machine = this.list.read(cx).delegate().machine().clone();
-                this.picked(Pick::NoProject(machine), Vec::new(), window, cx);
+                this.picked(Start::alone(Pick::NoProject(machine)), window, cx);
             }))
     }
 
@@ -443,12 +449,22 @@ impl ProjectList {
     /// session reaches are all on its machine.
     pub(super) fn checkable(&self, ix: usize, cx: &App) -> bool {
         let workspaces = self.workspaces.read(cx);
-        let machine = workspaces.get(ix).machine();
+        let workspace = workspaces.get(ix);
+        let machine = workspace.machine();
         let first = self
             .checks
             .first()
             .map(|&first| workspaces.get(first).machine());
-        self.takes_drafts(machine, cx) && first.is_none_or(|first| first == machine)
+        // One checkout of each project: another of one checked adds nothing.
+        let repeats = self.checks.iter().any(|&checked| {
+            checked != ix && workspaces.get(checked).project_key() == workspace.project_key()
+        });
+        self.takes_drafts(machine, cx) && first.is_none_or(|first| first == machine) && !repeats
+    }
+
+    /// Whether the project at `ix` is checked, or can join those checked.
+    pub(super) fn joins(&self, ix: usize, cx: &App) -> bool {
+        self.checks.contains(&ix) || self.checkable(ix, cx)
     }
 
     /// Whether the search holds a path on the draft's machine.
@@ -603,8 +619,7 @@ impl ProjectList {
             Toggled::False
         };
         // A lead's rows are all on its machine, which it may wait for.
-        let pickable =
-            landing.is_some() || (takes && (!checking || is_checked || self.checkable(ix, cx)));
+        let pickable = landing.is_some() || (takes && (!checking || self.joins(ix, cx)));
         let badge = Badge::new(workspace.mark(), rems(LINE_TILE_REMS)).into_any_element();
         let tile = if checking {
             let view = self.picker.clone();

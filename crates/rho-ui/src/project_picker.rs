@@ -62,10 +62,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Div, Entity,
-    EventEmitter, Focusable as _, Global, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    accesskit::Toggled, div, px, rems, AnyElement, App, AppContext as _, BorrowAppContext as _,
+    Context, Div, Entity, EventEmitter, Focusable as _, Global, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
 use rho_ui_core::{Checkout, Kind};
@@ -158,20 +158,37 @@ impl Pick {
     }
 }
 
+/// Where a session's draft starts, and the other projects its session
+/// reaches, by index into the workspaces: checkouts on the same machine,
+/// none in no project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Start {
+    pub(crate) pick: Pick,
+    pub(crate) added: Vec<usize>,
+}
+
+impl Start {
+    /// Starting at `pick`, reaching nothing else.
+    pub(crate) fn alone(pick: Pick) -> Self {
+        Self {
+            pick,
+            added: Vec::new(),
+        }
+    }
+}
+
 /// What the picker picks.
 enum Mode {
     /// Where a session's draft starts.
-    Start(Pick),
+    Start(Start),
     /// The projects a lead's draft picks for its lead.
     Lead(LeadPicks),
 }
 
 /// What the picker tells its draft.
 pub(crate) enum PickerEvent {
-    /// The user chose where the new session starts, and the other projects
-    /// its session reaches, by index into the workspaces: checkouts on the
-    /// same machine, none in no project.
-    Picked(Pick, Vec<usize>),
+    /// The user chose where the new session starts.
+    Picked(Start),
     /// The user chose the machine a lead's draft's lead runs on.
     Machine(MachineId),
     /// The user left the search with Escape: back to the composer.
@@ -245,7 +262,7 @@ impl ProjectPicker {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let mode = Mode::Start(current);
+        let mode = Mode::Start(Start::alone(current));
         Self::with_mode(workspaces, projects, machines, mode, window, cx)
     }
 
@@ -363,14 +380,23 @@ impl ProjectPicker {
         self.list.read(cx).delegate().start()
     }
 
+    /// Where a session's draft's session starts, with what else it
+    /// reaches; `None` in a lead's draft.
+    pub(crate) fn current_start<'a>(&self, cx: &'a App) -> Option<&'a Start> {
+        match &self.list.read(cx).delegate().mode {
+            Mode::Start(start) => Some(start),
+            Mode::Lead(_) => None,
+        }
+    }
+
     /// The projects the draft's session reaches besides its own, by index
     /// into the workspaces: a session's added ones, or a lead's picks where
     /// they land on its machine, in the order picked.
     pub(crate) fn added_projects(&self, cx: &App) -> Vec<usize> {
         let list = self.list.read(cx).delegate();
-        match list.landing(cx) {
-            Some(landing) => landing.here(),
-            None => list.added.clone(),
+        match &list.mode {
+            Mode::Start(start) => start.added.clone(),
+            Mode::Lead(_) => list.landing(cx).map_or_default(|landing| landing.here()),
         }
     }
 
@@ -416,20 +442,23 @@ impl ProjectPicker {
                 return;
             }
             Some(Pick::NoProject(_)) => {
-                cx.emit(PickerEvent::Picked(Pick::NoProject(machine), Vec::new()));
+                cx.emit(PickerEvent::Picked(Start::alone(Pick::NoProject(machine))));
                 return;
             }
             Some(Pick::Folder(_)) => {}
         }
-        // The added projects go along to their checkouts there, if it has
-        // them.
-        let added = list.added_on(&machine, cx);
         let target = list.checkout_on(&machine, cx).unwrap_or_else(|| {
             // A daemon that didn't say its home: the root is a folder too.
             let home = list.workspaces.read(cx).home(&machine);
-            Place::new(machine, home.unwrap_or_else(|| "/".into()))
+            Place::new(machine.clone(), home.unwrap_or_else(|| "/".into()))
         });
-        cx.emit(PickerEvent::Picked(Pick::Folder(target), added));
+        // The added projects go along to their checkouts there, if it has
+        // them.
+        let added = list.added_on(&machine, &target, cx);
+        cx.emit(PickerEvent::Picked(Start {
+            pick: Pick::Folder(target),
+            added,
+        }));
     }
 
     /// Puts `query` in the search, with the keyboard there, as browsing
@@ -465,21 +494,18 @@ impl ProjectPicker {
         cx.notify();
     }
 
-    /// Checks `pick`, with `added`, as the draft moved there, and clears
-    /// the search. The list now shows its machine's checkouts.
+    /// Checks `start`, as the draft moved there, and clears the search.
+    /// The list now shows its machine's checkouts.
     pub(crate) fn set_current(
         &mut self,
-        pick: Pick,
-        added: Vec<usize>,
+        start: Start,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.moves += 1;
         self.list.update(cx, |list, cx| {
-            let this = list.delegate_mut();
-            if let Mode::Start(current) = &mut this.mode {
-                *current = pick;
-                this.added = added;
+            if let Mode::Start(current) = &mut list.delegate_mut().mode {
+                *current = start;
             }
             list.set_query("", window, cx);
             cx.notify();
@@ -558,7 +584,7 @@ impl ProjectPicker {
         let list = self.list.read(cx).delegate();
         let root = match list.rows.get(ix.row).cloned() {
             Some(Row::Project(ix)) if list.lead().is_some() => {
-                self.change_picks(window, cx, |picks, landing, _| picks.toggle(ix, landing));
+                self.toggle_check(ix, window, cx);
                 return;
             }
             Some(Row::Missing(pick)) => {
@@ -568,7 +594,7 @@ impl ProjectPicker {
             // With projects checked, it starts in them, this one too, unless
             // it can't join them.
             Some(Row::Project(ix)) if !list.checks.is_empty() => {
-                if list.checks.contains(&ix) || list.checkable(ix, cx) {
+                if list.joins(ix, cx) {
                     self.start_checked(Some(ix), window, cx);
                 }
                 return;
@@ -612,12 +638,18 @@ impl ProjectPicker {
     /// session starts there, or a lead's draft picks it.
     fn chose(&mut self, root: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
-        if list.lead().is_none() {
-            self.picked(Pick::Folder(root), Vec::new(), window, cx);
-            return;
-        }
         let workspaces = list.workspaces.clone();
         let ix = workspaces.update(cx, |workspaces, cx| workspaces.index(&root, cx));
+        let list = self.list.read(cx).delegate();
+        if list.lead().is_none() {
+            // With projects checked, it joins them if it can.
+            if !list.checks.is_empty() && list.checkable(ix, cx) {
+                self.start_checked(Some(ix), window, cx);
+            } else {
+                self.picked(Start::alone(Pick::Folder(root)), window, cx);
+            }
+            return;
+        }
         self.change_picks(window, cx, |picks, _, workspaces| {
             picks.pick(ix, workspaces);
         });
@@ -625,17 +657,10 @@ impl ProjectPicker {
             .update(cx, |list, cx| list.set_query("", window, cx));
     }
 
-    /// Starts the session at `pick`, reaching `added` too, closing the
-    /// project window.
-    fn picked(
-        &mut self,
-        pick: Pick,
-        added: Vec<usize>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    /// Starts the session at `start`, closing the project window.
+    fn picked(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.close_window(window, cx);
-        cx.emit(PickerEvent::Picked(pick, added));
+        cx.emit(PickerEvent::Picked(start));
     }
 
     /// Takes `root`, a project that landed after a clone or a lookup that
@@ -1084,9 +1109,6 @@ struct ProjectList {
     /// checked; none in a lead's draft, whose rows check where its picks
     /// land.
     checked: Option<usize>,
-    /// The other projects a session's draft's session reaches, by index
-    /// into the workspaces: checkouts on its machine.
-    added: Vec<usize>,
     /// The projects checked in a session's draft's window, in the order
     /// checked: the first is where the session starts, the rest are added.
     /// None until the user checks one, or the window opens on a draft with
@@ -1099,8 +1121,6 @@ struct ProjectList {
     /// first, then the subfolders it can go on to.
     found: Vec<Row>,
     rows: Vec<Row>,
-    /// How many rows a lead's draft's list holds with no search.
-    listed: usize,
     /// The machine a repository is being cloned to, and its URL.
     cloning: Option<(MachineId, String)>,
     /// Unix seconds of each listed project's newest session, by workspace
@@ -1127,13 +1147,11 @@ impl ProjectList {
             known: Vec::new(),
             mode,
             checked: None,
-            added: Vec::new(),
             checks: Vec::new(),
             hovered: None,
             query: String::new(),
             found: Vec::new(),
             rows: Vec::new(),
-            listed: 0,
             cloning: None,
             last_used: Vec::new(),
             now: 0,
@@ -1145,8 +1163,17 @@ impl ProjectList {
     /// Where a session's draft starts; `None` in a lead's draft.
     fn start(&self) -> Option<&Pick> {
         match &self.mode {
-            Mode::Start(pick) => Some(pick),
+            Mode::Start(start) => Some(&start.pick),
             Mode::Lead(_) => None,
+        }
+    }
+
+    /// The other projects a session's draft's session reaches; none in a
+    /// lead's draft.
+    fn added(&self) -> &[usize] {
+        match &self.mode {
+            Mode::Start(start) => &start.added,
+            Mode::Lead(_) => &[],
         }
     }
 
@@ -1168,7 +1195,7 @@ impl ProjectList {
     /// The machine the draft's session runs on.
     fn machine(&self) -> &MachineId {
         match &self.mode {
-            Mode::Start(pick) => pick.machine(),
+            Mode::Start(start) => start.pick.machine(),
             Mode::Lead(picks) => picks.machine(),
         }
     }
@@ -1191,7 +1218,8 @@ impl ProjectList {
         if let Mode::Lead(picks) = &mut self.mode {
             picks.keep_known(known);
         }
-        self.added.retain(|ix| known.contains(ix));
+        // A session's added projects stay, as its session still reaches
+        // them; only the window's checks follow the list.
         self.checks.retain(|ix| known.contains(ix));
         self.refilter(cx);
     }
@@ -1236,16 +1264,22 @@ impl ProjectList {
     }
 
     /// The checkouts on `machine` of the added projects, the most recently
-    /// used of each, leaving out those it lacks.
-    fn added_on(&self, machine: &MachineId, cx: &App) -> Vec<usize> {
+    /// used of each, leaving out those it lacks, and any that lands on
+    /// `own`, where the session starts there, or on another's.
+    fn added_on(&self, machine: &MachineId, own: &Place, cx: &App) -> Vec<usize> {
         let workspaces = self.workspaces.read(cx);
         let candidates = Candidate::all(&self.known, workspaces);
-        self.added
-            .iter()
-            .filter_map(|&ix| {
-                newest_checkout(workspaces.get(ix).project_key(), machine, &candidates)
-            })
-            .collect()
+        let mut added = Vec::new();
+        for &ix in self.added() {
+            let key = workspaces.get(ix).project_key();
+            let Some(there) = newest_checkout(key, machine, &candidates) else {
+                continue;
+            };
+            if workspaces.get(there).place() != own && !added.contains(&there) {
+                added.push(there);
+            }
+        }
+        added
     }
 
     /// The checkout on `machine` of the draft's project, the most recently
@@ -1310,7 +1344,6 @@ impl ProjectList {
             .partition(|&ix| on_machine(ix));
         let none_here = here.is_empty() && self.query.is_empty() && self.found.is_empty();
         self.checked = None;
-        self.listed = missing.len() + usize::from(none_here) + here.len() + elsewhere.len();
         let query = self.query.as_str();
         let name_matches = |ix: &usize| contains_ignore_case(&workspaces.get(*ix).name, query);
         let matches =
@@ -1434,7 +1467,7 @@ impl ProjectList {
         let tile = h_flex()
             .gap(space::SIBLING)
             .flex_shrink_0()
-            .child(div().size(rems(lead::CHECKBOX_REMS)))
+            .child(div().size(rems(CHECKBOX_REMS)))
             .child(Badge::new(workspace.mark(), rems(LINE_TILE_REMS)))
             .into_any_element();
         ListItem::new(elsewhere_id(workspace.place()))
@@ -1633,6 +1666,53 @@ impl ListDelegate for ProjectList {
     ) {
         // ListState keeps the selection; rows read it when it renders them.
     }
+}
+
+/// How a project window's checkbox is colored: as Kit's, or in amber for
+/// a lead's pick its machine lacks.
+#[derive(Clone, Copy)]
+enum Tone {
+    Plain,
+    Warning,
+}
+
+/// A [`checkbox`]'s side, in rems, which a row without one keeps room for.
+const CHECKBOX_REMS: f32 = 1.;
+
+/// The most a [`checkbox`]'s corners round, as Kit's `Checkbox` caps them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's Checkbox caps its radius in pixels (gpui-component's `checkbox.rs`)"
+)]
+const CHECKBOX_RADIUS: Pixels = px(4.);
+
+/// A project window's checkbox, drawn as Kit's `Checkbox` indicator is:
+/// Kit's is a control with focus of its own, which a click would take
+/// from the search, and has no amber.
+fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let fill = match tone {
+        Tone::Plain => theme.primary,
+        Tone::Warning => theme.warning,
+    };
+    let checked = toggled == Toggled::True;
+    h_flex()
+        .flex_shrink_0()
+        .size(rems(CHECKBOX_REMS))
+        .justify_center()
+        .border_1()
+        .rounded(theme.radius.min(CHECKBOX_RADIUS))
+        .map(|this| {
+            if checked {
+                this.border_color(fill).bg(fill).child(
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .text_color(theme.primary_foreground),
+                )
+            } else {
+                this.border_color(theme.input).bg(theme.input_background())
+            }
+        })
 }
 
 /// Tile side shared by project badges and folder tiles in picker rows.

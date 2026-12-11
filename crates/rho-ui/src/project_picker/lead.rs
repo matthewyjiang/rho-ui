@@ -19,12 +19,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    accesskit::Toggled, div, px, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    accesskit::Toggled, div, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{newest_checkout, Candidate, ProjectList, ProjectPicker};
+use super::{checkbox, newest_checkout, Candidate, ProjectList, ProjectPicker, Tone};
 use crate::design::{space, TOOL};
 use crate::{
     badge::Badge,
@@ -505,53 +504,6 @@ impl ProjectList {
                 .child(Label::new(format!("No projects on {here} yet")).text_sm()),
         )
     }
-}
-
-/// How a lead's draft's checkbox is colored: as Kit's, or in amber for a
-/// pick its machine lacks.
-#[derive(Clone, Copy)]
-pub(super) enum Tone {
-    Plain,
-    Warning,
-}
-
-/// A [`checkbox`]'s side, in rems, which a row without one keeps room for.
-pub(super) const CHECKBOX_REMS: f32 = 1.;
-
-/// The most a [`checkbox`]'s corners round, as Kit's `Checkbox` caps them.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Kit's Checkbox caps its radius in pixels (gpui-component's `checkbox.rs`)"
-)]
-const CHECKBOX_RADIUS: Pixels = px(4.);
-
-/// A lead's draft's checkbox, drawn as Kit's `Checkbox` indicator is:
-/// Kit's is a control of its own, which would take the row's click and
-/// a tab stop inside it, and has no amber.
-pub(super) fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let fill = match tone {
-        Tone::Plain => theme.primary,
-        Tone::Warning => theme.warning,
-    };
-    let checked = toggled == Toggled::True;
-    h_flex()
-        .flex_shrink_0()
-        .size(rems(CHECKBOX_REMS))
-        .justify_center()
-        .border_1()
-        .rounded(theme.radius.min(CHECKBOX_RADIUS))
-        .map(|this| {
-            if checked {
-                this.border_color(fill).bg(fill).child(
-                    Icon::new(IconName::Check)
-                        .xsmall()
-                        .text_color(theme.primary_foreground),
-                )
-            } else {
-                this.border_color(theme.input).bg(theme.input_background())
-            }
-        })
 }
 
 #[cfg(test)]

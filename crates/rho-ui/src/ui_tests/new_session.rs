@@ -538,7 +538,8 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
 /// first checked is where the session starts, the others join it, and one
 /// on another machine can't. Start in opens the session reaching them all,
 /// and the page and its title bar name them; the window opens on them
-/// checked again.
+/// checked again, and in a typed path Space types a space. Moved to
+/// another machine, the session starts in its checkouts of them.
 #[test]
 fn space_checks_several_projects_for_one_session() {
     let local = FakeDaemon::start(Script::default());
@@ -557,8 +558,18 @@ fn space_checks_several_projects_for_one_session() {
     let b = platform::canonicalize(&b).expect("project b");
     let b_row: &'static str = format!("project-local:{}", b.display()).leak();
     let b_check: &'static str = format!("{b_row}-check").leak();
+    // The workstation holds a and b too, and a folder whose name has a
+    // space.
+    let there = MachineId::remote("workstation");
+    let [ws_a, ws_b, spaced] = ["ws/a", "ws/b", "x y"].map(|name| {
+        let dir = folder.path().join(name);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        platform::canonicalize(&dir).expect("a folder")
+    });
     let mut projects = Projects::of([PathBuf::from("/w/a"), b.clone()]);
-    projects.add(Place::new(MachineId::remote("workstation"), "/srv/app"));
+    projects.add(Place::new(there.clone(), "/srv/app"));
+    projects.add(Place::new(there.clone(), &ws_a));
+    projects.add(Place::new(there.clone(), &ws_b));
     let mut ui = Harness::open_with(
         "ns-several",
         local.target(),
@@ -623,5 +634,61 @@ fn space_checks_several_projects_for_one_session() {
         assert_eq!(checked(window, "project-local:/w/a"), Some(true));
         assert_eq!(checked(window, b_row), Some(true));
     });
-    drop(remote);
+    // In a typed path, Space types a space.
+    let typed = format!("{}/x", folder.path().display());
+    ui.act(|window, cx| window.input(&typed, cx));
+    ui.act(|window, cx| window.press("space-> ", cx));
+    ui.act(|window, cx| window.input("y", cx));
+    let shown = spaced.display().to_string();
+    ui.wait_for_label("project-typed", &shown);
+    close_project_window(&mut ui);
+
+    on_the_workstation(&mut ui, &remote, &there, [&ws_a, &ws_b]);
+}
+
+/// Moves the draft checked in a and b to the workstation, from the page's
+/// machine menu: the session starts in its checkout of a, `ws_a`, and
+/// reaches its b, `ws_b`, on `remote`, its daemon.
+fn on_the_workstation(
+    ui: &mut Harness,
+    remote: &FakeDaemon,
+    there: &MachineId,
+    [ws_a, ws_b]: [&Path; 2],
+) {
+    ui.click("project-machine");
+    ui.wait_until("the machine menu", |window, _, _| {
+        is_visible(window, "machine-workstation")
+    });
+    ui.click("machine-workstation");
+    let on = there.clone();
+    ui.wait_until(
+        "the draft's session on the workstation",
+        move |_, cx, app| {
+            app.draft().is_some_and(|draft| {
+                draft
+                    .read(cx)
+                    .session_key()
+                    .is_some_and(|key| key.machine == on)
+            })
+        },
+    );
+    let app = ui.app.clone();
+    let session = ui.cx.update(|cx| {
+        let draft = app.read(cx).draft().expect("the draft");
+        draft.read(cx).session_key().expect("its session").id
+    });
+    assert_eq!(
+        remote.added_dirs(session.as_str()),
+        Some(vec![ws_b.to_path_buf()])
+    );
+    assert_eq!(ui.label("title-project-names").as_deref(), Some("a + b"));
+    let cwd = ui.cx.update(|cx| {
+        app.read(cx)
+            .draft()
+            .expect("the draft")
+            .read(cx)
+            .cwd()
+            .clone()
+    });
+    assert_eq!(cwd, Place::new(there.clone(), ws_a));
 }

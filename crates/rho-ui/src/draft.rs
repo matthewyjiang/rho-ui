@@ -68,15 +68,15 @@ use crate::{
     composer::{Composer, ComposerMode, ComposerState},
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
-    project_picker::{Pick, PickerEvent, ProjectPicker},
-    project_stack::session_projects,
+    project_picker::{Pick, PickerEvent, ProjectPicker, Start},
+    project_stack::{self, session_projects},
     projects::Projects,
     rho_settings::RhoSettings,
     session_list::{NEW_LEAD, NEW_SESSION},
     session_settings::{Scope, SessionSettings, SettingsEvent},
     sign_in::SignInSlot,
     title_bar::TitleBar,
-    workspaces::{Workspace, WorkspaceRef, Workspaces},
+    workspaces::{WorkspaceRef, Workspaces},
 };
 
 /// The question over a session's draft's composer, in rems: 26 px at a
@@ -274,6 +274,9 @@ impl DraftView {
             }),
         ];
         subscriptions.push(cx.subscribe_in(&picker, window, Self::on_picker_event));
+        // Its projects name the draft, in its title bar, page and sidebar
+        // row.
+        subscriptions.push(cx.observe(&picker, |_, _, cx| cx.notify()));
         let workspace = match kind {
             // None in no project.
             Kind::Session => picker
@@ -283,9 +286,6 @@ impl DraftView {
                 .cloned()
                 .map(|folder| WorkspaceRef::new(workspaces, &folder, cx)),
             Kind::Lead => {
-                // Its picks name its projects, in its title bar and its
-                // sidebar row.
-                subscriptions.push(cx.observe(&picker, |_, _, cx| cx.notify()));
                 input.update(cx, |input, cx| {
                     input.set_placeholder(Kind::Lead.placeholder(), window, cx);
                 });
@@ -353,9 +353,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
-            PickerEvent::Picked(pick, added) => {
-                self.move_to(pick.clone(), added.clone(), window, cx);
-            }
+            PickerEvent::Picked(start) => self.move_to(start.clone(), window, cx),
             PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
             PickerEvent::Dismissed => window.focus(&self.composer.focus_handle(cx), cx),
         }
@@ -488,35 +486,28 @@ impl DraftView {
             .as_ref()
             .map(|workspace| workspace.read(cx).root());
         if self.kind == Kind::Session && here.as_ref() != Some(&root) {
-            self.move_to(Pick::Folder(root), Vec::new(), window, cx);
+            self.move_to(Start::alone(Pick::Folder(root)), window, cx);
         }
     }
 
-    /// Moves the draft to `pick`: a directory, or no project, whose root
-    /// its session opens in, reaching the projects `added` too. The session
+    /// Moves the draft to `start`: a directory, or no project, whose root
+    /// its session opens in, reaching its added projects too. The session
     /// opened for the old directory goes, unfollowed and unsaved, and the
     /// app opens one in the new; the text in the composer stays. A draft
     /// already sent stays where it is, including one whose worktree is
     /// still being made.
-    fn move_to(
-        &mut self,
-        pick: Pick,
-        added: Vec<usize>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
-        let stays = picker.read(cx).current(cx) == Some(&pick)
-            && picker.read(cx).added_projects(cx) == added;
-        if stays || self.sent() {
+        if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
             window.focus(&self.composer.focus_handle(cx), cx);
             return;
         }
-        let cwd = pick.cwd();
-        let workspace = pick
+        let cwd = start.pick.cwd();
+        let workspace = start
+            .pick
             .folder()
             .map(|folder| WorkspaceRef::new(&self.workspaces, folder, cx));
-        picker.update(cx, |picker, cx| picker.set_current(pick, added, window, cx));
+        picker.update(cx, |picker, cx| picker.set_current(start, window, cx));
         self.relocate(cwd, workspace, window, cx);
     }
 
@@ -1091,7 +1082,10 @@ impl DraftView {
             });
         }
         let headline = if in_project {
-            format!("What should we build in {}?", spoken(&projects))
+            format!(
+                "What should we build in {}?",
+                project_stack::spoken(&projects)
+            )
         } else {
             "What should we build?".to_owned()
         };
@@ -1177,7 +1171,7 @@ impl DraftView {
                 .label("or start without a project")
                 .on_click(cx.listener(|this, _, window, cx| {
                     let pick = Pick::NoProject(this.cwd.machine.clone());
-                    this.move_to(pick, Vec::new(), window, cx);
+                    this.move_to(Start::alone(pick), window, cx);
                 }))
         } else if has_projects {
             let label = match self.kind {
@@ -1198,16 +1192,5 @@ impl DraftView {
         }
         .custom(quiet(cx))
         .xsmall()
-    }
-}
-
-/// The projects' names as the page's question says them: `rho-ui`,
-/// `rho-ui and rho`, or `rho-ui and 2 more`.
-fn spoken(projects: &[&Workspace]) -> String {
-    match projects {
-        [] => String::new(),
-        [one] => one.short_name.to_string(),
-        [first, second] => format!("{} and {}", first.short_name, second.short_name),
-        [first, rest @ ..] => format!("{} and {} more", first.short_name, rest.len()),
     }
 }

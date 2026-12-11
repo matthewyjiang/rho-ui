@@ -136,9 +136,10 @@ const NAV_REMS: f32 = 7.;
     reason = "Kit's input padding is in pixels"
 )]
 const INPUT_PAD: Pixels = px(28.);
-/// The recent projects the places list: as many as a lead's draft's
-/// project list showed before it scrolled; the rest are a search away in
-/// the project window.
+/// The recent projects the places list; the rest are a search away in
+/// the project window. Five is the rows a lead's draft's inline project
+/// list showed before it scrolled, which this matched until that list
+/// moved into the project window.
 const RECENT: usize = 5;
 /// Path segments the path bar shows before it leaves out the middle ones:
 /// the top, then the last three. Each is a click target, so deep paths

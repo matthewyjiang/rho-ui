@@ -1534,7 +1534,8 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if the daemon cannot open the session, as when `cwd` is in no
-    /// git repository for a new worktree, or the connection is gone. A
+    /// git repository for a new worktree, an added directory isn't one, or
+    /// the connection is gone. A
     /// model with no credentials opens signed out, and its turns fail until
     /// a sign-in; see [`crate::Session::auth`].
     ///
