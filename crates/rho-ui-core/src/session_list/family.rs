@@ -257,10 +257,13 @@ impl Families {
         let updated = members()
             .map(|row| row.updated)
             .fold(starter.updated, i64::max);
-        let (rest, movable) = if starter.holder.is_some() {
-            holder_shelf(members(), now)
-        } else {
-            (shelf::shelf(starter.mark, updated, now), starter.saved)
+        let busy = !starter.activity.is_idle() || members().any(|row| !row.activity.is_idle());
+        let (rest, movable) = match &starter.holder {
+            None => (shelf::shelf(starter.mark, updated, now), starter.saved),
+            // Work keeps the other settled sessions under the settled line,
+            // even before the working session's date changes.
+            Some(_) if busy => (Shelf::Active, false),
+            Some(_) => holder_shelf(members().filter(|row| !row.is_delegated()), now),
         };
         let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
@@ -279,9 +282,7 @@ impl Families {
         FamilyMarks {
             updated: ranked,
             attention,
-            busy: std::iter::once(starter)
-                .chain(members())
-                .any(|row| !row.activity.is_idle()),
+            busy,
             rest,
             movable,
         }
@@ -374,11 +375,13 @@ impl SessionList {
     fn moved_with(&self, starter: &SessionKey) -> Vec<SessionKey> {
         let families = Families::of(&self.rows);
         let top = self.rows.iter().position(|row| row.id == *starter);
-        let members = top.map_or(&[][..], |ix| families.members(ix));
+        let Some(top) = top else { return Vec::new() };
+        let holder = self.rows[top].holder.is_some();
+        let members = families.members(top);
         members
             .iter()
             .map(|&ix| &self.rows[ix])
-            .filter(|row| row.saved && row.apart.is_none())
+            .filter(|row| row.saved && row.apart.is_none() && !(holder && row.is_delegated()))
             .map(|row| row.id.clone())
             .collect()
     }
