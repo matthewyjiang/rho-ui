@@ -32,8 +32,8 @@ use gpui_kit::{
 };
 
 use super::{
-    element_id, line, machine_menu, with_remove, Pick, ProjectList, ProjectPicker, Row,
-    LINE_TILE_REMS, SEARCH_BORDER, SEARCH_REMS,
+    element_id, folder_tile, line, machine_menu, with_remove, Pick, ProjectList, ProjectPicker,
+    Row, LINE_TILE_REMS, SEARCH_BORDER, SEARCH_REMS,
 };
 use rho_ui_core::Checkout;
 
@@ -43,6 +43,7 @@ use crate::{
     design::{quiet, TOOL},
     machines::{self, MachineId, Presence},
     session_list::contains_ignore_case,
+    workspaces,
 };
 
 /// The window's width, in rems: as wide as Search across sessions' less a
@@ -302,7 +303,7 @@ impl ProjectList {
         let workspaces = self.workspaces.read(cx);
         let machine = self.machine();
         let root = workspaces.scratch_root(machine)?;
-        Some(crate::workspaces::tilde(root, workspaces.home(machine).as_deref()).into())
+        Some(workspaces::tilde(root, workspaces.home(machine).as_deref()).into())
     }
 
     /// No project's row: a tile without a badge, and its scratch root.
@@ -316,7 +317,7 @@ impl ProjectList {
             .accessibility_label(NO_PROJECT)
             .aria_toggled(toggled)
             .child(line(
-                super::folder_tile(
+                folder_tile(
                     Icon::new(gpui_kit::assets::IconName::SquareDashed),
                     LINE_TILE_REMS,
                     cx,

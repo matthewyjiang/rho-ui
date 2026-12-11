@@ -91,10 +91,8 @@ fn no_project_stays_in_sight_under_a_long_list() {
         );
     });
     // With projects already, the launch's DIR doesn't join them.
-    let tmp = Place::local(std::env::temp_dir());
-    ui.wait_until("only the twelve", move |_, cx, app| {
-        !app.projects(cx).contains(&tmp)
-    });
+    let app = ui.app.clone();
+    ui.act(|_, cx| assert_eq!(app.read(cx).projects(cx).len(), 12, "only the twelve"));
     ui.click("project-none");
     ui.settle();
     ui.wait_until("the draft in no project", |window, cx, app| {
@@ -148,6 +146,13 @@ fn with_no_dir_and_no_project_new_session_starts_in_no_project() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "page");
+    // New session again keeps this empty draft and its session.
+    let draft = |cx: &App| app.read(cx).draft().map(|draft| draft.entity_id());
+    let before = ui.cx.update(|cx| draft(cx));
+    ui.click("new-session");
+    ui.settle();
+    assert_eq!(ui.cx.update(|cx| draft(cx)), before, "the same draft");
+    assert_eq!(ui.fake().cwd("new-2"), None, "no second session");
     ui.click("draft-add-project");
     ui.wait_until("the folder chooser", |window, _, _| {
         is_visible(window, "folder-add")

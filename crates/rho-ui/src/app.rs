@@ -1738,14 +1738,14 @@ impl RhoApp {
         Pick::Folder(Place::new(local, dir))
     }
 
-    /// With no project at all, and none on screen or last used, `rho-ui
-    /// DIR` makes DIR the first project, for New session to start in. A
-    /// project found in a clone folder not read yet doesn't count.
+    /// Where a new session would start in no project
+    /// ([`Self::new_session_start`]), `rho-ui DIR` makes DIR the first
+    /// project instead, for New session to start in.
     fn first_project(&mut self, cx: &mut App) -> Option<Place> {
         let LaunchDir::Given(dir) = &self.launch.dir else {
             return None;
         };
-        if self.current_project(cx).is_some() || self.projects.read(cx).roots().next().is_some() {
+        if !matches!(self.new_session_start(cx), Pick::NoProject(_)) {
             return None;
         }
         let root = Place::new(MachineId::local(), dir.clone());
@@ -1817,15 +1817,15 @@ impl RhoApp {
             .clone()
             .map_or_else(|| self.new_session_start(cx), Pick::Folder);
         // An empty draft of the kind on screen is reused, so its settings
-        // survive, unless it was moved to no project where a new session
-        // starts in a project. One with a message is left for the sidebar,
+        // survive, unless it is in no project and a new session starts
+        // elsewhere: in a project, or on another machine. One with a message is left for the sidebar,
         // in place of the new one.
         if let Pane::Draft(view) = &self.pane {
             let draft = view.read(cx);
-            let scratch = draft.no_project_root(cx) == Some(Root::Scratch)
-                && !matches!(fresh, Pick::NoProject(_));
+            let replace_scratch = draft.no_project_root(cx) == Some(Root::Scratch)
+                && fresh != Pick::NoProject(draft.cwd().machine.clone());
             let same_runtime = draft.runtime() == runtime;
-            if draft.kind() == kind && !draft.has_message(cx) && !scratch && same_runtime {
+            if draft.kind() == kind && !draft.has_message(cx) && !replace_scratch && same_runtime {
                 let view = view.clone();
                 if let Some(start) = start {
                     view.update(cx, |draft, cx| draft.move_to_project(start, window, cx));
