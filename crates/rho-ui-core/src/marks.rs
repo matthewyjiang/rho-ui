@@ -102,7 +102,8 @@ impl Mark {
             "typesafe" => Self::TypeSafe,
             "xai" => Self::Xai,
             // A runtime's models name it as their provider: rho keeps
-            // these names from custom providers.
+            // these names from custom providers. The marks are
+            // `Runtime::mark`'s.
             "claude-code" => Self::Claude,
             "antigravity" => Self::Antigravity,
             "devin" => Self::Devin,
@@ -125,7 +126,8 @@ impl Runtime {
 
 /// The mark of rho provider `provider`, as a model's
 /// [`ModelRef`](crate::ModelRef) names it: its own, else that of the
-/// `rho/provider/list` entry in `entries` that signs in to it. `None` for a
+/// `rho/provider/list` entry in `entries` that signs in to it, for a
+/// provider a newer rho adds to an entry this table knows. `None` for a
 /// custom or unknown provider, which a client draws as its neutral glyph.
 pub fn provider_mark(provider: &str, entries: &[ProviderEntry]) -> Option<Mark> {
     Mark::of_provider(provider).or_else(|| {
@@ -184,7 +186,7 @@ mod tests {
         let cases = [
             ("openai-codex", Some(Mark::Codex)),
             ("openai", Some(Mark::OpenAi)),
-            // No mark of its own: its entry's.
+            // One a newer rho added under a known entry: the entry's.
             ("mistral-eu", Some(Mark::Mistral)),
             // A runtime's models name the runtime as their provider.
             ("claude-code", Some(Mark::Claude)),
