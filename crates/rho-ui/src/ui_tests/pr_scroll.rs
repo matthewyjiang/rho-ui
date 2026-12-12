@@ -25,6 +25,50 @@ fn scaled_pull_request_table_headers_fit_on_one_line() {
     assert_eq!(thread_top("| Before | After |"), thread_top("| A | B |"));
 }
 
+/// An image in a table uses the same fetch as one outside it. The daemon
+/// can refuse a neighbour without leaving an empty cell.
+#[test]
+fn pull_request_table_pictures_load_through_the_forge() {
+    let pictures = picture::test::serve();
+    let url = format!("{}/shot-1200x600.png", pictures.address);
+    let body = format!(
+        "| Before | After |\n| --- | --- |\n\
+         | ![Before]({url}) | ![After](https://tracker.example/pixel.png) |\n\n\
+         ![Again]({url})"
+    );
+    let (mut ui, _) = open_pr_surface_with("pull-request-table-images", None, |fake, session| {
+        fake.open_pull_request_with_body(session, &pictures.address, &body);
+    });
+    let row = |alt: &str| SharedString::from(format!("image-{}-0", body.find(alt).unwrap()));
+    let before = row("![Before]");
+    ui.wait_until("the refusal after the shared screenshot", |window, _, _| {
+        window.try_find("picture-link").is_some()
+    });
+    ui.act(|window, _| {
+        let shot = window.within(before.clone()).find("picture").bounds();
+        let refused = window.find("picture-failed").bounds();
+        let copy = window.within(row("![Again]")).find("picture").bounds();
+        assert!(
+            shot.size.height > px(0.) && (shot.size.width - shot.size.height * 2.).abs() < px(2.)
+        );
+        assert!(shot.right() <= refused.left() && refused.bottom() <= copy.top());
+        assert!(window.try_find("picture-retry").is_none());
+    });
+    assert_eq!(
+        pictures
+            .requests()
+            .iter()
+            .filter(|path| *path == "/shot-1200x600.png")
+            .count(),
+        1
+    );
+    ui.shot("table");
+    ui.act(|window, cx| window.within(before.clone()).click("picture", cx));
+    ui.wait_until("the table picture opens", |window, _, _| {
+        is_visible(window, "lightbox-picture")
+    });
+}
+
 /// A long PR scrolls under Kit's scrollbar, as the transcript does. Once
 /// scrolled, a button takes it back to its top; with the keyboard in the
 /// page, Home and End (and Ctrl+Home and Ctrl+End, except on macOS) go to

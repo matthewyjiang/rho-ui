@@ -12,8 +12,8 @@
 //! [`forge::picture`](crate::forge::picture)). A picture that can't be
 //! shown says so in its place, with its address and why; one that
 //! couldn't be read, as a file not written yet, is read again when a turn
-//! ends or it is clicked. `data:` images are GPUI Kit's own, as are images
-//! inside a line of text, which Kit shows only from a `data:` URL.
+//! ends or it is clicked. `data:` images are GPUI Kit's own. The PR also
+//! shows Markdown images inside a line of text, including in table cells.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -589,6 +589,14 @@ struct Wanted {
 }
 
 impl Wanted {
+    fn markdown(image: &mdast::Image) -> Option<Self> {
+        (!image.url.starts_with("data:")).then(|| Self {
+            src: image.url.clone(),
+            alt: image.alt.clone().into(),
+            width: None,
+        })
+    }
+
     /// What names it: its alt text, or its address without one.
     fn name(&self) -> SharedString {
         if self.alt.is_empty() {
@@ -715,13 +723,7 @@ impl MarkdownPlugin for Plugin {
                 let mut wanted = Vec::new();
                 for child in &paragraph.children {
                     match child {
-                        mdast::Node::Image(image) if !image.url.starts_with("data:") => {
-                            wanted.push(Wanted {
-                                src: image.url.clone(),
-                                alt: image.alt.clone().into(),
-                                width: None,
-                            });
-                        }
+                        mdast::Node::Image(image) => wanted.push(Wanted::markdown(image)?),
                         // Each tag in a paragraph is a node of its own.
                         mdast::Node::Html(html) => wanted.extend(img_tags(&html.value)?),
                         mdast::Node::Text(text) if text.value.trim().is_empty() => {}
@@ -755,13 +757,7 @@ impl MarkdownPlugin for Plugin {
         let pictures: Vec<AnyElement> = wanted
             .iter()
             .enumerate()
-            .map(|(n, wanted)| {
-                let load = self.pictures.update(cx, |pictures, cx| {
-                    pictures.load(self.entry, &wanted.src, cx)
-                });
-                let id = SharedString::from(format!("image-{start}-{n}"));
-                self.picture(id, wanted, load, window, cx)
-            })
+            .map(|(n, wanted)| self.picture(start, n, wanted, window, cx))
             .collect();
         v_flex()
             .w_full()
@@ -769,6 +765,42 @@ impl MarkdownPlugin for Plugin {
             .gap_2()
             .children(pictures)
             .into_any_element()
+    }
+}
+
+/// Kit parses table cells as inline content, not paragraph blocks. Use
+/// the same picture (including failure and retry) as a standalone image.
+pub(crate) struct Inline(pub(crate) Plugin);
+
+impl MarkdownPlugin for Inline {
+    fn name(&self) -> &'static str {
+        "inline-picture"
+    }
+
+    fn parse(&self, node: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let mdast::Node::Image(image) = node else {
+            return None;
+        };
+        let wanted = Wanted::markdown(image)?;
+        let name = wanted.name();
+        Some(MarkdownNode::new(self.name(), wanted).text(name))
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(wanted) = node.data::<Wanted>() else {
+            return div();
+        };
+        let start = node.source_range().map_or(0, |range| range.start);
+        // Inline objects keep their intrinsic width. Leave room in Kit's
+        // 160px scrolling column for px_3 on both sides and a divider.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Kit sets the column floor and divider in pixels"
+        )]
+        let width = px(160. - 1.) - window.rem_size() * 1.5;
+        div()
+            .w(width)
+            .child(self.0.picture(start, 0, wanted, window, cx))
     }
 }
 
@@ -821,8 +853,8 @@ fn failed(wanted: &Wanted, why: SharedString, cx: &App) -> impl IntoElement {
 }
 
 impl Plugin {
-    /// Picture `wanted` as `load` has it, in a row of the text's width
-    /// named `id`. The picture in it is `picture`, or while it is read
+    /// Picture `wanted` in a row of the text's width, named by source
+    /// offset and index. The picture in it is `picture`, or while it is read
     /// `picture-loading`, or `picture-failed` with why, and a web
     /// picture's address as `picture-link`; one that couldn't be read is
     /// in `picture-retry`, a click on which reads it again.
@@ -832,12 +864,16 @@ impl Plugin {
     )]
     fn picture(
         &self,
-        id: SharedString,
+        start: usize,
+        n: usize,
         wanted: &Wanted,
-        load: Load,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
     ) -> AnyElement {
+        let load = self.pictures.update(cx, |pictures, cx| {
+            pictures.load(self.entry, &wanted.src, cx)
+        });
+        let id = SharedString::from(format!("image-{start}-{n}"));
         let theme = cx.theme();
         let row = h_flex().id(id).test_support().w_full().justify_center();
         match load {
