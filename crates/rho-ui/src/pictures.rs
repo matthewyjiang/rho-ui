@@ -49,7 +49,7 @@ use crate::{
 
 /// The largest image file read, in bytes: what rho's own `read_file`
 /// previews (rho's `docs/tools-workspace/documents-and-images.md`).
-const FILE_LIMIT: usize = 32 << 20;
+pub(crate) const FILE_LIMIT: usize = 32 << 20;
 
 /// The most different pictures one view fetches from the web: a PR's
 /// text, which anyone who can comment on it writes. Of rho's and rho-ui's
@@ -435,7 +435,7 @@ async fn fetch(
 
 /// How many frames GPUI decodes the image `bytes` to, as it keeps every
 /// frame of a GIF or WebP, counted up to `most`.
-fn frames(bytes: &[u8], most: u64) -> u64 {
+pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
     let cursor = std::io::Cursor::new(bytes);
     let frames = if bytes.starts_with(b"GIF8") {
         image::codecs::gif::GifDecoder::new(cursor)

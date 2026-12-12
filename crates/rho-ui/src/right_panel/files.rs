@@ -1,6 +1,6 @@
 //! The Files surface: the files in the folder of the session its tab
-//! belongs to, as a tree, and any one of them opened read-only, its syntax
-//! highlighted. In a git repository it lists what git sees: tracked files
+//! belongs to, as a tree, and any one of them previewed read-only below it.
+//! In a git repository it lists what git sees: tracked files
 //! that are there, and untracked ones `.gitignore` doesn't leave out;
 //! outside one, every file under the folder. It reads them on the
 //! session's machine when it opens, when its session comes back on screen
@@ -21,15 +21,18 @@ use gpui_kit::component::{
     h_flex,
     input::{Editor, EditorState, Position},
     list::ListItem,
+    resizable::{resizable_panel, v_resizable},
     spinner::Spinner,
+    text::{TextView, TextViewState},
     tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, img, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    Task, WeakEntity, Window,
 };
 
 use rho_ui_core::{Files, Host, HostFile};
@@ -37,6 +40,7 @@ use rho_ui_core::{Files, Host, HostFile};
 use super::{message, RefreshAt};
 use crate::design::space;
 use crate::{
+    attachments::ImagePreview,
     design::{IconLine, OnIconLine as _, TOOL},
     folders::{self, NoHost, ReadError},
     machines::Place,
@@ -51,7 +55,7 @@ use crate::{
 /// 46 ms.
 const LIST_LIMIT: usize = 8 << 20;
 
-/// The largest file the surface opens, in bytes. Kit's editor is made for
+/// The largest text file the surface opens, in bytes. Kit's editor is made for
 /// up to about 50,000 lines: 2 MiB of rho-ui's own Rust is 55,000, which
 /// the editor took in 215 ms in a debug build.
 const FILE_LIMIT: usize = 2 << 20;
@@ -71,9 +75,11 @@ struct Node {
 }
 
 /// What a read of the open file found.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Read {
     Text(String),
+    Image(ImagePreview),
+    Pdf(ImagePreview),
     /// It holds a NUL, so it isn't text.
     Binary,
     /// Over [`FILE_LIMIT`].
@@ -103,6 +109,8 @@ struct OpenFile {
     /// editor takes it at the next render, as setting its text takes a
     /// window, which reads finish without.
     unshown: bool,
+    markdown: Option<Entity<TextViewState>>,
+    source: bool,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
     /// Where to put the caret once the editor shows the text.
@@ -123,7 +131,7 @@ pub(super) struct FilesSurface {
     listing: Files,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
-    /// The file showing in place of the tree, if any.
+    /// The file showing below the tree, if any.
     open: Option<OpenFile>,
     /// A file to select in the tree once its list comes.
     revealing: Option<SharedString>,
@@ -139,6 +147,8 @@ impl FilesSurface {
         place: Place,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        cx.on_release(|this: &mut Self, cx| this.release_preview(cx))
+            .detach();
         let tree = cx.new(|cx| TreeState::new(cx));
         let expansions = cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, _| {
             match event {
@@ -196,7 +206,7 @@ impl FilesSurface {
         cx.notify();
     }
 
-    /// Shows the file `located` names in place of the tree, its caret at
+    /// Shows the file `located` names below the tree, its caret at
     /// its line, and selects its row in the tree, opening the folders down
     /// to it. A file the tree doesn't list, as one git ignores or one
     /// outside the folder, named by its absolute path, shows all the same,
@@ -214,6 +224,7 @@ impl FilesSurface {
         if let Some(open) = &mut self.open {
             let zero_based =
                 |number: Option<std::num::NonZeroU32>| number.map_or(0, |n| n.get() - 1);
+            open.source = target.line.is_some();
             open.jump = target
                 .line
                 .map(|line| Position::new(line.get() - 1, zero_based(target.column)));
@@ -236,13 +247,15 @@ impl FilesSurface {
         }
     }
 
-    /// Shows the file at `path`, from the session's folder or absolute, in
-    /// place of the tree.
+    /// Shows the file at `path`, from the session's folder or absolute, below the tree.
     fn open_file(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
+        self.release_preview(cx);
         self.open = Some(OpenFile {
             path: path.clone(),
             read: None,
             unshown: false,
+            markdown: None,
+            source: false,
             load: Task::ready(()),
             jump: None,
         });
@@ -257,11 +270,17 @@ impl FilesSurface {
         let place = &self.place;
         let host = self.workspaces.read(cx).host(&place.machine);
         let folder = place.path.clone();
+        let executor = cx.background_executor().clone();
         open.load = cx.spawn(async move |this, cx| {
-            let read = folders::read_file(host, &folder, &path, FILE_LIMIT)
-                .await
-                .map(Read::new)
-                .map_err(|why| why.to_string());
+            let read = match folders::read_file(host, &folder, &path, limit(&path)).await {
+                Ok(HostFile::Bytes(bytes)) if bytes.starts_with(b"%PDF-") => {
+                    executor
+                        .spawn(async move { first_page(bytes).await.map(Read::Pdf) })
+                        .await
+                }
+                Ok(file) => executor.spawn(async move { Read::new(file) }).await,
+                Err(why) => Err(why.to_string()),
+            };
             let _ = this.update(cx, |this, cx| this.file_read(&path, read, cx));
         });
         cx.notify();
@@ -277,18 +296,42 @@ impl FilesSurface {
             return;
         };
         let read = read.map_err(SharedString::from);
-        // The same text again leaves the editor, and where it was
-        // scrolled, alone.
-        if open.read.as_ref() != Some(&read) {
-            open.unshown = matches!(read, Ok(Read::Text(_)));
-            open.read = Some(read);
-            cx.notify();
+        match (&open.read, &read) {
+            (Some(Ok(Read::Text(old))), Ok(Read::Text(new))) if old == new => return,
+            (Some(Ok(Read::Image(old))), Ok(Read::Image(new)))
+            | (Some(Ok(Read::Pdf(old))), Ok(Read::Pdf(new)))
+                if old.image().id == new.image().id =>
+            {
+                return
+            }
+            _ => open.release_image(cx),
         }
+        open.markdown = match &read {
+            Ok(Read::Text(text))
+                if matches!(
+                    language(path).to_ascii_lowercase().as_str(),
+                    "md" | "markdown" | "mdown"
+                ) =>
+            {
+                Some(cx.new(|cx| TextViewState::markdown(text, cx)))
+            }
+            _ => None,
+        };
+        open.unshown = matches!(read, Ok(Read::Text(_)));
+        open.read = Some(read);
+        cx.notify();
     }
 
-    /// Goes back from the open file to the tree.
-    fn close_file(&mut self, cx: &mut Context<'_, Self>) {
+    fn release_preview(&mut self, cx: &mut gpui_kit::App) {
+        if let Some(open) = &self.open {
+            open.release_image(cx);
+        }
         self.open = None;
+    }
+
+    /// Restores the full-height tree.
+    fn close_file(&mut self, cx: &mut Context<'_, Self>) {
+        self.release_preview(cx);
         cx.notify();
     }
 
@@ -385,32 +428,60 @@ impl FilesSurface {
         .min_h_0()
     }
 
-    /// The open file: Back, its path and Refresh, over its text.
-    fn render_file(
-        &mut self,
+    fn render_preview(
+        open: &mut OpenFile,
+        editor: &mut Option<Entity<EditorState>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let open = self.open.as_mut()?;
-        let path = open.path.clone();
-        let body = match &open.read {
+    ) -> AnyElement {
+        match &open.read {
             None => message("Reading the file…", Some(Spinner::new().into_any_element())),
             Some(Err(why)) => message(why.clone(), None),
             Some(Ok(Read::Gone)) => message("This file isn't there anymore.", None),
-            Some(Ok(Read::Binary)) => message("This file isn't text.", None),
+            Some(Ok(Read::Binary)) => message("No preview for this file type.", None),
             Some(Ok(Read::TooLarge)) => message(
                 format!(
                     "This file is over {} MiB, too large to show here.",
-                    FILE_LIMIT >> 20
+                    limit(&open.path) >> 20
                 ),
                 None,
             ),
+            Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
+                // Kit has no uncropped, fit-to-pane image tile.
+                div()
+                    .id("files-image")
+                    .test_support()
+                    .aria_label(preview.label())
+                    .size_full()
+                    .p_3()
+                    .child(
+                        img(preview.image())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain)
+                            .with_fallback(|| message("Could not decode this image.", None)),
+                    )
+                    .into_any_element()
+            }
+            Some(Ok(Read::Text(_))) if !open.source && open.markdown.is_some() => div()
+                .size_full()
+                .id("files-markdown")
+                .test_support()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .children(open.markdown.iter().map(|view| {
+                    TextView::new(view)
+                        .scrollable(true)
+                        .on_link_click(crate::web_link::open)
+                        .selectable(true)
+                }))
+                .into_any_element(),
             Some(Ok(Read::Text(text))) => {
-                let editor = self.editor.get_or_insert_with(|| {
+                let editor = editor.get_or_insert_with(|| {
                     cx.new(|cx| EditorState::new(window, cx).folding(false))
                 });
                 if std::mem::take(&mut open.unshown) {
-                    let language = language(&path);
+                    let language = language(&open.path);
                     let text = text.clone();
                     editor.update(cx, |editor, cx| {
                         editor.set_highlighter(language, cx);
@@ -424,10 +495,21 @@ impl FilesSurface {
                     .readonly(true)
                     .bordered(false)
                     .h_full()
-                    .aria_label(path.clone())
+                    .aria_label(open.path.clone())
                     .into_any_element()
             }
-        };
+        }
+    }
+
+    /// The selected file below the tree.
+    fn render_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let open = self.open.as_mut()?;
+        let path = open.path.clone();
+        let body = Self::render_preview(open, &mut self.editor, window, cx);
         let home = self.workspaces.read(cx).home(&self.place.machine);
         let (name, folder) = header_parts(&path, home.as_deref());
         let line = IconLine::of(rems(0.75), window, cx);
@@ -443,15 +525,6 @@ impl FilesSurface {
             .text_xs()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                Button::new("files-back")
-                    .ghost()
-                    .with_size(TOOL)
-                    .icon(Icon::new(Lucide::ArrowLeft))
-                    .accessibility_label("Back to the files")
-                    .tooltip("Back to the files")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
-            )
             .child(
                 h_flex()
                     .flex_1()
@@ -470,7 +543,38 @@ impl FilesSurface {
                         folder.text_color(theme.muted_foreground)
                     })),
             )
-            .child(refresh_button(RefreshAt::Toolbar, cx));
+            .when(matches!(open.read, Some(Ok(Read::Pdf(_)))), |row| {
+                row.child("Page 1")
+            })
+            .when(open.markdown.is_some(), |row| {
+                let (icon, label) = if open.source {
+                    (Lucide::Eye, "Preview Markdown")
+                } else {
+                    (Lucide::FileCode, "Show source")
+                };
+                row.child(
+                    Button::new("files-toggle-source")
+                        .ghost()
+                        .with_size(TOOL)
+                        .icon(Icon::new(icon))
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(open) = &mut this.open {
+                                open.source = !open.source;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("files-close")
+                    .ghost()
+                    .with_size(TOOL)
+                    .icon(Icon::new(Lucide::X))
+                    .accessibility_label("Close preview")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
+            );
         Some(
             v_flex()
                 .size_full()
@@ -540,10 +644,7 @@ fn refresh_button(at: RefreshAt, cx: &Context<'_, FilesSurface>) -> Button {
 
 impl Render for FilesSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if let Some(file) = self.render_file(window, cx) {
-            return file;
-        }
-        match &self.status {
+        let browser = match &self.status {
             Status::Loading => message(
                 "Reading the files…",
                 Some(Spinner::new().into_any_element()),
@@ -563,7 +664,14 @@ impl Render for FilesSurface {
                 .child(self.render_summary(window, cx))
                 .child(self.render_tree(cx))
                 .into_any_element(),
-        }
+        };
+        let Some(file) = self.render_file(window, cx) else {
+            return browser;
+        };
+        v_resizable("files-split")
+            .child(resizable_panel().child(browser))
+            .child(resizable_panel().child(file))
+            .into_any_element()
     }
 }
 
@@ -668,17 +776,134 @@ fn items(nodes: &[Node], expanded: &HashSet<SharedString>) -> Vec<TreeItem> {
         .collect()
 }
 
+fn limit(path: &str) -> usize {
+    match language(path).to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf" => crate::pictures::FILE_LIMIT,
+        _ => FILE_LIMIT,
+    }
+}
+
+impl OpenFile {
+    fn release_image(&self, cx: &mut gpui_kit::App) {
+        if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
+            image.image().remove_asset(cx);
+        }
+    }
+}
+
 impl Read {
-    /// What the open file shows of `read`.
-    fn new(read: HostFile) -> Self {
-        match read {
+    fn new(read: HostFile) -> Result<Self, String> {
+        Ok(match read {
+            HostFile::Bytes(bytes)
+                if matches!(
+                    image::guess_format(&bytes),
+                    Ok(image::ImageFormat::Png
+                        | image::ImageFormat::Jpeg
+                        | image::ImageFormat::Gif
+                        | image::ImageFormat::WebP)
+                ) =>
+            {
+                let preview = ImagePreview::from_file(bytes)?;
+                let (width, height) = preview.pixels();
+                let frame = u64::from(width) * u64::from(height) * 4;
+                let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
+                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
+                if frame * frames > budget {
+                    return Err(format!(
+                        "Image preview needs at least {} bytes decoded. The limit is {} MiB.",
+                        frame * frames,
+                        budget >> 20
+                    ));
+                }
+                Self::Image(preview)
+            }
+            HostFile::Bytes(bytes) if bytes.len() > FILE_LIMIT => {
+                return Err(format!(
+                    "Text previews are limited to {} MiB. This file is {} bytes.",
+                    FILE_LIMIT >> 20,
+                    bytes.len()
+                ))
+            }
             HostFile::Bytes(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => {
                 Self::Binary
             }
             HostFile::Bytes(bytes) => Self::Text(String::from_utf8_lossy(&bytes).into_owned()),
             HostFile::TooLarge => Self::TooLarge,
             HostFile::Gone => Self::Gone,
+        })
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn first_page(_: Vec<u8>) -> std::future::Ready<Result<ImagePreview, String>> {
+    std::future::ready(Err("PDF previews require the desktop app.".to_owned()))
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn first_page(bytes: Vec<u8>) -> Result<ImagePreview, String> {
+    use crate::pictures::MAX_SIDE;
+    use futures::{AsyncReadExt as _, FutureExt as _};
+    use std::{
+        io::{Seek as _, Write as _},
+        process::Stdio,
+    };
+
+    let mut input = tempfile::tempfile().map_err(|why| why.to_string())?;
+    input
+        .write_all(&bytes)
+        .and_then(|()| input.rewind())
+        .map_err(|why| why.to_string())?;
+    let mut child = async_process::Command::new("pdftocairo")
+        .args([
+            "-png",
+            "-singlefile",
+            "-scale-to",
+            &MAX_SIDE.to_string(),
+            "-",
+            "-",
+        ])
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|why| {
+            if why.kind() == std::io::ErrorKind::NotFound {
+                "Install Poppler (pdftocairo) on this computer to preview PDFs.".to_owned()
+            } else {
+                why.to_string()
+            }
+        })?;
+    // One RGB page plus room for PNG framing. The two local PDF manuals
+    // took 0.29–0.36 s at MAX_SIDE; allow slow machines and dense pages.
+    let limit = u64::from(MAX_SIDE).pow(2) * 4;
+    let render = async {
+        let mut png = Vec::new();
+        let stdout = child.stdout.take().ok_or("No PDF preview output.")?;
+        stdout
+            .take(limit + 1)
+            .read_to_end(&mut png)
+            .await
+            .map_err(|why| why.to_string())?;
+        if u64::try_from(png.len()).unwrap_or(u64::MAX) > limit {
+            return Err(format!(
+                "PDF preview exceeds the {} MiB image limit.",
+                limit >> 20
+            ));
         }
+        if !child
+            .status()
+            .await
+            .map_err(|why| why.to_string())?
+            .success()
+        {
+            return Err("Could not render the first page of this PDF.".to_owned());
+        }
+        ImagePreview::from_file(png)
+    };
+    futures::select! {
+        page = render.fuse() => page,
+        _ = async_io::Timer::after(std::time::Duration::from_secs(15)).fuse() => Err("PDF preview took longer than 15 seconds.".to_owned()),
     }
 }
 
@@ -705,12 +930,9 @@ mod tests {
     /// as git tells them.
     #[test]
     fn a_read_tells_text_from_the_rest() {
-        let bytes = |bytes: &[u8]| Read::new(HostFile::Bytes(bytes.to_vec()));
-        assert_eq!(
-            bytes(b"fn main() {}\n"),
-            Read::Text("fn main() {}\n".to_owned())
-        );
-        assert_eq!(bytes(b"\x7fELF\0\0"), Read::Binary);
+        let bytes = |bytes: &[u8]| Read::new(HostFile::Bytes(bytes.to_vec())).unwrap();
+        assert!(matches!(bytes(b"fn main() {}\n"), Read::Text(text) if text == "fn main() {}\n"));
+        assert!(matches!(bytes(b"\x7fELF\0\0"), Read::Binary));
         let late_nul = [vec![b'x'; BINARY_PROBE], vec![0]].concat();
         assert!(
             matches!(bytes(&late_nul), Read::Text(_)),
