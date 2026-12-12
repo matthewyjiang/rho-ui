@@ -447,6 +447,7 @@ fn project_picker(
         path: None,
     }];
     let mut names = std::collections::HashMap::new();
+    names.insert(Some(std::ffi::OsStr::new("No project")), 1);
     for path in &paths {
         *names.entry(path.file_name()).or_insert(0) += 1;
     }
