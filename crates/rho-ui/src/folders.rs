@@ -20,7 +20,7 @@ use std::{
 use gpui_kit::{BackgroundExecutor, SharedString};
 use rho_ui_core::{platform, FsListing, FsResolved, Host, HostError, HostFile};
 
-use typed_path::{TypedPath, WindowsPath};
+use typed_path::{TypedComponent, TypedPath, UnixComponent, WindowsComponent, WindowsPath};
 
 use crate::repo;
 
@@ -93,7 +93,11 @@ impl PathStyle {
         };
         let mut tidy = Vec::with_capacity(bytes.len());
         for part in path.components() {
-            if part.is_root() {
+            if matches!(
+                part,
+                TypedComponent::Windows(WindowsComponent::RootDir)
+                    | TypedComponent::Unix(UnixComponent::RootDir)
+            ) {
                 tidy.push(sep);
             } else {
                 if !tidy.is_empty() && tidy.last() != Some(&sep) {
@@ -121,6 +125,17 @@ impl PathStyle {
             platform::path_from_bytes(path.parent()?.as_bytes()),
             platform::path_from_bytes(path.file_name()?).into_os_string(),
         ))
+    }
+
+    /// Whether `path` is `root` or one of its descendants.
+    pub(crate) fn under(self, path: &Path, root: &Path) -> bool {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let prefix = root.as_os_str().as_encoded_bytes();
+        match self {
+            Self::Native => path.starts_with(root),
+            Self::Posix => TypedPath::unix(bytes).starts_with(prefix),
+            Self::Windows => TypedPath::windows(bytes).starts_with(prefix),
+        }
     }
 
     /// The folder `path` is in; `None` at a root.
@@ -648,6 +663,11 @@ mod tests {
             r"C:\Users\me",
             &[
                 (r"C:\code\", Some((r"C:\code", r"C:\code", ""))),
+                (
+                    r"\\server\share\repo",
+                    Some((r"\\server\share\repo", r"\\server\share\", "repo")),
+                ),
+                (r"\\?\C:\code", Some((r"\\?\C:\code", r"\\?\C:\", "code"))),
                 ("C:/code", Some((r"C:\code", r"C:\", "code"))),
                 (r"C:\code\..", Some((r"C:\code\..", r"C:\code\..", ""))),
                 (r"~\x", Some((r"C:\Users\me\x", r"C:\Users\me", "x"))),

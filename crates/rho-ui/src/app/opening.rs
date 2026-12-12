@@ -126,13 +126,13 @@ impl Opening {
 
     /// The scratch root, resolved, when [`Self::open`] opened a scratch
     /// session in `dir`: `dir` itself for a draft's, else its parent.
-    fn scratch_root<'a>(&self, dir: &'a Path) -> Option<&'a Path> {
+    fn scratch_root(&self, dir: &Path, style: crate::folders::PathStyle) -> Option<PathBuf> {
         match self {
             Opening::Scratch {
                 folder: Folder::Root,
                 ..
-            } => Some(dir),
-            Opening::Scratch { .. } => dir.parent(),
+            } => Some(dir.to_owned()),
+            Opening::Scratch { .. } => style.parent(dir),
             Opening::Plain { .. } | Opening::Lead { .. } => None,
         }
     }
@@ -183,7 +183,8 @@ impl RhoApp {
         dir: &Path,
         cx: &mut App,
     ) {
-        if let Some(root) = opening.scratch_root(dir) {
+        let style = self.workspaces.read(cx).path_style(machine);
+        if let Some(root) = opening.scratch_root(dir, style) {
             let root = Place::new(machine.clone(), root);
             self.workspaces
                 .update(cx, |workspaces, cx| workspaces.set_scratch_root(root, cx));
@@ -197,6 +198,9 @@ impl RhoApp {
     /// session opens there, a root that can't be read leaves them in their
     /// folders' projects.
     pub(super) fn find_scratch_root(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(epoch) = self.workspaces.read(cx).epoch(machine) else {
+            return;
+        };
         let maker = self.folder_maker(Root::Scratch, machine, cx);
         let (workspaces, machine) = (self.workspaces.clone(), machine.clone());
         cx.spawn(async move |_, cx| {
@@ -204,7 +208,9 @@ impl RhoApp {
                 return;
             };
             workspaces.update(cx, |workspaces, cx| {
-                workspaces.set_scratch_root(Place::new(machine, root), cx);
+                if workspaces.epoch(&machine) == Some(epoch) {
+                    workspaces.set_scratch_root(Place::new(machine, root), cx);
+                }
             });
         })
         .detach();

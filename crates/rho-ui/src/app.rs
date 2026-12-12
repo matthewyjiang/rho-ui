@@ -688,6 +688,13 @@ impl RhoApp {
                 .push(kept.unwrap_or_else(|| Connection::new(machine.id.clone())));
         }
         for gone in old {
+            if self
+                .last_project
+                .as_ref()
+                .is_some_and(|project| project.machine == gone.machine)
+            {
+                self.last_project = None;
+            }
             self.rho_settings
                 .update(cx, |settings, cx| settings.forget(&gone.machine, cx));
             self.auths
@@ -940,11 +947,13 @@ impl RhoApp {
         // rather than 0.88 s from the attach to the session's first new
         // text after a 20 s blackout on emulated GEO wifi (760 ms round
         // trips; medians of 8 runs each).
-        if let Some(connection) = self.connection_mut(machine) {
-            connection.daemon = Some(daemon.clone());
-            connection.restarted_older = false;
-            connection.awaited = None;
-        }
+        let Some(connection) = self.connection_mut(machine) else {
+            return;
+        };
+        connection.daemon = Some(daemon.clone());
+        connection.restarted_older = false;
+        connection.awaited = None;
+        let epoch = connection.epoch;
         self.reattach_all(machine, window, cx);
         // Its CLIs may have changed while it was away; check them afresh
         // when next asked.
@@ -952,7 +961,7 @@ impl RhoApp {
             .update(cx, |forges, cx| forges.forget(machine, cx));
         let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
-            workspaces.set_host(machine, &label, daemon, cx);
+            workspaces.set_host(machine, &label, epoch, daemon, cx);
             if !workspaces::reads_here(machine) {
                 workspaces.connected(machine, daemon, cx);
             }
@@ -1746,12 +1755,7 @@ impl RhoApp {
             }
             Pane::Empty => None,
         };
-        on_screen.or_else(|| {
-            self.last_project
-                .clone()
-                // Not on a machine since taken off the settings.
-                .filter(|project| self.machines.read(cx).get(&project.machine).is_some())
-        })
+        on_screen.or_else(|| self.last_project.clone())
     }
 
     /// Where a new session starts: in [`Self::current_project`], else in

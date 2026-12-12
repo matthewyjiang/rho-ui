@@ -673,7 +673,18 @@ impl ProjectPicker {
     /// Takes `root`, a project that landed after a clone or a lookup that
     /// started after `moves` moves: the session starts there, unless the
     /// draft moved since; either way, it joins the list.
-    fn landed(&mut self, root: Place, moves: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn landed(
+        &mut self,
+        root: Place,
+        epoch: Option<u64>,
+        moves: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let list = self.list.read(cx).delegate();
+        if epoch.is_none() || list.workspaces.read(cx).epoch(&root.machine) != epoch {
+            return;
+        }
         add(&self.projects, root.clone(), cx);
         if self.moves == moves {
             self.chose(root, window, cx);
@@ -693,6 +704,7 @@ impl ProjectPicker {
         }
         let machine = list.machine().clone();
         let host = list.workspaces.read(cx).host(&machine);
+        let epoch = list.workspaces.read(cx).epoch(&machine);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
         let style = list.workspaces.read(cx).path_style(&machine);
         self.set_cloning(Some((machine.clone(), source.url.clone())), cx);
@@ -702,7 +714,7 @@ impl ProjectPicker {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.set_cloning(None, cx);
                 match cloned {
-                    Ok(path) => this.landed(Place::new(machine, path), moves, window, cx),
+                    Ok(path) => this.landed(Place::new(machine, path), epoch, moves, window, cx),
                     Err(why) => window.push_notification(
                         Notification::error(why).title(format!("Couldn't clone {}", source.name)),
                         cx,
@@ -822,13 +834,20 @@ impl ProjectPicker {
     fn add_folder(&mut self, folder: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         let host = list.workspaces.read(cx).host(&folder.machine);
+        let epoch = list.workspaces.read(cx).epoch(&folder.machine);
         let label = list.machines.read(cx).label(&folder.machine);
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let found = folders::resolve(host, folder.path.clone()).await;
             let _ = this.update_in(cx, |this, window, cx| match found {
                 Ok(Some(found)) => {
-                    this.landed(Place::new(folder.machine, found.root), moves, window, cx);
+                    this.landed(
+                        Place::new(folder.machine, found.root),
+                        epoch,
+                        moves,
+                        window,
+                        cx,
+                    );
                 }
                 Ok(None) => window.push_notification(
                     Notification::error(format!("Couldn't open {}", folder.path.display()))

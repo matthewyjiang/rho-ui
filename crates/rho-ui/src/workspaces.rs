@@ -227,6 +227,7 @@ pub(crate) fn reads_here(machine: &MachineId) -> bool {
 
 /// A connected machine's host calls, or why it has none: its rho is older.
 struct Hosted {
+    epoch: u64,
     machine: MachineId,
     /// For its files, folders, git and forge.
     host: Result<Host, NoHost>,
@@ -327,6 +328,10 @@ impl Workspaces {
         shells.refusal().map(SharedString::from)
     }
 
+    pub(crate) fn epoch(&self, machine: &MachineId) -> Option<u64> {
+        self.hosted(machine).map(|hosted| hosted.epoch)
+    }
+
     fn hosted(&self, machine: &MachineId) -> Option<&Hosted> {
         self.hosts.iter().find(|hosted| hosted.machine == *machine)
     }
@@ -338,6 +343,7 @@ impl Workspaces {
         &mut self,
         machine: &MachineId,
         label: &SharedString,
+        epoch: u64,
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) {
@@ -348,6 +354,7 @@ impl Workspaces {
             needs,
         };
         let hosted = Hosted {
+            epoch,
             machine: machine.clone(),
             host: daemon.host().cloned().ok_or_else(|| older(HOST_RHO)),
             shells: daemon.shells().cloned().ok_or_else(|| older(SHELL_RHO)),
@@ -401,6 +408,12 @@ impl Workspaces {
     /// Unlike a disconnect, removal also invalidates the machine's home and path style.
     pub(crate) fn forget(&mut self, machine: &MachineId) {
         self.disconnected(machine);
+        self.scratch_roots.retain(|root| root.machine != *machine);
+        for workspace in &mut self.list {
+            if workspace.machine() == machine {
+                workspace.scratch = false;
+            }
+        }
         self.remotes.retain(|remote| remote.machine != *machine);
     }
 
@@ -448,13 +461,14 @@ impl Workspaces {
         if self.scratch_root(&root.machine) == Some(root.path.as_path()) {
             return;
         }
+        let style = self.path_style(&root.machine);
         let mut changed = false;
         let theirs = self
             .list
             .iter_mut()
             .filter(|workspace| workspace.place.machine == root.machine);
         for workspace in theirs {
-            let scratch = workspace.place.path.starts_with(&root.path);
+            let scratch = style.under(&workspace.place.path, &root.path);
             changed |= workspace.scratch != scratch;
             workspace.scratch = scratch;
         }
@@ -477,7 +491,7 @@ impl Workspaces {
     /// Whether `place` is its machine's scratch root or in it.
     fn under_scratch_root(&self, place: &Place) -> bool {
         self.scratch_root(&place.machine)
-            .is_some_and(|root| place.path.starts_with(root))
+            .is_some_and(|root| self.path_style(&place.machine).under(&place.path, root))
     }
 
     /// The indices for `dirs`, on `machine`, each as [`Self::index`] finds
