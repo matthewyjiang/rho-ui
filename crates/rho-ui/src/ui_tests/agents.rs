@@ -1,5 +1,5 @@
-//! A session's activity counts the sessions it started, not its
-//! subagents. Both show in its Agents tab. In its transcript, each
+//! A session counts both started sessions and subagents in its activity
+//! and lists both in its Agents tab. In its transcript, each
 //! has a card after the call that started it, which opens
 //! it; a subagent's result joins its card. Once a subagent's run ended,
 //! the user can follow it up in its session, on rho's own loop.
@@ -20,10 +20,9 @@ fn shoot_unhovered(ui: &mut Harness, step: &str) {
     ui.shot(step);
 }
 
-/// The sidebar counts only the saved session, even while a subagent
-/// runs. Agents lists both and opens the subagent under its parent.
+/// Subagents count toward activity but only get rows in Agents.
 #[test]
-fn the_starters_activity_excludes_subagents() {
+fn the_starters_activity_includes_subagents() {
     let mut ui = Harness::start("agents", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -46,7 +45,7 @@ fn the_starters_activity_excludes_subagents() {
     // Its pictures are never asked for: a row marks only the PR's state.
     fake.open_pull_request(&SessionId::from("w1"), "http://127.0.0.1:9");
 
-    ui.wait_for_label("session-local-new-1-agents", "1 agent · 1 working");
+    ui.wait_for_label("session-local-new-1-agents", "2 agents · 2 working");
     ui.search_sidebar("tokenizer");
     ui.wait_for_label("session-local-w1-pr", "#12, checks failing");
     ui.search_sidebar("");

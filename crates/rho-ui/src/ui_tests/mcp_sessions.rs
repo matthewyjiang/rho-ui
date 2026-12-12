@@ -175,7 +175,12 @@ fn an_mcp_clients_sessions_each_name_the_client_and_machine() {
     let client = SessionKey::local("holder:grok");
     assert_eq!(rows_of(&mut ui, "w1"), [(w1, Some(client))], "one row");
     ui.act(|window, cx| window.hover("session-mac-w1", cx));
-    ui.act(|window, _| assert!(!is_visible(window, "snooze") && !is_visible(window, "settle")));
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "session-mac-w1-busy"),
+            "hover must not replace Working with shelf actions"
+        );
+    });
     ui.shot("rows");
 
     // node0 is this machine, which the settings call "local" and the
