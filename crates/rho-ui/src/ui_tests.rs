@@ -171,10 +171,12 @@ static SELECT_LAVAPIPE: extern "C" fn() = {
 /// The text system the app draws with on this platform. Any test that
 /// runs `gpui_kit::init` needs it: Kit lists the installed fonts once a
 /// process, so a test platform's empty list would make every later test's
-/// default code font `.SystemUIFont`.
+/// default code font `.SystemUIFont`. On Windows a headless platform has
+/// only a no-op text system, which draws no glyphs, so the tests take the
+/// windowed platform's DirectWrite one; making that platform opens no window.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
-    gpui_kit::platform::current_platform(true).text_system()
+    gpui_kit::platform::current_platform(!cfg!(windows)).text_system()
 }
 
 /// The text system GPUI's Mac platform makes, made alone: the platform
