@@ -211,7 +211,7 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
         .gap(space::SIBLING)
         .child(
             div()
-                .id("diff-path")
+                .id(name.clone())
                 .flex_1()
                 .min_w_0()
                 .truncate()
