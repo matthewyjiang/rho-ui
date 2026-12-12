@@ -294,6 +294,7 @@ const REVEAL_FOR: Duration = Duration::from_secs(1);
 /// The find bar's state in the transcript.
 #[derive(Default)]
 pub(crate) struct Find {
+    pub(super) open: bool,
     matcher: Option<Matcher>,
     hits: Hits,
     /// Entries whose Kit text views it set highlights on.
@@ -527,6 +528,7 @@ impl Transcript {
     /// Searches every entry for `query`, forgetting the matches before.
     fn search_all(&mut self, query: &str, entries: &[Entry], cx: &mut App) {
         let was = self.find.count();
+        self.find.open = true;
         self.find.reset(Matcher::new(query));
         if (was == Count::NoQuery) != (self.find.count() == Count::NoQuery) {
             self.relink(entries, cx);
@@ -552,6 +554,7 @@ impl Transcript {
     /// (2.4 MB), 0.56 s for 1,000 thoughts of 3 KiB each (release build).
     /// It keeps only the text.
     pub(crate) fn prepare_find(&mut self, entries: &[Entry]) {
+        self.find.open = true;
         for entry in 0..entries.len() {
             self.find.index_shown(entry, entries);
         }
@@ -559,6 +562,7 @@ impl Transcript {
 
     /// Clears the matches; what they opened stays open.
     pub(crate) fn close_find(&mut self, entries: &[Entry], cx: &mut App) {
+        self.find.open = false;
         let was = self.find.hits.current();
         let searched = self.find.count() != Count::NoQuery;
         self.find.reset(None);

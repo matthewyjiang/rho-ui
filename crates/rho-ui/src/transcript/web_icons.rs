@@ -1,19 +1,15 @@
 //! Resource icons for named web links in conversation Markdown.
 
-use crate::{
-    link_menu,
-    path_links::{LinksEvent, PathLinks},
-    web_link,
-};
+use crate::{link_menu, path_links::PathLinks, web_link};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::text::{
     markdown_ast as mdast, InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin,
 };
-use gpui_kit::component::{h_flex, link::Link, tooltip::Tooltip, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, MouseButton, ParentElement as _, SharedString,
+    App, Entity, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
@@ -103,7 +99,7 @@ impl MarkdownPlugin for Plugin {
         node: &MarkdownNode,
         context: &InlineRenderContext,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Option<InlineElement> {
         let resource = node.data::<Resource>()?;
         let icon = match resource.icon {
@@ -113,38 +109,36 @@ impl MarkdownPlugin for Plugin {
         let size = context.font_size();
         let start = node.source_range()?.start;
         let url = resource.url.clone();
-        let menu = url.clone();
-        let links = self.links.clone();
-        let open = link_menu::on_url_click(&links);
+        let open = link_menu::on_url_click(&self.links);
+        let aux = link_menu::on_url_click(&self.links);
+        let aux_url = url.clone();
         let tip = url.clone();
-        let link = gpui_kit::div()
-            .id(SharedString::from(format!("web-icon-{start}")))
-            .test_support()
-            .aria_label(node.as_text().to_owned())
+        let color = cx.theme().link;
+        let link = gpui_kit::base::Link::new(SharedString::from(format!("web-icon-{start}")))
+            .accessibility_label(node.as_text().to_owned())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+            .text_size(size)
+            .text_color(color)
+            .cursor_pointer()
+            .hover(move |this| this.text_decoration_1().text_decoration_color(color))
+            .on_aux_click(move |event, window, cx| {
                 cx.stop_propagation();
-                links.update(cx, |_, cx| {
-                    cx.emit(LinksEvent::UrlMenu {
-                        url: menu.to_string(),
-                        at: event.position,
-                    });
-                });
+                aux(&aux_url, event, window, cx);
+            })
+            .on_activate(move |event, window, cx| {
+                cx.stop_propagation();
+                if event.click_count() <= 1 {
+                    open(&url, event, window, cx);
+                }
             })
             .child(
-                Link::new("link")
-                    .text_decoration_none()
-                    .text_size(size)
-                    .on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-                        open(&url, event, window, cx);
-                    })
-                    .child(
-                        h_flex()
-                            .gap(size * 0.2)
-                            .child(icon.with_size(size * 0.9).flex_shrink_0())
-                            .child(node.as_text().to_owned()),
-                    ),
+                h_flex()
+                    .id("content")
+                    .test_support()
+                    .aria_label(node.as_text().to_owned())
+                    .gap(size * 0.2)
+                    .child(icon.with_size(size * 0.9).flex_shrink_0())
+                    .child(node.as_text().to_owned()),
             );
         Some(InlineElement::new(link))
     }
