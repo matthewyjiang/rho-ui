@@ -2879,6 +2879,19 @@ fn row_menu(
                 })),
         );
     }
+    if view
+        .upgrade()
+        .is_some_and(|view| view.read(cx).list.agent_counts(&row.id).is_some())
+    {
+        let id = row.id.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Open Agents")
+                .icon(Icon::new(Lucide::Network))
+                .on_click(on_view(view, move |_, _, cx| {
+                    cx.emit(SidebarEvent::Agents(id.clone()));
+                })),
+        );
+    }
     menu = move_menu(menu, view, row, window, cx);
     if let Some(group) = view.upgrade().and_then(|view| {
         let list = &view.read(cx).list;

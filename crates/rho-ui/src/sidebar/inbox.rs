@@ -210,13 +210,7 @@ impl SidebarView {
             .then(|| self.render_actions(row, cx))
             .flatten();
         if let Some(actions) = actions {
-            if self.hover.as_ref().is_some_and(|hover| hover.snoozing) {
-                return actions;
-            }
-            return h_flex()
-                .child(actions)
-                .children(self.agent_button(row, cx))
-                .into_any_element();
+            return actions;
         }
         let agents = self.agent_button(row, cx);
         let show_own = agents.is_none() || row.pinned.is_some() || row.status().is_some();
@@ -228,6 +222,9 @@ impl SidebarView {
 
     fn agent_button(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let counts = self.list.agent_counts(&row.id)?;
+        if counts.waiting == 0 && (row.status().is_some() || counts.working + counts.done == 0) {
+            return None;
+        }
         let theme = cx.theme();
         let (label, _) = super::tally_words(
             counts.agents,
@@ -250,22 +247,11 @@ impl SidebarView {
             )
         } else if counts.done > 0 {
             (counts.done, "done", Lucide::CircleCheck, theme.success)
-        } else if counts.working > 0 {
+        } else {
             (
                 counts.working,
                 "working",
                 Lucide::CircleDashed,
-                theme.muted_foreground,
-            )
-        } else {
-            (
-                counts.agents,
-                if counts.agents == 1 {
-                    "agent"
-                } else {
-                    "agents"
-                },
-                Lucide::Network,
                 theme.muted_foreground,
             )
         };

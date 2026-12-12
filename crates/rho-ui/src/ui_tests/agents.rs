@@ -20,9 +20,9 @@ fn shoot_unhovered(ui: &mut Harness, step: &str) {
     ui.shot(step);
 }
 
-/// Subagents count toward activity but only get rows in Agents.
+/// The starter's menu opens both kinds of agents even while it's busy.
 #[test]
-fn the_starters_activity_includes_subagents() {
+fn the_starters_menu_opens_agents_including_subagents() {
     let mut ui = Harness::start("agents", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -45,11 +45,11 @@ fn the_starters_activity_includes_subagents() {
     // Its pictures are never asked for: a row marks only the PR's state.
     fake.open_pull_request(&SessionId::from("w1"), "http://127.0.0.1:9");
 
-    ui.wait_for_label("session-local-new-1-agents", "2 agents · 2 working");
     ui.search_sidebar("tokenizer");
     ui.wait_for_label("session-local-w1-pr", "#12, checks failing");
     ui.search_sidebar("");
-    ui.click("session-local-new-1-agents");
+    ui.act(|window, cx| window.right_click("session-local-new-1", cx));
+    click_menu_item(&mut ui, "Open Agents");
     ui.settle();
     let rows = ["agents-item-local-sub-1", "agents-item-local-w1"];
     ui.wait_until("both in the Agents tab", |window, _, _| {
@@ -438,8 +438,8 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     let target = fake.target();
     let mut ui = Harness::open("asking-starter", target, Some(fake), Projects::default());
     let summary = "session-local-s1-agents";
-    ui.wait_until("the starter with its agent", |window, _, _| {
-        is_visible(window, summary)
+    ui.wait_until("the starter", |window, _, _| {
+        is_visible(window, "session-local-s1")
     });
     ui.fake().prompt_from_starter("w1", "questions");
     ui.wait_for_label(summary, "1 agent · 1 working");

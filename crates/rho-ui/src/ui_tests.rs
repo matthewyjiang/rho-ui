@@ -2553,8 +2553,8 @@ fn a_move_marks_a_whole_family_in_the_daemon() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("family-move", target, Some(fake), Projects::default());
-    ui.wait_until("the starter with its agent", |window, _, _| {
-        is_visible(window, "session-local-s1-agents")
+    ui.wait_until("the starter", |window, _, _| {
+        is_visible(window, "session-local-s1")
     });
     ui.act(|window, cx| window.hover("session-local-s1", cx));
     ui.click("snooze");
@@ -2576,7 +2576,7 @@ fn a_move_marks_a_whole_family_in_the_daemon() {
             && matches!(fake.mark("w1"), Some(SessionMark::Kept { .. }))
     });
     ui.wait_until("the family back on the active list", |window, _, _| {
-        is_visible(window, "session-local-s1-agents") && !is_visible(window, "toggle-snoozed")
+        is_visible(window, "session-local-s1") && !is_visible(window, "toggle-snoozed")
     });
 }
 
