@@ -8435,7 +8435,11 @@ fn the_terminal_names_itself_and_draws_nerd_font_icons() {
             settings.apply(cx);
             assert_eq!(&cx.theme().mono_font_family, font, "{font} is installed");
         });
-        ui.shot(shot);
+        if cfg!(target_os = "macos") {
+            ui.save_shot(shot);
+        } else {
+            ui.shot(shot);
+        }
     }
     // Delivers the last frame's reports.
     ui.frame();
