@@ -84,8 +84,8 @@ pub(crate) const SQUARE: Rems = METRICS.least;
 /// A row of `items` joined into one outline, a radio group named `label`
 /// to assistive technology.
 pub(crate) fn group(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
     items: impl IntoIterator<Item = Radio>,
 ) -> RadioGroup {
     let items: Vec<Radio> = items.into_iter().collect();
@@ -93,7 +93,7 @@ pub(crate) fn group(
     let last = count.saturating_sub(1);
     RadioGroup::new(id)
         .axis(Axis::Horizontal)
-        .aria_label(label)
+        .aria_label(label.into())
         .flex()
         .items_center()
         .children(items.into_iter().enumerate().map(|(ix, item)| {
@@ -221,7 +221,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
 /// or the item's least width, and the outlines between them. Measured,
 /// not a constant: the font is the user's choice.
 pub(crate) fn fits(
-    labels: impl IntoIterator<Item = &'static str>,
+    labels: impl IntoIterator<Item = impl Into<SharedString>>,
     room: Pixels,
     window: &Window,
     cx: &App,
@@ -230,6 +230,7 @@ pub(crate) fn fits(
     let size = METRICS.text.to_pixels(rem);
     let font = font(cx.theme().font_family.clone());
     let needed = labels.into_iter().fold(HAIRLINE, |needed, label| {
+        let label = label.into();
         let run = TextRun {
             len: label.len(),
             font: font.clone(),
@@ -240,7 +241,7 @@ pub(crate) fn fits(
         };
         let text = window
             .text_system()
-            .shape_line(SharedString::new_static(label), size, &[run], None)
+            .shape_line(label, size, &[run], None)
             .width;
         let padded = text + rems(METRICS.padding.0 * 2.).to_pixels(rem);
         needed + padded.max(METRICS.least.to_pixels(rem)) + HAIRLINE

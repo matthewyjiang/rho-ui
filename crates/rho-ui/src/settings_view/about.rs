@@ -52,21 +52,23 @@ pub(super) fn about_page(
     let machines_read = machines.read(cx);
     let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
     let updates_item = updates_item(updates, machines, cx);
-    let app = SettingGroup::new().items([version, updates_item].into_iter().chain([
-        SettingItem::new(
-            "Source",
-            SettingField::render(|options, _, _| {
-                Button::new("about-source")
-                    .link()
-                    .with_size(options.size())
-                    .label(SOURCE.trim_start_matches("https://"))
-                    .on_click(|_, _, cx| cx.open_url(SOURCE))
-            }),
-        ),
-        SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
-    ]));
+    let app = SettingGroup::new()
+        .title("Rho UI")
+        .items([version, updates_item].into_iter().chain([
+            SettingItem::new(
+                "Source",
+                SettingField::render(|options, _, _| {
+                    Button::new("about-source")
+                        .link()
+                        .with_size(options.size())
+                        .label(SOURCE.trim_start_matches("https://"))
+                        .on_click(|_, _, cx| cx.open_url(SOURCE))
+                }),
+            ),
+            SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
+        ]));
     let rho = SettingGroup::new()
-        .title("Rho")
+        .title("Rho daemons")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();
             let id = &machine.id;
@@ -90,14 +92,13 @@ pub(super) fn about_page(
                         icon: Lucide::Square,
                         action: DaemonAction::Stop(id.clone()),
                     };
-                    let text = format!("Rho {version}").into();
-                    let field = controls(machines, id, text, vec![restart(), stop]);
+                    let field = controls(machines, id, "".into(), vec![restart(), stop]);
                     let pid = if *another_build {
                         format!("Process {pid}, another build than rho-ui's")
                     } else {
                         format!("Process {pid}")
                     };
-                    row(field, Some(pid.into()))
+                    row(field, Some(format!("Rho {version} · {pid}").into()))
                 }
                 Some(MachineStatus::Stopped) => {
                     let start = DaemonButton {
@@ -222,9 +223,17 @@ fn machine_row(
     description: Option<SharedString>,
     end: RowEnd,
 ) -> SettingItem {
-    let keywords: Vec<SharedString> = std::iter::once(label.clone())
-        .chain(description.clone())
-        .collect();
+    let keywords: Vec<SharedString> = [
+        label.clone(),
+        "daemon".into(),
+        "version".into(),
+        "restart".into(),
+        "stop".into(),
+        "start".into(),
+    ]
+    .into_iter()
+    .chain(description.clone())
+    .collect();
     let label = label.clone();
     SettingItem::render(move |options, _, cx| {
         let muted = cx.theme().muted_foreground;
@@ -284,7 +293,9 @@ fn controls(
         });
         h_flex()
             .gap_2()
-            .child(div().text_sm().child(text.clone()))
+            .when(!text.is_empty(), |row| {
+                row.child(div().text_sm().child(text.clone()))
+            })
             .children(buttons)
             .into_any_element()
     })
