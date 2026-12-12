@@ -18,12 +18,12 @@ use gpui_kit::{
 
 use std::rc::Rc;
 
+use super::thumbnail::{thumbnail, THUMB_ASPECT};
 use super::{Check, Import};
 use crate::design::{ghost_on_secondary, space, TOOL};
-use crate::settings_view::appearance::{thumbnail, THUMB_ASPECT};
 use crate::themes::{CustomText, Look};
 
-/// The preview's width: the Appearance page's tiles at about half size.
+/// The preview width alongside the imported file name.
 const PREVIEW_REMS: f32 = 6.;
 
 impl Render for Import {
