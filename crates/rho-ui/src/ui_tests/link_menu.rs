@@ -174,6 +174,14 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
     let pdf = repo.join("docs/report.pdf");
     let slashed = pdf.display().to_string().replace('\\', "/");
 
+    ui.shot("resources");
+    let pr = list_item(&mut ui, reply, 2);
+    press(&mut ui, pr, MouseButton::Left);
+    assert_eq!(
+        handed(&ui).last(),
+        Some(&Handed::Page("https://github.com/o/rho/pull/12".to_owned()))
+    );
+
     right_click_pdf(&mut ui, reply);
     let items = menu(&mut ui);
     assert_eq!(
@@ -234,7 +242,7 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
         step(&mut ui);
     }
     ui.shot("gone");
-    assert_eq!(handed(&ui).len(), 3, "nothing more went to the desktop");
+    assert_eq!(handed(&ui).len(), 4, "nothing more went to the desktop");
 }
 
 /// Opens the app on a draft in `api`, a git repository in `home` on the

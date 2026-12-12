@@ -572,8 +572,8 @@ const PATHS: &str = "Found it. `Fold::height` in src/fold.rs:42 reads the row be
 /// `localhost` and one to a pull request.
 const LINKS: &str = "Fixed in src/fold.rs:42; the numbers are in docs/report.pdf.\n\n\
     - [Kit's menu docs](https://gpui-kit.com/docs/components/menu)\n\
-    - [The dev server](http://localhost:5173/)\n\
-    - [rho#12](https://github.com/o/rho/pull/12)\n";
+    - [The dev server](http://localhost:5173/) • [GitHub](https://github.com/o/rho) • [GitLab](https://gitlab.com/o/rho)\n\
+    - [rho#12](https://github.com/o/rho/pull/12) fixes [#9](https://github.com/o/rho/issues/9) in [a1bc234](https://github.com/o/rho/commit/a1bc234). See the [docs](https://gpui-kit.com/docs).\n";
 
 /// The reply to the prompt "pictures": an image in the session's folder,
 /// and one that isn't there.

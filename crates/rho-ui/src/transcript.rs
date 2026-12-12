@@ -27,6 +27,7 @@ pub(crate) mod moves;
 mod older;
 mod outputs;
 mod viewport;
+mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, ModelLabels};
 pub(crate) use viewport::Viewport;
@@ -107,6 +108,9 @@ fn message_extensions(
         .plugin(pictures::Plugin {
             pictures: pictures.clone(),
             entry,
+        })
+        .plugin(web_icons::Plugin {
+            links: links.clone(),
         })
         .plugin(path_links::Plugin {
             links: links.clone(),
