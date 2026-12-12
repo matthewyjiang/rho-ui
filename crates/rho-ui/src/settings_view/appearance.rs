@@ -34,9 +34,21 @@ const THUMB_RADIUS_PX: f32 = 6.;
 
 /// The theme item: the three columns. The page's reset puts back the
 /// default mode and rho-ui's own themes.
-pub(super) fn theme_item() -> SettingItem {
+pub(super) fn theme_item(cx: &App) -> SettingItem {
+    let settings = cx.global::<Settings>();
+    let themes = cx.global::<Themes>();
     SettingItem::render(|options, _, cx| tiles(options.size(), cx))
-        .keywords(["theme", "mode", "dark", "light", "system", "colors"])
+        .keywords([
+            "theme",
+            "mode",
+            "dark",
+            "light",
+            "system",
+            "colors",
+            "appearance",
+            themes.chosen(settings, ThemeMode::Light).name(),
+            themes.chosen(settings, ThemeMode::Dark).name(),
+        ])
         .on_reset(
             |cx| {
                 let settings = cx.global::<Settings>();
@@ -120,6 +132,7 @@ fn column(
         .child(
             Button::new(SharedString::from(format!("appearance-{}", choice.name())))
                 .ghost()
+                .accessibility_label(choice.label())
                 .selected(picked)
                 .toggled(picked)
                 .w_full()
@@ -145,6 +158,7 @@ fn theme_button(mode: ThemeMode, name: SharedString, size: Size) -> Button {
         .outline()
         .with_size(size)
         .w_full()
+        .accessibility_label(format!("{} theme: {name}", Appearance::from(mode).label()))
         .label(name.clone())
         .dropdown_caret(true)
         .tooltip(name)

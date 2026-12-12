@@ -259,6 +259,7 @@ impl SettingsView {
         let spot = self.configured_target(cx);
         let machines = self.machine_list.read(cx);
         let page = page.header_style(&page_header());
+        let scope = super::page_scope(machines.label(&spot.machine), spot.workspace.as_deref());
         let mut items = Vec::new();
         if machines.several() {
             items.push(machine_picker(
@@ -270,7 +271,10 @@ impl SettingsView {
         }
         if let Some(why) = unreachable_note(machines, &spot.machine) {
             items.push(SettingItem::new("Status", value(why, Tone::Muted)));
-            return Err(Box::new(page.group(SettingGroup::new().items(items))));
+            return Err(Box::new(
+                page.title_suffix(scope)
+                    .group(SettingGroup::new().items(items)),
+            ));
         }
         let fields = &self.configured;
         let home = fields.workspaces.read(cx).home(&spot.machine);
@@ -281,11 +285,9 @@ impl SettingsView {
             home.as_deref(),
             view,
         ));
-        let page = page.title_suffix(refresh_button(
-            &fields.configured,
-            &spot.machine,
-            spot.workspace.clone(),
-        ));
+        let refresh = refresh_button(&fields.configured, &spot.machine, spot.workspace.clone());
+        let page =
+            page.title_suffix(move |window, cx| scope(window, cx).child(refresh(window, cx)));
         let configured = fields.configured.read(cx);
         let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {

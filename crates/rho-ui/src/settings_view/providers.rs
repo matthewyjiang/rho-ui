@@ -224,7 +224,8 @@ impl SettingsView {
         let label = machines.label(&machine);
         let mut page = SettingPage::new("Providers")
             .icon(Lucide::KeyRound)
-            .header_style(&page_header());
+            .header_style(&page_header())
+            .title_suffix(super::page_scope(machines.label(&machine), None));
         if machines.several() {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,

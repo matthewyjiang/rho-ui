@@ -148,7 +148,7 @@ impl Import {
                     Button::new("clear-theme-file")
                         .ghost()
                         .with_size(TOOL)
-                        .label("Choose another, or paste it")
+                        .label("Choose another or paste JSON")
                         .on_click(clear),
                 )
                 .into_any_element(),
@@ -156,7 +156,7 @@ impl Import {
         }
     }
 
-    /// "Paste instead", and when open, the field with what it reads as.
+    /// "Paste theme JSON", and when open, the field with what it reads as.
     fn paste_field(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let toggle = Button::new("paste-theme")
@@ -167,7 +167,7 @@ impl Import {
             } else {
                 Lucide::ChevronRight
             })
-            .label("Paste instead")
+            .label("Paste theme JSON")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_paste(window, cx)));
         let status = match &self.check {
             Check::Reads { first, more } => Some(

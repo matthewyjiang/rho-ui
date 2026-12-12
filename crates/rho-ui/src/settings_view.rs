@@ -41,19 +41,20 @@ use gpui_kit::component::{
     group_box::GroupBoxVariant,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
+    radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{
-        RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
-        Settings as SettingsPanel,
+        RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
+        Settings as SettingsPanel, SettingsState,
     },
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window,
+    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    Subscription, WeakEntity, Window,
 };
 
 use crate::design::space;
@@ -243,6 +244,7 @@ impl FontRole {
 
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
+    panel: Entity<SettingsState>,
     ui_font: FontSelect,
     code_font: FontSelect,
     /// Every machine, which the machine-scoped pages pick from.
@@ -295,6 +297,7 @@ impl SettingsView {
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
         let mut view = Self {
+            panel: cx.new(|cx| SettingsState::new(window, cx)),
             ui_font,
             code_font,
             agents,
@@ -349,9 +352,14 @@ impl SettingsView {
         let reset_select = select.clone();
         SettingItem::new(
             title,
-            SettingField::render(move |options, _, _| {
+            SettingField::render(move |options, _, cx| {
                 Select::new(&select)
                     .id(role.element_id())
+                    .placeholder(format!(
+                        "{} (unavailable)",
+                        role.current(cx.global::<Settings>())
+                    ))
+                    .search_placeholder("Search fonts")
                     .with_size(options.size())
                     .accessibility_label(title)
                     .w(rems(CONTROL_REMS))
@@ -405,6 +413,37 @@ fn page_header() -> StyleRefinement {
         .pr(rems(CLOSE_ROOM_REMS))
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
+}
+
+/// Search can hide the picker rows. Keep their current target with the
+/// title, outside Kit's filtered, scrolling groups.
+fn page_scope(
+    machine: SharedString,
+    project: Option<&std::path::Path>,
+) -> impl Fn(&mut Window, &mut App) -> Div {
+    let label: SharedString = match project {
+        Some(path) => format!("{machine} · {}", path.display()).into(),
+        None => machine,
+    };
+    move |_, cx| {
+        let full = label.clone();
+        h_flex().min_w_0().pl(space::PART).child(
+            div()
+                .id("settings-scope")
+                .test_support()
+                .aria_label(label.clone())
+                .max_w(rems(CONTROL_REMS))
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(cx.theme().muted_foreground)
+                .child(label.clone())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                }),
+        )
+    }
 }
 
 /// The machine a page shows, for pages that differ by machine: the one
@@ -674,19 +713,13 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 impl SettingsView {
     /// The Appearance page: the mode and themes, the scale, the fonts, and whether
     /// scrolling glides.
-    fn appearance_page(&self) -> SettingPage {
-        let control =
-            |field: SettingField<SharedString>| field.w(rems(CONTROL_REMS)).justify_between();
+    fn appearance_page(&self, cx: &App) -> SettingPage {
         let scales: Vec<(SharedString, SharedString)> = UiScale::CHOICES
             .into_iter()
             .map(|scale| {
                 let percent = SharedString::from(scale.percent().to_string());
                 (percent, format!("{}%", scale.percent()).into())
             })
-            .collect();
-        let scrolls: Vec<(SharedString, SharedString)> = SmoothScroll::CHOICES
-            .into_iter()
-            .map(|choice| (choice.name().into(), choice.label().into()))
             .collect();
         SettingPage::new("Appearance")
             .icon(IconName::Palette)
@@ -696,93 +729,144 @@ impl SettingsView {
             .group(
                 // Untitled: a title would only repeat the page's.
                 SettingGroup::new().items([
-                    appearance::theme_item(),
+                    appearance::theme_item(cx),
                     SettingItem::new(
                         "UI scale",
-                        control(
-                            SettingField::dropdown(
-                                scales,
-                                |cx: &App| {
-                                    cx.global::<Settings>()
-                                        .ui_scale
-                                        .percent()
-                                        .to_string()
-                                        .into()
-                                },
-                                |percent: SharedString, cx: &mut App| {
-                                    if let Some(scale) =
-                                        percent.parse().ok().and_then(UiScale::from_percent)
-                                    {
-                                        update(cx, |settings| settings.ui_scale = scale);
-                                    }
-                                },
-                            )
-                            .default_value(UiScale::default().percent().to_string()),
-                        ),
-                    ),
-                    self.font_item(FontRole::Ui, "UI font"),
-                    self.font_item(FontRole::Code, "Code font"),
-                    SettingItem::new(
-                        "Smooth scrolling",
-                        control(
-                            SettingField::dropdown(
-                                scrolls,
-                                |cx: &App| cx.global::<Settings>().smooth_scroll.name().into(),
-                                |name: SharedString, cx: &mut App| {
-                                    if let Some(smooth_scroll) = SmoothScroll::from_name(&name) {
-                                        update(cx, |settings| {
-                                            settings.smooth_scroll = smooth_scroll;
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(SmoothScroll::default().name()),
-                        ),
-                    ),
+                        SettingField::dropdown(
+                            scales,
+                            |cx: &App| {
+                                cx.global::<Settings>()
+                                    .ui_scale
+                                    .percent()
+                                    .to_string()
+                                    .into()
+                            },
+                            |percent: SharedString, cx: &mut App| {
+                                if let Some(scale) =
+                                    percent.parse().ok().and_then(UiScale::from_percent)
+                                {
+                                    update(cx, |settings| settings.ui_scale = scale);
+                                }
+                            },
+                        )
+                        .default_value(UiScale::default().percent().to_string())
+                        .w(rems(CONTROL_REMS))
+                        .justify_between(),
+                    )
+                    .keywords(["appearance", "zoom", "size", "magnification"]),
+                    self.font_item(FontRole::Ui, "UI font").keywords([
+                        "appearance",
+                        "interface",
+                        "typeface",
+                        &cx.global::<Settings>().ui_font,
+                    ]),
+                    self.font_item(FontRole::Code, "Code font").keywords([
+                        "appearance",
+                        "monospace",
+                        "typeface",
+                        &cx.global::<Settings>().code_font,
+                    ]),
+                    scrolling_item(),
                 ]),
             )
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
                 SettingGroup::new()
                     .variant(GroupBoxVariant::Normal)
-                    .item(custom_themes::item()),
+                    .item(custom_themes::item(cx)),
             )
     }
 }
 
-/// The Notifications page: which sessions send one while rho-ui is in the
-/// background ([`crate::attention`]).
+fn scrolling_item() -> SettingItem {
+    let title = "Smooth scrolling";
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, window, cx| {
+            let current = cx.global::<Settings>().smooth_scroll;
+            crate::segmented::group(
+                "smooth-scroll",
+                title,
+                SmoothScroll::CHOICES.map(|choice| {
+                    crate::segmented::item(
+                        format!("scroll-{}", choice.name()),
+                        choice.label(),
+                        (choice, current),
+                        Some(
+                            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                                update(cx, |settings| settings.smooth_scroll = choice)
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                    .flex_1()
+                }),
+            )
+            .w(rems(CONTROL_REMS))
+        })
+        .on_reset(
+            |cx| cx.global::<Settings>().smooth_scroll != SmoothScroll::default(),
+            |_, cx| {
+                update(cx, |settings| {
+                    settings.smooth_scroll = SmoothScroll::default()
+                })
+            },
+        ),
+    )
+    .keywords([
+        "appearance",
+        "reduced motion",
+        "animation",
+        "wheel",
+        "system",
+    ])
+}
+
 fn notifications_page() -> SettingPage {
-    let choices: Vec<(SharedString, SharedString)> = Notifications::CHOICES
-        .into_iter()
-        .map(|choice| (choice.name().into(), choice.label().into()))
-        .collect();
+    let choices = Notifications::CHOICES;
+    let field = SettingField::render(move |options, _, cx| {
+        let current = cx.global::<Settings>().notifications;
+        RadioGroup::vertical("desktop-notifications")
+            .children(choices.map(|choice| {
+                Radio::new(choice.name())
+                    .with_size(options.size())
+                    .label(choice.label())
+            }))
+            .selected_index(choices.iter().position(|choice| *choice == current))
+            .on_change(move |index, _, cx| {
+                update(cx, |settings| settings.notifications = choices[*index])
+            })
+            .w(rems(CONTROL_REMS))
+    })
+    .on_reset(
+        |cx| cx.global::<Settings>().notifications != Notifications::default(),
+        |_, cx| {
+            update(cx, |settings| {
+                settings.notifications = Notifications::default()
+            })
+        },
+    );
     SettingPage::new("Notifications")
         .icon(Lucide::Bell)
-        .resettable(true)
         .header_style(&page_header())
         .group(
-            SettingGroup::new().items([SettingItem::new(
-                "Desktop notifications",
-                SettingField::dropdown(
-                    choices,
-                    |cx: &App| cx.global::<Settings>().notifications.name().into(),
-                    |name: SharedString, cx: &mut App| {
-                        if let Some(notifications) = Notifications::from_name(&name) {
-                            update(cx, |settings| settings.notifications = notifications);
-                        }
-                    },
-                )
-                .default_value(Notifications::default().name())
-                .w(rems(CONTROL_REMS))
-                .justify_between(),
-            )]),
+            SettingGroup::new().item(
+                SettingItem::new("Desktop notifications", field)
+                    .description("When Rho UI is in the background")
+                    .keywords(
+                        choices
+                            .map(Notifications::label)
+                            .into_iter()
+                            .chain(["alerts", "mute"]),
+                    ),
+            ),
         )
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let appearance = self.appearance_page();
+        let appearance = self.appearance_page(cx);
         let notifications = notifications_page();
         let machines = Self::machines_page(cx);
         let source_control = self.source_control_page(window, cx);
@@ -801,25 +885,44 @@ impl Render for SettingsView {
             .rounded_l(theme.radius_lg);
         div()
             .id("settings-view")
+            // Kit exposes focus on SettingsState but has no Find action for Settings.
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "f"
+                        && key.modifiers.secondary(cx)
+                        && !key.modifiers.alt
+                        && !key.modifiers.shift
+                    {
+                        window.focus(&this.panel.focus_handle(cx), cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .test_support()
             .h(dialog_size(window, cx).height)
             .min_h_0()
             .child(
                 SettingsPanel::new("settings")
+                    .state(&self.panel)
                     .sidebar_width(window.rem_size() * PAGES_REMS)
                     .sidebar_style(&pages)
                     .with_group_variant(GroupBoxVariant::Fill)
-                    .page(appearance)
-                    .page(notifications)
-                    .page(machines)
-                    .page(source_control)
-                    .page(providers)
-                    .page(worktrees)
-                    .page(rho)
-                    .page(configured)
-                    .page(plugins)
-                    .page(agents)
-                    .page(about),
+                    .section(SettingSection::new("App").pages([
+                        appearance,
+                        notifications,
+                        machines,
+                        about,
+                    ]))
+                    .section(SettingSection::new("By machine").pages([
+                        rho,
+                        providers,
+                        source_control,
+                        worktrees,
+                    ]))
+                    .section(
+                        SettingSection::new("Extensions").pages([configured, plugins, agents]),
+                    ),
             )
     }
 }

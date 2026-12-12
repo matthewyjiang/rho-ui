@@ -174,7 +174,8 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let mut page = SettingPage::new("Source control")
             .icon(Lucide::GitBranch)
-            .header_style(&page_header());
+            .header_style(&page_header())
+            .title_suffix(super::page_scope(machines.label(&machine), None));
         if machines.several() {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,

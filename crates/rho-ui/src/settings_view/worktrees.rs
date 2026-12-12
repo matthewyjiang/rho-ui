@@ -103,7 +103,8 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let mut page = SettingPage::new("Worktrees")
             .icon(Lucide::FolderGit2)
-            .header_style(&page_header());
+            .header_style(&page_header())
+            .title_suffix(super::page_scope(machines.label(&machine), None));
         if machines.several() {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,
@@ -119,7 +120,9 @@ impl SettingsView {
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);
-        page = page.title_suffix(refresh_button(&self.worktrees.worktrees, &machine, running));
+        let refresh = refresh_button(&self.worktrees.worktrees, &machine, running);
+        let scope = super::page_scope(machines.label(&machine), None);
+        page = page.title_suffix(move |window, cx| scope(window, cx).child(refresh(window, cx)));
         let (summary, shown): (Summary, Vec<&ReportedWorktree>) = match state.listing(&machine) {
             Some(Listing::Unchecked) | None => (
                 Summary {

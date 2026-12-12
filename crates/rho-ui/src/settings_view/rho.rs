@@ -290,6 +290,7 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
+        let page = rho_page().title_suffix(super::page_scope(label.clone(), None));
         let picker = machines
             .several()
             .then(|| machine_picker(machines, &machine, view, Self::pick_machine));
@@ -314,7 +315,7 @@ impl SettingsView {
             Ok(settings) => settings,
             Err(why) => {
                 notes.push(Note::Status(why));
-                return rho_page().groups(header_group(picker, notes));
+                return page.groups(header_group(picker, notes));
             }
         };
 
@@ -340,9 +341,7 @@ impl SettingsView {
             .into_iter()
             .map(|(category, shown)| self.category_group(category, shown, settings, &machine))
             .collect::<Vec<_>>();
-        rho_page()
-            .groups(header_group(picker, notes))
-            .groups(groups)
+        page.groups(header_group(picker, notes)).groups(groups)
     }
 
     /// The group of `category`'s settings `shown`: those outside a section

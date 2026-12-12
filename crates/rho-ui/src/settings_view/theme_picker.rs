@@ -174,10 +174,14 @@ impl ThemePicker {
                 .gap_2()
                 .child(swatches(look))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .children(
-                    file.clone()
-                        .map(|file| Tag::secondary().outline().pill(cx.theme()).child(file)),
-                )
+                .children(file.clone().map(|file| {
+                    Tag::secondary().outline().pill(cx.theme()).child(
+                        div()
+                            .max_w(rems(super::CONTROL_REMS / 2.))
+                            .truncate()
+                            .child(file),
+                    )
+                }))
                 .children(in_use.then(|| div().text_xs().text_color(muted).child("In use")))
         })
     }
@@ -218,7 +222,6 @@ impl Render for ThemePicker {
                     .items(items)
             })
             .collect();
-        let saved = self.saved.name().clone();
         let mode = Appearance::from(self.mode).label().to_lowercase();
         // Weak: Kit's state keeps these callbacks, and this view keeps it.
         let (on_select, on_confirm) = (cx.weak_entity(), cx.weak_entity());
@@ -246,10 +249,9 @@ impl Render for ThemePicker {
                         h_flex()
                             .h_6()
                             .gap_3()
-                            // Only the last gives way to a long name.
                             .child(hint(&["up", "down"], "try").flex_none())
                             .child(hint(&["enter"], "use").flex_none())
-                            .child(hint(&["escape"], &format!("keep {saved}")))
+                            .child(hint(&["escape"], "cancel"))
                             .child(div().flex_1())
                             .children(
                                 customize_button(&customize, cx)
