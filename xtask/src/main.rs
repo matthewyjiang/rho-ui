@@ -6,6 +6,7 @@
 //! - `dist`: a release `rho-ui` with the web build in it, gzipped, for
 //!   `rho-ui serve` to serve from anywhere. On Windows, where there is no
 //!   `rho-ui serve`, just the release `rho-ui`.
+//! - `dist-web`: just the gzipped web build for the Unix releases.
 //! - `clippy-web`: clippy on the code the web build compiles, as CI runs it.
 //! - `check-test-timing`: fails on test code that waits on wall-clock
 //!   time; see [`test_timing`].
@@ -43,6 +44,7 @@ const USAGE: &str = "usage: cargo xtask TASK
                 quicker to build); `cargo run -p rho-ui -- serve` serves it
   dist          build target/release/rho-ui with the web build in it
                 (on Windows, which has no `rho-ui serve`, without)
+  dist-web      build target/web-gz for embedding in a release
   clippy-web    run clippy on the web build's code, as CI does
   check-test-timing
                 fail on test code that synchronizes on wall-clock time
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
         ["web"] => web(Profile::Release),
         ["web", "--dev"] => web(Profile::Dev),
         ["dist"] => dist(),
+        ["dist-web"] => dist_web(),
         ["clippy-web"] => clippy_web(),
         ["check-test-timing"] => test_timing::check(&root()),
         ["dev", "--rho", checkout] => dev(Path::new(checkout), &[]),
@@ -266,6 +269,16 @@ fn fonts(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Release builds on Linux and macOS embed the same files.
+fn dist_web() -> Result<()> {
+    web(Profile::Release)?;
+    let gz = root().join("target/web-gz");
+    if gz.exists() {
+        fs::remove_dir_all(&gz)?;
+    }
+    gzip_tree(&root().join("target/web"), &gz)
+}
+
 /// Builds a release `rho-ui` with the web build in it, gzipped into
 /// `target/web-gz`, which its `web` feature builds in. Without `rho-ui
 /// serve`, on Windows, the release alone.
@@ -274,13 +287,7 @@ fn dist() -> Result<()> {
     let serves = cfg!(unix);
     let mut build = cargo(&["build", "--release", "-p", "rho-ui"]);
     if serves {
-        web(Profile::Release)?;
-        let web = root().join("target/web");
-        let gz = root().join("target/web-gz");
-        if gz.exists() {
-            fs::remove_dir_all(&gz)?;
-        }
-        gzip_tree(&web, &gz)?;
+        dist_web()?;
         build.args(["--features", "web"]);
     }
     run(&mut build)?;

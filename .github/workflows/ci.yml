@@ -144,19 +144,18 @@ jobs:
       - name: Clippy
         if: matrix.shard != 2
         run: cargo clippy --locked --profile ci --all-targets -- -D warnings
-      # Windows's UI tests take 63 to 205 s on one runner (25 runs), most
-      # of a Windows job, so two jobs split them: shard 1 runs the tests of
-      # ui_tests' submodules, beside clippy, and shard 2 everything else,
-      # about twice as long (runs 46864895725 attempts 2 and 3: 76 tests of
-      # the rho-ui binary against 281). Each name is in exactly one: shard 2
-      # skips what shard 1 matches. The split follows the code's layout, so
-      # moving tests between ui_tests.rs and its submodules moves the load.
+      # Windows shard 1 runs the rho-ui binary's ui_tests submodules beside
+      # clippy. Shard 2 skips those modules and runs everything else.
       - name: Test${{ matrix.shard && format(' (shard {0} of 2)', matrix.shard) || '' }}
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
         run: |
           test=(cargo test --locked --profile ci)
+          # On main shard 1 builds the whole workspace to warm both shards' cache.
+          if [ "$SHARD" = 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test+=(--bin rho-ui)
+          fi
           filters=()
           if [ "$SHARD" != 0 ]; then
             list=$("${test[@]}" -q -- --list --format terse)
