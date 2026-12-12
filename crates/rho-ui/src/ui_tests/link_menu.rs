@@ -96,7 +96,7 @@ fn check_pr_link(ui: &mut Harness, reply: &'static str) {
     let pr = read(ui, |window, _| {
         window
             .within(reply)
-            .find_by_label("rho#12")
+            .find_by_label("Merged PR #12")
             .bounds()
             .center()
     });
@@ -129,7 +129,7 @@ fn check_pr_link(ui: &mut Harness, reply: &'static str) {
     let copied = ui
         .cx
         .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
-    assert_eq!(copied.as_deref(), Some("rho#12"));
+    assert_eq!(copied.as_deref(), Some("Merged PR #12"));
     press(ui, pr, MouseButton::Right);
     click_menu_item(ui, "Copy link");
     let copied = ui
