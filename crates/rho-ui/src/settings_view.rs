@@ -563,7 +563,7 @@ impl MachineDropdown {
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 choices.iter().fold(
-                    menu.check_side(Side::Right),
+                    menu.scrollable(true).check_side(Side::Right),
                     |menu, (machine, label, icon)| {
                         let (machine, pick) = (machine.clone(), Rc::clone(&pick));
                         menu.item(

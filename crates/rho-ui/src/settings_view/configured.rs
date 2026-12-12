@@ -285,11 +285,13 @@ impl SettingsView {
             view,
         );
         let refresh = refresh_button(&fields.configured, &spot.machine, spot.workspace.clone());
-        let page = page.tools(move |window, cx| {
-            scope(window, cx)
-                .child(project())
-                .child(refresh(window, cx))
-        });
+        let page = page
+            .tools(move |window, cx| {
+                scope(window, cx)
+                    .child(project())
+                    .child(refresh(window, cx))
+            })
+            .with_project();
         let configured = fields.configured.read(cx);
         let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {
@@ -391,8 +393,20 @@ pub(super) fn project_picker(
         paths.push(workspace.to_path_buf());
     }
     let current = workspace.map(Path::to_owned);
-    let display = workspace.map_or_else(|| "No project".to_owned(), crate::repo::folder_name);
     let full = workspace.map_or_else(|| "None".to_owned(), |path| tilde(path, home));
+    let display = workspace.map_or_else(
+        || "No project".to_owned(),
+        |shown| {
+            if paths
+                .iter()
+                .any(|path| path != shown && path.file_name() == shown.file_name())
+            {
+                full.clone()
+            } else {
+                crate::repo::folder_name(shown)
+            }
+        },
+    );
     let options: Vec<_> = std::iter::once((None, "None".to_owned()))
         .chain(paths.into_iter().map(|path| {
             let name = tilde(&path, home);
@@ -412,20 +426,22 @@ pub(super) fn project_picker(
             .max_w(rems(CONTROL_REMS))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
-                options.iter().fold(menu, |menu, (path, title)| {
-                    let path = path.clone();
-                    let view = view.clone();
-                    menu.item(
-                        PopupMenuItem::new(title.clone())
-                            .checked(path == current)
-                            .on_click(move |_, window, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.pick_configured_project(path.clone(), cx);
-                                    window.focus(&this.panel.focus_handle(cx), cx);
-                                });
-                            }),
-                    )
-                })
+                options
+                    .iter()
+                    .fold(menu.scrollable(true), |menu, (path, title)| {
+                        let path = path.clone();
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new(title.clone())
+                                .checked(path == current)
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.pick_configured_project(path.clone(), cx);
+                                        window.focus(&this.panel.focus_handle(cx), cx);
+                                    });
+                                }),
+                        )
+                    })
             })
             .into_any_element()
     }

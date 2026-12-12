@@ -3305,14 +3305,36 @@ fn check_settings_search(ui: &mut Harness) {
     });
     assert_eq!(ui.label("settings-scope").as_deref(), Some("local"));
     ui.shot("filtered");
-    ui.click("page-sections");
-    click_menu_item(ui, "General");
+    // At minimum height Tools is below the fold once the filter clears.
+    let original = ui
+        .cx
+        .update_window(ui.window, |_, window, cx| {
+            let original = window.viewport_size();
+            window.resize(size(original.width, px(480.)));
+            window.bounds_changed(cx);
+            original
+        })
+        .expect("open window");
+    click_label(ui, "Jump to section");
+    click_menu_item(ui, "Tools");
     ui.wait_until(
-        "jump leaves search and shows general settings",
-        |window, _, _| window.try_find_by_label("Auto-compact").is_some(),
+        "jump reveals the Shell editor beside the filtered setting",
+        |window, _, _| {
+            window.try_find_by_label("Shell").is_some_and(|input| {
+                window
+                    .find("settings-view")
+                    .bounds()
+                    .contains(&input.bounds().center())
+            })
+        },
     );
     ui.shot("jumped");
+    click_label(ui, "Shell");
     ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| {
+        window.resize(original);
+        window.bounds_changed(cx);
+    });
     ui.act(|window, cx| window.input("motion", cx));
     ui.wait_until("only scrolling matches", |window, _, _| {
         is_visible(window, "scroll-off") && !is_visible(window, "setting-ui-font")

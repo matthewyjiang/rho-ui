@@ -163,7 +163,11 @@ struct Look {
 /// the corners the group's joins leave.
 fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {
     let theme = cx.theme();
-    let ring = theme.ring;
+    let ring = if look.checked {
+        theme.primary_foreground
+    } else {
+        theme.ring
+    };
     radio
         .flex()
         .items_center()

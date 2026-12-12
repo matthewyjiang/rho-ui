@@ -35,7 +35,13 @@ impl Section {
         }
     }
 
-    fn into_group(self) -> SettingGroup {
+    fn into_group(mut self, scope: &[&'static str]) -> SettingGroup {
+        // Scope lives outside Kit's search surface now. A search for a
+        // target should still lead to the settings it controls.
+        for item in &mut self.items {
+            let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
+            keywords.extend(scope.iter().copied().map(SharedString::from));
+        }
         let mut group = SettingGroup::new();
         if let Some(title) = self.title {
             group = group.item(heading(title, &self.items));
@@ -90,6 +96,7 @@ pub(super) struct Destination {
     page: SettingPage,
     sections: Vec<Section>,
     tools: Option<Tools>,
+    scope: &'static [&'static str],
 }
 
 impl Destination {
@@ -100,11 +107,18 @@ impl Destination {
                 .header_style(&page_header()),
             sections: Vec::new(),
             tools: None,
+            scope: &[],
         }
     }
 
     pub(super) fn tools(mut self, tools: impl Fn(&mut Window, &mut App) -> Div + 'static) -> Self {
+        self.scope = &["machine"];
         self.tools = Some(Box::new(tools));
+        self
+    }
+
+    pub(super) fn with_project(mut self) -> Self {
+        self.scope = &["machine", "project"];
         self
     }
 
@@ -124,7 +138,7 @@ impl Destination {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group());
+            page = page.group(section.into_group(self.scope));
         }
         let panel = panel.clone();
         page.title_suffix(move |window, cx| {
@@ -156,29 +170,33 @@ impl Destination {
                 let panel = panel.clone();
                 let links = links.clone();
                 row = row.child(
-                    Button::new("page-sections")
+                    // Kit caches an open menu by ID. A live refresh can move
+                    // a section even when its label is unchanged.
+                    Button::new(("page-sections", gpui_kit::hash(&links)))
                         .ghost()
                         .small()
                         .icon(IconName::ChevronDown)
                         .tooltip("Jump to section")
                         .accessibility_label("Jump to section")
                         .dropdown_menu(move |menu, _, _| {
-                            links.iter().fold(menu, |menu, (index, title)| {
-                                let panel = panel.clone();
-                                let group_ix = Some(*index);
-                                menu.item(PopupMenuItem::new(title.clone()).on_click(
-                                    move |_, window, cx| {
-                                        panel.update(cx, |state, cx| {
-                                            state.set_query("", window, cx);
-                                            let page_ix = state.selected_index().page_ix;
-                                            state.set_selected_index(
-                                                SelectIndex { page_ix, group_ix },
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                            })
+                            links
+                                .iter()
+                                .fold(menu.scrollable(true), |menu, (index, title)| {
+                                    let panel = panel.clone();
+                                    let group_ix = Some(*index);
+                                    menu.item(PopupMenuItem::new(title.clone()).on_click(
+                                        move |_, window, cx| {
+                                            panel.update(cx, |state, cx| {
+                                                state.set_query("", window, cx);
+                                                let page_ix = state.selected_index().page_ix;
+                                                state.set_selected_index(
+                                                    SelectIndex { page_ix, group_ix },
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                })
                         }),
                 );
             }

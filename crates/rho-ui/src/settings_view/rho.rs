@@ -335,6 +335,9 @@ impl SettingsView {
                 "Couldn't list the models Rho runs: {why}"
             )));
         }
+        if categories.is_empty() && notes.is_empty() {
+            notes.push(Note::Status(format!("No supported settings on {label}.")));
+        }
         let groups = categories
             .into_iter()
             .map(|(category, shown)| self.category_group(category, shown, settings, &machine))
