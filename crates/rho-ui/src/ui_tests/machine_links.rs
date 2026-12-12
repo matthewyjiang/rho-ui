@@ -493,12 +493,15 @@ fn picking_two_linked_machines_shows_their_link() {
     ui.wait_until("the link", |window, _, _| {
         is_visible(window, chip("local", "box"))
     });
+    ui.act(|window, cx| window.click(node("box"), cx));
+    ui.wait_until("box selected", |window, _, _| {
+        window.try_find("machine-head-state-box").is_some()
+    });
     ui.click("machines-link");
     ui.wait_until("the Link dialog", |window, _, _| {
         is_visible(window, "link-from")
     });
-    pick(&mut ui, "link-from", 0);
-    pick(&mut ui, "link-to", 1);
+    pick(&mut ui, "link-to", 0);
     ui.wait_until("it says they are linked", |window, _, _| {
         is_visible(window, "link-already") && !is_visible(window, "link-preview")
     });

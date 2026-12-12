@@ -87,6 +87,7 @@ mod words;
 pub(super) struct MachineFields {
     inspected: Option<Inspected>,
     graph: Entity<GraphState<graph::Item>>,
+    filter: Entity<InputState>,
     local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
     add: AddFields,
@@ -101,7 +102,7 @@ pub(super) struct MachineFields {
     /// top, once what the inspector shows changes: as the graph is next
     /// drawn with the inspector, or with nothing selected.
     reveal: bool,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 /// How the Machines page shows the machines.
@@ -187,6 +188,15 @@ pub(super) enum Inspected {
     Clients(MachineId),
 }
 
+impl Inspected {
+    fn machine(&self) -> Option<&MachineId> {
+        match self {
+            Self::Machine(id) | Self::Client(id, _) | Self::Clients(id) => Some(id),
+            Self::Peer(_) | Self::Link(_) | Self::AddMachine | Self::Sync => None,
+        }
+    }
+}
+
 /// One remote machine's fields. Its name shows the host while empty and
 /// applies as typed, as does its clone folder; its `rho` program or its
 /// bridge's address applies on Enter or when it loses the keyboard, as a
@@ -244,6 +254,9 @@ const KEYWORDS: [&str; 32] = [
 
 /// What an empty clone folder means, on any machine.
 const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
+
+/// At the minimum dialog height, four 56px rows fit below the toolbar.
+const VISIBLE_ROWS: usize = 4;
 
 /// The narrowest the inspector gets beside the view, 336 pixels: a
 /// control, 4.25 rems for its label and 0.75 between them, inside its
@@ -310,6 +323,12 @@ impl MachineFields {
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let label = cx.global::<Settings>().local_label.clone();
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find machine"));
+        let filtered = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let local_name = cx.new(|cx| InputState::new(window, cx).default_value(label));
         let local_name_typed = cx.subscribe_in(
             &local_name,
@@ -349,6 +368,7 @@ impl MachineFields {
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
         Self {
             inspected: None,
+            filter,
             graph: cx.new(|cx| GraphState::new(GraphModel::default(), window, cx)),
             local_name,
             local_clone_folder,
@@ -360,7 +380,13 @@ impl MachineFields {
             pickers: GrantPickers::new(window, cx),
             view_scroll: ScrollHandle::new(),
             reveal: false,
-            _subscriptions: [local_name_typed, local_folder_typed, machines, view],
+            _subscriptions: [
+                filtered,
+                local_name_typed,
+                local_folder_typed,
+                machines,
+                view,
+            ],
         }
     }
 }
@@ -409,13 +435,13 @@ impl SettingsView {
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
-        let gone = match &self.machines.inspected {
-            Some(Inspected::Machine(id) | Inspected::Client(id, _) | Inspected::Clients(id)) => {
-                !id.is_local() && !kept(id)
-            }
-            _ => false,
-        };
-        if gone {
+        if self
+            .machines
+            .inspected
+            .as_ref()
+            .and_then(Inspected::machine)
+            .is_some_and(|id| !id.is_local() && !kept(id))
+        {
             self.inspect(None, cx);
         }
         for machine in machines {
@@ -447,6 +473,7 @@ impl SettingsView {
     /// keywords keep it in a search for what the inspector holds.
     pub(super) fn machines_page(cx: &mut Context<'_, Self>) -> SettingPage {
         let view = cx.entity().downgrade();
+        let scope = view.clone();
         let shell = SettingItem::render(move |_, window, cx| {
             view.update(cx, |this, cx| this.machines_shell(window, cx))
                 .unwrap_or_else(|_| div().into_any_element())
@@ -455,6 +482,28 @@ impl SettingsView {
         SettingPage::new("Machines")
             .icon(Lucide::Server)
             .header_style(&super::page_header())
+            .title_suffix(move |window, cx| {
+                let Some(view) = scope.upgrade() else {
+                    return div();
+                };
+                let view = view.read(cx);
+                let scope = match view.machines.inspected.as_ref() {
+                    Some(Inspected::Sync) => view.sync.direction(view.machine_list.read(cx), cx),
+                    Some(Inspected::Link(ends)) => {
+                        let mesh = view.mesh(cx);
+                        mesh.between(&ends[0], &ends[1]).map(|link| {
+                            let [a, b] = link_inspector::endpoint_labels(link, &mesh, cx);
+                            format!("{a} ↔ {b}")
+                        })
+                    }
+                    other => other
+                        .and_then(Inspected::machine)
+                        .map(|id| list::spoken_label(id, cx)),
+                };
+                scope.map_or_else(div, |label| {
+                    super::page_scope(label.into(), None)(window, cx)
+                })
+            })
             .group(
                 // Unboxed: the view and the inspector draw their own.
                 SettingGroup::new()
@@ -486,23 +535,31 @@ impl SettingsView {
             .and_then(|inspected| self.inspector(inspected, &entity, cx));
         let view = match shown {
             View::List => {
-                // Without an inspector the list fills the page.
-                let list = list::machine_list(
-                    self.machine_list.read(cx),
-                    inspected.as_ref().filter(|_| inspector.is_some()),
-                    &self.machines.devices,
-                    &entity,
-                    cx,
-                );
-                // Too narrow for both side by side, the inspector goes
-                // below the list.
+                let beside =
+                    inspector.is_some() && across.0 >= list::WIDTH.0 + 1. + INSPECTOR_LEAST.0;
+                let height = if inspector.is_some() && !beside {
+                    rems((fill.0 - INSPECTOR_IN_SIGHT.0).max(TITLE_ROW.0))
+                } else {
+                    fill
+                };
+                let list = self.machine_rows(height, &entity, cx);
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .items_start()
                     .gap_4()
-                    .child(list)
-                    .children(inspector.map(|inspector| inspector.flex_1().min_w(INSPECTOR_LEAST)))
+                    .child(
+                        div()
+                            .map(|slot| {
+                                if beside {
+                                    slot.w(list::WIDTH)
+                                } else {
+                                    slot.w_full()
+                                }
+                            })
+                            .child(list),
+                    )
+                    .children(inspector.map(|inspector| inspector.flex_1().min_w_0()))
                     .into_any_element()
             }
             View::Graph => {
@@ -636,7 +693,13 @@ impl SettingsView {
         let tool = |id: &'static str, icon: Lucide, label: &'static str, shows: Inspected| {
             let view = cx.entity().downgrade();
             let on = inspected == Some(&shows);
-            labelled(Button::new(id).outline().icon(icon), label)
+            let button = Button::new(id).icon(icon);
+            let button = if !on && shows == Inspected::AddMachine {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            labelled(button, label)
                 .selected(on)
                 .toggled(on)
                 .on_click(move |_, _, cx| {
@@ -645,12 +708,16 @@ impl SettingsView {
         };
         let link = links.then(|| {
             let view = cx.entity().downgrade();
+            let from = inspected
+                .and_then(Inspected::machine)
+                .filter(|id| self.machines.links.links_machines(id, cx))
+                .cloned();
             labelled(
-                Button::new("machines-link").outline().icon(Lucide::Link),
+                Button::new("machines-link").ghost().icon(Lucide::Link),
                 "Link…",
             )
             .on_click(move |_, window, cx| {
-                link_dialog::open(&view, None, None, window, cx);
+                link_dialog::open(&view, from.clone(), None, window, cx);
             })
         });
         h_flex()

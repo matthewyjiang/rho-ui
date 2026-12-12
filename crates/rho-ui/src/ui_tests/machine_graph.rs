@@ -689,6 +689,42 @@ fn ten_machines_fit_the_smallest_window() {
     });
 }
 
+/// Finding a machine below the fold must open its own settings, even
+/// when the inspector can't sit beside the list.
+#[test]
+fn find_a_machine_and_inspect_it() {
+    let (mut ui, _daemons) = ten_machines("machine-find", size(px(720.), px(480.)));
+    ui.click("machines-view-list");
+    ui.wait_until("the filter", |window, _, _| {
+        is_visible(window, "machine-filter")
+    });
+    ui.click("machine-filter");
+    ui.act(|window, cx| window.input("GPU-2", cx));
+    ui.wait_until("just lab-gpu-2", |window, _, _| {
+        is_visible(window, "machine-row-lab-gpu-2") && !is_visible(window, "machine-row-local")
+    });
+    ui.click("machine-row-lab-gpu-2");
+    ui.wait_until("lab-gpu-2 in the inspector", |window, _, _| {
+        is_visible(window, "machine-head-state-lab-gpu-2")
+    });
+    ui.settle();
+    ui.shot("selected");
+    assert_eq!(ui.label("settings-scope").as_deref(), Some("lab-gpu-2"));
+    ui.click("machines-link");
+    ui.wait_until("the second machine picker", |window, _, _| {
+        is_visible(window, "link-to")
+    });
+    ui.click("link-to");
+    ui.settle();
+    ui.act(|window, cx| window.input("dev-vm", cx));
+    ui.settle();
+    ui.shot("link-search");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the existing link to dev-vm", |window, _, _| {
+        is_visible(window, "link-already")
+    });
+}
+
 /// A wheel's glide over the graph stays a scroll when Ctrl (Cmd on macOS)
 /// goes down before it ends, as to zoom next: it doesn't zoom.
 #[test]

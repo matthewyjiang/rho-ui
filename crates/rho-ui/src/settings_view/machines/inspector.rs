@@ -109,6 +109,7 @@ impl SettingsView {
                 .child(
                     Button::new(SharedString::from(format!("remove-machine-{id}")))
                         .outline()
+                        .danger()
                         .label("Remove machine")
                         .accessibility_label(format!("Remove {}", list::spoken_label(id, cx)))
                         .on_click(move |_, _, cx| remove_machine(&remove_id, cx)),
@@ -149,7 +150,7 @@ fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App)
                         .truncate()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(list::label(id, cx)),
+                        .child(list::spoken_label(id, cx)),
                 )
                 .child(list::state_line(id, machines, "machine-head-state", cx)),
         )

@@ -94,6 +94,13 @@ pub(super) fn grant_words(grant: &Grant) -> [String; 3] {
     [may.to_owned(), format!("Up to {up_to}"), folders]
 }
 
+pub(super) fn endpoint_labels(link: &Linked, mesh: &Mesh, cx: &App) -> [SharedString; 2] {
+    link.ends.each_ref().map(|end| match end {
+        Item::Machine(id) => list::spoken_label(id, cx).into(),
+        _ => item_label(end, mesh, cx),
+    })
+}
+
 impl SettingsView {
     /// Gives each machine whose grant the inspector shows editable a mode
     /// picker showing it, and drops the rest, as the link `ends` join.
@@ -250,10 +257,7 @@ impl SettingsView {
             return Vec::new();
         };
         let view = cx.entity().downgrade();
-        let labels = [
-            item_label(&link.ends[0], &mesh, cx),
-            item_label(&link.ends[1], &mesh, cx),
-        ];
+        let labels = endpoint_labels(link, &mesh, cx);
         let head = head(link, &mesh, &labels, cx);
         let columns = (0..2).map(|index| {
             let keeper = labels[index].clone();

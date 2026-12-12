@@ -461,3 +461,34 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
         drop(kept);
     }
 }
+
+/// Pair device acts on the client inspector's host, not this machine.
+#[test]
+fn pair_on_the_selected_clients_machine() {
+    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(linking());
+    let _bridge = FakeBridge::set_up(&remote, TOKEN);
+    remote.report_mcp_serve(serving(ago(3600)));
+    let mut ui = open_machines(
+        "machine-client-pair",
+        &local,
+        &[("box", Some(&remote))],
+        WIDE,
+        StateDb::in_memory(),
+    );
+    let client = graph_element_id(GraphItem::MoreClients(MachineId::from("box")));
+    ui.wait_until("the remote client", |window, _, _| {
+        is_visible(window, client.clone())
+    });
+    ui.act(|window, cx| window.click(client, cx));
+    ui.wait_until("the remote inspector", |window, _, _| {
+        window
+            .try_find("settings-scope")
+            .is_some_and(|scope| scope.label() == Some("box"))
+    });
+    ui.click("machines-pair");
+    ui.wait_until("pairing on box", |window, _, _| {
+        assert!(window.try_find("machine-head-state-local").is_none());
+        window.try_find("pairing-string-box").is_some()
+    });
+}
