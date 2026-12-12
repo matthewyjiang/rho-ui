@@ -337,6 +337,7 @@ impl PullRequestSurface {
             .markdown_extensions(
                 self.diagrams
                     .extensions()
+                    .plugin(pictures::Comparison(pictures()))
                     .plugin(pictures())
                     .plugin(pictures::Inline(pictures())),
             )
