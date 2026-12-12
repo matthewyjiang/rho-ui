@@ -176,7 +176,7 @@ fn a_folded_group_stays_folded_and_keeps_the_model_in_effect() {
     );
     shoot_settled(&mut ui, "folded");
 
-    ui.act(|window, cx| window.input("gpt-5", cx));
+    ui.act(|window, cx| window.input("rho gpt-5", cx));
     ui.wait_until("every match, folded or not", |window, _, _| {
         is_visible(window, "model-matthew/gpt-5.6") && !is_visible(window, "model-fake/small")
     });
