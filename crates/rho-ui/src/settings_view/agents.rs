@@ -21,11 +21,12 @@ mod row;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::settings_view::{Destination, Section as PageSection};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingField, SettingItem},
     Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
@@ -141,9 +142,9 @@ impl SettingsView {
         self.agents.pickers.sync(wanted, pick, window, cx);
     }
 
-    pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
+    pub(super) fn agents_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = SettingPage::new("Agents").icon(Lucide::Bot);
+        let page = Destination::new("Agents", Lucide::Bot);
         let mut head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
@@ -315,8 +316,8 @@ struct Rows<'a> {
 impl Rows<'_> {
     /// A group for each section that has agents, then one of the skipped
     /// files, if any.
-    fn groups(&self, listed: &AgentsListResponse) -> Vec<SettingGroup> {
-        let mut groups: Vec<SettingGroup> = Section::ALL
+    fn groups(&self, listed: &AgentsListResponse) -> Vec<PageSection> {
+        let mut groups: Vec<PageSection> = Section::ALL
             .into_iter()
             .filter_map(|section| {
                 let items: Vec<SettingItem> = listed
@@ -325,7 +326,7 @@ impl Rows<'_> {
                     .filter(|agent| Section::of(agent.origin) == section)
                     .map(|agent| self.item(agent))
                     .collect();
-                (!items.is_empty()).then(|| SettingGroup::new().title(section.title()).items(items))
+                (!items.is_empty()).then(|| PageSection::named(section.title()).items(items))
             })
             .collect();
         if !listed.skipped.is_empty() {
@@ -334,7 +335,7 @@ impl Rows<'_> {
                 .iter()
                 .enumerate()
                 .map(|(ix, skipped)| self.skipped_item(ix, skipped));
-            groups.push(SettingGroup::new().title("Skipped files").items(items));
+            groups.push(PageSection::named("Skipped files").items(items));
         }
         groups
     }
