@@ -150,6 +150,8 @@ jobs:
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
+          # One review gallery. Every OS still captures pixel checks and timeouts.
+          RHO_UI_SHOTS: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
           test=(cargo test --locked --profile ci)
           # On main shard 1 builds the whole workspace to warm both shards' cache.
