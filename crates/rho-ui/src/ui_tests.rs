@@ -3257,51 +3257,7 @@ fn settings_open_apply_and_close() {
         );
     });
 
-    ui.act(|window, cx| window.input("shell timeout", cx));
-    ui.wait_until("dynamic Rho setting with its target", |window, _, _| {
-        is_visible(window, "settings-scope")
-    });
-    ui.shot("filtered");
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.act(|window, cx| window.input("motion", cx));
-    ui.wait_until("only scrolling matches", |window, _, _| {
-        is_visible(window, "scroll-off") && !is_visible(window, "setting-ui-font")
-    });
-    ui.click("scroll-off");
-    ui.cx.update(|cx| {
-        assert_eq!(
-            cx.global::<Settings>().smooth_scroll,
-            crate::settings::SmoothScroll::Off
-        )
-    });
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.wait_until("Escape cleared the search", |window, _, _| {
-        is_visible(window, "setting-ui-font")
-    });
-    ui.act(|window, cx| window.input("not-a-setting", cx));
-    ui.wait_until(
-        "no stale settings for an unmatched search",
-        |window, _, _| !is_visible(window, "scroll-off") && is_visible(window, "settings-view"),
-    );
-    ui.shot("no-match");
-    ui.act(|window, cx| window.press("escape", cx));
-    open_settings_page(&mut ui, "Notifications");
-    ui.shot("notifications");
-    click_label(&mut ui, "Needs you only");
-    ui.cx.update(|cx| {
-        assert_eq!(
-            cx.global::<Settings>().notifications,
-            crate::settings::Notifications::NeedsYou
-        )
-    });
-    ui.click("reset");
-    ui.cx.update(|cx| {
-        assert_eq!(
-            cx.global::<Settings>().notifications,
-            crate::settings::Notifications::default()
-        )
-    });
+    check_settings_search(&mut ui);
     open_settings_page(&mut ui, "Appearance");
 
     ui.cx.update(|cx| {
@@ -3339,6 +3295,55 @@ fn settings_open_apply_and_close() {
         !is_visible(window, "settings-view")
     });
 }
+
+fn check_settings_search(ui: &mut Harness) {
+    ui.act(|window, cx| window.input("shell timeout", cx));
+    ui.wait_until("dynamic Rho setting with its target", |window, _, _| {
+        is_visible(window, "settings-scope")
+    });
+    ui.shot("filtered");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.input("motion", cx));
+    ui.wait_until("only scrolling matches", |window, _, _| {
+        is_visible(window, "scroll-off") && !is_visible(window, "setting-ui-font")
+    });
+    ui.click("scroll-off");
+    ui.cx.update(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().smooth_scroll,
+            crate::settings::SmoothScroll::Off
+        );
+    });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("Escape cleared the search", |window, _, _| {
+        is_visible(window, "setting-ui-font")
+    });
+    ui.act(|window, cx| window.input("not-a-setting", cx));
+    ui.wait_until(
+        "no stale settings for an unmatched search",
+        |window, _, _| !is_visible(window, "scroll-off") && is_visible(window, "settings-view"),
+    );
+    ui.shot("no-match");
+    ui.act(|window, cx| window.press("escape", cx));
+    open_settings_page(ui, "Notifications");
+    ui.shot("notifications");
+    click_label(ui, "Needs you only");
+    ui.cx.update(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().notifications,
+            crate::settings::Notifications::NeedsYou
+        );
+    });
+    ui.click("reset");
+    ui.cx.update(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().notifications,
+            crate::settings::Notifications::default()
+        );
+    });
+}
+
 
 /// Waits for the dialog whose button is labelled `ok`, then saves a
 /// screenshot named `name` once it has faded in.

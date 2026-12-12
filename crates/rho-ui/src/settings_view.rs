@@ -794,7 +794,7 @@ fn scrolling_item() -> SettingItem {
                         (choice, current),
                         Some(
                             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                                update(cx, |settings| settings.smooth_scroll = choice)
+                                update(cx, |settings| settings.smooth_scroll = choice);
                             },
                         ),
                         window,
@@ -809,8 +809,8 @@ fn scrolling_item() -> SettingItem {
             |cx| cx.global::<Settings>().smooth_scroll != SmoothScroll::default(),
             |_, cx| {
                 update(cx, |settings| {
-                    settings.smooth_scroll = SmoothScroll::default()
-                })
+                    settings.smooth_scroll = SmoothScroll::default();
+                });
             },
         ),
     )
@@ -835,7 +835,7 @@ fn notifications_page() -> SettingPage {
             }))
             .selected_index(choices.iter().position(|choice| *choice == current))
             .on_change(move |index, _, cx| {
-                update(cx, |settings| settings.notifications = choices[*index])
+                update(cx, |settings| settings.notifications = choices[*index]);
             })
             .w(rems(CONTROL_REMS))
     })
@@ -843,8 +843,8 @@ fn notifications_page() -> SettingPage {
         |cx| cx.global::<Settings>().notifications != Notifications::default(),
         |_, cx| {
             update(cx, |settings| {
-                settings.notifications = Notifications::default()
-            })
+                settings.notifications = Notifications::default();
+            });
         },
     );
     SettingPage::new("Notifications")

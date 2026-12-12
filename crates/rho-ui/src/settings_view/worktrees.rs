@@ -103,8 +103,8 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let mut page = SettingPage::new("Worktrees")
             .icon(Lucide::FolderGit2)
-            .header_style(&page_header())
-            .title_suffix(super::page_scope(machines.label(&machine), None));
+            .header_style(&page_header());
+        let scope = super::page_scope(machines.label(&machine), None);
         if machines.several() {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,
@@ -114,14 +114,13 @@ impl SettingsView {
             )));
         }
         if let Some(why) = unreachable_note(machines, &machine) {
-            return page.group(
+            return page.title_suffix(scope).group(
                 SettingGroup::new().item(SettingItem::new("Status", value(why, Tone::Muted))),
             );
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);
         let refresh = refresh_button(&self.worktrees.worktrees, &machine, running);
-        let scope = super::page_scope(machines.label(&machine), None);
         page = page.title_suffix(move |window, cx| scope(window, cx).child(refresh(window, cx)));
         let (summary, shown): (Summary, Vec<&ReportedWorktree>) = match state.listing(&machine) {
             Some(Listing::Unchecked) | None => (
