@@ -10866,6 +10866,29 @@ fn rho_settings_write_and_follow_the_daemon() {
     fake.edit_agent_setting("general.auto_compact", SettingValue::Bool(true));
     ui.wait_until("the hand edit on the page", switch_is(true));
     ui.shot("edited");
+    let mode = "setting-general.permission_mode";
+    let plan = "setting-general.permission_mode-plan";
+    let mut direct = false;
+    ui.act(|window, _| direct = is_visible(window, plan));
+    if direct {
+        ui.click(plan);
+    } else {
+        ui.click(mode);
+        ui.act(|window, cx| window.input("plan", cx));
+        ui.act(|window, cx| window.press("enter", cx));
+    }
+    ui.wait_until("saved permission mode", |window, _, _| {
+        (window
+            .try_find(plan)
+            .is_some_and(|field| field.checked() == Some(true))
+            || window
+                .try_find(mode)
+                .is_some_and(|field| field.value() == Some("Plan")))
+            && fake.agent_setting("general.permission_mode")
+                == Some(SettingValue::Text("plan".into()))
+    });
+    scale_window(&mut ui, 125, (960., 720.));
+    ui.shot("narrow");
 }
 
 /// A model setting picks from the models the daemon lists, and its picker
@@ -10912,9 +10935,9 @@ fn a_model_setting_picks_from_the_daemons_models() {
 
     // A sign-in elsewhere reaches another model.
     ui.fake()
-        .set_models(&[("small", "Small"), ("large", "Large"), ("tiny", "Tiny")]);
+        .set_models(&[("small", "Small"), ("large", "Large"), ("tiny", "Small")]);
     pick(&mut ui, "tiny");
-    ui.wait_until("the new model picked", shows("Tiny"));
+    ui.wait_until("the new model picked", shows("Small · fake/tiny"));
     ui.wait_for_daemon("the daemon's file holds it", |fake| {
         fake.agent_setting("general.title_model") == fake_model("tiny")
     });
@@ -10983,8 +11006,20 @@ fn providers_add_a_login_and_sign_out() {
     });
     ui.shot("listed");
 
+    ui.click("providers-store-os");
+    ui.wait_until("OS keyring selected", |window, _, _| {
+        window
+            .try_find("providers-store-os")
+            .is_some_and(|store| store.checked() == Some(true))
+    });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("add provider", cx));
+    ui.wait_until("Add provider in Settings search", |window, _, _| {
+        is_visible(window, "providers-add") && !is_visible(window, "providers-store-os")
+    });
     ui.click("providers-add");
-    click_label(&mut ui, "Fake Pro (login)");
+    ui.act(|window, cx| window.input("pro", cx));
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the login's page", |window, _, _| {
         is_visible(window, "providers-fake-login-prompt")
     });
@@ -11003,18 +11038,17 @@ fn providers_add_a_login_and_sign_out() {
     assert!(!ui.fake().signed_in(KEY_AUTH));
 
     ui.click("providers-add");
-    ui.wait_until("the menu", |window, _, _| {
-        window.try_find_by_label("Fake (API key)").is_some()
-    });
+    ui.act(|window, cx| window.input("other", cx));
+    ui.settle();
     ui.shot("menu");
-    click_label(&mut ui, "Fake (API key)");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the key's box", |window, _, _| {
-        is_visible(window, "providers-fake-api-key-save")
+        is_visible(window, "providers-fake-other-key-save")
     });
     ui.shot("adding");
-    ui.click("providers-fake-api-key-remove");
+    ui.click("providers-fake-other-key-remove");
     ui.wait_until("the profile off the list again", |window, _, _| {
-        !is_visible(window, "providers-fake-api-key") && is_visible(window, "providers-add")
+        !is_visible(window, "providers-fake-other-key") && is_visible(window, "providers-add")
     });
 }
 

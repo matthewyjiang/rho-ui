@@ -2,7 +2,7 @@
 //! machine's daemon describes, drawn from its schema alone, so a setting rho adds shows up
 //! with no change here. Each item is the setting's label, why the file's
 //! value isn't used if it isn't, that a change waits for Rho to restart if
-//! it does, and a control for its kind: a switch, a dropdown of
+//! it does, and a control for its kind: a switch, direct or searchable
 //! choices, a number or text box (applied on Enter or when it loses the
 //! keyboard), or, for a model, a searchable picker of the models the
 //! daemon lists ([`models`]). A daemon that can't list them shows the
@@ -42,6 +42,7 @@ use crate::{
     rho_settings::{Loaded, RhoSettings},
 };
 
+pub(super) mod choices;
 mod models;
 
 /// The rho pages' own state: which machine they show, the text boxes of
@@ -365,7 +366,7 @@ impl SettingsView {
         let mut group = SettingGroup::new().title(category.label.clone());
         for (section, specs) in sections {
             if let Some(title) = section {
-                group = group.item(section_heading(title, &specs));
+                group = group.item(section_heading(title, &specs, settings));
             }
             group = group.items(specs.into_iter().filter_map(|spec| {
                 let setting = SettingRef {
@@ -405,23 +406,25 @@ impl SettingsView {
                 })
             }
             SettingKind::Choice { choices } => {
-                let options: Vec<(SharedString, SharedString)> = choices
+                let current = match settings.value(&spec.key) {
+                    Some(SettingValue::Text(value)) => value.clone().into(),
+                    _ => SharedString::default(),
+                };
+                let items = choices
                     .iter()
-                    .map(|choice| (choice.value.clone().into(), choice.label.clone().into()))
+                    .map(|choice| choices::Choice {
+                        value: choice.value.clone().into(),
+                        label: choice.label.clone().into(),
+                    })
                     .collect();
-                let current = setting.clone();
-                SettingField::dropdown(
-                    options,
-                    move |cx: &App| match current.value(cx) {
-                        Some(SettingValue::Text(value)) => value.into(),
-                        _ => SharedString::default(),
-                    },
-                    move |value: SharedString, cx: &mut App| {
-                        setting.set(SettingValue::Text(value.to_string()), cx);
-                    },
+                choices::field(
+                    format!("setting-{}", spec.key).into(),
+                    spec.label.clone().into(),
+                    &reset.machine,
+                    items,
+                    Some(current),
+                    move |value, _, cx| setting.set(SettingValue::Text(value.to_string()), cx),
                 )
-                .w(rems(CONTROL_REMS))
-                .justify_between()
             }
             SettingKind::Integer { unit, .. } => {
                 let state = self.input_for(&spec.key)?;
@@ -479,17 +482,10 @@ impl SettingsView {
             _ => return None,
         }
         .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
-        let lines: Vec<String> = file_problem(spec, settings)
-            .into_iter()
-            .chain(
-                matches!(spec.applies, Applies::Restart)
-                    .then(|| "Applies once Rho restarts.".to_owned()),
-            )
-            .collect();
-        // The help shows nowhere, but search still finds the row by it.
         Some(super::described(
-            SettingItem::new(spec.label.clone(), field).keywords([spec.help.clone()]),
-            (!lines.is_empty()).then(|| lines.join("\n")),
+            SettingItem::new(spec.label.clone(), field)
+                .keywords([spec.help.clone(), spec.key.to_string()]),
+            setting_description(spec, settings),
         ))
     }
 
@@ -502,6 +498,20 @@ impl SettingsView {
             .find(|input| input.key == *key)
             .map(|input| input.state.clone())
     }
+}
+
+fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
+    let timing = match spec.applies {
+        Applies::NextTurn => Some("Next turn"),
+        Applies::NextSession => Some("New sessions"),
+        Applies::Restart => Some("After Rho restarts"),
+        _ => None,
+    };
+    let lines: Vec<String> = file_problem(spec, settings)
+        .into_iter()
+        .chain(timing.map(str::to_owned))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// What the page says of the problems in the file that no item shown in
@@ -539,11 +549,13 @@ fn rho_page() -> SettingPage {
 
 /// The heading of section `title` within its category's group. It shows
 /// in a search that finds any of its settings `specs`.
-fn section_heading(title: &str, specs: &[&SettingSpec]) -> SettingItem {
+fn section_heading(title: &str, specs: &[&SettingSpec], settings: &AgentSettings) -> SettingItem {
     let title = SharedString::from(title.to_owned());
-    let keywords = specs
-        .iter()
-        .flat_map(|spec| [spec.label.clone(), spec.help.clone()]);
+    let keywords = specs.iter().flat_map(|spec| {
+        [spec.label.clone(), spec.help.clone(), spec.key.to_string()]
+            .into_iter()
+            .chain(setting_description(spec, settings))
+    });
     SettingItem::render(move |_, _, cx| {
         div()
             .pt_2()

@@ -244,7 +244,7 @@ impl SettingsView {
         let status_text = SharedString::from(status);
         let status_item = super::described(
             SettingItem::new(
-                "Status",
+                format!("{program_name} status"),
                 SettingField::render(move |options, _, cx| {
                     let (forges, machine) = (forges.clone(), refreshed.clone());
                     h_flex()
@@ -263,7 +263,7 @@ impl SettingsView {
                                 .ghost()
                                 .with_size(options.size())
                                 .icon(IconName::RotateCw)
-                                .accessibility_label("Check again")
+                                .accessibility_label(format!("Check {program_name} again"))
                                 .tooltip("Check again")
                                 .loading(checking)
                                 .disabled(checking)
@@ -278,8 +278,8 @@ impl SettingsView {
 
         let group = SettingGroup::new()
             .title(cli.label())
-            .item(status_item)
-            .item(program_item(program));
+            .item(status_item.keywords([cli.forge_name(), "version"]))
+            .item(program_item(program).keywords([cli.forge_name(), "path"]));
         let Some(Check::Done(CliProbe::Found(status))) = check else {
             return vec![group];
         };
@@ -296,10 +296,11 @@ fn program_item(program: &ProgramInput) -> SettingItem {
     let name = program.cli.program();
     let id = SharedString::from(format!("setting-{name}-program"));
     SettingItem::new(
-        "Program",
+        format!("{name} program"),
         SettingField::render(move |options, _, _| {
             Input::new(&state)
                 .id(id.clone())
+                .aria_label(format!("{name} program"))
                 .with_size(options.size())
                 .w(rems(CONTROL_REMS))
         }),
@@ -322,13 +323,19 @@ fn account_items(cli: ForgeCli, status: &CliStatus) -> Vec<SettingItem> {
                         .text_color(Tone::Muted.color(cx))
                         .child("Not signed in"),
                 )
+                .child(div().text_sm().child(command.clone()))
                 .child(
                     Clipboard::new("source-control-sign-in")
                         .value(command.clone())
                         .tooltip(format!("Copy {command}")),
                 )
         });
-        return vec![SettingItem::new("Account", field)];
+        return vec![SettingItem::new("Sign in", field).keywords([
+            cli.program(),
+            cli.forge_name(),
+            "account",
+            "login",
+        ])];
     }
     status
         .accounts
@@ -389,8 +396,10 @@ fn account_item(cli: ForgeCli, ix: usize, account: &Account, status: &CliStatus)
             (Tone::Plain, None, description)
         }
     };
-    let field = account_field(cli, ix, who, tone, sign_in);
-    SettingItem::new(account.host.clone(), field).description(description)
+    let field = account_field(cli, ix, who.clone(), tone, sign_in);
+    SettingItem::new(account.host.clone(), field)
+        .description(description)
+        .keywords([who, cli.program().into(), cli.forge_name().into()])
 }
 
 /// Where a token is kept, as the account's details say it.

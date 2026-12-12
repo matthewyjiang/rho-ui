@@ -5,6 +5,8 @@
 //! Agents overrides ([`super::agents`]), whose list starts with the choice
 //! that clears the override. A page keeps its own as [`ModelPickers`].
 
+use std::collections::HashSet;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     select::{SearchableVec, SelectEvent, SelectItem, SelectState},
@@ -112,6 +114,21 @@ pub(super) fn model_items(
     if let Some(current) = current {
         if !items.iter().any(|it| it.value.as_ref() == Some(current)) {
             items.push(item(selection_name(current), Some(current.clone())));
+        }
+    }
+    // Different providers can list the same display name. Keep both the
+    // menu and the saved choice unambiguous without lengthening unique names.
+    let mut seen = HashSet::new();
+    let duplicates: HashSet<_> = items
+        .iter()
+        .filter(|item| !seen.insert(item.title.clone()))
+        .map(|item| item.title.clone())
+        .collect();
+    for item in &mut items {
+        if let Some(value) = &item.value {
+            if duplicates.contains(&item.title) {
+                item.title = format!("{} · {}", item.title, selection_name(value)).into();
+            }
         }
     }
     items

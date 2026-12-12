@@ -22,13 +22,12 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
     v_flex, Disableable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, App, Axis, Context, Entity, InteractiveElement as _, IntoElement as _,
+    div, rems, App, Axis, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{
@@ -36,8 +35,9 @@ use rho_ui_core::{
 };
 
 use super::{
-    machine_picker, page_header, status_mark, value, Mark, PickedMachine, SettingsView, Tone,
-    CONTROL_REMS,
+    machine_picker, page_header,
+    rho::choices::{self, Choice},
+    status_mark, value, Mark, PickedMachine, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     auths::{Auths, Login, Profiles},
@@ -269,7 +269,7 @@ impl SettingsView {
         let offered: Vec<AuthSummary> = profiles
             .iter()
             .filter(|profile| profile.status != AuthStatus::SignedIn && !is_adding(profile))
-            .filter(|profile| MenuSection::of(profile).is_some())
+            .filter(|profile| matches!(profile.kind, AuthKind::ApiKey | AuthKind::Login))
             .cloned()
             .collect();
         if !offered.is_empty() {
@@ -319,29 +319,34 @@ impl SettingsView {
         );
         let field = match known {
             Some(&(_, current, _)) if changeable => {
-                let choices = STORES
-                    .map(|(_, value, name)| (SharedString::from(value), SharedString::from(name)));
-                let (auths, machine) = (self.providers.auths.clone(), machine.clone());
-                SettingField::dropdown(
+                let choices = STORES.map(|(_, value, name)| Choice {
+                    value: value.into(),
+                    label: name.into(),
+                });
+                let auths = self.providers.auths.clone();
+                let target = machine.clone();
+                choices::field(
+                    "providers-store".into(),
+                    "Credential store".into(),
+                    machine,
                     choices.to_vec(),
-                    move |_: &App| SharedString::from(current),
-                    move |chosen: SharedString, cx: &mut App| {
-                        let Some(&(kind, _, _)) =
-                            STORES.iter().find(|(_, value, _)| *value == &*chosen)
+                    Some(current.into()),
+                    move |chosen, _, cx| {
+                        let Some(&(kind, _, _)) = STORES
+                            .iter()
+                            .find(|(_, value, _)| *value == chosen.as_ref())
                         else {
                             return;
                         };
-                        auths.update(cx, |auths, cx| auths.choose_store(&machine, kind, cx));
+                        auths.update(cx, |auths, cx| auths.choose_store(&target, kind, cx));
                     },
                 )
-                .w(rems(CONTROL_REMS))
-                .justify_between()
             }
             Some(&(_, _, name)) => value(name, Tone::Plain),
             None => value("Another store", Tone::Plain),
         };
         super::described(
-            SettingItem::new("Credential store", field),
+            SettingItem::new("Credential store", field).keywords(["keyring", "file"]),
             (!lines.is_empty()).then(|| lines.join("\n")),
         )
     }
@@ -436,7 +441,7 @@ impl SettingsView {
 fn how(kind: AuthKind) -> &'static str {
     match kind {
         AuthKind::ApiKey => "API key",
-        AuthKind::Login => "account login",
+        AuthKind::Login => "Login",
         _ => "other",
     }
 }
@@ -446,53 +451,58 @@ fn how(kind: AuthKind) -> &'static str {
 /// search finds it by any of them.
 fn add_item(
     machine: &MachineId,
-    offered: Vec<AuthSummary>,
+    mut offered: Vec<AuthSummary>,
     view: WeakEntity<SettingsView>,
 ) -> SettingItem {
-    let keywords: Vec<SharedString> = offered.iter().map(profile_keyword).collect();
-    let machine = machine.clone();
-    let field = SettingField::render(move |options, _, _| {
-        let (machine, offered, view) = (machine.clone(), offered.clone(), view.clone());
-        Button::new("providers-add")
-            .outline()
-            .with_size(options.size())
-            .w(rems(CONTROL_REMS))
-            .icon(Lucide::Plus)
-            .label("Add provider")
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
-                // As wide as its button; a long list scrolls.
-                let mut menu = menu
-                    .min_w(window.rem_size() * CONTROL_REMS)
-                    .scrollable(true);
-                let mut last = None;
-                for section in MenuSection::ALL {
-                    for profile in &offered {
-                        if MenuSection::of(profile) != Some(section) {
-                            continue;
-                        }
-                        if last != Some(section) {
-                            if last.is_some() {
-                                menu = menu.separator();
-                            }
-                            menu = menu.label(section.title());
-                            last = Some(section);
-                        }
-                        let (view, machine, profile) =
-                            (view.clone(), machine.clone(), profile.clone());
-                        menu = menu.item(PopupMenuItem::new(profile.label.clone()).on_click(
-                            move |_, window, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.add_provider(&machine, &profile, window, cx);
-                                });
-                            },
-                        ));
-                    }
+    let keywords: Vec<_> = offered
+        .iter()
+        .flat_map(|profile| [profile_keyword(profile), profile.label.clone().into()])
+        .collect();
+
+    offered.sort_by_key(|profile| profile.kind != AuthKind::Login);
+    let items = offered
+        .into_iter()
+        .map(|profile| Choice {
+            value: profile.auth.into(),
+            label: if profile
+                .label
+                .to_lowercase()
+                .contains(how(profile.kind).to_lowercase().as_str())
+            {
+                profile.label.into()
+            } else {
+                format!("{} · {}", profile.label, how(profile.kind)).into()
+            },
+        })
+        .collect();
+    let target = machine.clone();
+    let field = choices::field(
+        "providers-add".into(),
+        "Add provider".into(),
+        machine,
+        items,
+        None,
+        move |auth, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let profile = this
+                    .providers
+                    .auths
+                    .read(cx)
+                    .profile(&target, auth)
+                    .cloned();
+                if let Some(profile) = profile.filter(|p| p.status != AuthStatus::SignedIn) {
+                    this.panel
+                        .update(cx, |panel, cx| panel.set_query("", window, cx));
+                    this.add_provider(&target, &profile, window, cx);
                 }
-                menu
-            })
-    });
-    SettingItem::new("Add a provider", field).keywords(keywords)
+            });
+        },
+    );
+    SettingItem::new("Available providers", field).keywords(
+        keywords
+            .into_iter()
+            .chain(["add provider".into(), "sign in".into()]),
+    )
 }
 
 /// What finds a profile in the page's search besides its label.
@@ -526,6 +536,7 @@ fn signed_in(
                 .ghost()
                 .with_size(size)
                 .label("Sign out")
+                .accessibility_label(format!("Sign out of {}", profile.label))
                 .loading(busy)
                 .disabled(busy)
                 .on_click(move |_, _, cx| {
@@ -535,37 +546,9 @@ fn signed_in(
         .into_any_element()
 }
 
-/// The stores the page offers: each one's value in the dropdown, and its
+/// The stores the page offers: each one's value and its
 /// name.
 const STORES: [(CredentialStoreKind, &str, &str); 2] = [
     (CredentialStoreKind::Os, "os", "OS keyring"),
     (CredentialStoreKind::File, "file", "File"),
 ];
-
-/// The sections of Add provider's menu, in its order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MenuSection {
-    Account,
-    ApiKey,
-}
-
-impl MenuSection {
-    const ALL: [MenuSection; 2] = [MenuSection::Account, MenuSection::ApiKey];
-
-    /// The section that offers `profile`; none for one that signs in some
-    /// way this version doesn't know.
-    fn of(profile: &AuthSummary) -> Option<Self> {
-        match profile.kind {
-            AuthKind::Login => Some(Self::Account),
-            AuthKind::ApiKey => Some(Self::ApiKey),
-            _ => None,
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Account => "Accounts",
-            Self::ApiKey => "API keys",
-        }
-    }
-}

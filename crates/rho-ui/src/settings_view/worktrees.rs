@@ -228,16 +228,19 @@ fn summary_item(
         div().when(removable, |this| {
             this.child(
                 Button::new("worktrees-remove")
-                    .primary()
+                    .danger()
                     .with_size(options.size())
-                    .label("Remove")
+                    .label("Remove merged")
                     .loading(running == Some(Pass::Prune))
                     .disabled(running.is_some())
                     .on_click(move |_, _, cx| prune(cx)),
             )
         })
     });
-    described(SettingItem::new(summary.title, field), summary.error)
+    described(
+        SettingItem::new(summary.title, field).keywords(["prune", "remove merged", "clean up"]),
+        summary.error,
+    )
 }
 
 /// Runs `pass` on `machine`'s worktrees, from a click.
@@ -360,11 +363,13 @@ fn worktree_item(worktree: &ReportedWorktree, title: Option<SharedString>) -> Se
     // A worktree's path is unique on its machine; its branch need not be.
     let id = SharedString::from(format!("worktree-{}", worktree.worktree.path.display()));
     let label = format!("{title}: {verdict}");
-    let field = status_field(id, label, concern.mark(), verdict);
+
     let keywords = [
         SharedString::from(branch.clone()),
+        SharedString::from(verdict.clone()),
         SharedString::from(worktree.worktree.path.display().to_string()),
     ];
+    let field = status_field(id, label, concern.mark(), verdict);
     described(
         SettingItem::new(title, field).keywords(keywords),
         description,
