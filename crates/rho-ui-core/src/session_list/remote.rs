@@ -1,5 +1,5 @@
-//! Sessions another machine's sessions started, which fold under their
-//! starters as a machine's own do: each daemon names a session of another
+//! Sessions started on other machines join their starters' families as a
+//! machine's own do: each daemon names a session of another
 //! machine by its [`SessionAddress`], the machine by its daemon's id, which
 //! [`SessionList::set_daemon`] maps to the machine rho-ui knows it as. The
 //! daemon of a starting machine lists what it last heard of the sessions
@@ -10,8 +10,8 @@
 //!
 //! An outside agent of a machine's, such as an MCP client of its `rho mcp
 //! serve`, starts sessions on linked machines with no session of its own:
-//! those fold under a row of their holder, the MCP server token it called
-//! with ([`Row::holder`]), one per token, which the list makes from them.
+//! each heads its own family. Group moves use their common holder, the MCP
+//! server token the client called with ([`Row::holder`]).
 
 use std::{
     cmp::Reverse,
@@ -101,6 +101,14 @@ impl SessionList {
             .unwrap_or_else(|| MachineId::linked(daemon))
     }
 
+    /// The MCP client that started `row`, as its holder's daemon names it
+    /// or, if it isn't connected, as the session's own daemon says.
+    pub fn client<'a>(&'a self, row: &'a Row) -> Option<&'a str> {
+        row.parent_id()
+            .and_then(|id| self.holders.get(id))
+            .and_then(Row::holder)
+            .or_else(|| row.started_by.as_ref()?.via.as_deref())
+    }
     /// Where `row`'s session came from, when a linked machine started it for
     /// an outside agent there.
     pub fn origin(&self, row: &Row) -> Option<Origin> {
@@ -182,7 +190,7 @@ impl SessionList {
         if let Some(daemon) = daemon {
             self.daemons.insert(daemon.clone(), machine.clone());
         }
-        // The sessions it started on other machines fold under it from now.
+        // Relink sessions started on other machines.
         for ix in 0..self.rows.len() {
             let Some(address) = self.rows[ix].parent_address.clone() else {
                 continue;
@@ -196,8 +204,8 @@ impl SessionList {
     }
 
     /// Replaces the sessions `machine`'s sessions started on other
-    /// machines, as its daemon listed them. Each folds under the session
-    /// that started it: as the row of its own machine's daemon where rho-ui
+    /// machines, as its daemon listed them. Each joins the family of the
+    /// session that started it: as its own daemon's row where rho-ui
     /// reaches that one and it lists the session, else as this listing.
     /// They stay while the machine's connection is gone, as its saved
     /// sessions do. The list needs a rebuild after it.
@@ -215,16 +223,15 @@ impl SessionList {
     /// starter heard, newest among the saved rows: idle, as what a machine
     /// rho-ui doesn't reach was last heard doing may be long over. Two
     /// machines that are one daemon list it twice; it gets one row, as the
-    /// latest heard. Each holder that started any gets a row over them.
+    /// latest heard. Holders stay separate for lookup and group moves.
     pub(super) fn merge_remote(&mut self) {
-        self.rows
-            .retain(|row| !row.only_heard() && row.holder.is_none());
+        self.rows.retain(|row| !row.only_heard());
         for row in &mut self.rows {
             row.heard = None;
             // Laid by the last merge: the holder may list it no more.
             if row
                 .parent_id()
-                .is_some_and(|parent| self.held.contains(parent))
+                .is_some_and(|parent| self.holders.contains_key(parent))
             {
                 row.parent = None;
             }
@@ -283,11 +290,8 @@ impl SessionList {
                 ..heard_row(id, element_id, remote)
             });
         }
-        self.held = held.keys().cloned().collect();
-        // In one order every rebuild, which ties in the list keep.
-        let mut held: Vec<Row> = held.into_values().collect();
-        held.sort_by(|a, b| (Reverse(a.updated), &a.id).cmp(&(Reverse(b.updated), &b.id)));
-        for row in only.into_iter().chain(held) {
+        self.holders = held;
+        for row in only {
             let at = self
                 .rows
                 .iter()
@@ -312,6 +316,8 @@ fn holder_row(key: SessionKey, name: &Arc<str>, newest: &RemoteSession) -> Row {
     Row {
         title: Some(Arc::clone(name)),
         holder: Some(Arc::clone(name)),
+        // As families join, the least shelved one wins.
+        shelf: Shelf::Settled,
         ..heard_row(key, element_id, newest)
     }
 }
@@ -410,11 +416,10 @@ mod tests {
         }
     }
 
-    /// A session another machine's lead started folds under the lead once
-    /// rho-ui knows which daemon is the lead's machine, whichever machine
-    /// connected first, and leaves it when that machine is gone.
+    /// The worker joins its family once the starter's machine is known,
+    /// whichever machine connected first, and leaves it when that machine goes.
     #[test]
-    fn a_worker_on_another_machine_folds_under_its_lead() {
+    fn a_worker_on_another_machine_joins_its_family() {
         let mut list = SessionList::default();
         list.set_daemon(&mac(), Some(&daemon(2)));
         list.set_saved(&mac(), vec![worker()]);
@@ -432,10 +437,10 @@ mod tests {
         assert!(list.set_daemon(&workstation(), Some(&daemon(1))));
         assert!(!list.set_daemon(&workstation(), Some(&daemon(1))));
         rebuild(&mut list, 30);
+        assert_eq!(shown(&list), ["Mesh links"]);
         assert_eq!(
-            shown(&list),
-            ["Mesh links", "› 1 agents"],
-            "it folds under the lead"
+            list.family(&on(&workstation(), "lead")),
+            [on(&workstation(), "lead"), on(&mac(), "worker")]
         );
         let row = list.row(&on(&mac(), "worker")).expect("listed");
         assert_eq!(row.parent_id(), Some(&on(&workstation(), "lead")));
@@ -515,7 +520,7 @@ mod tests {
     }
 
     /// The lead's daemon lists its worker on the mac while rho-ui can't
-    /// reach the mac: the worker folds under the lead as heard. Once the
+    /// reach the mac: the worker belongs to its family as heard. Once the
     /// mac's daemon lists it, its row is that one, the live one, with what
     /// the lead's daemon heard laid over it: one row, never two.
     #[test]
@@ -528,9 +533,9 @@ mod tests {
         // `local` and `ssh localhost` are, lists the worker again.
         let again = MachineId::remote("loopback");
         list.set_remote(&again, vec![heard_worker(None)]);
-        list.toggle_fold(&on(&workstation(), "lead"));
+        list.set_query("swift");
         rebuild(&mut list, 30);
-        assert_eq!(shown(&list), ["Mesh links", "⌄ 1 agents", "  Swift build"]);
+        assert_eq!(shown(&list), ["Swift build"]);
         let unknown = SessionKey::new(MachineId::linked(&daemon(2)), "worker".into());
         let row = list
             .row(&unknown)
@@ -548,7 +553,7 @@ mod tests {
         rebuild(&mut list, 30);
         assert_eq!(
             shown(&list),
-            ["Mesh links", "⌄ 1 agents", "  Build the Swift app"],
+            ["Build the Swift app"],
             "the mac's own row, with its own title"
         );
         let row = list.row(&on(&mac(), "worker")).expect("listed");
@@ -619,37 +624,38 @@ mod tests {
         }
     }
 
-    /// The sessions an outside agent of the workstation's started on the
-    /// mac fold under one row of its token, which is no session: nothing
-    /// lists it as one, so nothing asks a daemon of it. A session the mac's
-    /// own daemon lists too is its row, the live one, under the holder:
-    /// one row, never two. Once the workstation's daemon lists the holder's
-    /// sessions no more, the mac's row stands on its own again.
+    /// Both the mac's own session and one only heard of interleave with
+    /// other sessions by their own date. They keep their client identity
+    /// for actions and search, even when only one machine lists a session.
     #[test]
-    fn an_outside_agents_sessions_fold_under_its_holder() {
+    fn an_outside_agents_sessions_list_independently() {
         let mut list = SessionList::default();
         list.set_daemon(&workstation(), Some(&daemon(1)));
         list.set_daemon(&mac(), Some(&daemon(2)));
         list.set_saved(&mac(), vec![started_for_grok("w1", "Run the e2e", 20)]);
+        list.set_saved(
+            &workstation(),
+            vec![SavedSession {
+                title: Some("Other".into()),
+                updated: 19,
+                ..lead()
+            }],
+        );
         list.set_remote(
             &workstation(),
             vec![held("w1", "e2e", 18), held("w2", "Bump deps", 15)],
         );
         rebuild(&mut list, 30);
-        assert_eq!(shown(&list), ["@ grok", "› 2 agents"]);
-
-        list.toggle_fold(&holder_key(&workstation(), "grok"));
-        rebuild(&mut list, 30);
-        assert_eq!(
-            shown(&list),
-            ["@ grok", "⌄ 2 agents", "  Run the e2e", "  Bump deps"],
-            "the mac's own row, with its own title, and one only heard of"
-        );
-        let ids: Vec<&SessionKey> = list.rows().map(|row| &row.id).collect();
-        assert_eq!(ids.len(), 2, "the holder is no session: {ids:?}");
+        assert_eq!(shown(&list), ["Run the e2e", "Other", "Bump deps"]);
+        assert_eq!(list.rows().count(), 3);
         assert!(list.row(&holder_key(&workstation(), "grok")).is_none());
         let w1 = list.row(&on(&mac(), "w1")).expect("listed");
         assert_eq!(w1.parent_id(), Some(&holder_key(&workstation(), "grok")));
+        assert_eq!(list.client(w1), Some("grok"));
+        list.set_query("grok");
+        rebuild(&mut list, 30);
+        assert_eq!(shown(&list), ["Run the e2e", "Bump deps"]);
+        list.set_query("");
 
         // As the app hears a listing: the workstation's sessions, then
         // what they and its agents started elsewhere.
@@ -673,6 +679,43 @@ mod tests {
         let w1 = list.row(&on(&mac(), "w1")).expect("listed");
         let name = list.origin(w1).and_then(|origin| origin.name);
         assert_eq!(name.as_deref(), Some("node0"));
+    }
+
+    /// Moving a client's other sessions must not unpin a family or move
+    /// its children out from under it. With only pins there is no move.
+    #[test]
+    fn group_moves_skip_pinned_families() {
+        use crate::SessionMark;
+
+        let mut list = SessionList::default();
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        let holder = holder_key(&workstation(), "grok");
+        let first = on(&mac(), "w1");
+        let second = on(&mac(), "w2");
+        list.set_saved(
+            &mac(),
+            vec![
+                started_for_grok("w1", "Run", 20),
+                started_for_grok("w2", "Build", 15),
+                SavedSession {
+                    id: on(&mac(), "test"),
+                    parent: Some(first.clone()),
+                    ..saved("test", Some("Test"), 10)
+                },
+            ],
+        );
+        list.set_remote(
+            &workstation(),
+            vec![held("w1", "Run", 20), held("w2", "Build", 15)],
+        );
+        list.set_mark(&first, SessionMark::Pinned { at: 21 });
+        rebuild(&mut list, 22);
+        assert_eq!(list.family(&holder), std::slice::from_ref(&second));
+        assert!(list.shelf_row(&holder).expect("group").movable());
+        list.set_mark(&second, SessionMark::Pinned { at: 23 });
+        rebuild(&mut list, 24);
+        assert_eq!(list.family(&holder), Vec::<SessionKey>::new());
+        assert!(!list.shelf_row(&holder).expect("group").movable());
     }
 
     /// A holder has no stored mark. Even without another listing, waking
@@ -703,6 +746,7 @@ mod tests {
         list.set_mark(&second, SessionMark::Snoozed { until: 40 });
         rebuild(&mut list, 38);
         assert_eq!(list.count(Shelf::Snoozed), 1);
+        assert_eq!(list.count(Shelf::Settled), 1);
         assert_eq!(list.family(&holder), std::slice::from_ref(&second));
         list.set_mark(&first, SessionMark::Snoozed { until: 50 });
         rebuild(&mut list, 39);
@@ -713,8 +757,8 @@ mod tests {
         list.set_mark(&first, SessionMark::Done { at: 21 });
         list.set_mark(&second, SessionMark::Done { at: 41 });
         rebuild(&mut list, 41);
-        assert_eq!(list.count(Shelf::Settled), 1);
-        assert_eq!(list.family(&holder), [first.clone(), second]);
+        assert_eq!(list.count(Shelf::Settled), 2);
+        assert_eq!(list.family(&holder), [first.clone(), second.clone()]);
 
         let resumed = SavedSession {
             mark: Some(SessionMark::Done { at: 21 }),
@@ -727,7 +771,9 @@ mod tests {
         list.set_saved(&mac(), vec![resumed, done]);
         rebuild(&mut list, 42);
         assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.count(Shelf::Settled), 1);
         assert_eq!(list.family(&holder), [first]);
+        assert_eq!(list.family(&second), std::slice::from_ref(&second));
         list.set_remote(&workstation(), Vec::new());
         rebuild(&mut list, 43);
         assert!(
@@ -736,11 +782,10 @@ mod tests {
         );
     }
 
-    /// While a child is working its old settled mark must not pull another
-    /// settled child back into the fold. A finished subagent isn't a third
-    /// session to settle.
+    /// A busy child wakes its own family, not the holder's other sessions.
+    /// A finished subagent isn't a third session to settle.
     #[test]
-    fn only_running_jobs_keep_a_settled_holder_active() {
+    fn a_subagent_wakes_only_the_session_that_started_it() {
         use crate::session_list::{shelf::Shelf, tests::job, JobSession};
         use crate::{JobActivity, RunEnd, SessionMark};
         use web_time::Instant;
@@ -776,7 +821,11 @@ mod tests {
         list.set_jobs(&mac(), vec![run(JobActivity::Working)], Instant::now(), 25);
         rebuild(&mut list, 25);
         assert_eq!(list.count(Shelf::Active), 1);
-        assert!(list.row(&second).expect("second child").away());
+        assert_eq!(list.count(Shelf::Settled), 1);
+        assert!(list
+            .shelf_row(&holder_key(&workstation(), "grok"))
+            .expect("group")
+            .busy());
         list.set_jobs(
             &mac(),
             vec![run(JobActivity::Ended(RunEnd::Done))],
@@ -784,17 +833,22 @@ mod tests {
             26,
         );
         rebuild(&mut list, 26);
-        assert_eq!(list.count(Shelf::Settled), 1);
+        // The turn ended after the mark. The client can move the active session again.
+        let group = holder_key(&workstation(), "grok");
+        assert!(!list.shelf_row(&group).expect("group").busy());
+        assert_eq!(list.family(&group), std::slice::from_ref(&first));
+        list.set_mark(&first, SessionMark::Done { at: 27 });
+        rebuild(&mut list, 27);
+        assert_eq!(list.count(Shelf::Settled), 2);
         assert_eq!(
             list.family(&holder_key(&workstation(), "grok")),
             [first, second]
         );
     }
 
-    /// A holder shows only for its sessions the filter shows: hiding its
-    /// own machine holds it open for them, and hiding theirs hides it.
+    /// The session's machine, not its client's, decides its visibility.
     #[test]
-    fn a_holder_shows_for_the_sessions_the_filter_shows() {
+    fn the_filter_follows_the_machine_that_runs_an_mcp_session() {
         let mut list = SessionList::default();
         list.set_daemon(&workstation(), Some(&daemon(1)));
         list.set_daemon(&mac(), Some(&daemon(2)));
@@ -805,7 +859,7 @@ mod tests {
         filter.toggle_machine(&workstation());
         list.set_filter(filter.clone());
         rebuild(&mut list, 30);
-        assert_eq!(shown(&list), ["@ grok", "• 1 agents", "  Run the e2e"]);
+        assert_eq!(shown(&list), ["Run the e2e"]);
 
         filter.toggle_machine(&workstation());
         filter.toggle_machine(&mac());

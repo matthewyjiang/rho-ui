@@ -40,7 +40,7 @@ pub(super) enum Layout {
 const RAIL_REMS: f32 = 3.;
 
 /// The open sidebar's default width: 288px at the default scale.
-const DEFAULT_OPEN_REMS: f32 = 18.;
+pub(super) const DEFAULT_OPEN_REMS: f32 = 18.;
 
 /// The narrowest the open sidebar goes: 224px at the default scale, where
 /// the search and filter still share a line, and a hovered row's Snooze
@@ -258,7 +258,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
             "rail-working",
             busy.working,
             Lucide::CircleDashed,
-            theme.blue,
+            theme.muted_foreground,
             ["working", "working"],
         ),
     ]

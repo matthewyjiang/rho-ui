@@ -297,7 +297,7 @@ fn header(id: &SharedString, tally: Tally, cx: &App) -> AnyElement {
             (tally.needs_you, theme.warning, "needs you", "need you"),
             (tally.failed, theme.danger, "failed", "failed"),
             (tally.done, theme.success, "done", "done"),
-            (tally.working, theme.blue, "working", "working"),
+            (tally.working, theme.muted_foreground, "working", "working"),
         ],
     );
     h_flex()

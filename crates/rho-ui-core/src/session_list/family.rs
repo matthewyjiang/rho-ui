@@ -1,16 +1,7 @@
-//! A session's children fold under it: the sessions it started through
-//! session control, as rho's `sessions` tool does, one level deep, under
-//! the top-most session up the parents that the list holds. The subagents
-//! its `agent` tool runs are its own, which its Agents tab lists: the
-//! sidebar draws none and its fold line counts none, but they keep its
-//! family busy and rank it, so one that asks the user lifts its family; a
-//! subagent whose parent the list doesn't hold counts nowhere.
-//! [`Families`] works out which row each folds under and what each family
-//! comes to ([`FamilyMarks`]), which shelves, ranks and dates it, and
-//! [`SessionList::push_family`] lays one out under its starter. An active
-//! family's fold leaves out the sessions of it that are settled or snoozed
-//! on their own ([`Row::away`]): a line at its end ([`SettledLine`]) holds
-//! them, held open while one of them is on screen.
+//! The top-most listed starter represents its family. Family activity sets
+//! its shelf and rank; the inline summary counts all its descendants, as in
+//! Agents. A delegated subagent never gets its own sidebar row. A subagent
+//! whose parent is missing counts nowhere.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,18 +12,11 @@ use super::{
     Activity, Attention, Item, Passes, Row, SessionList,
 };
 
-/// The line that holds the sessions of an active family away from its
-/// fold ([`Row::away`]), and whether they show under it: at the end of the
-/// open fold, or alone under the starter when the fold draws none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SettledLine {
-    /// The starter's index into the rows.
-    pub starter: usize,
-    /// How many it holds.
-    pub count: usize,
-    /// Whether they show under it: held open while one of them is on
-    /// screen, so a session settled there moves under it in view.
-    pub fold: Fold,
+/// Sort keys for a session, alone or representing its family.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Rank {
+    pub(super) updated: i64,
+    pub(super) attention: Attention,
 }
 
 /// Where a row sits in the list, as of the last rebuild.
@@ -41,8 +25,8 @@ pub enum Family {
     /// On its own, over the sessions it started if any, with what the
     /// family comes to.
     Top(FamilyMarks),
-    /// Folded under the top-most session up its parents that the list
-    /// holds, whose family rests on shelf `rest` (`FamilyMarks::rest`).
+    /// Started under the top-most session in its family. The family rests
+    /// on shelf `rest` (`FamilyMarks::rest`).
     Started {
         /// Where the family is when none of it is busy.
         rest: Shelf,
@@ -57,12 +41,7 @@ pub enum Family {
 /// says what moves its row offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FamilyMarks {
-    /// The last activity it ranks by on its shelf, in Unix seconds: the
-    /// newest in it, but a lead's own.
-    pub(super) updated: i64,
-    /// What presses most in it, which ranks it on the active shelf; a
-    /// lead's as [`Families::marks`] says.
-    pub(super) attention: Attention,
+    rank: Rank,
     /// Any session of it is busy, which keeps it active.
     pub busy: bool,
     /// Where it is when none of it is busy: by its starter's mark and its
@@ -72,9 +51,7 @@ pub struct FamilyMarks {
     movable: bool,
 }
 
-/// What a fold line counts of the children that show under a starter:
-/// every one, then how many wait for the user, are Done and work. A lead's
-/// are never Done here: see `Row::attention_under`.
+/// What the agents represented by a session are doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Every child that shows.
@@ -87,36 +64,36 @@ pub struct Counts {
     pub working: usize,
 }
 
-impl Counts {
-    /// What `rows`, the children that show under a starter of kind
-    /// `starter`, come to.
-    fn of<'a>(rows: impl Iterator<Item = &'a Row>, starter: Kind) -> Self {
-        let mut counts = Self::default();
-        for row in rows {
-            counts.agents += 1;
-            match row.attention_under(starter) {
-                Attention::Asks => counts.waiting += 1,
-                Attention::Done => counts.done += 1,
-                // One that waits for a slot, or asks its starter, works as
-                // soon as it can, as the rail counts it.
-                Attention::Runs
-                    if matches!(
-                        row.activity,
-                        Activity::Working(_) | Activity::Asking | Activity::Queued(_)
-                    ) =>
-                {
-                    counts.working += 1;
-                }
-                Attention::Rests | Attention::Runs => {}
+#[derive(Debug, Default)]
+pub(super) struct Agents {
+    counts: Counts,
+    only_request: Option<SessionKey>,
+    indirect: HashSet<SessionKey>,
+}
+
+impl Agents {
+    fn add(&mut self, row: &Row) {
+        self.counts.agents += 1;
+        match row.attention() {
+            Attention::Asks => {
+                self.counts.waiting += 1;
+                self.only_request = (self.counts.waiting == 1).then(|| row.id.clone());
             }
+            Attention::Done if !row.away() => self.counts.done += 1,
+            Attention::Runs
+                if matches!(
+                    row.activity,
+                    Activity::Working(_) | Activity::Asking | Activity::Queued(_)
+                ) =>
+            {
+                self.counts.working += 1;
+            }
+            Attention::Rests | Attention::Done | Attention::Runs => {}
         }
-        counts
     }
 }
 
-/// Whether a folding line, a family's fold, settled or done line or the
-/// Leads header, shows what it heads. Each line's own field says what
-/// holds it open.
+/// Whether the Leads header or a lead's done line shows what it heads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
     /// The user opened it.
@@ -127,32 +104,24 @@ pub enum Fold {
     Showing,
 }
 
-/// The session on screen, as the sidebar last said: its row shows under
-/// its starter, under the settled line when it is away from the fold
-/// ([`Row::away`]).
-#[derive(Debug)]
-pub(super) struct OnScreen {
-    pub(super) id: SessionKey,
-    /// Whether a rebuild has opened the fold it is under: once, so the user
-    /// can close it again.
-    revealed: bool,
-}
-
-/// The line under a starter's row: what its children that show come to,
-/// and whether they show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FoldLine {
-    /// The starter's index into the rows.
-    pub starter: usize,
-    /// What they come to.
-    pub counts: Counts,
-    /// Whether they show: held open by the search or the filter, as when
-    /// they show some of a starter's sessions and not the starter, which
-    /// shows only for them.
-    pub fold: Fold,
-}
-
 impl Row {
+    /// A holder offers a group move on its least shelved family's shelf.
+    /// Pins are outside group moves, including their entire families.
+    fn include(&mut self, session: &Row) {
+        if session.pinned.is_some() {
+            return;
+        }
+        let Family::Top(marks) = &mut self.family else {
+            return;
+        };
+        marks.busy |= session.busy();
+        if super::slot(session.shelf) < super::slot(self.shelf) {
+            self.shelf = session.shelf;
+            marks.movable = false;
+        }
+        marks.rest = self.shelf;
+        marks.movable |= session.shelf == self.shelf && session.saved;
+    }
     /// Whether it is busy, or for a starter, whether any of its family is,
     /// as of the last rebuild. Its row offers no move then, nor Delete.
     pub fn busy(&self) -> bool {
@@ -175,9 +144,8 @@ impl Row {
             .filter(|&own| own != Shelf::Active && own != rest)
     }
 
-    /// Whether it is settled or snoozed apart from its family (`Row::apart`)
-    /// while the family shows on the active list: its starter's fold leaves
-    /// it out, but for a search, and nothing counts it as wanting the user.
+    /// Whether it is settled or snoozed apart from an active family: it
+    /// doesn't rank the family or count as wanting the user.
     pub fn away(&self) -> bool {
         self.shelf == Shelf::Active && self.apart.is_some()
     }
@@ -197,8 +165,7 @@ impl Row {
         self.family != Family::Hidden
     }
 
-    /// What it counts as under a starter of kind `starter`, on its fold
-    /// line and in a lead's card: its own, but a lead reads its sessions'
+    /// What a lead's card counts of a session. A lead reads its sessions'
     /// results itself, so one of those that is Done rests there. Its own
     /// row still says Done. What ranks a lead is narrower: see
     /// [`Families::marks`].
@@ -210,18 +177,19 @@ impl Row {
     }
 }
 
-/// Which rows fold under which, as of one rebuild.
+/// Session families as of one rebuild. Holders are not sessions, so each
+/// session of theirs is the root of its own family.
 pub(super) struct Families {
-    /// For each row, the row it folds under; see [`starters`].
+    parents: Vec<Option<usize>>,
     starters: Vec<Option<usize>>,
-    /// The rows that fold under each starter, newest first.
     members: HashMap<usize, Vec<usize>>,
 }
 
 impl Families {
     /// Works out who started whom among `rows`.
     pub(super) fn of(rows: &[Row]) -> Self {
-        let parents: Vec<_> = rows.iter().map(|row| (&row.id, row.parent_id())).collect();
+        let links: Vec<_> = rows.iter().map(|row| (&row.id, row.parent_id())).collect();
+        let parents = parents(&links);
         let starters = starters(&parents);
         let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
         for (ix, starter) in starters.iter().enumerate() {
@@ -229,16 +197,19 @@ impl Families {
                 members.entry(starter).or_default().push(ix);
             }
         }
-        Self { starters, members }
+        Self {
+            parents,
+            starters,
+            members,
+        }
     }
 
-    /// The row that row `ix` folds under, if any.
+    /// The top-most starter of row `ix`, if any.
     pub(super) fn starter(&self, ix: usize) -> Option<usize> {
         self.starters[ix]
     }
 
-    /// The rows that fold under row `ix`, newest first: none unless it
-    /// started some.
+    /// The members of the family headed by row `ix`, newest first.
     pub(super) fn members(&self, ix: usize) -> &[usize] {
         self.members.get(&ix).map_or(&[][..], Vec::as_slice)
     }
@@ -258,13 +229,7 @@ impl Families {
             .map(|row| row.updated)
             .fold(starter.updated, i64::max);
         let busy = !starter.activity.is_idle() || members().any(|row| !row.activity.is_idle());
-        let (rest, movable) = match &starter.holder {
-            None => (shelf::shelf(starter.mark, updated, now), starter.saved),
-            // Work keeps the other settled sessions under the settled line,
-            // even before the working session's date changes.
-            Some(_) if busy => (Shelf::Active, false),
-            Some(_) => holder_shelf(members().filter(|row| !row.is_delegated()), now),
-        };
+        let rest = shelf::shelf(starter.mark, updated, now);
         let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
             .map(Row::attention);
@@ -280,59 +245,29 @@ impl Families {
             }
         };
         FamilyMarks {
-            updated: ranked,
-            attention,
+            rank: Rank {
+                updated: ranked,
+                attention,
+            },
             busy,
             rest,
-            movable,
+            movable: starter.saved,
         }
     }
-}
-
-/// A holder follows its least shelved session: active before snoozed
-/// before settled. Only a saved session on that shelf gives it a move.
-fn holder_shelf<'a>(sessions: impl Iterator<Item = &'a Row>, now: i64) -> (Shelf, bool) {
-    sessions
-        .map(|row| (shelf::shelf(row.mark, row.updated, now), row.saved))
-        .min_by_key(|&(shelf, saved)| {
-            let rank = match shelf {
-                Shelf::Active => 0,
-                Shelf::Snoozed => 1,
-                Shelf::Settled => 2,
-            };
-            (rank, !saved)
-        })
-        .unwrap_or((Shelf::Active, false))
 }
 
 impl SessionList {
-    /// Opens the fold of `starter`, a session that started others, or
-    /// closes it. Open folds last this run.
-    pub fn toggle_fold(&mut self, starter: &SessionKey) {
-        if !self.open_folds.remove(starter) {
-            self.open_folds.insert(starter.clone());
-        }
-    }
-
-    /// Opens or closes the settled line ([`SettledLine`]) of `starter`'s
-    /// fold, or of a lead's card its done line ([`super::DoneLine`]). It
-    /// stays as left this run, as the fold does.
+    /// Opens or closes the done line ([`super::DoneLine`]) on a lead's card.
     pub fn toggle_settled(&mut self, starter: &SessionKey) {
         if !self.open_settled.remove(starter) {
             self.open_settled.insert(starter.clone());
         }
     }
 
-    /// Puts session `id` on screen, or none. The fold it is under opens at
-    /// the first rebuild that lists it under its starter, which may come a
-    /// poll later, and the user can close it again. While it is on screen
-    /// and away ([`Row::away`]), as when it was opened from its starter's
-    /// Agents or settled there, the settled line is held open over it.
+    /// Puts session `id` on screen, or none.
     pub fn set_on_screen(&mut self, id: Option<&SessionKey>) {
-        self.on_screen = id.map(|id| OnScreen {
-            id: id.clone(),
-            revealed: false,
-        });
+        self.on_screen = id.cloned();
+        self.representative = None;
     }
 
     /// The sessions a move of `id` marks, itself first: those of the
@@ -373,114 +308,139 @@ impl SessionList {
     /// The sessions under `starter` that a move of it marks; see
     /// [`Self::family`].
     fn moved_with(&self, starter: &SessionKey) -> Vec<SessionKey> {
+        let holder = self.holders.get(starter);
         let families = Families::of(&self.rows);
-        let top = self.rows.iter().position(|row| row.id == *starter);
-        let Some(top) = top else { return Vec::new() };
-        let holder = self.rows[top].holder.is_some();
-        let members = families.members(top);
-        members
+        self.rows
             .iter()
-            .map(|&ix| &self.rows[ix])
-            .filter(|row| row.saved && row.apart.is_none() && !(holder && row.is_delegated()))
-            .map(|row| row.id.clone())
+            .enumerate()
+            .filter(|(_, row)| row.saved && row.apart.is_none())
+            .filter(|(ix, row)| {
+                let top = families.starter(*ix);
+                if let Some(holder) = holder {
+                    let root = &self.rows[top.unwrap_or(*ix)];
+                    root.parent_id() == Some(starter)
+                        && root.pinned.is_none()
+                        && root.saved
+                        && row.shelf == holder.shelf
+                        && !row.is_delegated()
+                } else {
+                    top.is_some_and(|top| self.rows[top].id == *starter)
+                }
+            })
+            .map(|(_, row)| row.id.clone())
             .collect()
     }
 
     /// The session on screen, as [`Self::set_on_screen`] last said.
     pub fn on_screen(&self) -> Option<&SessionKey> {
-        self.on_screen.as_ref().map(|shown| &shown.id)
+        self.on_screen.as_ref()
     }
 
-    /// Readies the folds for a rebuild: forgets those of sessions the list
-    /// no longer holds on their own, and opens the one the session on
-    /// screen is under, once it is under one. A starter keeps its fold
-    /// while none of its sessions is listed, as between a job's end and
-    /// the saved list that names it.
-    pub(super) fn keep_folds(&mut self, families: &Families) {
-        let rows = &self.rows;
-        let position = |id: &SessionKey| rows.iter().position(|row| row.id == *id);
-        let top = |id: &SessionKey| position(id).is_some_and(|ix| families.starter(ix).is_none());
-        self.open_folds.retain(top);
-        self.open_settled.retain(top);
-        let Some(shown) = self.on_screen.as_mut().filter(|shown| !shown.revealed) else {
-            return;
+    /// Summarize the same sessions as Agents, regardless of whether
+    /// search or a filter also gives them their own rows.
+    pub(super) fn summarize(&mut self, families: &Families) {
+        self.agents.clear();
+        self.representative = None;
+        self.open_settled.retain(|id| {
+            self.rows
+                .iter()
+                .any(|row| row.kind == Kind::Lead && row.id == *id)
+        });
+        for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| row.listed()) {
+            if let Some(parent) = families.parents[ix] {
+                if self.is_on_screen(ix) {
+                    let shown = |index| {
+                        self.items.iter().any(
+                            |item| matches!(*item, Item::Session(i) | Item::Shelved(i) if i == index),
+                        )
+                    };
+                    self.representative = families
+                        .starter(ix)
+                        .filter(|&top| shown(top) && !shown(ix))
+                        .map(|top| self.rows[top].id.clone());
+                }
+                let starter = &self.rows[parent];
+                if starter.kind == Kind::Session {
+                    self.agents.entry(starter.id.clone()).or_default().add(row);
+                }
+                if let Some(top) = families.starter(ix).filter(|&top| top != parent) {
+                    let root = &self.rows[top];
+                    if root.kind == Kind::Session {
+                        let agents = self.agents.entry(root.id.clone()).or_default();
+                        agents.indirect.insert(row.id.clone());
+                        agents.add(row);
+                    }
+                }
+            } else if let Some(holder) = row.parent_id().and_then(|id| self.holders.get_mut(id)) {
+                holder.include(row);
+            }
+        }
+    }
+
+    /// A top ordinary session represents all descendants in Agents, so a
+    /// request under a hidden child stays reachable. Other sessions list
+    /// their direct children; leads have their own tree.
+    pub fn agents_of<'a>(&'a self, id: &'a SessionKey) -> impl Iterator<Item = &'a Row> + 'a {
+        let agents = self.agents.get(id);
+        self.rows().filter(move |row| {
+            row.parent_id() == Some(id)
+                || agents.is_some_and(|group| group.indirect.contains(&row.id))
+        })
+    }
+
+    /// The activity of [`Self::agents_of`] at the last rebuild. None for
+    /// leads and sessions without children.
+    pub fn agent_counts(&self, id: &SessionKey) -> Option<Counts> {
+        self.agents.get(id).map(|agents| agents.counts)
+    }
+
+    /// The only agent that needs the user, if exactly one does.
+    pub fn only_request(&self, id: &SessionKey) -> Option<&SessionKey> {
+        self.agents.get(id)?.only_request.as_ref()
+    }
+
+    /// Whether this row is on screen or represents a child without a row.
+    pub fn represents_on_screen(&self, row: &Row) -> bool {
+        self.on_screen() == Some(&row.id) || self.representative.as_ref() == Some(&row.id)
+    }
+
+    /// A row's place on its shelf, or none if it doesn't show. Active
+    /// leads own their workstreams even during a search. Other sessions
+    /// stand for their families until a search or filter lists each match.
+    pub(super) fn rank(&self, ix: usize, families: &Families, passes: &[Passes]) -> Option<Rank> {
+        let row = &self.rows[ix];
+        if !row.listed() || row.is_delegated() {
+            return None;
+        }
+        let top = families.starter(ix).unwrap_or(ix);
+        let starter = &self.rows[top];
+        let Family::Top(marks) = starter.family else {
+            return None;
         };
-        if let Some(starter) = position(&shown.id).and_then(|ix| families.starter(ix)) {
-            self.open_folds.insert(rows[starter].id.clone());
-            shown.revealed = true;
+        if starter.kind == Kind::Lead && starter.shelf == Shelf::Active {
+            if ix != top {
+                return None;
+            }
+            let shows_child = |&child: &usize| {
+                let child_row = &self.rows[child];
+                !child_row.is_delegated()
+                    && passes[child].filter
+                    && (passes[child].search || passes[ix].search)
+                    && (!child_row.away() || !self.query.is_empty() || self.is_on_screen(child))
+            };
+            return (passes[ix].both() || families.members(ix).iter().any(shows_child))
+                .then_some(marks.rank);
         }
+        if self.query.is_empty() && self.filter.is_empty() {
+            return (ix == top).then_some(marks.rank);
+        }
+        passes[ix].both().then(|| Rank {
+            attention: row.attention(),
+            updated: row.updated,
+        })
     }
 
-    /// The sessions started under top row `top`, never a subagent, that
-    /// the filter shows and that match the search, or whose starter does,
-    /// by `passes`: those its fold draws, then those away from it
-    /// ([`Row::away`]), which its settled line holds instead, but for a
-    /// search, which opens every shelf.
-    pub(super) fn under(
-        &self,
-        families: &Families,
-        top: usize,
-        passes: &[Passes],
-    ) -> (Vec<usize>, Vec<usize>) {
-        let searching = !self.query.is_empty();
-        families
-            .members(top)
-            .iter()
-            .copied()
-            .filter(|&ix| {
-                !self.rows[ix].is_delegated()
-                    && passes[ix].filter
-                    && (passes[ix].search || passes[top].search)
-            })
-            .partition(|&ix| !self.rows[ix].away() || searching)
-    }
-
-    /// Whether top row `top`'s family shows, by `passes`: when its starter
-    /// passes the filter and the search, or any session under it shows,
-    /// or is on screen; a holder's only for its sessions, settled ones too.
-    pub(super) fn family_shows(&self, families: &Families, top: usize, passes: &[Passes]) -> bool {
-        let (drawn, away) = self.under(families, top, passes);
-        if self.rows[top].holder.is_some() {
-            return !drawn.is_empty() || !away.is_empty();
-        }
-        passes[top].both() || !drawn.is_empty() || away.iter().any(|&ix| self.is_on_screen(ix))
-    }
-
-    /// Pushes the fold line under top row `top` when its fold draws any of
-    /// the sessions under it ([`Self::under`]), then, while it's open,
-    /// those, laid out on its shelf; then, unless the fold is closed, the
-    /// settled line over those away from it, with them while that is open
-    /// or the session on screen is one of them. With none to draw, the
-    /// settled line stands alone under the starter.
-    pub(super) fn push_family(
-        &self,
-        items: &mut Vec<Item>,
-        families: &Families,
-        top: usize,
-        passes: &[Passes],
-    ) {
-        let (drawn, away) = self.under(families, top, passes);
-        let fold = (!drawn.is_empty()).then(|| self.push_fold(items, drawn, top, passes));
-        if away.is_empty() || fold == Some(Fold::Closed) {
-            return;
-        }
-        let settled = if away.iter().any(|&ix| self.is_on_screen(ix)) {
-            Fold::Showing
-        } else {
-            self.settled_fold(top)
-        };
-        items.push(Item::Settled(SettledLine {
-            starter: top,
-            count: away.len(),
-            fold: settled,
-        }));
-        if settled != Fold::Closed {
-            items.extend(away.into_iter().map(|ix| self.child_item(top, ix)));
-        }
-    }
-
-    /// Where top row `top`'s settled line, or a lead's done line, is when
-    /// nothing holds it open: as the user left it ([`Self::toggle_settled`]).
+    /// Where a lead's done line is when nothing holds it open.
     pub(super) fn settled_fold(&self, top: usize) -> Fold {
         if self.open_settled.contains(&self.rows[top].id) {
             Fold::Open
@@ -493,73 +453,33 @@ impl SessionList {
     pub(super) fn is_on_screen(&self, ix: usize) -> bool {
         self.on_screen() == Some(&self.rows[ix].id)
     }
-
-    /// Row `ix`, under top row `top` on the active shelf: a holder's session
-    /// on two lines, else a child's line.
-    fn child_item(&self, top: usize, ix: usize) -> Item {
-        match self.rows[top].holder {
-            Some(_) => Item::Held(ix),
-            None => Item::Child(ix),
-        }
-    }
-
-    /// Pushes the fold line under top row `top` over `drawn`, the sessions
-    /// its fold draws, then those while it is open; returns the fold.
-    fn push_fold(
-        &self,
-        items: &mut Vec<Item>,
-        mut drawn: Vec<usize>,
-        top: usize,
-        passes: &[Passes],
-    ) -> Fold {
-        let starter = &self.rows[top];
-        if starter.shelf == Shelf::Active {
-            // Stable, so sessions that tie keep their order, newest first.
-            drawn.sort_by_key(|&ix| self.rows[ix].attention());
-        }
-        let fold = match (passes[top].both(), self.open_folds.contains(&starter.id)) {
-            (false, _) => Fold::Showing,
-            (true, true) => Fold::Open,
-            (true, false) => Fold::Closed,
-        };
-        items.push(Item::Fold(FoldLine {
-            starter: top,
-            counts: Counts::of(drawn.iter().map(|&ix| &self.rows[ix]), starter.kind),
-            fold,
-        }));
-        if fold != Fold::Closed {
-            items.extend(drawn.into_iter().map(|ix| match starter.shelf {
-                Shelf::Active => self.child_item(top, ix),
-                Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
-            }));
-        }
-        fold
-    }
 }
 
-/// For each of `rows`, given as its session and the session that started
-/// it, the index of the row it folds under: the top-most up its parents
-/// that `rows` holds, or `None` for a row that sits on its own. A parent
-/// `rows` lacks ends the walk, as one on another machine does: a key
-/// names its machine. A row whose parents loop sits on its own.
-fn starters(rows: &[(&SessionKey, Option<&SessionKey>)]) -> Vec<Option<usize>> {
+/// A missing parent ends a family; loops stand on their own. Keys include
+/// the machine, so the same session id on another machine doesn't link.
+fn parents(rows: &[(&SessionKey, Option<&SessionKey>)]) -> Vec<Option<usize>> {
     let index: HashMap<&SessionKey, usize> = rows
         .iter()
         .enumerate()
         .map(|(ix, &(id, _))| (id, ix))
         .collect();
-    let parent = |ix: usize| rows[ix].1.and_then(|parent| index.get(parent).copied());
-    (0..rows.len())
+    rows.iter()
+        .map(|(_, parent)| parent.and_then(|id| index.get(id).copied()))
+        .collect()
+}
+
+fn starters(parents: &[Option<usize>]) -> Vec<Option<usize>> {
+    (0..parents.len())
         .map(|ix| {
             let mut seen = HashSet::from([ix]);
             let mut top = None;
-            let mut next = parent(ix);
+            let mut next = parents[ix];
             while let Some(up) = next {
                 if !seen.insert(up) {
                     return None;
                 }
                 top = Some(up);
-                next = parent(up);
+                next = parents[up];
             }
             top
         })
@@ -635,13 +555,13 @@ mod tests {
     }
 
     #[test]
-    fn a_row_folds_under_the_top_most_starter_the_list_holds() {
+    fn a_family_starts_at_the_top_most_starter_the_list_holds() {
         let there = SessionKey::new(MachineId::remote("box"), "lead".into());
         // Each row's session, and the session that started it.
         let table: [(&str, Option<&str>, Option<usize>); 8] = [
             ("lead", None, None),
             ("mid", Some("lead"), Some(0)),
-            // Two levels down, it still folds under the top.
+            // Two levels down, it still belongs to the top.
             ("leaf", Some("mid"), Some(0)),
             // Its starter isn't listed.
             ("orphan", Some("gone"), None),
@@ -666,11 +586,11 @@ mod tests {
             // The same session ID on another machine is another session.
             .chain([None])
             .collect();
-        assert_eq!(starters(&rows), expected);
+        assert_eq!(starters(&parents(&rows)), expected);
     }
 
     /// A session's children are those it started itself, not those they
-    /// started in turn, which fold under the same top row; a starter
+    /// started in turn, which share the same top row; a starter
     /// another session started has its own.
     #[test]
     fn children_of_lists_only_the_sessions_a_session_started_itself() {
@@ -693,14 +613,39 @@ mod tests {
             let expected: Vec<SessionKey> = expected.iter().copied().map(id).collect();
             assert_eq!(got, expected, "started by {starter}");
         }
+
+        // The top session represents even the grandchild that's waiting.
+        let root = id("lead");
+        let waiting = |text| job(text, JobActivity::Waiting, None);
+        list.set_jobs(&here(), vec![waiting("leaf")], Instant::now(), 6);
+        rebuild(&mut list, 6);
+        assert_eq!(list.only_request(&root), Some(&id("leaf")));
+        list.set_jobs(
+            &here(),
+            vec![waiting("leaf"), waiting("w2")],
+            Instant::now(),
+            7,
+        );
+        rebuild(&mut list, 7);
+        assert_eq!(list.only_request(&root), None);
+        assert_eq!(
+            list.agent_counts(&root),
+            Some(Counts {
+                agents: 3,
+                waiting: 2,
+                ..Counts::default()
+            })
+        );
+        let agents: Vec<_> = list
+            .agents_of(&root)
+            .map(|row| row.id.id.as_str())
+            .collect();
+        assert_eq!(agents, ["leaf", "w2", "w1"]);
     }
 
-    /// Sessions a session started fold under it, on its shelf: a settled
-    /// family stays settled together, dated by its newest session, until
-    /// one of it is busy, a session with no saved row yet included, which
-    /// makes it active. It ranks by its most pressing session, and its fold
-    /// line counts who asks, who is Done and who works. The session on
-    /// screen opens the fold it is under once the list knows its starter.
+    /// A family ranks by its newest activity and most pressing session.
+    /// Its summary changes as jobs start or finish, including a job that
+    /// the saved list doesn't know about yet.
     #[test]
     fn a_family_lives_on_its_starters_shelf_and_a_busy_member_keeps_it_active() {
         let mut list = SessionList::default();
@@ -716,17 +661,15 @@ mod tests {
         );
         // At rest, the family sits by its newest session, over Solo.
         rebuild(&mut list, 10);
-        assert_eq!(shown(&list), ["Other", "Lead", "› 2 agents", "Solo"]);
+        assert_eq!(shown(&list), ["Other", "Lead", "Solo"]);
         mark(&mut list, "lead", SessionMark::Done { at: 10 });
         mark(&mut list, "solo", SessionMark::Done { at: 10 });
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["Other", "~", "[Settled 2]"]);
         list.toggle(Shelf::Settled);
-        list.toggle_fold(&id("lead"));
         rebuild(&mut list, 10);
         // Newer than Solo by its newest session, though Lead itself isn't.
-        let settled = ["Lead", "⌄ 2 agents", "  Test", "  Write", "Solo"];
-        assert_eq!(shown(&list)[3..], settled);
+        assert_eq!(shown(&list)[3..], ["Lead", "Solo"]);
 
         let asks = JobSession {
             parent: Some(id("lead")),
@@ -735,67 +678,50 @@ mod tests {
         let writes = job("w1", JobActivity::Working, None);
         list.set_jobs(&here(), vec![asks, writes], Instant::now(), 11);
         rebuild(&mut list, 11);
-        let asking = [
-            "Lead",
-            "⌄ 3 agents, 1 waiting, 1 working",
-            "  job w3",
-            "  Test",
-            "  Write",
-        ];
-        assert_eq!(shown(&list)[..5], asking);
-        assert_eq!(shown(&list)[5..], ["Other", "~", "[Settled 1]", "Solo"]);
+        assert_eq!(shown(&list), ["Lead", "Other", "~", "[Settled 1]", "Solo"]);
+        assert_eq!(
+            list.agent_counts(&id("lead")),
+            Some(Counts {
+                agents: 3,
+                waiting: 1,
+                working: 1,
+                done: 0
+            })
+        );
+        assert_eq!(list.only_request(&id("lead")), Some(&id("w3")));
 
         // Write's turn ends off screen while Test works: the line counts
         // both, and Done ranks the family over Other at rest.
         let testing = || job("w2", JobActivity::Working, None);
         list.set_seen(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![testing()], Instant::now(), 12);
-        list.toggle_fold(&id("lead"));
         rebuild(&mut list, 12);
+        assert_eq!(shown(&list)[..2], ["Lead", "Other"]);
         assert_eq!(
-            shown(&list)[..3],
-            ["Lead", "› 2 agents, 1 done, 1 working", "Other"]
+            list.agent_counts(&id("lead")),
+            Some(Counts {
+                agents: 2,
+                working: 1,
+                done: 1,
+                waiting: 0
+            })
         );
+        assert_eq!(list.only_request(&id("lead")), None);
 
-        // On screen before the list says who started it, it shows on its
-        // own until a poll says, which opens the fold.
-        list.set_on_screen(Some(&id("w4")));
-        let unknown = job("w4", JobActivity::Working, None);
-        list.set_jobs(&here(), vec![testing(), unknown], Instant::now(), 13);
-        rebuild(&mut list, 13);
-        assert_eq!(
-            shown(&list)[..4],
-            ["Lead", "› 2 agents, 1 done, 1 working", "Other", "job w4"]
-        );
-        let known = JobSession {
+        let ask = |text: &str| JobSession {
             parent: Some(id("lead")),
-            ..job("w4", JobActivity::Working, None)
+            ..job(text, JobActivity::Waiting, None)
         };
-        list.set_jobs(&here(), vec![testing(), known], Instant::now(), 14);
-        rebuild(&mut list, 14);
-        let revealed = [
-            "Lead",
-            "⌄ 3 agents, 1 done, 2 working",
-            "  Write",
-            "  job w4",
-            "  Test",
-        ];
-        assert_eq!(shown(&list)[..5], revealed);
+        list.set_jobs(&here(), vec![ask("w1"), ask("w2")], Instant::now(), 13);
+        rebuild(&mut list, 13);
+        assert_eq!(list.agent_counts(&id("lead")).expect("agents").waiting, 2);
+        assert_eq!(list.only_request(&id("lead")), None);
     }
 
-    /// On the active shelf, a session that is settled or snoozed on its own,
-    /// as rho settles one when its last linked pull request merges, leaves
-    /// its family's fold for the settled line at its end: the fold neither
-    /// draws nor counts it, its line says
-    /// nothing of it, it doesn't rank the family, and it isn't on the
-    /// active list that the title's count reads. A search finds it in the
-    /// fold; while it is on screen, as when settled there, the settled line
-    /// is held open over it and the fold still leaves it out; the end of its
-    /// snooze or new activity brings it back, by its shelf's rule; a family
-    /// off the active shelf shows all of it, and so does one snoozed
-    /// together that a busy session wakes.
+    /// A session settled apart from the active family is still reachable
+    /// through Agents and search but its Done doesn't rank the family.
     #[test]
-    fn a_session_settled_on_its_own_leaves_its_active_familys_fold() {
+    fn settled_children_remain_accessible_without_pressing_the_family() {
         let mut list = SessionList::default();
         let snoozed = SavedSession {
             mark: Some(SessionMark::Snoozed { until: 200 }),
@@ -817,11 +743,15 @@ mod tests {
         list.set_seen(&here(), ended(&["w2"]));
         list.set_jobs(&here(), Vec::new(), Instant::now(), 60);
         mark(&mut list, "w2", SessionMark::Done { at: 70 });
-        list.toggle_fold(&id("lead"));
         rebuild(&mut list, 100);
-        // Test's Done would rank Lead over Other.
-        let away = ["Other", "Lead", "⌄ 1 agents", "  Write", "› 2 settled"];
-        assert_eq!(shown(&list), away);
+        assert_eq!(shown(&list), ["Other", "Lead"]);
+        assert_eq!(
+            list.agent_counts(&id("lead")),
+            Some(Counts {
+                agents: 3,
+                ..Counts::default()
+            })
+        );
         let active: Vec<&str> = list
             .rows()
             .filter(|row| row.shelf == Shelf::Active && !row.away())
@@ -831,64 +761,25 @@ mod tests {
 
         list.set_query("test");
         rebuild(&mut list, 100);
-        assert_eq!(shown(&list), ["Lead", "• 1 agents, 1 done", "  Test"]);
+        assert_eq!(shown(&list), ["Test"]);
         list.set_query("");
-        // Opened from elsewhere, as from the lead's Agents, until another
-        // is.
-        list.set_on_screen(Some(&id("w2")));
-        rebuild(&mut list, 100);
-        let opened = [
-            "Other",
-            "Lead",
-            "⌄ 1 agents",
-            "  Write",
-            "• 2 settled",
-            "  Review",
-            "  Test",
-        ];
-        assert_eq!(shown(&list), opened);
-        list.set_on_screen(Some(&id("other")));
-        rebuild(&mut list, 100);
-        assert_eq!(shown(&list), away);
-        list.set_on_screen(None);
         rebuild(&mut list, 200);
-        let woke = [
-            "Other",
-            "Lead",
-            "⌄ 2 agents",
-            "  Review",
-            "  Write",
-            "› 1 settled",
-        ];
-        assert_eq!(shown(&list), woke);
-
+        assert_eq!(list.family(&id("lead")), [id("lead"), id("w3"), id("w1")]);
         list.set_jobs(&here(), vec![testing()], Instant::now(), 210);
         list.set_jobs(&here(), Vec::new(), Instant::now(), 211);
         rebuild(&mut list, 211);
-        let back = [
-            "Lead",
-            "⌄ 3 agents, 1 done",
-            "  Test",
-            "  Review",
-            "  Write",
-            "Other",
-        ];
-        assert_eq!(shown(&list), back);
+        assert_eq!(shown(&list), ["Lead", "Other"]);
 
         // Test merges again, and Lead settles.
         mark(&mut list, "w2", SessionMark::Done { at: 300 });
         mark(&mut list, "lead", SessionMark::Done { at: 300 });
         list.toggle(Shelf::Settled);
         rebuild(&mut list, 300);
-        let settled = [
-            "[Settled 1]",
-            "Lead",
-            "⌄ 3 agents, 1 done",
-            "  Review",
-            "  Test",
-            "  Write",
-        ];
-        assert_eq!(shown(&list)[2..], settled);
+        assert_eq!(shown(&list)[2..], ["[Settled 1]", "Lead"]);
+        list.set_query("test");
+        rebuild(&mut list, 300);
+        assert_eq!(shown(&list), ["[Settled 1]", "Test"]);
+        list.set_query("");
 
         // Snoozed together, then woken by Write's turn.
         for snoozed in ["lead", "w1", "w2", "w3"] {
@@ -897,33 +788,17 @@ mod tests {
         let writes = job("w1", JobActivity::Working, None);
         list.set_jobs(&here(), vec![writes], Instant::now(), 310);
         rebuild(&mut list, 310);
-        let woken = [
-            "Lead",
-            "⌄ 3 agents, 1 done, 1 working",
-            "  Test",
-            "  Review",
-            "  Write",
-        ];
-        assert_eq!(shown(&list)[..5], woken);
+        assert_eq!(shown(&list), ["Lead", "Other"]);
+        assert_eq!(
+            list.agent_counts(&id("lead")),
+            Some(Counts {
+                agents: 3,
+                done: 1,
+                working: 1,
+                waiting: 0
+            })
+        );
     }
-
-    /// An active family whose sessions are all settled on their own shows
-    /// no fold line, only the settled line, which opens into them.
-    #[test]
-    fn a_family_of_only_settled_sessions_shows_its_settled_line_alone() {
-        let mut list = SessionList::default();
-        let merged = SavedSession {
-            mark: Some(SessionMark::Done { at: 5 }),
-            ..started("w1", "Write", 4, "lead")
-        };
-        list.set_saved(&here(), vec![saved("lead", Some("Lead"), 6), merged]);
-        rebuild(&mut list, 10);
-        assert_eq!(shown(&list), ["Lead", "› 1 settled"]);
-        list.toggle_settled(&id("lead"));
-        rebuild(&mut list, 10);
-        assert_eq!(shown(&list), ["Lead", "⌄ 1 settled", "  Write"]);
-    }
-
     /// Active leads list first, under their header, each a card over the
     /// workstreams it started, closed by `--`, then the other active
     /// sessions, which alone the active shelf counts; a settled lead lists
@@ -965,6 +840,12 @@ mod tests {
         ];
         assert_eq!(shown(&list), listed);
         assert_eq!(list.count(Shelf::Active), 1);
+        let counts = list.family_counts(|_, _, _| Vec::new());
+        assert_eq!(
+            counts.machines[&here()],
+            4,
+            "the lead and its workstream count once"
+        );
 
         let writes = job("w1", JobActivity::Working, None);
         list.set_jobs(&here(), vec![writes], Instant::now(), 11);
@@ -1007,12 +888,10 @@ mod tests {
         assert_eq!(shown(&list), kept);
     }
 
-    /// A search or a filter that shows only sessions a session started
-    /// shows their starter with the fold held open and only those sessions;
-    /// one that shows the starter shows the rest of its family the filter
-    /// shows, folded as the user left it.
+    /// Only matches appear. A started session has its own rank and
+    /// selection in results; when hidden, its parent represents it.
     #[test]
-    fn a_search_that_matches_a_member_shows_its_starter_with_the_fold_open() {
+    fn search_and_project_filters_list_matching_sessions_individually() {
         let mut list = SessionList::default();
         list.set_saved(
             &here(),
@@ -1026,25 +905,29 @@ mod tests {
                 saved("other", Some("Other work"), 2),
             ],
         );
+        let roots = |ix: usize| match ix {
+            0 => ("atlas", Path::new("/w")),
+            _ => ("srv", Path::new("/srv")),
+        };
         let relist = |list: &mut SessionList| {
-            let roots = |ix: usize| match ix {
-                0 => ("atlas", Path::new("/w")),
-                _ => ("srv", Path::new("/srv")),
-            };
             list.rebuild(10, &HashSet::new(), super::super::tests::named(roots));
         };
+        let counts = list.family_counts(super::super::tests::named(roots));
+        assert_eq!(counts.projects[&Place::new(here(), "/w")], 3);
+        assert_eq!(counts.machines[&here()], 4);
+        list.set_on_screen(Some(&id("w1")));
         list.set_query("write");
         relist(&mut list);
-        let write = ["Plan the release", "• 1 agents", "  Write the parser"];
-        assert_eq!(shown(&list), write);
+        assert_eq!(shown(&list), ["Write the parser"]);
         assert_eq!(list.count(Shelf::Active), 1);
 
         list.set_query("plan");
         relist(&mut list);
-        assert_eq!(shown(&list), ["Plan the release", "› 2 agents"]);
+        assert_eq!(shown(&list), ["Plan the release"]);
+        assert!(list.represents_on_screen(list.row(&id("lead")).expect("starter")));
 
-        // Kept to the starter's project: only Write folds under it, and
-        // the line says nothing of Test, which asks out of sight.
+        // Test asks outside the chosen project; the other sessions keep
+        // their own ranks.
         list.set_query("");
         let asks = job("w2", JobActivity::Waiting, None);
         list.set_jobs(&here(), vec![asks], Instant::now(), 10);
@@ -1054,28 +937,20 @@ mod tests {
         relist(&mut list);
         assert_eq!(
             shown(&list),
-            ["Plan the release", "› 1 agents", "Other work"]
+            ["Write the parser", "Plan the release", "Other work"]
         );
-
-        // Kept to another project, the starter shows only for Test.
+        assert!(list.represents_on_screen(list.row(&id("w1")).expect("shown child")));
+        assert!(!list.represents_on_screen(list.row(&id("lead")).expect("starter")));
         filter.toggle_project(&Place::new(here(), "/w"));
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
         relist(&mut list);
-        let srv = [
-            "Plan the release",
-            "• 1 agents, 1 waiting",
-            "  Test the parser",
-        ];
-        assert_eq!(shown(&list), srv);
+        assert_eq!(shown(&list), ["Test the parser"]);
     }
 
-    /// A session's subagents show nowhere in the list, not under it, not
-    /// in its fold line's count, and not for a search of their titles, while
-    /// the session it started shows under it; its children are still both,
-    /// for its Agents tab. A subagent that asks ranks its family first. One whose parent the list doesn't
-    /// hold isn't listed at all, with all under it. An old finished run, as
-    /// the daemon keeps, doesn't wake a settled family.
+    /// Subagents rank a family and appear in Agents but never list, even
+    /// in search. Orphan subagents and their descendants count nowhere.
+    /// An old finished run doesn't wake a settled family.
     #[test]
     fn subagents_list_nowhere_but_rank_their_family() {
         let mut list = SessionList::default();
@@ -1104,9 +979,17 @@ mod tests {
             subagent("a4", JobActivity::Waiting, "a3"),
         ];
         list.set_jobs(&here(), jobs, Instant::now(), 13);
-        list.toggle_fold(&id("lead"));
         rebuild(&mut list, 13);
-        assert_eq!(shown(&list), ["Lead", "⌄ 1 agents", "  Write", "Other"]);
+        assert_eq!(shown(&list), ["Lead", "Other"]);
+        assert_eq!(
+            list.agent_counts(&id("lead")),
+            Some(Counts {
+                agents: 3,
+                waiting: 1,
+                ..Counts::default()
+            })
+        );
+        assert_eq!(list.only_request(&id("lead")), Some(&id("a1")));
         let lead = id("lead");
         let mut children: Vec<&str> = list
             .children_of(&lead)

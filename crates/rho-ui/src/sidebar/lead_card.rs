@@ -20,8 +20,8 @@ use gpui_kit::{
 
 use super::children::nested_line;
 use super::{
-    project_line, status, title_line, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS,
-    LINE_REMS, NEST_REMS, SHELVED_PAD_REMS, TITLE_REMS,
+    project_line, status, title_line, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS,
+    NEST_REMS, SHELVED_PAD_REMS, TITLE_REMS,
 };
 use crate::design::space;
 use crate::machines::SessionKey;
@@ -53,10 +53,7 @@ pub(super) const LEAD_REMS: f32 = CARD_PAD_REMS
 pub(super) const TWO_LINE_REMS: f32 =
     TITLE_REMS + LINE_REMS + 2. * SHELVED_PAD_REMS + 2. * GUTTER_REMS;
 
-/// How far past the lead's content a row under it sets its glyph. Its
-/// highlight stays as wide as the lead's ([`Indent::Flush`]); a started
-/// session's row sets its highlight [`NEST_REMS`] in instead, and its glyph
-/// a slot's `px_2` (0.5 rem) inside that, so the two glyphs line up.
+/// Align a workstream with the disclosure on its Done line.
 const UNDER: Rems = Rems(NEST_REMS - 0.5);
 
 /// Whether a card draws the hairline along its top.
@@ -157,7 +154,7 @@ impl SidebarView {
             .child(project_line(&row.element_id, projects, lit, theme).child(right))
             .child(title);
         let height = LEAD_REMS - CARD_PAD_REMS;
-        let frame = Self::row_frame(rems(height), row, Indent::Flush, state, inner, view, cx);
+        let frame = Self::row_frame(rems(height), row, state, inner, view, cx);
         card_piece(frame, LEAD_REMS, Piece::Top(top), theme)
     }
 
@@ -277,15 +274,7 @@ impl SidebarView {
                 theme,
             )))
             .children(self.machine_tag(row, cx));
-        let frame = Self::row_frame(
-            rems(TWO_LINE_REMS),
-            row,
-            Indent::Flush,
-            state,
-            inner,
-            view,
-            cx,
-        );
+        let frame = Self::row_frame(rems(TWO_LINE_REMS), row, state, inner, view, cx);
         // A finished one rises into place as the user opens the done line.
         let opened = self
             .done_toggled
@@ -407,11 +396,10 @@ fn phase_mark(phase: Phase, theme: &Theme) -> (Lucide, Hsla) {
         Phase::NeedsYou => (Lucide::CircleAlert, theme.warning),
         Phase::CantRestore => (Lucide::TriangleAlert, theme.warning),
         Phase::Done | Phase::CiPassed => (Lucide::CircleCheck, theme.success),
-        Phase::Working => (Lucide::CircleDashed, theme.blue),
         Phase::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
         Phase::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
         Phase::CiFailing => (Lucide::CircleX, theme.danger),
-        Phase::CiRunning => (Lucide::CircleDashed, theme.muted_foreground),
+        Phase::Working | Phase::CiRunning => (Lucide::CircleDashed, theme.muted_foreground),
         Phase::Merged => pr(PullRequestState::Merged),
         Phase::Draft => pr(PullRequestState::Draft),
         Phase::Closed => pr(PullRequestState::Closed),

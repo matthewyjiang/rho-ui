@@ -1103,7 +1103,7 @@ fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, c
 }
 
 impl RenderOnce for Composer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let quotes = self.render_quotes(cx);
         let attachments = self.render_attachments(cx);
         let refusal = self.render_refusal(cx);
@@ -1147,11 +1147,6 @@ impl RenderOnce for Composer {
             rems(0.75)
         };
         let theme = cx.theme();
-        let border = if takes_input && self.state.focus_handle(cx).is_focused(window) {
-            theme.ring.opacity(0.65)
-        } else {
-            theme.input
-        };
         let input_box = v_flex()
             .id("composer")
             .test_support()
@@ -1162,7 +1157,7 @@ impl RenderOnce for Composer {
             .pb_2()
             .rounded(theme.radius_2xl())
             .border_1()
-            .border_color(border)
+            .border_color(theme.input)
             .bg(theme.secondary)
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
             .on_drop(move |paths: &ExternalPaths, _, cx| {

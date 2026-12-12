@@ -4,10 +4,12 @@ title: Child sessions and subagents
 
 A session can start two kinds of children:
 
-- **Child sessions**, which it starts with Rho's `sessions` tool. Each is a full session of its own that stays after its starter is gone, and then lists on its own. They fold under their starter in the sidebar, one level deep: what a child starts folds under the same top session.
+- **Child sessions**, which it starts with Rho's `sessions` tool. Each is a full session of its own that stays after its starter is gone, and then lists on its own. The inbox shows the starter rather than a row for each child. Search for a child by name to open it directly.
 - **Subagents**, which its `agent` tool runs. A subagent's result returns into its parent's turn, and its session belongs to the parent. Subagents aren't in the sidebar. See [Subagents](./subagents).
 
-**Agents** lists a session's children of both kinds, but not the ones those started. A lead's lists its whole tree, its orchestrators' workers too. Background processes and workflow runs are listed under Background work instead.
+**Agents** lists both kinds. The top session includes its whole family; a child session lists its own children. A lead's lists its whole tree, its orchestrators' workers too. Background processes and workflow runs are listed under Background work instead.
+
+If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
 
 ## In the transcript
 

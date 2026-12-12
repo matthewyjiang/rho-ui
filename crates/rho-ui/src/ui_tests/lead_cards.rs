@@ -6,7 +6,6 @@ use rho_ui_core::fake_daemon::Pose;
 use rho_ui_core::{PullRequestRollup as Ci, PullRequestState as Pr};
 
 use super::*;
-use crate::design;
 
 /// The user's sidebar width, 400 px, and its narrowest default, 288 px.
 const WIDE_REMS: f32 = 25.;
@@ -468,17 +467,11 @@ fn a_lead_card_shows_what_needs_you_and_its_workstreams() {
 }
 
 /// The same card in the narrowest default sidebar, 288 px: each row keeps
-/// its title, and what follows it, inside the card. A plain session's
-/// started rows keep their PR mark; a runtime gives way first.
+/// its title, and what follows it, inside the card.
 #[test]
 fn a_lead_card_fits_a_narrow_sidebar() {
     let mut tree = open("lead-cards-narrow", NARROW_REMS, &busy(), busy_ready);
     let ui = &mut tree.ui;
-    ui.fake().run_on_claude("c-jank");
-    ui.click("session-local-p-scroll-fold");
-    ui.wait_until("the started rows", |window, _, _| {
-        is_visible(window, "session-local-c-jank-pr")
-    });
     ui.shot("narrow");
     let streams = ["o-sidebar", "o-picker", "o-agent", "o-e2e", "s-fold"];
     let asks = ["o-sidebar", "w-fold", "w-keys", "w-depth"];
@@ -497,15 +490,6 @@ fn a_lead_card_fits_a_narrow_sidebar() {
             assert!(row.right() <= sidebar.right(), "{row:?} in {sidebar:?}");
             assert!(title.right() <= row.right(), "{title:?} in {row:?}");
             assert!(under.right() <= row.right(), "{under:?} in {row:?}");
-        }
-        let child = row("c-jank");
-        let title = at(format!("{child}-title"));
-        let pr = at(format!("{child}-pr"));
-        assert!(title.right() <= pr.left(), "{title:?} before {pr:?}");
-        assert!(pr.right() <= at(child.clone()).right(), "the PR mark stays");
-        if is_visible(window, format!("{child}-runtime")) {
-            let least = design::ROW_TITLE_LEAST.to_pixels(window.rem_size());
-            assert!(title.size.width >= least - px(0.5), "{title:?}");
         }
     });
 }

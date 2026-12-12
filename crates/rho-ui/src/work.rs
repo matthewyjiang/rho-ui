@@ -22,7 +22,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     text::{RenderedText, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -898,9 +898,7 @@ pub(crate) fn turn_header(
         .id(SharedString::from(format!("worked-{turn}")))
         .test_support()
         .aria_label(label)
-        .when(running, |line| {
-            line.text_color(cx.theme().blue).font_medium()
-        })
+        .when(running, StyledExt::font_medium)
         .child(Separator::horizontal().flex_1())
         .when(fold.is_some(), |this| {
             this.on_click(move |_, window, cx| on_click(window, cx))

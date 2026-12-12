@@ -257,10 +257,7 @@ fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     fake.hold(Answers::HistoryPages);
     let target = fake.target();
     let mut ui = Harness::open("paging-turn", target, Some(fake), Projects::default());
-    ui.wait_until("the fold", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
-    });
-    ui.click("session-local-s1-fold");
+    ui.search_sidebar("Walk the tree");
     ui.click("session-local-w9");
     ui.wait_for_session("w9 caught up", |session| {
         session.id().as_str() == "w9" && !session.is_replaying()

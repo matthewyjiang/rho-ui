@@ -1,6 +1,6 @@
-//! A session's agents: the sessions it started fold under its row in the
-//! sidebar, and its subagents show only in its Agents tab. In its
-//! transcript, each has a card after the call that started it, which opens
+//! A session counts both started sessions and subagents in its activity
+//! and lists both in its Agents tab. In its transcript, each
+//! has a card after the call that started it, which opens
 //! it; a subagent's result joins its card. Once a subagent's run ended,
 //! the user can follow it up in its session, on rho's own loop.
 
@@ -20,13 +20,9 @@ fn shoot_unhovered(ui: &mut Harness, step: &str) {
     ui.shot(step);
 }
 
-/// A session's subagent isn't listed in the sidebar, while a session it
-/// started on Claude Code folds under its row, the fold line counting only
-/// it, marking its pull request's state. The session's Agents tab lists
-/// both, and opens the subagent under its parent, which the sidebar still
-/// doesn't list.
+/// The starter's menu opens both kinds of agents even while it's busy.
 #[test]
-fn only_the_sessions_a_session_started_fold_under_it() {
+fn the_starters_menu_opens_agents_including_subagents() {
     let mut ui = Harness::start("agents", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -49,20 +45,16 @@ fn only_the_sessions_a_session_started_fold_under_it() {
     // Its pictures are never asked for: a row marks only the PR's state.
     fake.open_pull_request(&SessionId::from("w1"), "http://127.0.0.1:9");
 
-    ui.wait_for_label("session-local-new-1-fold", "1 agent · 1 working");
-    ui.click("session-local-new-1-fold");
-    ui.wait_until("the started session under its parent", |window, _, _| {
-        is_visible(window, "session-local-w1")
-    });
+    ui.search_sidebar("tokenizer");
     ui.wait_for_label("session-local-w1-pr", "#12, checks failing");
-    ui.act(|window, cx| {
-        assert!(!is_visible(window, "session-local-sub-1"), "the subagent");
-        window.press("secondary-alt-b", cx);
-    });
+    ui.search_sidebar("");
+    ui.act(|window, cx| window.right_click("session-local-new-1", cx));
+    click_menu_item(&mut ui, "Open Agents");
     ui.settle();
     let rows = ["agents-item-local-sub-1", "agents-item-local-w1"];
     ui.wait_until("both in the Agents tab", |window, _, _| {
         rows.iter().all(|row| is_visible(window, *row))
+            && !is_visible(window, "session-local-sub-1")
     });
     shoot_unhovered(&mut ui, "running");
 
@@ -430,7 +422,7 @@ const STARTER: &str = "rho-ui 0.5.0 and rho 3.8.0 takeaways for the next release
 
 /// A question rho gave the session that started a child's turn is that
 /// session's to answer: the child's row says it asks that session, and
-/// neither its fold line nor the rail counts it as needing the user, though
+/// neither the starter's activity nor the rail counts it as needing the user, though
 /// it stays answerable once opened. Once rho takes it back from the
 /// starter it needs the user, open or not: from a rho before 3.12, as
 /// here, only the jobs say so; a later one's stream does too (see
@@ -445,21 +437,15 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("asking-starter", target, Some(fake), Projects::default());
-    ui.wait_until("the starter over its fold", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
+    let summary = "session-local-s1-agents";
+    ui.wait_until("the starter", |window, _, _| {
+        is_visible(window, "session-local-s1")
     });
     ui.fake().prompt_from_starter("w1", "questions");
-    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 working");
-    ui.click("session-local-s1-fold");
+    ui.wait_for_label(summary, "1 agent · 1 working");
+    ui.search_sidebar("parser");
     let asking = format!("Asking {STARTER}");
     ui.wait_for_label("session-local-w1-asking", &asking);
-    ui.act(|window, _| {
-        let width = |id| bounds(window, id).expect("drawn").size.width;
-        assert!(
-            width("session-local-w1-title") >= width("session-local-w1-asking"),
-            "the starter's long title gives way to the child's"
-        );
-    });
     ui.shot("asking");
     ui.toggle_pane("toggle-sidebar");
     ui.wait_until("the rail", |window, _, _| {
@@ -484,10 +470,12 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     );
     // The starter's turn ended without answering it.
     ui.fake().move_question("w1", None);
-    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 needs you");
-    assert!(ui
-        .label("session-local-w1-busy")
-        .is_some_and(|label| label.starts_with("Needs you")));
+    ui.wait_until("the question now needs the user", |window, _, _| {
+        label_of(window, "session-local-w1-busy")
+            .is_some_and(|label| label.starts_with("Needs you"))
+    });
+    ui.search_sidebar("");
+    ui.wait_for_label(summary, "1 agent · 1 needs you");
     ui.click("question-lang-rust");
     ui.click("questions-next");
     ui.click("questions-submit");
@@ -496,10 +484,17 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     });
 
     // The starter's next turn asks an approval, which only the user gives.
+    ui.click("session-local-old");
+    ui.wait_for_session("another session open", |session| {
+        session.id().as_str() == "old"
+    });
     ui.fake().prompt_from_starter("w1", "ls");
-    ui.wait_for_session("the approval", |session| !session.inputs().is_empty());
-    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 needs you");
-    assert!(ui
-        .label("session-local-w1-busy")
-        .is_some_and(|label| label.starts_with("Needs you")));
+    ui.wait_for_label(summary, "1 agent · 1 needs you");
+    ui.click(summary);
+    ui.wait_for_session("the worker needing approval", |session| {
+        session.id().as_str() == "w1" && session.waits_on_person()
+    });
+    ui.wait_until("the approval to answer", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
 }

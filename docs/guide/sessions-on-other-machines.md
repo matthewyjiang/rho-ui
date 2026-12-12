@@ -10,14 +10,14 @@ Once two machines are [linked](./linked-machines), an agent on either can start 
 
 ## In the session list
 
-![A worker on the mac, under the lead on this machine](/shots/sessions-on-mac.webp)
+![A search result for a worker running on the mac](/shots/sessions-on-mac.webp)
 
-The session folds under its starter, as a [child session](./child-sessions) does, marked "on mac". The mark adds a moon while that machine is asleep, "unreachable" while it can't be reached, and "detached" once the machines were unlinked.
+The starter’s **Agents** tab lists the [child session](./child-sessions). Searching for the child shows it with the machine it runs on. The mark adds a moon while that machine is asleep, "unreachable" while it can't be reached, and "detached" once the machines were unlinked.
 
 - **Add the machine to Rho UI to open its sessions.** Without it, the starter's machine still lists each such session as last heard of, so the family stays whole, but Rho UI can't open it, and what it shows may be long over.
 - **One session, one row**, even when Rho UI reaches both machines.
 
-A session an outside agent started through a machine's MCP server, such as Grok or Claude Desktop calling `rho mcp serve` on node0, has no starter session. On node0 it folds under a row named for the token the agent called with, such as "grok via MCP". On the machine it runs on, it lists on its own, marked "from node0 · grok" in its row and its header, by the name node0's Rho gives itself.
+A session an outside agent started through a machine's MCP server, such as Grok or Claude Desktop calling `rho mcp serve` on node0, has no starter session. The session appears in the inbox under its own title, with the client name and the machine where it runs. The [group actions](./session-families) apply to sessions started with the same token on node0.
 
 ## Hearing back
 

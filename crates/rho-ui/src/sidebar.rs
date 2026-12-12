@@ -14,14 +14,9 @@
 //! seen.
 //! Right-click a row for its menu, which also renames it in place. A shelf
 //! opens from its header into one-line rows, its newest 25 at first, and
-//! Show more under them adds 25 more at a time. A session another session
-//! started is drawn indented under it (never a subagent, which only the
-//! session's Agents tab lists), behind a line that counts them and
-//! opens on a click, or by itself when one of them comes on screen, or
-//! while the search or the filter shows some of them and not their starter.
-//! Hovering one offers Settle; settled, it moves to a line at the fold's
-//! end that opens into them, each offering Restore, and stays open while
-//! one of them is on screen.
+//! Show more under them adds 25 more at a time. A starter's activity
+//! opens its Agents tab or a single waiting agent. Sessions started via
+//! MCP appear in the same inbox and name the client that started them.
 //! Hovering a row shows its details in a card. The filter beside the
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
@@ -83,7 +78,6 @@ use crate::{
         Presence, SessionKey,
     },
     motion::{Heading, Openness, Pace},
-    pr_mark::{mark_label, pr_mark},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
@@ -113,8 +107,7 @@ const PAD_REMS: f32 = 0.625;
 /// Outside the highlight, so neighbours' highlights don't touch.
 const GUTTER_REMS: f32 = 0.0625;
 
-/// An active row's height. Every active row has it, so a row without a
-/// branch keeps the space.
+/// A draft keeps room for all three lines.
 const ROW_REMS: f32 =
     2. * LINE_REMS + TITLE_REMS + 2. * space::PART.0 + 2. * PAD_REMS + 2. * GUTTER_REMS;
 
@@ -136,12 +129,10 @@ const ASKING_LABEL_REMS: f32 = 9.;
 /// A shelf header's height.
 const HEADER_REMS: f32 = 2.5;
 
-/// The line under a session that started others: one line of text, padded
-/// as the lines of a row are apart.
+/// The Done line in a lead card.
 const FOLD_REMS: f32 = LINE_REMS + 2. * space::PART.0 + 2. * GUTTER_REMS;
 
-/// How far the sessions a session started, and the line over them, sit in
-/// from its row: about a badge's width.
+/// Inset for the finished workstreams in a lead card.
 const NEST_REMS: f32 = 1.25;
 
 /// The sidebar's top row, open or collapsed, so the toggle sits at the same
@@ -151,12 +142,11 @@ fn top_row() -> Rems {
 }
 
 mod children;
-use children::Under;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
 pub(crate) use elsewhere::origin_tag;
 mod filter;
-mod holder;
+mod inbox;
 mod lead_card;
 pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
@@ -167,19 +157,19 @@ use rail::{toggle_button, Layout};
 
 /// Each item's height. The gap's comes from the list's height instead; see
 /// [`SidebarView::render_list`].
-fn item_rems(item: Item) -> f32 {
-    match item {
-        Item::Draft(_) | Item::Session(_) => ROW_REMS,
-        Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
-        Item::Holder(_) => holder::HOLDER_ROW_REMS,
-        Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
-        Item::Fold(_) | Item::Settled(_) | Item::LeadDone(_) => FOLD_REMS,
-        Item::Child(_) => children::CHILD_ROW_REMS,
-        Item::Held(_) => children::HELD_ROW_REMS,
-        Item::Lead(_) => lead_card::LEAD_REMS,
-        Item::Ask(_) | Item::Stream(_) => lead_card::TWO_LINE_REMS,
-        Item::LeadEnd => lead_card::CARD_END_REMS,
-        Item::Gap => 0.,
+impl SidebarView {
+    fn item_rems(&self, item: Item, cx: &App) -> f32 {
+        match item {
+            Item::Draft(_) => ROW_REMS,
+            Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
+            Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
+            Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
+            Item::LeadDone(_) => FOLD_REMS,
+            Item::Lead(_) => lead_card::LEAD_REMS,
+            Item::Ask(_) | Item::Stream(_) => lead_card::TWO_LINE_REMS,
+            Item::LeadEnd => lead_card::CARD_END_REMS,
+            Item::Gap => 0.,
+        }
     }
 }
 
@@ -240,8 +230,7 @@ impl ShelfAction {
     /// whose family is busy. Nor does a pinned one, which stays active
     /// until unpinned, or one its daemon has saved nothing of, which it
     /// keeps no mark for. One a session started moves with that one, but
-    /// in an active family it settles on its own, leaving the fold for its
-    /// settled line ([`Row::away`]), and Restore brings it back. Not while
+    /// in an active family it settles on its own. Not while
     /// its family rests settled, as one busy session keeps it active: that
     /// settle would leave it where it is.
     fn for_row(row: &Row) -> &'static [ShelfAction] {
@@ -313,6 +302,8 @@ pub(crate) enum SidebarEvent {
         parent: SessionKey,
         title: SharedString,
     },
+    /// Show the agents of the given session.
+    Agents(SessionKey),
     NewSession,
     /// Show a draft for a new lead.
     NewLead,
@@ -811,9 +802,7 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    /// Puts session `id` on screen, opening the fold it is under and, for
-    /// one settled on its own, holding the settled line open while it is
-    /// on screen.
+    /// Records which session the pane is showing.
     pub(crate) fn set_active(&mut self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
@@ -975,7 +964,7 @@ impl SidebarView {
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         self.list.rebuild(time::now_unix(), &watching, named);
         // Every session on the active shelf the filter shows has its PRs
-        // listed by its daemon, under a closed fold too, as what it watches
+        // listed by its daemon, even when only its starter shows, as what it watches
         // ranks its family; so has every top row drawn there, a starter
         // shown for its sessions included, every lead, drawn or folded,
         // every workstream drawn with its workers, which its rollup reads
@@ -1022,11 +1011,6 @@ impl SidebarView {
 
     fn show_more(&mut self, which: Shelf, cx: &mut Context<'_, Self>) {
         self.list.show_more(which);
-        self.rebuild(cx);
-    }
-
-    fn toggle_fold(&mut self, starter: &SessionKey, cx: &mut Context<'_, Self>) {
-        self.list.toggle_fold(starter);
         self.rebuild(cx);
     }
 
@@ -1378,23 +1362,9 @@ impl SidebarView {
                     let row = self.list.row_at(row);
                     self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
-                Item::Holder(row) => {
-                    let row = self.list.row_at(row);
-                    self.render_holder(row, tag(row), cx)
-                }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Leads(line) => Self::render_leads_header(line, cx),
                 Item::Sessions => Self::render_sessions_header(),
-                Item::Fold(line) => self.render_fold(line, cx),
-                Item::Settled(line) => self.render_settled(line, cx),
-                Item::Child(row) => {
-                    let row = self.list.row_at(row);
-                    self.render_child(row, Under::Session, clock, &view, cx)
-                }
-                Item::Held(row) => {
-                    let row = self.list.row_at(row);
-                    self.render_child(row, Under::Holder, clock, &view, cx)
-                }
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(row) => {
                     let row = self.list.row_at(row);
@@ -1427,55 +1397,6 @@ impl SidebarView {
         let added = added.iter().map(|&ix| workspaces.get(ix));
         let own = own.map(|ix| workspaces.get(ix));
         session_projects(kind, own, added, Some(self.projects.read(cx)))
-    }
-
-    fn render_row(
-        &self,
-        row: &Row,
-        machine: Option<MachineTag>,
-        clock: Clock,
-        view: &WeakEntity<Self>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let workspace = self.workspaces.read(cx).get(row.workspace);
-        let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
-        let state = self.row_state(row);
-        let right = state
-            .hovered
-            .then(|| self.render_actions(row, cx))
-            .flatten()
-            .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
-        let inner = v_flex()
-            .id(SharedString::from(&row.element_id))
-            .test_support()
-            .gap(space::PART)
-            .py(rems(PAD_REMS))
-            .child(
-                project_line(&row.element_id, projects, surface(state, theme), theme).child(right),
-            )
-            .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
-                    .into_any_element()
-            }))
-            .child(branch_line(
-                workspace.branch.clone(),
-                self.prs.read(cx).mark(&row.id).map(|mark| {
-                    pr_mark(&mark, theme)
-                        // Apart from the branch before it.
-                        .when(workspace.branch.is_some(), Styled::ml_1)
-                        .id(SharedString::from(format!("{}-pr", row.element_id)))
-                        .test_support()
-                        .aria_label(mark_label(&mark))
-                        .flex_shrink_0()
-                        .into_any_element()
-                }),
-                self.row_origin_tag(row, cx),
-                machine.map(|tag| (format!("{}-machine", row.element_id).into(), tag)),
-                theme,
-            ));
-        Self::row_frame(rems(ROW_REMS), row, Indent::Family, state, inner, view, cx)
-            .into_any_element()
     }
 
     /// A draft, laid out as an active session: workspace, Draft or on
@@ -1576,19 +1497,15 @@ impl SidebarView {
 
     fn row_state(&self, row: &Row) -> RowState {
         RowState {
-            active: self.list.on_screen() == Some(&row.id),
+            active: self.list.represents_on_screen(row),
             hovered: self.hover.as_ref().is_some_and(|hover| hover.id == row.id),
         }
     }
 
-    /// What every session row shares: its slot in the list, set in as
-    /// `indent` says, the highlight, hover tracking, a click that opens the
-    /// session and the context menu. Kit has no list-item element with a
-    /// fixed height for `v_virtual_list`, so rows are laid out by hand.
+    /// Common highlight, hover tracking, opening and context menu.
     fn row_frame<E>(
         height: Rems,
         row: &Row,
-        indent: Indent,
         state: RowState,
         inner: E,
         view: &WeakEntity<Self>,
@@ -1633,15 +1550,7 @@ impl SidebarView {
                 })
                 .into_any_element()
         };
-        div()
-            .h(height)
-            .px_2()
-            .when(
-                indent == Indent::Family && matches!(row.family, Family::Started { .. }),
-                |this| this.pl(rems(NEST_REMS)),
-            )
-            .py(rems(GUTTER_REMS))
-            .child(inner)
+        div().h(height).px_2().py(rems(GUTTER_REMS)).child(inner)
     }
 
     /// The moves a one-line row offers, Settle and Restore, as buttons with
@@ -1761,15 +1670,7 @@ impl SidebarView {
             .ml_3()
             .content(move |_, _, cx| card.render(cx));
         let view = cx.weak_entity();
-        let line = Self::row_frame(
-            rems(SHELVED_ROW_REMS),
-            row,
-            Indent::Family,
-            state,
-            line,
-            &view,
-            cx,
-        );
+        let line = Self::row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
         div()
             .w_full()
             .h(rems(SHELVED_ROW_REMS))
@@ -1931,7 +1832,7 @@ impl SidebarView {
             .list
             .items()
             .iter()
-            .map(|&item| size(Pixels::ZERO, rem * item_rems(item)))
+            .map(|&item| size(Pixels::ZERO, rem * self.item_rems(item, cx)))
             .collect();
         // The gap takes whatever height the rows leave, pushing the shelves
         // to the bottom; once they overflow it is gone.
@@ -2647,16 +2548,6 @@ fn age_width(window: &Window) -> Pixels {
         .unwrap_or_default()
 }
 
-/// Where a row's slot sets its highlight in from the sidebar's edge.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Indent {
-    /// Under the session that started it, if one did.
-    Family,
-    /// As far as a top row's, whoever started it: a lead card's rows,
-    /// which set their content in instead.
-    Flush,
-}
-
 /// How a row is lit: open in the pane, under the pointer, or both.
 #[derive(Clone, Copy)]
 struct RowState {
@@ -2838,7 +2729,7 @@ pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement
 /// that links the session shows it the same way.
 pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
     let (icon, color) = match status {
-        Status::Working(_) => (Lucide::CircleDashed, theme.blue),
+        Status::Working(_) => (Lucide::CircleDashed, theme.muted_foreground),
         Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
         Status::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
         Status::Background | Status::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
@@ -2988,7 +2879,37 @@ fn row_menu(
                 })),
         );
     }
+    if view
+        .upgrade()
+        .is_some_and(|view| view.read(cx).list.agent_counts(&row.id).is_some())
+    {
+        let id = row.id.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Open Agents")
+                .icon(Icon::new(Lucide::Network))
+                .on_click(on_view(view, move |_, _, cx| {
+                    cx.emit(SidebarEvent::Agents(id.clone()));
+                })),
+        );
+    }
     menu = move_menu(menu, view, row, window, cx);
+    if let Some(group) = view.upgrade().and_then(|view| {
+        let list = &view.read(cx).list;
+        let parent = list.shelf_row(list.row(&row.id)?.parent_id()?)?;
+        (parent.holder().is_some()
+            && parent.shelf == row.shelf
+            && !ShelfAction::for_row(parent).is_empty())
+        .then(|| MenuRow::new(parent))
+    }) {
+        let target = view.clone();
+        menu = menu.submenu_with_icon(
+            Some(Icon::new(Lucide::Plug)),
+            format!("All via {}", group.title),
+            window,
+            cx,
+            move |menu, window, cx| move_menu(menu, &target, &group, window, cx),
+        );
+    }
     copy_menu(menu, row, window, cx)
         .separator()
         .item(delete_item(view, row))

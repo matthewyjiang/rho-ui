@@ -1,11 +1,5 @@
-//! What a row says of a machine rho-ui can't reach: a moon after the
-//! machine's name while it is asleep, and on a session another machine's
-//! session started, a machine tag on its line naming the machine it runs
-//! on ("on mac"), with its moon, "unreachable", or "detached" once the two
-//! machines were unlinked. A session an outside agent of a linked machine
-//! started says the same under its holder's row, on a line of its own;
-//! folded under nothing, where it came from ("from node0 · grok"), as its
-//! session header does.
+//! Where a linked session runs and how its machine is reachable. A lead
+//! card uses “on mac”; a flat inbox row uses the machine name alone.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Theme};
@@ -107,7 +101,7 @@ impl SidebarView {
             }
         };
         let tag = MachineTag {
-            label: format!("on {label}").into(),
+            label,
             icon: machines.icon(machine),
             asleep: away == Some(Away::Asleep),
         };
@@ -122,9 +116,8 @@ impl SidebarView {
         self.elsewhere_tag(row, Some(rems(MACHINE_LABEL_REMS)), cx)
     }
 
-    /// "on mac", `-machine`: the machine tag of `row`, a session under a
-    /// holder's row, on a line of its own, which it gives way to.
-    pub(super) fn held_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+    /// A flat row uses the machine name without a preposition.
+    pub(super) fn inbox_machine(&self, row: &Row, cx: &App) -> Option<AnyElement> {
         self.elsewhere_tag(row, None, cx)
     }
 
@@ -133,7 +126,10 @@ impl SidebarView {
     /// then how that machine is away, if it is: a moon, "unreachable", or
     /// "detached", which the label giving way never cuts.
     fn elsewhere_tag(&self, row: &Row, cap: Option<Rems>, cx: &App) -> Option<AnyElement> {
-        let elsewhere = self.elsewhere(row, cx)?;
+        let mut elsewhere = self.elsewhere(row, cx)?;
+        if cap.is_some() {
+            elsewhere.tag.label = format!("on {}", elsewhere.tag.label).into();
+        }
         let id = SharedString::from(format!("{}-machine", row.element_id));
         let spoken = elsewhere.spoken();
         let state = elsewhere.state();

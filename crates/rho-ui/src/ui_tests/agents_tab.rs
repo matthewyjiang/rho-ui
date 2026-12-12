@@ -1,7 +1,7 @@
 //! A session's Agents tab (`right_panel/agents.rs`): when it opens, what
 //! leaves the Background tab for it, and its rows.
 
-use rho_ui_core::fake_daemon::AGENTS_SESSION;
+use rho_ui_core::fake_daemon::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
 
 use super::*;
 use crate::design;
@@ -314,7 +314,8 @@ fn a_queued_session_says_where_it_waits() {
         header(window).is_some_and(|label| label.ends_with("· waiting for a slot"))
     });
     assert_eq!(ui.session().delay(), Some(Delay::Queued));
-    // Open here, its row still says its place in line.
+    // In search its row still says its place in line.
+    ui.search_sidebar(AGENTS_SESSION_TITLE);
     let row = format!("session-local-{AGENTS_SESSION}");
     let queued: &'static str = Box::leak(format!("{row}-queued").into_boxed_str());
     ui.wait_for_label(queued, "Queued · 1 ahead");
