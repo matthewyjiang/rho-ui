@@ -491,6 +491,8 @@ fn add_item(
                     .profile(&target, auth)
                     .cloned();
                 if let Some(profile) = profile.filter(|p| p.status != AuthStatus::SignedIn) {
+                    this.panel
+                        .update(cx, |panel, cx| panel.set_query("", window, cx));
                     this.add_provider(&target, &profile, window, cx);
                 }
             });

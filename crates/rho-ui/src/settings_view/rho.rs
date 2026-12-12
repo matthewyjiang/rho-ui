@@ -366,7 +366,7 @@ impl SettingsView {
         let mut group = SettingGroup::new().title(category.label.clone());
         for (section, specs) in sections {
             if let Some(title) = section {
-                group = group.item(section_heading(title, &specs));
+                group = group.item(section_heading(title, &specs, settings));
             }
             group = group.items(specs.into_iter().filter_map(|spec| {
                 let setting = SettingRef {
@@ -549,11 +549,13 @@ fn rho_page() -> SettingPage {
 
 /// The heading of section `title` within its category's group. It shows
 /// in a search that finds any of its settings `specs`.
-fn section_heading(title: &str, specs: &[&SettingSpec]) -> SettingItem {
+fn section_heading(title: &str, specs: &[&SettingSpec], settings: &AgentSettings) -> SettingItem {
     let title = SharedString::from(title.to_owned());
-    let keywords = specs
-        .iter()
-        .flat_map(|spec| [spec.label.clone(), spec.help.clone(), spec.key.to_string()]);
+    let keywords = specs.iter().flat_map(|spec| {
+        [spec.label.clone(), spec.help.clone(), spec.key.to_string()]
+            .into_iter()
+            .chain(setting_description(spec, settings))
+    });
     SettingItem::render(move |_, _, cx| {
         div()
             .pt_2()

@@ -89,7 +89,7 @@ pub(in crate::settings_view) fn field(
         let selected = items
             .iter()
             .position(|item| Some(&item.value) == current.as_ref());
-        let picker = window.use_keyed_state(key.clone(), cx, |window, cx| {
+        let new_picker = |window: &mut Window, cx: &mut gpui_kit::Context<'_, Picker>| {
             let listed = SearchableVec::new(items.clone());
             let index = selected.map(|row| IndexPath::default().row(row));
             let state = cx.new(|cx| SelectState::new(listed, index, window, cx).searchable(true));
@@ -108,14 +108,14 @@ pub(in crate::settings_view) fn field(
                 state,
                 _subscription: subscription,
             }
-        });
-        let state = picker.read(cx).state.clone();
+        };
+        let picker = window.use_keyed_state(key.clone(), cx, new_picker);
+        // Kit keeps the previous query over a replaced, unfiltered list.
+        // A changed list needs a fresh search as well as new rows.
         if picker.read(cx).items != items {
-            picker.update(cx, |picker, _| picker.items.clone_from(&items));
-            state.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(items.clone()), window, cx);
-            });
+            picker.update(cx, |picker, cx| *picker = new_picker(window, cx));
         }
+        let state = picker.read(cx).state.clone();
         let wanted = selected.map(|index| &items[index].value);
         if state.read(cx).selected_value() != wanted {
             state.update(cx, |state, cx| match wanted {

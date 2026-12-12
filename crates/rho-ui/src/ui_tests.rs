@@ -11012,6 +11012,11 @@ fn providers_add_a_login_and_sign_out() {
             .try_find("providers-store-os")
             .is_some_and(|store| store.checked() == Some(true))
     });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("add provider", cx));
+    ui.wait_until("Add provider in Settings search", |window, _, _| {
+        is_visible(window, "providers-add") && !is_visible(window, "providers-store-os")
+    });
     ui.click("providers-add");
     ui.act(|window, cx| window.input("pro", cx));
     ui.act(|window, cx| window.press("enter", cx));
@@ -11033,17 +11038,17 @@ fn providers_add_a_login_and_sign_out() {
     assert!(!ui.fake().signed_in(KEY_AUTH));
 
     ui.click("providers-add");
-    ui.act(|window, cx| window.input("api", cx));
+    ui.act(|window, cx| window.input("other", cx));
     ui.settle();
     ui.shot("menu");
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the key's box", |window, _, _| {
-        is_visible(window, "providers-fake-api-key-save")
+        is_visible(window, "providers-fake-other-key-save")
     });
     ui.shot("adding");
-    ui.click("providers-fake-api-key-remove");
+    ui.click("providers-fake-other-key-remove");
     ui.wait_until("the profile off the list again", |window, _, _| {
-        !is_visible(window, "providers-fake-api-key") && is_visible(window, "providers-add")
+        !is_visible(window, "providers-fake-other-key") && is_visible(window, "providers-add")
     });
 }
 
