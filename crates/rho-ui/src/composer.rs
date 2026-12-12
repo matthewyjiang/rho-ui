@@ -42,6 +42,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState},
     list::ListItem,
+    separator::Separator,
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
@@ -881,7 +882,7 @@ impl Composer {
                 .gap_2()
                 .pl_2()
                 .border_l_2()
-                .border_color(cx.theme().muted_foreground.opacity(0.5))
+                .border_color(cx.theme().ring)
                 .child(
                     div()
                         .flex_1()
@@ -1103,7 +1104,7 @@ fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, c
 }
 
 impl RenderOnce for Composer {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quotes = self.render_quotes(cx);
         let attachments = self.render_attachments(cx);
         let refusal = self.render_refusal(cx);
@@ -1146,6 +1147,12 @@ impl RenderOnce for Composer {
         } else {
             rems(0.75)
         };
+        let theme = cx.theme();
+        let border = if takes_input && self.state.focus_handle(cx).is_focused(window) {
+            theme.ring.opacity(0.65)
+        } else {
+            theme.input
+        };
         let input_box = v_flex()
             .id("composer")
             .test_support()
@@ -1154,10 +1161,10 @@ impl RenderOnce for Composer {
             .pt(top)
             .px_3()
             .pb_2()
-            .rounded(cx.theme().radius_2xl())
+            .rounded(theme.radius_2xl())
             .border_1()
-            .border_color(cx.theme().input)
-            .bg(cx.theme().secondary)
+            .border_color(border)
+            .bg(theme.secondary)
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
                 if takes_input {
@@ -1170,6 +1177,7 @@ impl RenderOnce for Composer {
             .children(quotes)
             .children(attachments)
             .child(text_box)
+            .child(Separator::horizontal().color(theme.input.opacity(0.6)))
             .child(
                 h_flex()
                     .gap(space::SIBLING)

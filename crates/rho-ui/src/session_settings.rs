@@ -1375,17 +1375,7 @@ impl SessionSettings {
                         this.icon(Lucide::Zap).tooltip("Fast mode")
                     })
                     .accessibility_label(label)
-                    // One child, so the button's gap doesn't split the
-                    // name from its reasoning level.
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .child(mark)
-                            .child(div().min_w_0().text_ellipsis().child(name))
-                            .children(
-                                reasoning.map(|reasoning| div().flex_shrink_0().child(reasoning)),
-                            ),
-                    )
+                    .child(panel_button_label(mark, name, reasoning, cx))
                     .dropdown_caret(true)
                     .disabled(panel.availability == Availability::Disabled),
             )
@@ -1407,6 +1397,32 @@ impl SessionSettings {
             ),
         )
     }
+}
+
+/// Keep the provider and reasoning level whole. Only the model name gives
+/// way when space is tight. One child keeps the button's gap off the dot.
+fn panel_button_label(
+    mark: impl IntoElement,
+    name: SharedString,
+    reasoning: Option<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .min_w_0()
+        .child(mark)
+        .child(
+            div()
+                .min_w_0()
+                .text_ellipsis()
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .child(name),
+        )
+        .children(reasoning.map(|level| {
+            div()
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .child(level)
+        }))
 }
 
 /// Mark the provider of the model the button names, not a queued switch.

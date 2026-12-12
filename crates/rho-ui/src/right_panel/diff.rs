@@ -16,6 +16,7 @@ use gpui_kit::component::{
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -156,26 +157,14 @@ impl DiffSurface {
             .border_color(theme.border)
             .text_color(theme.muted_foreground)
             .child(
-                h_flex()
+                div()
                     .flex_1()
                     .min_w_0()
-                    .gap(space::SIBLING)
-                    .child(div().min_w_0().truncate().on_icon_line(line).child(count))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.green)
-                            .on_icon_line(line)
-                            .child(format!("+{added}")),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.red)
-                            .on_icon_line(line)
-                            .child(format!("−{deleted}")),
-                    ),
+                    .truncate()
+                    .on_icon_line(line)
+                    .child(count),
             )
+            .child(line_counts(added, deleted, cx).on_icon_line(line))
             .child(refresh_button(RefreshAt::Toolbar, cx))
     }
 }
@@ -183,6 +172,18 @@ impl DiffSurface {
 fn refresh_button(at: RefreshAt, cx: &Context<'_, DiffSurface>) -> Button {
     super::refresh_button("diff-refresh", at)
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+}
+
+/// Use the same order, spacing and colours for the patch and each file.
+fn line_counts(added: usize, deleted: usize, cx: &App) -> impl gpui_kit::Styled + IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .flex_shrink_0()
+        .gap(space::SIBLING)
+        .text_xs()
+        .font_medium()
+        .child(div().text_color(theme.green).child(format!("+{added}")))
+        .child(div().text_color(theme.red).child(format!("−{deleted}")))
 }
 
 /// A file's header: its path (old → new for a rename), lines added in
@@ -203,36 +204,23 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
         _ => None,
     };
     let counted = file.additions() + file.deletions() > 0;
+    let whole = name.clone();
     h_flex()
         .w_full()
         .min_w_0()
-        .gap_2()
+        .gap(space::SIBLING)
         .child(
             div()
+                .id(name.clone())
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_medium()
+                // Keep the filename and, on a rename, the destination.
+                .text_ellipsis_start()
+                .font_semibold()
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .child(name),
         )
-        .when(counted, |this| {
-            this.child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(theme.green)
-                            .child(format!("+{}", file.additions())),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme.red)
-                            .child(format!("−{}", file.deletions())),
-                    ),
-            )
-        })
         .children(status.map(|status| {
             div()
                 .flex_shrink_0()
@@ -240,6 +228,9 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
                 .text_color(theme.muted_foreground)
                 .child(status)
         }))
+        .when(counted, |this| {
+            this.child(line_counts(file.additions(), file.deletions(), cx))
+        })
 }
 
 impl Render for DiffSurface {

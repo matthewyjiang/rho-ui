@@ -538,16 +538,29 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             line(Some(icon), label, None, Some(listed), cx)
                 .id("work-summary")
                 .test_support()
+                .font_medium()
+                .text_color(cx.theme().foreground)
                 .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx)),
         )
         .child(
             Collapsible::new()
                 .open(listed.is_open())
-                // Under the summary's label, so the nesting shows.
-                .pl(rems(ICON_REMS))
-                // Folded steps aren't built at all.
+                // Hang the guide under the summary icon and keep each
+                // step's icon in its original column.
                 .when(listed.is_open(), |this| {
-                    this.content(v_flex().children(steps()))
+                    this.content(
+                        v_flex()
+                            .gap(space::SIBLING)
+                            .child(
+                                v_flex()
+                                    .ml(rems(ICON_REMS / 2.))
+                                    .border_l_1()
+                                    .border_color(cx.theme().border)
+                                    .pl(rems(ICON_REMS / 2.))
+                                    .children(steps()),
+                            )
+                            .child(Separator::horizontal()),
+                    )
                 }),
         )
         .into_any_element()
@@ -645,6 +658,13 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
             line(Some(icon), label, facts, has_details.then_some(details), cx)
                 .id("step-line")
                 .test_support()
+                .map(|line| match step {
+                    Step::Thought(_) => line.italic(),
+                    Step::Tool(tool) if Lead::of(tool) == Lead::Tool(ToolKind::Execute) => line
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone()),
+                    Step::Tool(_) => line,
+                })
                 .when(has_details, |this| {
                     this.on_click(unless_selecting(move |window, cx| {
                         toggle(Fold::Details(ix), window, cx);
@@ -858,6 +878,7 @@ pub(crate) fn turn_header(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    let running = matches!(header, Header::Working { .. });
     let (label, fold) = match header {
         Header::Working { running, delay } => {
             let running = format!("Working for {}", presentation::running(running));
@@ -877,6 +898,9 @@ pub(crate) fn turn_header(
         .id(SharedString::from(format!("worked-{turn}")))
         .test_support()
         .aria_label(label)
+        .when(running, |line| {
+            line.text_color(cx.theme().blue).font_medium()
+        })
         .child(Separator::horizontal().flex_1())
         .when(fold.is_some(), |this| {
             this.on_click(move |_, window, cx| on_click(window, cx))
@@ -897,6 +921,7 @@ fn line(
 ) -> gpui_kit::Div {
     let theme = cx.theme();
     let hover = theme.foreground;
+    let highlight = theme.list_hover;
     h_flex()
         .w_full()
         .min_h(rems(ICON_REMS))
@@ -905,7 +930,8 @@ fn line(
         .text_color(theme.muted_foreground)
         .when(chevron.is_some(), |this| {
             this.cursor_pointer()
-                .hover(move |style| style.text_color(hover))
+                .rounded(theme.radius)
+                .hover(move |style| style.text_color(hover).bg(highlight))
         })
         .when_some(icon, |this, icon| {
             this.child(
@@ -1128,9 +1154,11 @@ fn lead_icon(lead: Lead, cx: &App) -> AnyElement {
         Lead::Tool(ToolKind::Fetch) => Icon::new(Lucide::Globe),
         Lead::Tool(ToolKind::Other) => Icon::new(Lucide::Wrench),
     };
-    icon.small()
-        .text_color(cx.theme().muted_foreground)
-        .into_any_element()
+    let color = match lead {
+        Lead::Tool(ToolKind::Think) => cx.theme().magenta,
+        _ => cx.theme().muted_foreground,
+    };
+    icon.small().text_color(color).into_any_element()
 }
 
 /// The icon of a tool that ended `status`, if not well: with an error,
