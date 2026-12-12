@@ -211,5 +211,6 @@ fn rho_3_18_shows_no_options() {
     assert_eq!(ui.label("model-runtime-devin").as_deref(), Some("Devin"));
     ui.wait_until("no Platform row", |window, _, _| {
         !is_visible(window, "runtime-option-platform")
+            && !is_visible(window, "runtime-option-platform-linux")
     });
 }

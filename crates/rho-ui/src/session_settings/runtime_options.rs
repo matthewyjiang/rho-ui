@@ -156,7 +156,7 @@ fn value_control(
                 let settings = settings.clone();
                 let pick = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let _ = settings.update(cx, |this, cx| {
-                        this.request(choice.change.clone(), window, cx)
+                        this.request(choice.change.clone(), window, cx);
                     });
                 };
                 segmented::item(
