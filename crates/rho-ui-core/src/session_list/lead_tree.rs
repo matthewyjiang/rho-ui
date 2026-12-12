@@ -1,29 +1,17 @@
-//! An active lead's tree, as its card in the sidebar lays it out under the
-//! lead's own row: first a row for each request anywhere under the lead
-//! that waits on the person, oldest first; then one row per workstream, a
-//! session the lead started itself, either an orchestrator, which runs
-//! workers, or a worker on its own, each with what it comes to
-//! ([`Rollup`]); then a line over the finished workstreams, which rho
-//! marked Done (as it does once a session's last pull request merges) or
-//! the user did ([`Row::finished`]). Workers never show here: an
-//! orchestrator's or a lead's Agents tab lists them.
+//! A lead's Agents tree and its sidebar summary. A workstream is a session
+//! the lead started itself: an orchestrator with workers or a solo worker.
+//! Only unfinished workstreams contribute progress to the lead's row.
 
-use web_time::Instant;
+use std::{borrow::Cow, collections::HashMap};
 
-use crate::{PullRequestRollup, PullRequestState, QueuePlace, SessionKey};
+use crate::{Kind, PullRequestRollup, PullRequestState, QueuePlace, SessionKey};
 
-use super::shelf;
-use super::{Activity, Attention, Fold, Item, Passes, Row, SessionList, Status};
-use crate::Kind;
-
-use super::family::Families;
+use super::{family::Families, shelf, Activity, Attention, Row, SessionList, Status};
 
 /// The agent an orchestrator runs as: rho's built-in `orchestrator`.
 const ORCHESTRATOR: &str = "orchestrator";
 
-/// A workstream under a lead: the session the lead started, and the
-/// workers it started in turn, which its rollup and its rank read; the
-/// sidebar never lists them.
+/// A session the lead started and the workers it started in turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
     /// Its session's index into the rows.
@@ -48,6 +36,9 @@ pub enum StreamKind {
 /// then its workstreams at work, most pressing first, then those finished.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeadTree {
+    /// Waiting sessions, including those whose daemon supplied no question text.
+    waiting: Vec<usize>,
+    lost: usize,
     /// The requests for the person, oldest first.
     pub asks: Vec<AskLine>,
     /// Its workstreams at work, most pressing first.
@@ -56,18 +47,30 @@ pub struct LeadTree {
     pub done: Vec<Stream>,
 }
 
-/// The line in a lead's card over its workstreams rho or the user marked
-/// Done ([`Row::finished`]), and whether they show under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DoneLine {
-    /// The lead's index into the rows.
-    pub lead: usize,
-    /// How many it holds.
-    pub count: usize,
-    /// Whether they show: opened by the user, or held open
-    /// ([`Fold::Showing`]) while a search runs or one of them is on
-    /// screen, when a click can't close it.
-    pub fold: Fold,
+/// A lead's active work and outstanding requests under it, as of its last rebuild.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeadSummary {
+    /// Workstreams with a session running, asking another session or queued.
+    pub working: usize,
+    /// Sessions waiting for the person, excluding the lead itself.
+    pub waiting: usize,
+    /// Sessions whose runtime can no longer restore their conversation.
+    pub lost: usize,
+    /// The session to open when only one is waiting, however many questions it asks.
+    pub only_request: Option<SessionKey>,
+    /// Workers whose pull requests have merged.
+    pub merged: usize,
+    /// All orchestrated workers, plus solo workers with a pull request.
+    pub total: usize,
+    /// Open or draft pull requests with failing checks, even during a turn.
+    pub failing: usize,
+}
+
+impl LeadSummary {
+    fn count_pr(&mut self, pr: PrState) {
+        self.merged += usize::from(pr.state == PullRequestState::Merged);
+        self.failing += usize::from(pr.checks() == Some(PullRequestRollup::Failing));
+    }
 }
 
 /// A request under a lead that waits on the person: one of row `row`'s
@@ -159,16 +162,6 @@ impl Row {
         child.and_then(|child| child.label(self.runtime)) == Some(ORCHESTRATOR)
     }
 
-    /// When it began to wait on the person, while it has requests for them
-    /// ([`Row::asks`]). An answer here takes it out of waiting at once,
-    /// before the daemon's next job listing drops the request.
-    fn waiting_since(&self) -> Option<Instant> {
-        match self.activity {
-            Activity::Waiting(since) if !self.asks.is_empty() => Some(since),
-            _ => None,
-        }
-    }
-
     /// What it comes to as a worker, by its pull request `pr`: on its own
     /// as a workstream, or under its orchestrator in an Agents tab.
     pub fn rollup(&self, pr: Option<PrState>) -> Rollup {
@@ -187,63 +180,47 @@ impl Row {
 }
 
 impl SessionList {
-    /// Lead `top`'s tree: its workstreams that `shows`, by row, and that
-    /// `searched`, or that have a worker that does, and the requests for
-    /// the person of the sessions under it that `searched`. A workstream's
-    /// workers are all of its own, so its rollup doesn't change with the
-    /// filter.
-    fn tree_of(
-        &self,
-        families: &Families,
-        top: usize,
-        shows: impl Fn(usize) -> bool,
-        searched: impl Fn(usize) -> bool,
-    ) -> LeadTree {
-        let lead = &self.rows[top].id;
-        let members: Vec<usize> = families
-            .members(top)
-            .iter()
-            .copied()
-            .filter(|&ix| !self.rows[ix].is_delegated())
-            .collect();
-        let stream_of = |row: usize| -> Stream {
-            let id = &self.rows[row].id;
-            let workers: Vec<usize> = members
-                .iter()
-                .copied()
-                .filter(|&ix| self.rows[ix].parent_id() == Some(id))
-                .collect();
+    pub(super) fn tree_of(&self, families: &Families, top: usize) -> LeadTree {
+        let mut children: HashMap<&SessionKey, Vec<usize>> = HashMap::new();
+        let mut asks = Vec::new();
+        let mut waiting = Vec::new();
+        let mut lost = 0;
+        for &ix in families.members(top) {
+            let row = &self.rows[ix];
+            if row.is_delegated() {
+                continue;
+            }
+            if let Some(parent) = row.parent_id() {
+                children.entry(parent).or_default().push(ix);
+            }
+            if let Activity::Waiting(since) = row.activity {
+                waiting.push(ix);
+                for ask in 0..row.asks.len() {
+                    asks.push((since, AskLine { row: ix, ask }));
+                }
+            } else if row.activity == Activity::Lost {
+                lost += 1;
+            }
+        }
+        let streams = children.remove(&self.rows[top].id).unwrap_or_default();
+        let streams = streams.into_iter().map(|row| {
+            let workers = children.remove(&self.rows[row].id).unwrap_or_default();
             let kind = if self.rows[row].runs_orchestrator() || !workers.is_empty() {
                 StreamKind::Orchestrator
             } else {
                 StreamKind::Worker
             };
             Stream { row, kind, workers }
-        };
-        let streams: Vec<Stream> = members
-            .iter()
-            .copied()
-            .filter(|&ix| self.rows[ix].parent_id() == Some(lead) && shows(ix))
-            .map(stream_of)
-            .filter(|stream| searched(stream.row) || stream.workers.iter().any(|&ix| searched(ix)))
-            .collect();
-        let mut asks: Vec<(Instant, AskLine)> = members
-            .iter()
-            .copied()
-            .filter(|&row| searched(row))
-            .filter_map(|row| Some((row, self.rows[row].waiting_since()?)))
-            .flat_map(|(row, since)| {
-                (0..self.rows[row].asks.len()).map(move |ask| (since, AskLine { row, ask }))
-            })
-            .collect();
+        });
         // Stable, so a session's own requests keep their order.
         asks.sort_by_key(|&(since, _)| since);
-        let (mut active, done): (Vec<Stream>, Vec<Stream>) = streams
-            .into_iter()
-            .partition(|stream| !self.rows[stream.row].finished());
+        let (mut active, done): (Vec<Stream>, Vec<Stream>) =
+            streams.partition(|stream| !self.rows[stream.row].finished());
         // Stable, so streams that tie keep their order, newest first.
         active.sort_by_key(|stream| self.stream_attention(stream));
         LeadTree {
+            waiting,
+            lost,
             asks: asks.into_iter().map(|(_, line)| line).collect(),
             active,
             done,
@@ -253,63 +230,77 @@ impl SessionList {
     /// Lead `id`'s whole tree, whatever the search and the filter show, as
     /// its Agents tab lists it; `None` for a session the list doesn't hold
     /// on its own.
-    pub fn lead_tree(&self, id: &SessionKey) -> Option<LeadTree> {
-        let families = Families::of(&self.rows);
+    pub fn lead_tree(&self, id: &SessionKey) -> Option<Cow<'_, LeadTree>> {
         let top = self.rows.iter().position(|row| row.id == *id)?;
+        if let Some(tree) = self.lead_trees.get(&top) {
+            return Some(Cow::Borrowed(tree));
+        }
+        let families = Families::of(&self.rows);
         if families.starter(top).is_some() {
             return None;
         }
-        Some(self.tree_of(&families, top, |_| true, |_| true))
+        Some(Cow::Owned(self.tree_of(&families, top)))
     }
 
-    /// Pushes lead `top`'s tree under its row, of the sessions under it
-    /// that the filter shows and that match the search, or whose lead or
-    /// workstream does, by `passes`; see the module's docs. Its
-    /// workstreams go in `streams`, which [`Item::Stream`] indexes. The
-    /// done line shows its workstreams while the user opened it, and holds
-    /// them open during a search or while one of them, or a worker of one,
-    /// is on screen.
-    pub(super) fn push_lead_tree(
+    /// The active workstreams behind a lead row, including all their
+    /// workers, even those a search or filter hides.
+    ///
+    /// # Panics
+    /// If `ix` isn't from a current [`super::Item::Lead`].
+    pub fn lead_streams(&self, ix: usize) -> &[Stream] {
+        &self.lead_trees[&ix].active
+    }
+
+    /// Summarizes a lead row using the latest pull request states.
+    ///
+    /// # Panics
+    /// If `ix` isn't from a current [`super::Item::Lead`].
+    pub fn lead_summary(
         &self,
-        items: &mut Vec<Item>,
-        streams: &mut Vec<Stream>,
-        families: &Families,
-        top: usize,
-        passes: &[Passes],
-    ) {
-        let tree = self.tree_of(
-            families,
-            top,
-            |ix| passes[ix].filter,
-            |ix| passes[ix].search || passes[top].search,
-        );
-        items.extend(tree.asks.into_iter().map(Item::Ask));
-        for stream in tree.active {
-            items.push(Item::Stream(streams.len()));
-            streams.push(stream);
-        }
-        if tree.done.is_empty() {
-            return;
-        }
-        let on_screen = |stream: &Stream| {
-            self.is_on_screen(stream.row) || stream.workers.iter().any(|&ix| self.is_on_screen(ix))
+        ix: usize,
+        pr: impl Fn(&SessionKey) -> Option<PrState>,
+    ) -> LeadSummary {
+        let tree = &self.lead_trees[&ix];
+        let mut summary = LeadSummary {
+            waiting: tree.waiting.len(),
+            lost: tree.lost,
+            only_request: match tree.waiting.as_slice() {
+                [ix] => Some(self.rows[*ix].id.clone()),
+                _ => None,
+            },
+            ..LeadSummary::default()
         };
-        let fold = if !self.query.is_empty() || tree.done.iter().any(on_screen) {
-            Fold::Showing
-        } else {
-            self.settled_fold(top)
-        };
-        items.push(Item::LeadDone(DoneLine {
-            lead: top,
-            count: tree.done.len(),
-            fold,
-        }));
-        if fold != Fold::Closed {
-            for stream in tree.done {
-                items.push(Item::Stream(streams.len()));
-                streams.push(stream);
+        for stream in &tree.active {
+            let mut members = std::iter::once(&stream.row).chain(&stream.workers);
+            if members.any(|&ix| {
+                matches!(
+                    self.rows[ix].activity,
+                    Activity::Working(_)
+                        | Activity::Background
+                        | Activity::Asking
+                        | Activity::Queued(_)
+                )
+            }) {
+                summary.working += 1;
+            }
+            match stream.kind {
+                StreamKind::Orchestrator => {
+                    summary.total += stream.workers.len();
+                    for &worker in &stream.workers {
+                        if let Some(state) = pr(&self.rows[worker].id) {
+                            summary.count_pr(state);
+                        }
+                    }
+                }
+                StreamKind::Worker => {
+                    if let Some(state) = pr(&self.rows[stream.row].id) {
+                        summary.total += 1;
+                        summary.count_pr(state);
+                    }
+                }
             }
         }
+        summary
     }
 
     /// What presses most in `stream`: its session or any of its workers,
@@ -322,11 +313,6 @@ impl SessionList {
             .iter()
             .map(|&ix| under_lead(ix))
             .fold(under_lead(stream.row), Ord::min)
-    }
-
-    /// The workstream an [`Item::Stream`] points at.
-    pub fn stream_at(&self, ix: usize) -> &Stream {
-        &self.streams[ix]
     }
 
     /// What `stream` comes to, by each session's pull request as `pr`
@@ -463,9 +449,8 @@ mod tests {
     use super::*;
     use crate::session_list::{
         tests::{ended, here, id, job, mark, rebuild, saved, shown},
-        JobSession, SavedSession,
+        Item, JobSession, SavedSession,
     };
-    use crate::Kind;
 
     /// Lead "lead", and session `text`, titled by its ID, that `parent`
     /// started as `agent`.
@@ -513,18 +498,23 @@ mod tests {
         list
     }
 
-    /// The workstreams the list shows under lead "lead", with its finished
-    /// ones open.
-    fn streams(list: &mut SessionList) -> Vec<Stream> {
-        list.toggle_settled(&id("lead"));
-        rebuild(list, 10);
+    fn stream(list: &SessionList) -> Stream {
+        let tree = list.lead_tree(&id("lead")).expect("lead").into_owned();
+        tree.active
+            .into_iter()
+            .chain(tree.done)
+            .next()
+            .expect("stream")
+    }
+
+    fn lead_index(list: &SessionList) -> usize {
         list.items()
             .iter()
-            .filter_map(|&item| match item {
-                Item::Stream(ix) => Some(list.stream_at(ix).clone()),
+            .find_map(|&item| match item {
+                Item::Lead(ix) => Some(ix),
                 _ => None,
             })
-            .collect()
+            .expect("lead row")
     }
 
     /// A rollup case: its name, the jobs running, the sessions rho marked
@@ -596,11 +586,8 @@ mod tests {
             ),
         ];
         for (case, jobs, done, prs, phase) in cases {
-            let mut list = list_of(orchestrated(), jobs, done);
-            let [stream] = &streams(&mut list)[..] else {
-                panic!("{case}: one workstream");
-            };
-            let rollup = list.rollup(stream, |key| {
+            let list = list_of(orchestrated(), jobs, done);
+            let rollup = list.rollup(&stream(&list), |key| {
                 prs.iter()
                     .find(|(text, _)| id(text) == *key)
                     .map(|(_, pr)| *pr)
@@ -613,9 +600,8 @@ mod tests {
         }
 
         let alone = vec![lead(), under("orch", "lead", Some(ORCHESTRATOR))];
-        let mut list = list_of(alone, &[], &[]);
-        let stream = streams(&mut list).remove(0);
-        let rollup = list.rollup(&stream, |_| None);
+        let list = list_of(alone, &[], &[]);
+        let rollup = list.rollup(&stream(&list), |_| None);
         let want = Rollup {
             progress: Some(Progress::NoWorkers),
             phase: Phase::Idle,
@@ -661,8 +647,8 @@ mod tests {
                 .collect();
             let done: &[&str] = if done { &["s1"] } else { &[] };
             let solo = vec![lead(), under("s1", "lead", Some("pr-worker"))];
-            let mut list = list_of(solo, &jobs, done);
-            let stream = streams(&mut list).remove(0);
+            let list = list_of(solo, &jobs, done);
+            let stream = stream(&list);
             let want = Rollup {
                 progress: pr.map(|pr| Progress::Pr(pr.number)),
                 phase,
@@ -672,59 +658,61 @@ mod tests {
         }
     }
 
-    /// A lead's card lists its workstreams, what presses most first, and
-    /// never their workers; those rho marked Done fold into a line that
-    /// counts them and opens to list them, or shows them while a search
-    /// finds them. A quiet one, unmarked, stays.
+    /// Progress counts every worker in an active stream, but only solo
+    /// sessions with a PR. Concurrent work doesn't hide failing checks.
     #[test]
-    fn a_leads_card_lists_its_workstreams_and_folds_the_done() {
+    fn a_lead_summarizes_active_streams_even_when_search_hides_them() {
+        use JobActivity::{Asking, Queued, Working};
+        use PullRequestRollup::Failing;
+        use PullRequestState::{Merged, Open};
         let saved = vec![
             lead(),
             under("orch", "lead", Some(ORCHESTRATOR)),
-            under("w1", "orch", Some("pr-worker")),
-            under("quiet", "lead", Some("pr-worker")),
-            under("merged", "lead", Some("pr-worker")),
+            under("w1", "orch", None),
+            under("w2", "orch", None),
+            under("w3", "orch", None),
+            under("solo", "lead", None),
+            under("new", "lead", None),
+            under("past", "lead", None),
         ];
-        let mut list = list_of(saved, &[("w1", JobActivity::Working)], &["merged"]);
-        let card = ["[Leads]", "Lead", "= orch", "= quiet", "› 1 done", "--"];
-        assert_eq!(shown(&list)[..card.len()], card);
-
-        list.toggle_settled(&id("lead"));
+        let jobs = [
+            ("w2", Working),
+            ("w3", Working),
+            ("solo", Asking),
+            ("new", Queued(None)),
+        ];
+        let mut list = list_of(saved, &jobs, &["w1", "past"]);
+        let tree = list.lead_tree(&id("lead")).expect("lead").into_owned();
+        let prs = |key: &SessionKey| match key.id.as_str() {
+            "w1" => Some(pr(1, Merged, Failing)),
+            "w2" => Some(pr(2, Open, Failing)),
+            "solo" => Some(pr(3, Merged, Failing)),
+            "past" => Some(pr(4, Open, Failing)),
+            _ => None,
+        };
+        let want = LeadSummary {
+            working: 3,
+            merged: 2,
+            total: 4,
+            failing: 1,
+            ..LeadSummary::default()
+        };
+        assert_eq!(shown(&list), ["[Leads]", "Lead"]);
+        list.set_query("lead");
         rebuild(&mut list, 10);
-        let open = [
-            "[Leads]",
-            "Lead",
-            "= orch",
-            "= quiet",
-            "⌄ 1 done",
-            "= merged",
-            "--",
-        ];
-        assert_eq!(shown(&list)[..open.len()], open);
-
-        // A week on, the quiet one is no less at work: only a Done mark
-        // folds a workstream.
-        list.toggle_settled(&id("lead"));
-        rebuild(&mut list, 10 + shelf::QUIET_AFTER);
-        assert_eq!(shown(&list)[..card.len()], card);
-
-        // A search that finds a finished one shows it, its line held open.
-        list.set_query("merged");
-        rebuild(&mut list, 10);
-        let found = [
-            "[Leads • 1, 0 waiting, 0 done]",
-            "Lead",
-            "• 1 done",
-            "= merged",
-            "--",
-        ];
-        assert_eq!(shown(&list), found);
+        assert_eq!(list.lead_summary(lead_index(&list), prs), want);
+        for session in ["orch", "w1", "past"] {
+            list.set_query(session);
+            rebuild(&mut list, 10);
+            assert_eq!(shown(&list), [session]);
+            assert_eq!(list.lead_tree(&id("lead")).as_deref(), Some(&tree));
+        }
     }
 
     /// Folded, the leads' header counts the leads that wait on the person
     /// and those whose own turn ended, not one whose session's did, and
-    /// draws only the card of the lead whose family is on screen. A search
-    /// holds them open.
+    /// keeps only the lead whose family is on screen. Search holds the
+    /// heading open.
     #[test]
     fn folded_leads_count_what_wants_the_person() {
         let lead = |text: &str| SavedSession {
@@ -752,36 +740,36 @@ mod tests {
 
         list.set_on_screen(Some(&id("w1")));
         rebuild(&mut list, 10);
-        assert_eq!(shown(&list), [folded, "quiet", "= w1", "--"]);
+        assert_eq!(shown(&list), [folded, "quiet"]);
+        assert!(list.represents_on_screen(list.row(&id("quiet")).expect("lead")));
 
         list.set_on_screen(None);
         list.set_query("asks");
         rebuild(&mut list, 10);
         let found = shown(&list);
         assert_eq!(found[..2], ["[Leads • 1, 1 waiting, 0 done]", "asks"]);
+        assert_eq!(
+            list.lead_summary(lead_index(&list), |_| None).only_request,
+            Some(id("w2"))
+        );
     }
 
-    /// rho marks an orchestrator Done when it reports done, and a later
-    /// report clears the mark: its workstream folds while the mark holds,
-    /// and comes back to its live row once it clears, or at once while the
-    /// later report's turn runs.
+    /// A new turn reactivates a finished stream even before rho clears its mark.
     #[test]
-    fn a_done_workstream_unfolds_once_its_mark_clears() {
+    fn a_done_workstream_returns_when_running_or_its_mark_clears() {
         let saved = || vec![lead(), under("orch", "lead", Some(ORCHESTRATOR))];
+        let active = |list: &SessionList| list.lead_streams(lead_index(list)).len();
         let mut list = list_of(saved(), &[], &["orch"]);
-        let folded = ["[Leads]", "Lead", "› 1 done", "--"];
-        assert_eq!(shown(&list)[..folded.len()], folded);
-
-        let live = ["[Leads]", "Lead", "= orch", "--"];
+        assert_eq!(active(&list), 0);
         let running = vec![job("orch", JobActivity::Working, None)];
         list.set_jobs(&here(), running, Instant::now(), 11);
         rebuild(&mut list, 11);
-        assert_eq!(shown(&list)[..live.len()], live, "its turn runs");
+        assert_eq!(active(&list), 1, "its turn runs");
 
         let mut list = list_of(saved(), &[], &["orch"]);
         list.set_saved(&here(), saved());
         rebuild(&mut list, 11);
-        assert_eq!(shown(&list)[..live.len()], live, "its mark cleared");
+        assert_eq!(active(&list), 1, "its mark cleared");
     }
 
     /// A request the person answers, titled `title`.
@@ -794,21 +782,17 @@ mod tests {
         crate::InputRequest::from_wire(serde_json::from_value(wire).expect("a request"))
     }
 
-    /// The card's needs-you rows come oldest wait first, a session's own
-    /// requests in their order. A finished workstream on screen, or one of
-    /// its workers, holds the done line open, which a click can't close;
-    /// once it leaves the screen the line folds as the user left it.
+    /// The shortcut targets a single waiting session. The lead shows
+    /// its own separately, and a session can ask more than once.
     #[test]
-    fn asks_come_oldest_first_and_an_open_done_stream_holds_its_line() {
+    fn the_shortcut_counts_sessions_while_agents_lists_each_request() {
         let saved = vec![
             lead(),
             under("orch", "lead", Some(ORCHESTRATOR)),
             under("w1", "orch", Some("pr-worker")),
             under("solo", "lead", Some("pr-worker")),
-            under("merged", "lead", Some("pr-worker")),
-            under("w2", "merged", Some("pr-worker")),
         ];
-        let mut list = list_of(saved, &[], &["merged"]);
+        let mut list = list_of(saved, &[], &[]);
         let waits = |text: &str, asks: Vec<crate::InputRequest>| JobSession {
             asks,
             ..job(text, JobActivity::Waiting, None)
@@ -816,35 +800,34 @@ mod tests {
         let early = Instant::now();
         list.set_jobs(
             &here(),
-            vec![waits("solo", vec![question(1, "Ship it?")])],
+            vec![
+                waits("lead", vec![question(0, "Confirm?")]),
+                waits("solo", vec![question(1, "Ship it?"), question(4, "Merge?")]),
+            ],
             early,
             11,
         );
+        rebuild(&mut list, 11);
+        let summary = list.lead_summary(lead_index(&list), |_| None);
+        assert_eq!(summary.waiting, 1);
+        assert_eq!(summary.only_request, Some(id("solo")));
         let both = vec![
             waits("w1", vec![question(2, "Rebase?"), question(3, "Squash?")]),
             waits("solo", vec![question(1, "Ship it?")]),
         ];
         let later = early + std::time::Duration::from_secs(1);
         list.set_jobs(&here(), both, later, 12);
+        list.set_query("lead");
         rebuild(&mut list, 12);
-        let asks: Vec<String> = shown(&list)
-            .into_iter()
-            .filter(|item| item.starts_with('!'))
+        let summary = list.lead_summary(lead_index(&list), |_| None);
+        assert_eq!(summary.waiting, 2);
+        assert_eq!(summary.only_request, None);
+        let tree = list.lead_tree(&id("lead")).expect("lead").into_owned();
+        let asks: Vec<_> = tree
+            .asks
+            .iter()
+            .map(|ask| (list.row_at(ask.row).id.id.as_str(), ask.ask))
             .collect();
-        assert_eq!(
-            asks,
-            ["! Ship it? (solo)", "! Rebase? (w1)", "! Squash? (w1)"]
-        );
-
-        list.set_on_screen(Some(&id("w2")));
-        rebuild(&mut list, 12);
-        let held = ["• 1 done", "= merged", "--"];
-        assert_eq!(shown(&list)[shown(&list).len() - 3..], held, "held open");
-        list.set_on_screen(None);
-        rebuild(&mut list, 12);
-        assert!(
-            shown(&list).contains(&"› 1 done".to_owned()),
-            "folded as left"
-        );
+        assert_eq!(asks, [("solo", 0), ("w1", 0), ("w1", 1)]);
     }
 }

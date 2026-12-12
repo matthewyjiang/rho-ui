@@ -4,11 +4,11 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    div, rems, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::{SidebarView, MACHINE_LABEL_REMS};
+use super::SidebarView;
 use crate::machines::{KnownDaemons, MachineId, MachineTag, Machines, Presence};
 use crate::session_list::{Origin, Row};
 
@@ -108,35 +108,16 @@ impl SidebarView {
         Some(Elsewhere { tag, away })
     }
 
-    /// "on mac", `-machine`: the machine tag on `row` when its session
-    /// runs on another machine than the session that started it, on its
-    /// line, cut past the cap a row's own machine tag has, which counts
-    /// "on " here.
-    pub(super) fn machine_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        self.elsewhere_tag(row, Some(rems(MACHINE_LABEL_REMS)), cx)
-    }
-
-    /// A flat row uses the machine name without a preposition.
+    /// A remote session's machine and connection state, keeping the state visible.
     pub(super) fn inbox_machine(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        self.elsewhere_tag(row, None, cx)
-    }
-
-    /// The machine `row`'s session runs on ([`Self::elsewhere`]) in a
-    /// machine tag, its label cut past `cap` ([`MachineTag::element`]),
-    /// then how that machine is away, if it is: a moon, "unreachable", or
-    /// "detached", which the label giving way never cuts.
-    fn elsewhere_tag(&self, row: &Row, cap: Option<Rems>, cx: &App) -> Option<AnyElement> {
-        let mut elsewhere = self.elsewhere(row, cx)?;
-        if cap.is_some() {
-            elsewhere.tag.label = format!("on {}", elsewhere.tag.label).into();
-        }
+        let elsewhere = self.elsewhere(row, cx)?;
         let id = SharedString::from(format!("{}-machine", row.element_id));
         let spoken = elsewhere.spoken();
         let state = elsewhere.state();
         Some(
             elsewhere
                 .tag
-                .element(format!("{id}-tag").into(), cap, cx.theme())
+                .element(format!("{id}-tag").into(), None, cx.theme())
                 .id(id)
                 .test_support()
                 .aria_label(spoken)

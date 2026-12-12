@@ -2,17 +2,14 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme};
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    div, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
 
-use super::SidebarView;
 use crate::logos;
-use crate::session_list::Fold;
 
 /// The most the agent a child's row names takes of it, cut past that: a
 /// definition's name can be as long as a title. 5 rem holds "explorer"
@@ -108,39 +105,4 @@ pub(crate) fn child_marks(
             muted.child(mark).into_any_element()
         })
         .collect()
-}
-
-/// A line nested under a row, named `label`, that heads what `fold` says
-/// shows: a click calls `toggle`, with a chevron, unless something holds
-/// it open ([`Fold::Showing`]), which leaves out both.
-pub(super) fn nested_line(
-    id: SharedString,
-    label: String,
-    fold: Fold,
-    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
-    cx: &Context<'_, SidebarView>,
-) -> impl ParentElement + Styled + IntoElement {
-    let theme = cx.theme();
-    let hover = theme.sidebar_accent.opacity(0.5);
-    let chevron = match fold {
-        Fold::Open => Some(IconName::ChevronDown),
-        Fold::Closed => Some(IconName::ChevronRight),
-        Fold::Showing => None,
-    };
-    h_flex()
-        .id(id)
-        .test_support()
-        .aria_label(label)
-        .size_full()
-        .px_2()
-        .gap_1()
-        .rounded(theme.radius)
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .when_some(chevron, |this, chevron| {
-            this.cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
-                .child(Icon::new(chevron).xsmall())
-        })
 }

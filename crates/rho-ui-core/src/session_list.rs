@@ -5,8 +5,8 @@
 //! their own that folds them, each part ranked as an inbox by what they
 //! want of the user (`Attention`), a gap, then each shelf's header and, when it's open,
 //! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
-//! again. A session represents the sessions it started (`family`); an
-//! active lead has a card over its tree (`lead_tree`). A [`Filter`] hides
+//! again. A session represents the sessions it started (`family`) until a
+//! search or filter lists each match separately. A [`Filter`] hides
 //! machines and keeps to chosen projects:
 //! a session shows for any project it works in (see rho-ui's
 //! `project_stack`), and a lead given none shows always. Plain data with
@@ -42,7 +42,7 @@ pub mod shelf;
 use family::{Agents, Families, Rank};
 pub use family::{Counts, Family, FamilyMarks, Fold};
 pub use lead_tree::{
-    AskLine, DoneLine, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
+    AskLine, LeadSummary, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
 };
 pub use remote::{Heard, Origin, RemoteSession, StartedBy};
 use seen::Seen;
@@ -585,24 +585,12 @@ pub enum Item {
     Gap,
     /// The header over the active sessions that follow the active leads.
     Sessions,
-    /// An active lead's own row, atop its card. An index into the rows.
+    /// An active lead representing its tree. An index into the rows.
     Lead(usize),
-    /// In a lead's card, a request under it that waits on the person.
-    Ask(AskLine),
-    /// In a lead's card, a workstream. An index into
-    /// [`SessionList::stream_at`].
-    Stream(usize),
-    /// In a lead's card, the line over its workstreams rho or the user
-    /// marked Done ([`Row::finished`]), with them as [`Item::Stream`]
-    /// under it while it is open. A click opens or closes it, unless it is
-    /// held open.
-    LeadDone(DoneLine),
-    /// The end of a lead's card, under its tree.
-    LeadEnd,
 }
 
 /// The header over the active leads: how many there are, how many of
-/// those want the user, and whether their cards show under it. The user's
+/// those want the user, and whether their rows show under it. The user's
 /// fold lasts across runs; rho-ui keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeadsLine {
@@ -612,7 +600,7 @@ pub struct LeadsLine {
     pub waiting: usize,
     /// The others whose own turn ended since a person last saw it.
     pub done: usize,
-    /// Whether their cards show: as the user left it, or held open
+    /// Whether their rows show: as the user left it, or held open
     /// ([`Fold::Showing`]) while a search runs, when a click can't close
     /// it.
     pub fold: Fold,
@@ -652,16 +640,13 @@ pub struct SessionList {
     more: [usize; 3],
     query: String,
     filter: Filter,
-    /// Leads whose Done lines the user opened this run.
-    open_settled: HashSet<SessionKey>,
     /// The actual open session and, when hidden, its visible starter.
     on_screen: Option<SessionKey>,
     representative: Option<SessionKey>,
     /// The same sessions as the Agents tab, as of the last rebuild.
     agents: HashMap<SessionKey, Agents>,
-    /// The active leads' workstreams that [`Item::Stream`] points at, as of
-    /// the last rebuild.
-    streams: Vec<Stream>,
+    /// The whole tree behind each visible [`Item::Lead`], by row index.
+    lead_trees: HashMap<usize, LeadTree>,
     /// The machine of each daemon rho-ui reaches, by the id its hello
     /// named ([`Self::set_daemon`]).
     daemons: HashMap<DaemonId, MachineId>,
@@ -702,6 +687,7 @@ struct Sifted<'r> {
     machine: &'r MachineId,
     kind: Kind,
     title: Option<&'r str>,
+    client: Option<&'r str>,
     /// Its workspace's index; `None` for a draft in no project before it
     /// has one.
     own: Option<usize>,
@@ -709,22 +695,7 @@ struct Sifted<'r> {
     added: &'r [usize],
 }
 
-/// Whether a row passes the machine and project filter, and the search, as
-/// of one rebuild.
-#[derive(Clone, Copy)]
-struct Passes {
-    filter: bool,
-    search: bool,
-}
-
-impl Passes {
-    fn both(self) -> bool {
-        self.filter && self.search
-    }
-}
-
 /// How many rows an opened shelf shows, and how many each Show more adds,
-/// so a long history doesn't build hundreds of rows at once.
 pub const SHELF_PAGE: usize = 25;
 
 /// A shelf's index into per-shelf arrays.
@@ -1225,9 +1196,9 @@ impl SessionList {
     /// each, pinned sessions first, the latest pinned first, then the rest
     /// by `Attention`, newest first within each; a lead by its own, and by
     /// what under it wants the person ([`FamilyMarks`]). An open shelf
-    /// shows its newest sessions up to its limit, then a Show more. An
-    /// ordinary session stands for its family unless searching or filtering,
-    /// when matching sessions appear separately. Active leads keep their cards.
+    /// shows its newest sessions up to its limit, then a Show more. A
+    /// session stands for its family unless searching or filtering, when
+    /// matching sessions appear separately.
     pub fn rebuild<'a>(
         &mut self,
         now: i64,
@@ -1237,28 +1208,7 @@ impl SessionList {
         self.merge_remote();
         let families = Families::of(&self.rows);
         self.shelve(&families, now, watching);
-        let passes: Vec<Passes> = self
-            .rows
-            .iter()
-            .map(|row| {
-                let sifted = Sifted {
-                    machine: &row.id.machine,
-                    kind: row.kind,
-                    title: row.title.as_deref(),
-                    own: Some(row.workspace),
-                    added: &row.added,
-                };
-                let mut passes = self.sift(&sifted, &named);
-                if !passes.search {
-                    passes.search = self
-                        .client(row)
-                        .is_some_and(|name| contains_ignore_case(name, &self.query));
-                }
-                passes
-            })
-            .collect();
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
-        let mut streams = Vec::new();
         items.extend(
             self.drafts
                 .iter()
@@ -1268,10 +1218,11 @@ impl SessionList {
                         machine: &draft.cwd.machine,
                         kind: draft.kind,
                         title: draft.title.as_deref(),
+                        client: None,
                         own: draft.workspace,
                         added: &draft.added,
                     };
-                    self.sift(&sifted, &named).both()
+                    self.sift(&sifted, &named)
                 })
                 .map(|(ix, _)| Item::Draft(ix)),
         );
@@ -1282,7 +1233,18 @@ impl SessionList {
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| row.shelf == shelf)
-                .filter_map(|(ix, _)| self.rank(ix, &families, &passes).map(|rank| (ix, rank)))
+                .filter_map(|(ix, row)| {
+                    let rank = self.rank(row)?;
+                    let sifted = Sifted {
+                        machine: &row.id.machine,
+                        kind: row.kind,
+                        title: row.title.as_deref(),
+                        client: self.client(row),
+                        own: Some(row.workspace),
+                        added: &row.added,
+                    };
+                    self.sift(&sifted, &named).then_some((ix, rank))
+                })
                 .collect();
             // The active by pin, then by what presses most; each shelf's
             // ties by the newest activity in the family, a lead's own.
@@ -1296,7 +1258,7 @@ impl SessionList {
                 }
             }
             if shelf == Shelf::Active {
-                shown = self.push_leads(&mut items, &mut streams, &families, shown, &passes);
+                shown = self.push_leads(&mut items, &families, shown);
             }
             let count = shown.len();
             counts[slot(shelf)] = count;
@@ -1331,26 +1293,22 @@ impl SessionList {
         self.counts = counts;
         self.items = items;
         self.summarize(&families);
-        self.streams = streams;
     }
 
-    /// Pushes the leads among `shown`, the active families in order, each
-    /// as a card over its tree ([`Self::push_lead_tree`]), under their
-    /// header ([`LeadsLine`]); folded by the user while no search runs, only
-    /// the card of the lead whose family is on screen, so it keeps a row.
+    /// Pushes matching leads in rank order. When folded, the lead whose
+    /// family is on screen keeps its row.
     /// Then the header of the other active families when any follow.
     /// Returns those others: the active shelf counts only them.
     fn push_leads(
         &mut self,
         items: &mut Vec<Item>,
-        streams: &mut Vec<Stream>,
         families: &Families,
         shown: Vec<(usize, Rank)>,
-        passes: &[Passes],
     ) -> Vec<(usize, Rank)> {
-        let (leads, rest): (Vec<_>, Vec<_>) = shown
-            .into_iter()
-            .partition(|&(ix, _)| self.rows[ix].kind == Kind::Lead);
+        let (leads, rest): (Vec<_>, Vec<_>) = shown.into_iter().partition(|&(ix, _)| {
+            self.rows[ix].kind == Kind::Lead && matches!(self.rows[ix].family, Family::Top(_))
+        });
+        self.lead_trees.clear();
         self.leads = leads.iter().map(|&(ix, _)| ix).collect();
         if leads.is_empty() {
             return rest;
@@ -1374,16 +1332,16 @@ impl SessionList {
             done: pressing(Attention::Done),
             fold,
         }));
-        let on_screen = |ix: usize| {
-            self.is_on_screen(ix) || families.members(ix).iter().any(|&ix| self.is_on_screen(ix))
-        };
-        for &(ix, _) in &leads {
-            if fold == Fold::Closed && !on_screen(ix) {
+        for (ix, _) in leads {
+            if fold == Fold::Closed
+                && !self.is_on_screen(ix)
+                && !families.members(ix).iter().any(|&ix| self.is_on_screen(ix))
+            {
                 continue;
             }
             items.push(Item::Lead(ix));
-            self.push_lead_tree(items, streams, families, ix, passes);
-            items.push(Item::LeadEnd);
+            let tree = self.tree_of(families, ix);
+            self.lead_trees.insert(ix, tree);
         }
         if !rest.is_empty() {
             items.push(Item::Sessions);
@@ -1451,16 +1409,15 @@ impl SessionList {
         &self,
         item: &Sifted<'_>,
         named: &impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
-    ) -> Passes {
+    ) -> bool {
         let named = named(item.kind, item.own, item.added);
         let matches = |text: &str| contains_ignore_case(text, &self.query);
         let roots = named.iter().map(|&(_, root)| root);
-        Passes {
-            filter: self.filter.shows(item.machine, roots),
-            search: self.query.is_empty()
+        self.filter.shows(item.machine, roots)
+            && (self.query.is_empty()
                 || item.title.is_some_and(matches)
-                || named.iter().any(|&(name, _)| matches(name)),
-        }
+                || named.iter().any(|&(name, _)| matches(name))
+                || item.client.is_some_and(matches))
     }
 
     /// Sessions on the active shelf the filter shows, including children:
@@ -1541,35 +1498,22 @@ impl SessionList {
     }
 
     /// The filter's counts by project and machine, across all shelves.
-    /// Ordinary sessions match independently; each lead counts once with
-    /// its tree. `named` gives projects as in [`Self::rebuild`].
+    /// Each session matches independently. `named` gives projects as in
+    /// [`Self::rebuild`].
     pub fn family_counts<'a>(
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) -> FamilyCounts {
-        let families = Families::of(&self.rows);
-        let mut in_project: HashSet<(Place, usize)> = HashSet::new();
-        let mut on_machine: HashSet<(&MachineId, usize)> = HashSet::new();
-        // A subagent shows nowhere in the list, so it brings its family into
-        // no project. Each MCP session heads its own family.
-        let shown = |row: &&Row| row.listed() && !row.is_delegated();
-        for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| shown(row)) {
-            let top = families
-                .starter(ix)
-                .filter(|&top| self.rows[top].kind == Kind::Lead)
-                .unwrap_or(ix);
-            let machine = &row.id.machine;
-            on_machine.insert((machine, top));
-            for (_, root) in named(row.kind, Some(row.workspace), &row.added) {
-                in_project.insert((Place::new(machine.clone(), root), top));
-            }
-        }
         let mut counts = FamilyCounts::default();
-        for (project, _) in in_project {
-            *counts.projects.entry(project).or_default() += 1;
-        }
-        for (machine, _) in on_machine {
+        for row in self.rows().filter(|row| !row.is_delegated()) {
+            let machine = &row.id.machine;
             *counts.machines.entry(machine.clone()).or_default() += 1;
+            let projects = named(row.kind, Some(row.workspace), &row.added);
+            let roots: HashSet<_> = projects.into_iter().map(|(_, root)| root).collect();
+            for root in roots {
+                let place = Place::new(machine.clone(), root);
+                *counts.projects.entry(place).or_default() += 1;
+            }
         }
         counts
     }
@@ -1829,28 +1773,14 @@ mod tests {
         }
     }
 
-    /// Session titles in list order, with headers, lead cards and gaps.
+    /// Session titles in list order, with headers and gaps.
     pub(super) fn shown(list: &SessionList) -> Vec<String> {
         list.items()
             .iter()
             .map(|&item| match item {
                 Item::Draft(ix) => format!("draft {}", list.draft_at(ix).title()),
-                Item::Ask(line) => {
-                    let row = list.row_at(line.row);
-                    format!("! {} ({})", row.asks[line.ask].title(), row.title())
-                }
-                Item::Stream(ix) => format!("= {}", list.row_at(list.stream_at(ix).row).title()),
-                Item::LeadEnd => "--".to_owned(),
                 Item::Session(ix) | Item::Shelved(ix) | Item::Lead(ix) => {
                     list.row_at(ix).title().to_string()
-                }
-                Item::LeadDone(line) => {
-                    let chevron = match line.fold {
-                        Fold::Open => "⌄",
-                        Fold::Closed => "›",
-                        Fold::Showing => "•",
-                    };
-                    format!("{chevron} {} done", line.count)
                 }
                 Item::Header(shelf) => format!("[{} {}]", shelf.label(), list.count(shelf)),
                 Item::Leads(line) if line.fold == Fold::Open => "[Leads]".to_owned(),
@@ -2399,7 +2329,7 @@ mod tests {
         let shows = |list: &SessionList| {
             let mut titles: Vec<String> = shown(list)
                 .into_iter()
-                .filter(|item| !item.starts_with('[') && item != "--")
+                .filter(|item| !item.starts_with('['))
                 .collect();
             titles.sort();
             titles

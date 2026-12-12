@@ -9,7 +9,7 @@ use crate::{Kind, SessionKey};
 
 use super::{
     shelf::{self, Shelf},
-    Activity, Attention, Item, Passes, Row, SessionList,
+    Activity, Attention, Item, Row, SessionList,
 };
 
 /// Sort keys for a session, alone or representing its family.
@@ -93,7 +93,7 @@ impl Agents {
     }
 }
 
-/// Whether the Leads header or a lead's done line shows what it heads.
+/// Whether the Leads header shows what it heads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
     /// The user opened it.
@@ -165,7 +165,7 @@ impl Row {
         self.family != Family::Hidden
     }
 
-    /// What a lead's card counts of a session. A lead reads its sessions'
+    /// What a lead's tree counts of a session. A lead reads its sessions'
     /// results itself, so one of those that is Done rests there. Its own
     /// row still says Done. What ranks a lead is narrower: see
     /// [`Families::marks`].
@@ -257,13 +257,6 @@ impl Families {
 }
 
 impl SessionList {
-    /// Opens or closes the done line ([`super::DoneLine`]) on a lead's card.
-    pub fn toggle_settled(&mut self, starter: &SessionKey) {
-        if !self.open_settled.remove(starter) {
-            self.open_settled.insert(starter.clone());
-        }
-    }
-
     /// Puts session `id` on screen, or none.
     pub fn set_on_screen(&mut self, id: Option<&SessionKey>) {
         self.on_screen = id.cloned();
@@ -341,18 +334,13 @@ impl SessionList {
     pub(super) fn summarize(&mut self, families: &Families) {
         self.agents.clear();
         self.representative = None;
-        self.open_settled.retain(|id| {
-            self.rows
-                .iter()
-                .any(|row| row.kind == Kind::Lead && row.id == *id)
-        });
         for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| row.listed()) {
             if let Some(parent) = families.parents[ix] {
                 if self.is_on_screen(ix) {
                     let shown = |index| {
-                        self.items.iter().any(
-                            |item| matches!(*item, Item::Session(i) | Item::Shelved(i) if i == index),
-                        )
+                        self.items.iter().any(|item| {
+                            matches!(*item, Item::Session(i) | Item::Shelved(i) | Item::Lead(i) if i == index)
+                        })
                     };
                     self.representative = families
                         .starter(ix)
@@ -404,48 +392,25 @@ impl SessionList {
         self.on_screen() == Some(&row.id) || self.representative.as_ref() == Some(&row.id)
     }
 
-    /// A row's place on its shelf, or none if it doesn't show. Active
-    /// leads own their workstreams even during a search. Other sessions
-    /// stand for their families until a search or filter lists each match.
-    pub(super) fn rank(&self, ix: usize, families: &Families, passes: &[Passes]) -> Option<Rank> {
-        let row = &self.rows[ix];
-        if !row.listed() || row.is_delegated() {
+    /// A search or filter lists each match with its own rank. Active
+    /// leads always rank by what the whole family needs from the person.
+    pub(super) fn rank(&self, row: &Row) -> Option<Rank> {
+        if row.is_delegated() {
             return None;
         }
-        let top = families.starter(ix).unwrap_or(ix);
-        let starter = &self.rows[top];
-        let Family::Top(marks) = starter.family else {
-            return None;
-        };
-        if starter.kind == Kind::Lead && starter.shelf == Shelf::Active {
-            if ix != top {
-                return None;
+        let grouped = self.query.is_empty() && self.filter.is_empty();
+        match row.family {
+            Family::Hidden => None,
+            Family::Started { .. } if grouped => None,
+            Family::Top(marks)
+                if grouped || row.kind == Kind::Lead && row.shelf == Shelf::Active =>
+            {
+                Some(marks.rank)
             }
-            let shows_child = |&child: &usize| {
-                let child_row = &self.rows[child];
-                !child_row.is_delegated()
-                    && passes[child].filter
-                    && (passes[child].search || passes[ix].search)
-                    && (!child_row.away() || !self.query.is_empty() || self.is_on_screen(child))
-            };
-            return (passes[ix].both() || families.members(ix).iter().any(shows_child))
-                .then_some(marks.rank);
-        }
-        if self.query.is_empty() && self.filter.is_empty() {
-            return (ix == top).then_some(marks.rank);
-        }
-        passes[ix].both().then(|| Rank {
-            attention: row.attention(),
-            updated: row.updated,
-        })
-    }
-
-    /// Where a lead's done line is when nothing holds it open.
-    pub(super) fn settled_fold(&self, top: usize) -> Fold {
-        if self.open_settled.contains(&self.rows[top].id) {
-            Fold::Open
-        } else {
-            Fold::Closed
+            Family::Top(_) | Family::Started { .. } => Some(Rank {
+                attention: row.attention(),
+                updated: row.updated,
+            }),
         }
     }
 
@@ -799,10 +764,9 @@ mod tests {
             })
         );
     }
-    /// Active leads list first, under their header, each a card over the
-    /// workstreams it started, closed by `--`, then the other active
-    /// sessions, which alone the active shelf counts; a settled lead lists
-    /// on its shelf. A lead reads its
+    /// Active leads rank separately, above the other active sessions,
+    /// which alone the active shelf counts; a settled lead lists on its
+    /// shelf. A lead reads its
     /// sessions' results itself: their Done doesn't rank it, though its own
     /// does. A lead is in no project, so a project filter that hides the
     /// others leaves it.
@@ -829,10 +793,7 @@ mod tests {
         let listed = [
             "[Leads]",
             "Next",
-            "--",
             "Lead",
-            "= Write",
-            "--",
             "[Sessions]",
             "Other",
             "~",
@@ -841,17 +802,12 @@ mod tests {
         assert_eq!(shown(&list), listed);
         assert_eq!(list.count(Shelf::Active), 1);
         let counts = list.family_counts(|_, _, _| Vec::new());
-        assert_eq!(
-            counts.machines[&here()],
-            4,
-            "the lead and its workstream count once"
-        );
+        assert_eq!(counts.machines[&here()], 5, "filters list each match");
 
         let writes = job("w1", JobActivity::Working, None);
         list.set_jobs(&here(), vec![writes], Instant::now(), 11);
         rebuild(&mut list, 11);
-        let working = ["[Leads]", "Next", "--", "Lead", "= Write", "--"];
-        assert_eq!(shown(&list)[..6], working);
+        assert_eq!(shown(&list), listed);
         // Write's turn ends off screen, and a session Lead starts asks.
         let asks = JobSession {
             parent: Some(id("lead")),
@@ -860,12 +816,10 @@ mod tests {
         list.set_seen(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![asks], Instant::now(), 12);
         rebuild(&mut list, 12);
-        let asking = ["[Leads]", "Lead", "= job w2", "= Write", "--", "Next"];
-        assert_eq!(shown(&list)[..6], asking);
+        assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
         list.set_jobs(&here(), Vec::new(), Instant::now(), 13);
         rebuild(&mut list, 13);
-        let quiet = ["[Leads]", "Next", "--", "Lead", "= Write", "--"];
-        assert_eq!(shown(&list)[..6], quiet);
+        assert_eq!(shown(&list), listed);
         // Lead's own turn ends off screen.
         list.set_jobs(
             &here(),
@@ -876,15 +830,14 @@ mod tests {
         list.set_seen(&here(), ended(&["w1", "lead"]));
         list.set_jobs(&here(), Vec::new(), Instant::now(), 15);
         rebuild(&mut list, 15);
-        let ranked = ["[Leads]", "Lead", "= Write", "--", "Next", "--"];
-        assert_eq!(shown(&list)[..6], ranked);
+        assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
 
         // Kept to a project none of them is in.
         let mut filter = Filter::default();
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
         rebuild(&mut list, 15);
-        let kept = ["[Leads]", "Lead", "--", "Next", "--", "~", "[Settled 1]"];
+        let kept = ["[Leads]", "Lead", "Next", "~", "[Settled 1]"];
         assert_eq!(shown(&list), kept);
     }
 

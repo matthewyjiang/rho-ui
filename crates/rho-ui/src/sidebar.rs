@@ -1,7 +1,7 @@
 //! The session list, drawn: one scrolling list of every machine's active
 //! sessions, the leads first under a header of their own that folds them
 //! (remembered across runs; folded, it counts those that want the user and
-//! keeps the card of the lead on screen), pinned sessions first in each
+//! keeps the lead on screen), pinned sessions first in each
 //! part and the rest ranked as an inbox (see [`crate::session_list`]),
 //! then the Snoozed and Settled shelves, held at
 //! the bottom until opened shelves fill the list. Drafts of new sessions
@@ -129,12 +129,6 @@ const ASKING_LABEL_REMS: f32 = 9.;
 /// A shelf header's height.
 const HEADER_REMS: f32 = 2.5;
 
-/// The Done line in a lead card.
-const FOLD_REMS: f32 = LINE_REMS + 2. * space::PART.0 + 2. * GUTTER_REMS;
-
-/// Inset for the finished workstreams in a lead card.
-const NEST_REMS: f32 = 1.25;
-
 /// The sidebar's top row, open or collapsed, so the toggle sits at the same
 /// height in both, and as tall as the main pane's title bar.
 fn top_row() -> Rems {
@@ -164,10 +158,7 @@ impl SidebarView {
             Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
             Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
             Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
-            Item::LeadDone(_) => FOLD_REMS,
-            Item::Lead(_) => lead_card::LEAD_REMS,
-            Item::Ask(_) | Item::Stream(_) => lead_card::TWO_LINE_REMS,
-            Item::LeadEnd => lead_card::CARD_END_REMS,
+            Item::Lead(ix) => self.lead_lines(ix).height().0,
             Item::Gap => 0.,
         }
     }
@@ -417,6 +408,7 @@ impl LeadsFold {
 
 pub(crate) struct SidebarView {
     list: SessionList,
+    lead_summaries: HashMap<usize, crate::session_list::LeadSummary>,
     workspaces: Entity<Workspaces>,
     machines: Entity<Machines>,
     /// Each machine's rho, which the footer offers to install.
@@ -436,9 +428,6 @@ pub(crate) struct SidebarView {
     /// The listed draft on screen.
     active_draft: Option<EntityId>,
     hover: Option<Hover>,
-    /// The lead whose done line the user last opened or closed, and when:
-    /// the workstreams it shows rise into place.
-    done_toggled: Option<(SessionKey, Instant)>,
     /// The draft row under the mouse, which offers Discard.
     draft_hover: Option<EntityId>,
     renaming: Option<Renaming>,
@@ -550,6 +539,7 @@ impl SidebarView {
         }
         Self {
             list,
+            lead_summaries: HashMap::new(),
             workspaces,
             machines,
             installs,
@@ -562,7 +552,6 @@ impl SidebarView {
             focus: Focus::Focused,
             active_draft: None,
             hover: None,
-            done_toggled: None,
             draft_hover: None,
             renaming: None,
             search,
@@ -963,23 +952,19 @@ impl SidebarView {
         let watching = self.prs.read(cx).watching();
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         self.list.rebuild(time::now_unix(), &watching, named);
-        // Every session on the active shelf the filter shows has its PRs
-        // listed by its daemon, even when only its starter shows, as what it watches
-        // ranks its family; so has every top row drawn there, a starter
-        // shown for its sessions included, every lead, drawn or folded,
-        // every workstream drawn with its workers, which its rollup reads
-        // whatever the filter shows, and the session on screen, for its
-        // title bar.
-        let drawn = self.list.items().iter().flat_map(|item| match *item {
-            Item::Session(ix) | Item::Lead(ix) => vec![self.list.row_at(ix).id.clone()],
-            Item::Stream(ix) => {
-                let stream = self.list.stream_at(ix);
-                iter::once(stream.row)
-                    .chain(stream.workers.iter().copied())
-                    .map(|row| self.list.row_at(row).id.clone())
-                    .collect()
-            }
-            _ => Vec::new(),
+        self.refresh_lead_summaries(cx);
+        // A lead's progress includes workers outside the current search or filter.
+        let drawn = self.list.items().iter().flat_map(|&item| {
+            let (ix, streams) = match item {
+                Item::Session(ix) => (Some(ix), &[][..]),
+                Item::Lead(ix) => (Some(ix), self.list.lead_streams(ix)),
+                _ => (None, &[][..]),
+            };
+            ix.into_iter()
+                .chain(streams.iter().flat_map(|stream| {
+                    iter::once(stream.row).chain(stream.workers.iter().copied())
+                }))
+                .map(|row| self.list.row_at(row).id.clone())
         });
         let active = self.list.on_active_shelf(named);
         let leads = self.list.leads().map(|row| row.id.clone());
@@ -1011,12 +996,6 @@ impl SidebarView {
 
     fn show_more(&mut self, which: Shelf, cx: &mut Context<'_, Self>) {
         self.list.show_more(which);
-        self.rebuild(cx);
-    }
-
-    fn toggle_settled(&mut self, starter: &SessionKey, cx: &mut Context<'_, Self>) {
-        self.list.toggle_settled(starter);
-        self.done_toggled = Some((starter.clone(), Instant::now()));
         self.rebuild(cx);
     }
 
@@ -1342,11 +1321,9 @@ impl SidebarView {
         let tag = |row: &Row| Self::tag_of(machines, &row.id.machine, cx);
         let age_width = age_width(window);
         let items = self.list.items();
-        let start = range.start;
         items[range]
             .iter()
-            .enumerate()
-            .map(|(offset, &item)| match item {
+            .map(|&item| match item {
                 Item::Draft(ix) => {
                     let draft = self.list.draft_at(ix);
                     let workspace = draft.workspace.map(|ix| workspaces.get(ix));
@@ -1366,19 +1343,10 @@ impl SidebarView {
                 Item::Leads(line) => Self::render_leads_header(line, cx),
                 Item::Sessions => Self::render_sessions_header(),
                 Item::More(which) => self.render_show_more(which, cx),
-                Item::Lead(row) => {
-                    let row = self.list.row_at(row);
-                    let ix = start + offset;
-                    let top = match ix.checked_sub(1).map(|above| items[above]) {
-                        Some(Item::LeadEnd) => lead_card::TopEdge::Shared,
-                        _ => lead_card::TopEdge::Own,
-                    };
-                    self.render_lead(row, tag(row), top, clock, &view, cx)
+                Item::Lead(ix) => {
+                    let row = self.list.row_at(ix);
+                    self.render_lead(ix, tag(row), clock, &view, cx)
                 }
-                Item::Ask(line) => self.render_ask(line, cx),
-                Item::Stream(ix) => self.render_stream(ix, &view, cx),
-                Item::LeadDone(line) => self.render_lead_done(line, cx),
-                Item::LeadEnd => Self::render_card_end(cx),
                 Item::Gap => div().into_any_element(),
             })
             .collect()
@@ -1521,6 +1489,7 @@ impl SidebarView {
         let inner = inner
             // Its accessible name; UI tests read the title from it.
             .aria_label(row.title())
+            .aria_selected(state.active)
             .size_full()
             .px_2()
             .rounded(theme.radius_lg)
@@ -2879,10 +2848,11 @@ fn row_menu(
                 })),
         );
     }
-    if view
-        .upgrade()
-        .is_some_and(|view| view.read(cx).list.agent_counts(&row.id).is_some())
-    {
+    if view.upgrade().is_some_and(|view| {
+        let list = &view.read(cx).list;
+        list.agent_counts(&row.id).is_some()
+            || list.row(&row.id).is_some_and(|row| row.kind == Kind::Lead)
+    }) {
         let id = row.id.clone();
         menu = menu.item(
             PopupMenuItem::new("Open Agents")
