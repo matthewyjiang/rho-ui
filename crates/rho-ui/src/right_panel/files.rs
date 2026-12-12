@@ -147,6 +147,8 @@ impl FilesSurface {
         place: Place,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        cx.on_release(|this: &mut Self, cx| this.release_preview(cx))
+            .detach();
         let tree = cx.new(|cx| TreeState::new(cx));
         let expansions = cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, _| {
             match event {
@@ -247,6 +249,7 @@ impl FilesSurface {
 
     /// Shows the file at `path`, from the session's folder or absolute, below the tree.
     fn open_file(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
+        self.release_preview(cx);
         self.open = Some(OpenFile {
             path: path.clone(),
             read: None,
@@ -270,6 +273,11 @@ impl FilesSurface {
         let executor = cx.background_executor().clone();
         open.load = cx.spawn(async move |this, cx| {
             let read = match folders::read_file(host, &folder, &path, limit(&path)).await {
+                Ok(HostFile::Bytes(bytes)) if bytes.starts_with(b"%PDF-") => {
+                    executor
+                        .spawn(async move { first_page(bytes).await.map(Read::Pdf) })
+                        .await
+                }
                 Ok(file) => executor.spawn(async move { Read::new(file) }).await,
                 Err(why) => Err(why.to_string()),
             };
@@ -288,11 +296,15 @@ impl FilesSurface {
             return;
         };
         let read = read.map_err(SharedString::from);
-        // The same text again leaves the editor, and where it was
-        // scrolled, alone.
-        if matches!((&open.read, &read), (Some(Ok(Read::Text(old))), Ok(Read::Text(new))) if old == new)
-        {
-            return;
+        match (&open.read, &read) {
+            (Some(Ok(Read::Text(old))), Ok(Read::Text(new))) if old == new => return,
+            (Some(Ok(Read::Image(old))), Ok(Read::Image(new)))
+            | (Some(Ok(Read::Pdf(old))), Ok(Read::Pdf(new)))
+                if old.image().id == new.image().id =>
+            {
+                return
+            }
+            _ => open.release_image(cx),
         }
         open.markdown = match &read {
             Ok(Read::Text(text))
@@ -310,9 +322,16 @@ impl FilesSurface {
         cx.notify();
     }
 
+    fn release_preview(&mut self, cx: &mut gpui_kit::App) {
+        if let Some(open) = &self.open {
+            open.release_image(cx);
+        }
+        self.open = None;
+    }
+
     /// Restores the full-height tree.
     fn close_file(&mut self, cx: &mut Context<'_, Self>) {
-        self.open = None;
+        self.release_preview(cx);
         cx.notify();
     }
 
@@ -438,7 +457,8 @@ impl FilesSurface {
                     .child(
                         img(preview.image())
                             .size_full()
-                            .object_fit(ObjectFit::Contain),
+                            .object_fit(ObjectFit::Contain)
+                            .with_fallback(|| message("Could not decode this image.", None)),
                     )
                     .into_any_element()
             }
@@ -763,10 +783,17 @@ fn limit(path: &str) -> usize {
     }
 }
 
+impl OpenFile {
+    fn release_image(&self, cx: &mut gpui_kit::App) {
+        if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
+            image.image().remove_asset(cx);
+        }
+    }
+}
+
 impl Read {
     fn new(read: HostFile) -> Result<Self, String> {
         Ok(match read {
-            HostFile::Bytes(bytes) if bytes.starts_with(b"%PDF-") => Self::Pdf(first_page(&bytes)?),
             HostFile::Bytes(bytes)
                 if matches!(
                     image::guess_format(&bytes),
@@ -776,7 +803,19 @@ impl Read {
                         | image::ImageFormat::WebP)
                 ) =>
             {
-                Self::Image(ImagePreview::from_file(bytes)?)
+                let preview = ImagePreview::from_file(bytes)?;
+                let (width, height) = preview.pixels();
+                let frame = u64::from(width) * u64::from(height) * 4;
+                let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
+                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
+                if frame * frames > budget {
+                    return Err(format!(
+                        "Image preview needs at least {} bytes decoded. The limit is {} MiB.",
+                        frame * frames,
+                        budget >> 20
+                    ));
+                }
+                Self::Image(preview)
             }
             HostFile::Bytes(bytes) if bytes.len() > FILE_LIMIT => {
                 return Err(format!(
@@ -796,33 +835,38 @@ impl Read {
 }
 
 #[cfg(target_family = "wasm")]
-fn first_page(_: &[u8]) -> Result<ImagePreview, String> {
+async fn first_page(_: Vec<u8>) -> Result<ImagePreview, String> {
     Err("PDF previews require the desktop app.".to_owned())
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn first_page(bytes: &[u8]) -> Result<ImagePreview, String> {
+async fn first_page(bytes: Vec<u8>) -> Result<ImagePreview, String> {
+    use crate::pictures::MAX_SIDE;
+    use futures::{AsyncReadExt as _, FutureExt as _};
     use std::{
         io::{Seek as _, Write as _},
-        process::Command,
+        process::Stdio,
     };
-    // Give Poppler only the bytes read from the session, never a local path.
+
     let mut input = tempfile::tempfile().map_err(|why| why.to_string())?;
     input
-        .write_all(bytes)
+        .write_all(&bytes)
         .and_then(|()| input.rewind())
         .map_err(|why| why.to_string())?;
-    let output = Command::new("pdftocairo")
+    let mut child = async_process::Command::new("pdftocairo")
         .args([
             "-png",
             "-singlefile",
             "-scale-to",
-            &crate::pictures::MAX_SIDE.to_string(),
+            &MAX_SIDE.to_string(),
             "-",
             "-",
         ])
         .stdin(input)
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
         .map_err(|why| {
             if why.kind() == std::io::ErrorKind::NotFound {
                 "Install Poppler (pdftocairo) on this computer to preview PDFs.".to_owned()
@@ -830,10 +874,37 @@ fn first_page(bytes: &[u8]) -> Result<ImagePreview, String> {
                 why.to_string()
             }
         })?;
-    if !output.status.success() {
-        return Err("Could not render the first page of this PDF.".to_owned());
+    // One RGB page plus room for PNG framing. The two local PDF manuals
+    // took 0.29–0.36 s at MAX_SIDE; allow slow machines and dense pages.
+    let limit = u64::from(MAX_SIDE).pow(2) * 4;
+    let render = async {
+        let mut png = Vec::new();
+        let stdout = child.stdout.take().ok_or("No PDF preview output.")?;
+        stdout
+            .take(limit + 1)
+            .read_to_end(&mut png)
+            .await
+            .map_err(|why| why.to_string())?;
+        if u64::try_from(png.len()).unwrap_or(u64::MAX) > limit {
+            return Err(format!(
+                "PDF preview exceeds the {} MiB image limit.",
+                limit >> 20
+            ));
+        }
+        if !child
+            .status()
+            .await
+            .map_err(|why| why.to_string())?
+            .success()
+        {
+            return Err("Could not render the first page of this PDF.".to_owned());
+        }
+        ImagePreview::from_file(png)
+    };
+    futures::select! {
+        page = render.fuse() => page,
+        _ = async_io::Timer::after(std::time::Duration::from_secs(15)).fuse() => Err("PDF preview took longer than 15 seconds.".to_owned()),
     }
-    ImagePreview::from_file(output.stdout)
 }
 
 #[cfg(test)]

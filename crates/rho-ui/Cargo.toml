@@ -81,6 +81,8 @@ sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 # Off the browser: QuickJS for Mermaid diagrams, which a browser runs as
 # JavaScript itself.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+async-io = "2"
+async-process = "2"
 # Anonymous input for desktop PDF previews.
 tempfile = "3"
 # Watches the custom themes folder (src/themes/folder.rs). GPUI Kit 0.12
