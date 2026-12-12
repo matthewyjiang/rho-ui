@@ -481,7 +481,7 @@ impl SettingsView {
         .keywords(KEYWORDS);
         SettingPage::new("Machines")
             .icon(Lucide::Server)
-            .header_style(&super::page_header())
+            .header_style(&super::page_header().pb_3())
             .title_suffix(move |window, cx| {
                 let Some(view) = scope.upgrade() else {
                     return div();

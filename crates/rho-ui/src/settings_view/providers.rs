@@ -16,6 +16,7 @@ mod models;
 
 use std::collections::BTreeMap;
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -23,7 +24,7 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     v_flex, Disableable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -36,8 +37,7 @@ use rho_ui_core::{
 };
 
 use super::{
-    machine_picker, page_header, status_mark, value, Mark, PickedMachine, SettingsView, Tone,
-    CONTROL_REMS,
+    machine_picker, status_mark, value, Mark, PickedMachine, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     auths::{Auths, Login, Profiles},
@@ -216,26 +216,20 @@ impl SettingsView {
         &mut self,
         _: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> SettingPage {
+    ) -> Destination {
         let machine = self.providers_machine(cx);
         self.sync_adding(&machine, cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let mut page = SettingPage::new("Providers")
-            .icon(Lucide::KeyRound)
-            .header_style(&page_header())
-            .title_suffix(super::page_scope(machines.label(&machine), None));
-        if machines.several() {
-            page = page.group(SettingGroup::new().item(machine_picker(
-                machines,
-                &machine,
-                view.clone(),
-                Self::pick_providers_machine,
-            )));
-        }
+        let mut page = Destination::new("Providers", Lucide::KeyRound).tools(machine_picker(
+            machines,
+            &machine,
+            view.clone(),
+            Self::pick_providers_machine,
+        ));
         let status = |text: String| {
-            SettingGroup::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
+            Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
         if let Some(why) = unreachable_note(machines, &machine) {
             return page.group(status(why));
@@ -281,11 +275,11 @@ impl SettingsView {
                 value(format!("Rho on {label} has no providers."), Tone::Muted),
             ));
         }
-        page = page.group(SettingGroup::new().title("Sign-ins").items(items));
+        page = page.group(Section::named("Sign-ins").items(items));
         page = page.group(self.models_group(&machine, &view));
         if let Some(store) = auths.store(&machine) {
             let store = self.store_item(&machine, store, cx);
-            page = page.group(SettingGroup::new().title("Storage").item(store));
+            page = page.group(Section::named("Storage").item(store));
         }
         page
     }
