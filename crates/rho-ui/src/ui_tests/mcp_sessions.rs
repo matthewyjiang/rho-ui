@@ -366,12 +366,18 @@ fn snoozing_all_via_a_client_reaches_each_owner() {
     node.hear_of_held(&there, ("w3", "grok"), "Only heard", ago(60));
     node.set_links(links);
     let mut ui = with_remotes("mcp-owners", node, &[("mac", &laptop), ("lab", &desktop)]);
-    ui.wait_until("both owners and one settled session", |window, _, _| {
-        label_of(window, "session-mac-w1").as_deref() == Some("mac")
-            && label_of(window, "session-lab-w1").as_deref() == Some("lab")
-            && is_visible(window, "session-mac-w3")
-            && is_visible(window, "toggle-settled")
-    });
+    ui.wait_until(
+        "both owners listed under grok and w2 off the inbox",
+        |window, _, _| {
+            label_of(window, "session-mac-w1").as_deref() == Some("mac")
+                && label_of(window, "session-lab-w1").as_deref() == Some("lab")
+                && label_of(window, "session-mac-w1-client").as_deref() == Some("grok")
+                && label_of(window, "session-lab-w1-client").as_deref() == Some("grok")
+                && is_visible(window, "session-mac-w3")
+                && !is_visible(window, "session-mac-w2")
+        },
+    );
+    ui.settle();
     ui.act(|window, cx| window.right_click("session-mac-w1", cx));
     click_menu_item(&mut ui, "All via grok");
     ui.shot("group");
