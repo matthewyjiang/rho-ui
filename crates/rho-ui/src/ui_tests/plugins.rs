@@ -71,14 +71,15 @@ fn open_plugins(ui: &mut Harness, project: Option<&str>) {
         is_visible(window, "plugins-add")
     });
     if let Some(project) = project {
-        pick_project(ui, "None", project);
+        pick_project(ui, project);
     }
 }
 
-/// Picks `project` in place of `shown` in the page's project picker.
-fn pick_project(ui: &mut Harness, shown: &str, project: &str) {
-    click_label(ui, &format!("Project: {shown}"));
-    click_label(ui, project);
+/// Picks `project` in the page's project picker.
+fn pick_project(ui: &mut Harness, project: &str) {
+    ui.click("configured-project");
+    ui.act(|window, cx| window.input(project, cx));
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the project's plugins", |window, _, _| {
         is_visible(window, "plugin-project-fmt")
     });
@@ -120,7 +121,7 @@ fn plugins_list_by_scope_with_their_status() {
     ui.shot("shadowed");
     scroll_page(&mut ui, End::Top);
 
-    pick_project(&mut ui, TRUSTED_PLUGINS_WORKSPACE, "/w/a");
+    pick_project(&mut ui, "/w/a");
     ui.wait_for_label("plugin-project-fmt", "fmt: Untrusted");
     ui.shot("untrusted");
 }

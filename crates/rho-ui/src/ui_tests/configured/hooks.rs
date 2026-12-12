@@ -73,19 +73,26 @@ fn a_hook_is_added_to_the_projects_file() {
 #[test]
 fn a_hook_row_edits_turns_off_and_removes_its_hook() {
     let mut ui = open_with_s1("configured-hooks-change", Script::default());
-    reveal(&mut ui, "hook-menu-user:notify");
-    ui.click("hook-menu-user:notify");
-    click_menu_item(&mut ui, "Edit…");
+    reveal(&mut ui, "hook-edit-user:notify");
+    ui.click("hook-edit-user:notify");
     ui.wait_until("the Edit dialog", |window, _, _| {
         is_visible(window, "hooks-timeout")
     });
-    retype(&mut ui, "hooks-timeout", "20");
+    ui.click("hooks-event");
+    ui.act(|window, cx| window.input("After a tool", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("a tool event", |window, _, _| {
+        is_visible(window, "hooks-tools")
+    });
+    click_label(&mut ui, "minutes");
+    retype(&mut ui, "hooks-timeout", "2");
     shot_dialog(&mut ui, "Save", "hooks-edit");
     ui.click("hooks-save");
     wait_gone(&mut ui, "hooks-form");
     ui.wait_for_daemon("the edit saved", |fake| {
-        fake.hooks_file()
-            .is_some_and(|file| file.contains("timeout = \"20s\""))
+        fake.hooks_file().is_some_and(|file| {
+            file.contains("timeout = \"2m\"") && file.contains("after_tool_use")
+        })
     });
 
     reveal(&mut ui, "hook-enabled-user:notify");

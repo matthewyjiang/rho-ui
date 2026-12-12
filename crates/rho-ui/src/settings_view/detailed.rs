@@ -19,8 +19,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, AxisExt as _, ElementExt as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, Bounds, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, AnyElement, App, Bounds, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 
 use crate::design::space;
@@ -152,6 +153,9 @@ impl DetailedRow {
                         .aria_label(line.clone())
                         .w_full()
                         .min_w_0()
+                        .when(ix < self.warnings.len(), |line| {
+                            line.text_color(cx.theme().foreground)
+                        })
                         .truncate()
                         .child(line.clone())
                 }));
@@ -204,7 +208,7 @@ impl DetailedRow {
                 .w(window.rem_size() * DIALOG_REMS)
                 .title(row.title.clone())
                 .content(move |content, window, cx| {
-                    let warning = cx.theme().warning;
+                    let warning = cx.theme().foreground;
                     let warnings = row.warnings.iter().map(|line| {
                         div()
                             .text_color(warning)

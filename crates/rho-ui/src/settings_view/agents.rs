@@ -192,7 +192,8 @@ impl SettingsView {
                     }
                 })
         });
-        SettingItem::new("Create an agent", field)
+        SettingItem::new("Create in a new session", field)
+            .keywords(["Create an agent", "New agent"])
     }
 }
 

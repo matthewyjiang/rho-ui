@@ -138,8 +138,8 @@ pub(super) struct ServerForm {
 /// Opens the dialog over Settings, its first empty field focused.
 pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut App) {
     let title = match &opened {
-        Opened::Add(_) => "Add MCP server".to_owned(),
-        Opened::Edit { draft, .. } => format!("Edit {}", draft.identity),
+        Opened::Add(_) => format!("Add MCP server on {}", target.place),
+        Opened::Edit { draft, .. } => format!("Edit {} on {}", draft.identity, target.place),
     };
     let view = cx.new(|cx| ServerForm::new(target, opened, window, cx));
     let focus = view.read(cx).first_focus(cx);

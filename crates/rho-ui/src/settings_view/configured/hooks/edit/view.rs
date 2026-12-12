@@ -10,8 +10,9 @@ use gpui_kit::component::{
     form::{field, h_form, Field},
     h_flex,
     input::Input,
-    menu::{DropdownMenu as _, PopupMenuItem},
     radio::{Radio, RadioGroup},
+    select::Select,
+    tab::{Tab, TabBar},
     v_flex, Disableable as _,
 };
 use gpui_kit::{
@@ -23,7 +24,6 @@ use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUni
 use super::{HookForm, Phase, LABEL_REMS};
 use crate::design::space;
 use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
-use crate::settings_view::configured::hooks::{heading, EVENTS};
 
 /// Which field a problem shows by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,7 +75,7 @@ fn said(problem: &HookProblem, draft: &HookDraft, path: &str) -> String {
     }
 }
 
-/// How a timeout's unit is named in its menu.
+/// How a timeout's unit is named.
 fn unit_label(unit: TimeUnit) -> &'static str {
     match unit {
         TimeUnit::Milliseconds => "ms",
@@ -95,24 +95,16 @@ impl HookForm {
     }
 
     /// When it runs, and on which tools.
-    fn when(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> Vec<Field> {
+    fn when(&self, lines: &Lines<Spot>, draft: &HookDraft) -> Vec<Field> {
         let saving = matches!(self.phase, Phase::Saving);
-        let pick = cx.entity().downgrade();
-        let event = Button::new("hooks-event")
-            .outline()
-            .label(heading(self.event))
-            .dropdown_caret(true)
-            .disabled(saving)
-            .dropdown_menu(move |menu, _, _| {
-                EVENTS.iter().fold(menu, |menu, (event, heading)| {
-                    let (pick, event) = (pick.clone(), *event);
-                    menu.item(PopupMenuItem::new(*heading).on_click(move |_, _, cx| {
-                        let _ = pick.update(cx, |this, cx| this.set_event(event, cx));
-                    }))
-                })
-            });
+        let event = Select::new(&self.events)
+            .id("hooks-event")
+            .accessibility_label("When")
+            .placeholder("On another event")
+            .search_placeholder("Find an event…")
+            .disabled(saving);
         let mut fields = vec![field().label("When").child(event)];
-        if takes_tools(self.event) {
+        if takes_tools(draft.event) {
             let tools = field()
                 .label("Tools")
                 .child(Input::new(&self.tools).id("hooks-tools").disabled(saving));
@@ -131,20 +123,17 @@ impl HookForm {
         );
         let command = lined(command, lines.at(Spot::Command), "hooks-command-line");
         let pick = cx.entity().downgrade();
-        let unit = Button::new("hooks-unit")
-            .outline()
-            .label(unit_label(self.unit))
-            .dropdown_caret(true)
-            .disabled(saving)
-            .dropdown_menu(move |menu, _, _| {
-                TimeUnit::ALL.into_iter().fold(menu, |menu, unit| {
-                    let pick = pick.clone();
-                    menu.item(
-                        PopupMenuItem::new(unit_label(unit)).on_click(move |_, _, cx| {
-                            let _ = pick.update(cx, |this, cx| this.set_unit(unit, cx));
-                        }),
-                    )
-                })
+        let unit = TabBar::new("hooks-unit")
+            .segmented()
+            .selected_index(
+                TimeUnit::ALL
+                    .iter()
+                    .position(|unit| *unit == self.unit)
+                    .unwrap_or_default(),
+            )
+            .children(TimeUnit::ALL.map(|unit| Tab::new().label(unit_label(unit)).disabled(saving)))
+            .on_click(move |ix: &usize, _, cx| {
+                let _ = pick.update(cx, |this, cx| this.set_unit(TimeUnit::ALL[*ix], cx));
             });
         let timeout = field().label("Timeout").child(
             h_flex()
@@ -250,7 +239,7 @@ impl Render for HookForm {
         let form = h_form()
             .label_width(window.rem_size() * LABEL_REMS)
             .child(self.file_field(cx))
-            .children(self.when(&lines, cx))
+            .children(self.when(&lines, &draft))
             .children(self.runs(&lines, cx))
             .child(self.name_field(&lines));
         let place = &self.target.place;
