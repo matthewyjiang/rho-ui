@@ -27,6 +27,7 @@ pub(crate) mod moves;
 mod older;
 mod outputs;
 mod viewport;
+mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, ModelLabels};
 pub(crate) use viewport::Viewport;
@@ -102,15 +103,24 @@ fn message_extensions(
     pictures: &Entity<Pictures>,
     links: &Entity<PathLinks>,
     entry: usize,
+    search: &Find,
 ) -> MarkdownExtensions {
-    figures::extensions()
+    let extensions = figures::extensions()
         .plugin(pictures::Plugin {
             pictures: pictures.clone(),
             entry,
         })
         .plugin(path_links::Plugin {
             links: links.clone(),
+        });
+    // Kit excludes inline objects from range highlights. Keep matches as text.
+    if search.open {
+        extensions
+    } else {
+        extensions.plugin(web_icons::Plugin {
+            links: links.clone(),
         })
+    }
 }
 
 /// How tall an image attached to a user message or made by a tool is, in
@@ -1542,6 +1552,7 @@ impl Transcript {
                         part,
                         ends_message: ends_row,
                         attachments,
+                        search: &self.find,
                         pictures: &self.pictures,
                         links: &self.links,
                         phase,
@@ -1701,6 +1712,7 @@ impl Transcript {
                                         &self.pictures,
                                         &self.links,
                                         ix,
+                                        &self.find,
                                     ))
                                 })
                                 .into_any_element();
@@ -1840,6 +1852,7 @@ struct Shown<'a> {
     ends_message: bool,
     /// A user message's attachments.
     attachments: &'a [Preview],
+    search: &'a Find,
     pictures: &'a Entity<Pictures>,
     links: &'a Entity<PathLinks>,
     phase: Phase,
@@ -1960,6 +1973,7 @@ fn reply_part(
         part,
         ends_message,
         attachments: _,
+        search,
         pictures,
         links,
         phase,
@@ -1983,7 +1997,7 @@ fn reply_part(
         TextView::new(text)
             .style(style)
             .code_block_actions(code_actions)
-            .markdown_extensions(message_extensions(pictures, links, ix))
+            .markdown_extensions(message_extensions(pictures, links, ix, search))
             .on_link_click(link_menu::on_url_click(links))
             .selectable(true)
             .motion(match phase {
@@ -2082,6 +2096,7 @@ fn render_message(
         part: _,
         ends_message: _,
         attachments,
+        search,
         pictures,
         links,
         phase: _,
@@ -2111,7 +2126,9 @@ fn render_message(
                             TextView::new(text)
                                 .style(message_style(small_text(cx)))
                                 .code_block_actions(code_actions)
-                                .markdown_extensions(message_extensions(pictures, links, ix))
+                                .markdown_extensions(message_extensions(
+                                    pictures, links, ix, search,
+                                ))
                                 .on_link_click(link_menu::on_url_click(links))
                                 .selectable(true),
                         ),

@@ -92,6 +92,58 @@ fn list_item(ui: &mut Harness, reply: &'static str, n: u8) -> Point<Pixels> {
     })
 }
 
+fn check_pr_link(ui: &mut Harness, reply: &'static str) {
+    let pr = read(ui, |window, _| {
+        window
+            .within(reply)
+            .find_by_label("rho#12")
+            .bounds()
+            .center()
+    });
+    ui.act(|window, cx| {
+        use gpui_kit::{InputEvent as _, MouseDownEvent, MouseUpEvent};
+        window.pointer_move(pr, None, cx);
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: pr,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: pr,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    ui.act(|window, cx| window.press("secondary-c", cx));
+    let copied = ui
+        .cx
+        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("rho#12"));
+    press(ui, pr, MouseButton::Right);
+    click_menu_item(ui, "Copy link");
+    let copied = ui
+        .cx
+        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("https://github.com/o/rho/pull/12"));
+    press(ui, pr, MouseButton::Middle);
+    press(ui, pr, MouseButton::Left);
+    assert_eq!(
+        handed(ui).last(),
+        Some(&Handed::Page("https://github.com/o/rho/pull/12".to_owned()))
+    );
+}
+
 fn press(ui: &mut Harness, at: Point<Pixels>, button: MouseButton) {
     ui.act(|window, cx| {
         window.pointer_move(at, None, cx);
@@ -174,6 +226,9 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
     let pdf = repo.join("docs/report.pdf");
     let slashed = pdf.display().to_string().replace('\\', "/");
 
+    ui.shot("resources");
+    check_pr_link(&mut ui, reply);
+
     right_click_pdf(&mut ui, reply);
     let items = menu(&mut ui);
     assert_eq!(
@@ -234,7 +289,7 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
         step(&mut ui);
     }
     ui.shot("gone");
-    assert_eq!(handed(&ui).len(), 3, "nothing more went to the desktop");
+    assert_eq!(handed(&ui).len(), 5, "nothing more went to the desktop");
 }
 
 /// Opens the app on a draft in `api`, a git repository in `home` on the

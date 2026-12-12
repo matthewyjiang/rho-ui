@@ -7811,6 +7811,7 @@ dependencies = [
  "sqlite-wasm-rs",
  "tempfile",
  "tokio",
+ "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

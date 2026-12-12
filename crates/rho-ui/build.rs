@@ -9,6 +9,8 @@ use std::{env, fs, path::PathBuf};
 const SIZES: [u16; 7] = [16, 20, 24, 32, 40, 48, 256];
 
 fn main() {
+    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    provider_icons(&out);
     for suffix in ["", "-dark"] {
         for stem in ["icon", "icon-small", "icon-toolbar"] {
             println!("cargo:rerun-if-changed=../../assets/{stem}{suffix}.svg");
@@ -17,7 +19,6 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
     fs::write(out.join("rho-ui.ico"), ico("")).expect("write rho-ui.ico");
     fs::write(out.join("rho-ui-dark.ico"), ico("-dark")).expect("write rho-ui-dark.ico");
     let rc = out.join("rho-ui.rc");
@@ -80,4 +81,32 @@ fn ico(suffix: &str) -> Vec<u8> {
         ico.extend_from_slice(&png);
     }
     ico
+}
+
+/// Index the bundled outline logos by hostname on every target.
+fn provider_icons(out: &std::path::Path) {
+    println!("cargo:rerun-if-changed=../../assets/providers");
+    let mut names: Vec<_> = fs::read_dir("../../assets/providers")
+        .expect("read provider icons")
+        .map(|entry| {
+            entry
+                .expect("read icon entry")
+                .file_name()
+                .into_string()
+                .expect("UTF-8 hostname")
+        })
+        .collect();
+    names.sort_unstable();
+    let mut table = String::from("&[\n");
+    for host in names.iter().filter_map(|name| name.strip_suffix(".svg")) {
+        use std::fmt::Write as _;
+        let file = format!("/../../assets/providers/{host}.svg");
+        writeln!(
+            table,
+            r#"({host:?}, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), {file:?}))),"#
+        )
+        .expect("write to a String");
+    }
+    table.push(']');
+    fs::write(out.join("providers.rs"), table).expect("write provider icons");
 }
