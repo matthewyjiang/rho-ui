@@ -25,7 +25,7 @@ SHOTS = {
     "machine-link-linked": "machines-link",
     "machine-link-unlink": "machines-unlink",
     "machine-link-asleep-asleep": "machines-asleep",
-    "cross-machine-family-folded": "sessions-on-mac",
+    "cross-machine-family-search": "sessions-on-mac",
     "pull-request-pr": "pull-request-pr",
     "recorded-session": "work-steps",
 }

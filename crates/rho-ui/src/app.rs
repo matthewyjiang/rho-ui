@@ -89,7 +89,10 @@ use crate::{
     pull_requests::{Focus, PullRequests},
     rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
-    right_panel::{PanelLayout, ResizeRightPanel, RightPanel, TerminalShortcut, MIN_PANE_REMS},
+    right_panel::{
+        PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface, TerminalShortcut,
+        MIN_PANE_REMS,
+    },
     session_list::DraftRow,
     session_search::{self, OpenHit},
     session_view::{Link, Loading, SessionEvent, SessionView},
@@ -1324,6 +1327,13 @@ impl RhoApp {
             }
             SidebarEvent::OpenSubagent { id, parent, title } => {
                 self.open_listed_subagent(id, parent, title.clone(), window, cx);
+            }
+            SidebarEvent::Agents(id) => {
+                self.open_listed(id, window, cx);
+                // An offline machine can leave the previous session on screen.
+                if matches!(&self.pane, Pane::Session(view) if view.read(cx).key() == *id) {
+                    self.show_panel(&PanelRequest::Surface(Surface::Agents), window, cx);
+                }
             }
             SidebarEvent::NewSession => self.new_session(window, cx),
             SidebarEvent::NewLead => self.new_lead(window, cx),
@@ -2726,6 +2736,13 @@ impl RhoApp {
         cx.notify();
     }
 
+    /// Shows the requested tab of the session on screen, opening it if closed.
+    fn show_panel(&self, request: &PanelRequest, window: &Window, cx: &mut Context<'_, Self>) {
+        PanelLayout::show(cx);
+        self.panel
+            .update(cx, |panel, cx| panel.show_request(request, window, cx));
+    }
+
     /// Shows the panel, or hides it. Hidden with the keyboard in it, it
     /// gives the keyboard to the pane's composer first, while the frame on
     /// screen still says what had it.
@@ -2886,6 +2903,33 @@ impl RhoApp {
         .detach();
     }
 
+    /// Opens `id` as its row would, synchronously switching the pane and panel
+    /// before a caller opens a tab or a subagent under it.
+    fn open_listed(&mut self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(row) = self
+            .sidebar
+            .read(cx)
+            .row(id)
+            .filter(|row| row.listed() && !row.only_heard())
+        else {
+            return;
+        };
+        if let Some(parent) = row.subagent_of() {
+            let parent = parent.clone();
+            let title = row.title().into();
+            self.open_listed_subagent(id, &parent, title, window, cx);
+        } else {
+            self.open_session(
+                id.clone(),
+                row.cwd.clone(),
+                row.title.as_ref().map(SharedString::from),
+                row.kind,
+                window,
+                cx,
+            );
+        }
+    }
+
     /// Opens subagent `id`'s session from its row, as its parent's view
     /// would: under `parent`'s, which opens first if it isn't open, as a
     /// subagent's own when the parent is one.
@@ -2898,32 +2942,7 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         if self.opened(parent).is_none() {
-            /// How the parent's row opens.
-            enum Opens {
-                Subagent(SessionKey, SharedString),
-                Session(PathBuf, Option<SharedString>, Kind),
-            }
-            let opens = self
-                .sidebar
-                .read(cx)
-                .row(parent)
-                .map(|row| match row.subagent_of() {
-                    Some(grandparent) => Opens::Subagent(grandparent.clone(), row.title().into()),
-                    None => Opens::Session(
-                        row.cwd.clone(),
-                        row.title.as_ref().map(SharedString::from),
-                        row.kind,
-                    ),
-                });
-            match opens {
-                Some(Opens::Subagent(grandparent, title)) => {
-                    self.open_listed_subagent(parent, &grandparent, title, window, cx);
-                }
-                Some(Opens::Session(cwd, title, kind)) => {
-                    self.open_session(parent.clone(), cwd, title, kind, window, cx);
-                }
-                None => return,
-            }
+            self.open_listed(parent, window, cx);
         }
         let Some(view) = self.opened(parent).map(|open| open.view.clone()) else {
             return;
@@ -3057,11 +3076,7 @@ impl RhoApp {
                     this.reattach(&id, window, cx);
                 }
                 // And so the panel shows this session's tabs.
-                SessionEvent::Panel(request) => {
-                    PanelLayout::show(cx);
-                    this.panel
-                        .update(cx, |panel, cx| panel.show_request(request, window, cx));
-                }
+                SessionEvent::Panel(request) => this.show_panel(request, window, cx),
                 SessionEvent::SideChat(prompt) => {
                     this.start_side_chat(view, prompt.clone(), window, cx);
                 }

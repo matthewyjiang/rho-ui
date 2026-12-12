@@ -17,4 +17,4 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.18 | [Devin](./runtimes). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |
 | 3.19 | [Commands added mid-session](./commands). [Signing an MCP server in](./mcp-sign-in) with OAuth. [Adding every linked machine](./adding-linked-machines). [Every linked machine at once](./every-linked-machine): linking a new machine with all of them, vouched devices, and revoking or removing on all of them. Devin's [platform](./runtimes), and Rho choosing Devin's repository. A new session on Devin or Antigravity opening in the mode set in it, not only in Rho's. |
 
-Sessions a session started fold under it only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.
+Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

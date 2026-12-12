@@ -98,7 +98,7 @@ impl AgentsSurface {
             .sidebar
             .read(cx)
             .list()
-            .children_of(&self.session)
+            .agents_of(&self.session)
             .count()
         {
             0 => base.into(),
@@ -154,7 +154,7 @@ impl AgentsSurface {
             .then(|| list.lead_tree(&self.session))
             .flatten();
         let mut agents: Vec<Agent> = list
-            .children_of(&self.session)
+            .agents_of(&self.session)
             .filter_map(|row| Agent::of(row, prs))
             .collect();
         if let Some(tree) = &tree {

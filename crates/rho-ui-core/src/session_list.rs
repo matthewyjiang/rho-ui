@@ -5,9 +5,9 @@
 //! their own that folds them, each part ranked as an inbox by what they
 //! want of the user (`Attention`), a gap, then each shelf's header and, when it's open,
 //! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
-//! again. A session another session started folds under that one
-//! (`family`); an active lead is a card over its tree instead
-//! (`lead_tree`). A [`Filter`] hides machines and keeps to chosen projects:
+//! again. A session represents the sessions it started (`family`); an
+//! active lead has a card over its tree (`lead_tree`). A [`Filter`] hides
+//! machines and keeps to chosen projects:
 //! a session shows for any project it works in (see rho-ui's
 //! `project_stack`), and a lead given none shows always. Plain data with
 //! no GUI code; rho-ui's sidebar draws it.
@@ -39,8 +39,8 @@ mod remote;
 mod seen;
 pub mod shelf;
 
-pub use family::{Counts, Family, FamilyMarks, Fold, FoldLine, SettledLine};
-use family::{Families, OnScreen};
+use family::{Agents, Families, Rank};
+pub use family::{Counts, Family, FamilyMarks, Fold};
 pub use lead_tree::{
     AskLine, DoneLine, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
 };
@@ -323,8 +323,7 @@ pub struct Row {
     /// The session that started it and what it is to it, as the daemon's
     /// list or jobs say; the list may not hold that session.
     pub parent: Option<Parent>,
-    /// Whether it folds under the session that started it. As of the last
-    /// rebuild.
+    /// Its place in its starter's family as of the last rebuild.
     pub family: Family,
     /// Under a starter, the shelf it would be on by itself when that is
     /// Settled or Snoozed and not where its family is at rest, as rho
@@ -356,19 +355,18 @@ pub struct Row {
     /// [`SessionList::origin`].
     started_by: Option<MachineStarter>,
     /// Set on the row of an outside agent of a machine's, such as an MCP
-    /// client, that started sessions on linked machines, which fold under
-    /// it ([`SessionList::set_remote`]): the name of the MCP server token it
-    /// called with. Such a row is no session: [`SessionList::rows`] and
+    /// client, that started sessions on linked machines: the name of the
+    /// MCP server token it called with. Such a row is no session: [`SessionList::rows`] and
     /// [`SessionList::row`] pass it by, and nothing of it reaches a daemon.
     holder: Option<Arc<str>>,
 }
 
-/// The session a row's session folds under, and what it is to that one:
+/// Who started a row's session, and what it is to that starter:
 /// as its job says, else a session that one started, as the saved list,
 /// which lists no subagent, names its parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parent {
-    /// The session it folds under.
+    /// The starter's session key, or a holder's group key.
     pub id: SessionKey,
     /// What it is to that session.
     pub child: Child,
@@ -572,19 +570,6 @@ pub enum Item {
     Session(usize),
     /// A snoozed or settled session, drawn as one line.
     Shelved(usize),
-    /// Under a session that started others: how many show, and whether
-    /// they do, under it as [`Item::Child`] or [`Item::Shelved`] by its
-    /// shelf. A click opens or closes it, unless the search or the filter
-    /// holds it open ([`Fold::Showing`]).
-    Fold(FoldLine),
-    /// A session another started, under its fold or its settled line on
-    /// the active shelf, on one line. An index into the rows.
-    Child(usize),
-    /// The line over the sessions of an active family settled or snoozed
-    /// on their own ([`Row::away`]), under it as [`Item::Child`] while it
-    /// is open; see [`SettledLine`]. A click opens or closes it, unless
-    /// the session on screen is one of them, which holds it open.
-    Settled(SettledLine),
     /// A shelf's header, with its count; it opens and folds the shelf.
     Header(Shelf),
     /// The header over the active leads, which come first on the active
@@ -614,13 +599,6 @@ pub enum Item {
     LeadDone(DoneLine),
     /// The end of a lead's card, under its tree.
     LeadEnd,
-    /// A session under a holder's fold on the active shelf, on two lines:
-    /// a child's, then the machine it runs on. An index into the rows.
-    Held(usize),
-    /// The row of an outside agent of a machine's that started sessions on
-    /// linked machines, over them as a session is over those it started,
-    /// on any shelf ([`Row::holder`]). An index into the rows.
-    Holder(usize),
 }
 
 /// The header over the active leads: how many there are, how many of
@@ -638,19 +616,6 @@ pub struct LeadsLine {
     /// ([`Fold::Showing`]) while a search runs, when a click can't close
     /// it.
     pub fold: Fold,
-}
-
-impl Item {
-    /// Top row `ix`, `row`, as its shelf draws it.
-    fn top(ix: usize, row: &Row) -> Self {
-        if row.holder.is_some() {
-            return Item::Holder(ix);
-        }
-        match row.shelf {
-            Shelf::Active => Item::Session(ix),
-            Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
-        }
-    }
 }
 
 /// The sidebar's model: every listed session and the items it shows; see
@@ -674,8 +639,7 @@ pub struct SessionList {
     seen: Seen,
     /// What the list shows, filtered by the search.
     items: Vec<Item>,
-    /// Families the search and the filter show on each shelf, indexed by
-    /// [`slot`].
+    /// Matching session rows on each shelf, indexed by [`slot`].
     counts: [usize; 3],
     /// Which shelves show their sessions; both start folded.
     open: [bool; 3],
@@ -688,14 +652,13 @@ pub struct SessionList {
     more: [usize; 3],
     query: String,
     filter: Filter,
-    /// The starters whose fold the user opened, for this run.
-    open_folds: HashSet<SessionKey>,
-    /// The starters whose settled line ([`Item::Settled`]), or a lead's
-    /// done line ([`Item::LeadDone`]), the user opened, for this run.
+    /// Leads whose Done lines the user opened this run.
     open_settled: HashSet<SessionKey>,
-    /// The session on screen, which its starter's fold opens for, and its
-    /// settled line holds open over it when it is away from the fold.
-    on_screen: Option<OnScreen>,
+    /// The actual open session and, when hidden, its visible starter.
+    on_screen: Option<SessionKey>,
+    representative: Option<SessionKey>,
+    /// The same sessions as the Agents tab, as of the last rebuild.
+    agents: HashMap<SessionKey, Agents>,
     /// The active leads' workstreams that [`Item::Stream`] points at, as of
     /// the last rebuild.
     streams: Vec<Stream>,
@@ -708,9 +671,8 @@ pub struct SessionList {
     /// The name each daemon rho-ui reaches gave itself
     /// ([`Self::name_daemon`]).
     names: HashMap<DaemonId, Arc<str>>,
-    /// The holders' rows the last rebuild made, whose sessions it laid
-    /// under them; other setters may have dropped the rows since.
-    held: HashSet<SessionKey>,
+    /// Logical groups for moves, never part of the session rows.
+    holders: HashMap<SessionKey, Row>,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -729,9 +691,9 @@ pub type Named<'a> = Vec<(&'a str, &'a Path)>;
 /// See [`SessionList::family_counts`].
 #[derive(Debug, Default)]
 pub struct FamilyCounts {
-    /// Families by each project they work in.
+    /// Matching rows by each project they work in.
     pub projects: HashMap<Place, usize>,
-    /// Families by the machine they run on.
+    /// Matching rows by the machine they run on.
     pub machines: HashMap<MachineId, usize>,
 }
 
@@ -761,9 +723,8 @@ impl Passes {
     }
 }
 
-/// How many families, each a session and those it started, an opened shelf
-/// shows, and how many each Show more adds, so a long history doesn't build
-/// hundreds of rows at once.
+/// How many rows an opened shelf shows, and how many each Show more adds,
+/// so a long history doesn't build hundreds of rows at once.
 pub const SHELF_PAGE: usize = 25;
 
 /// A shelf's index into per-shelf arrays.
@@ -1143,7 +1104,7 @@ impl SessionList {
     /// ([`Self::unheard_seen`]). The list needs a rebuild after it.
     #[must_use = "the daemon keeps Done until it is told"]
     pub fn mark_on_screen_seen(&mut self) -> Option<SessionKey> {
-        let id = &self.on_screen.as_ref()?.id;
+        let id = self.on_screen.as_ref()?;
         self.seen.tell(id).then(|| id.clone())
     }
 
@@ -1158,7 +1119,7 @@ impl SessionList {
     pub fn remove(&mut self, id: &SessionKey) {
         self.seen.remove(id);
         if self.on_screen() == Some(id) {
-            self.on_screen = None;
+            self.set_on_screen(None);
         }
         self.rows.retain(|row| row.id != *id);
         self.live.retain(|open| open.live.id != *id);
@@ -1170,7 +1131,7 @@ impl SessionList {
     /// connection that followed them is gone, and its session on screen.
     pub fn clear_live(&mut self, machine: &MachineId) {
         if self.on_screen().is_some_and(|id| id.machine == *machine) {
-            self.on_screen = None;
+            self.set_on_screen(None);
         }
         self.live.retain(|open| open.live.id.machine != *machine);
         self.jobs.retain(|id, _| id.machine != *machine);
@@ -1237,7 +1198,7 @@ impl SessionList {
         self.more[slot(which)] += 1;
     }
 
-    /// How many families `which` shows at most.
+    /// How many session rows `which` shows at most.
     fn limit(&self, which: Shelf) -> usize {
         match which {
             Shelf::Active => usize::MAX,
@@ -1245,8 +1206,7 @@ impl SessionList {
         }
     }
 
-    /// How many of the families the search and the filter show on `which`
-    /// it holds back.
+    /// How many matching rows `which` holds back.
     pub fn held_back(&self, which: Shelf) -> usize {
         self.count(which).saturating_sub(self.limit(which))
     }
@@ -1265,11 +1225,9 @@ impl SessionList {
     /// each, pinned sessions first, the latest pinned first, then the rest
     /// by `Attention`, newest first within each; a lead by its own, and by
     /// what under it wants the person ([`FamilyMarks`]). An open shelf
-    /// shows its newest sessions up to its limit, then a Show more. A
-    /// session another started folds under the top-most starter listed, on
-    /// its shelf, and shows by the filter, and by the search or its
-    /// starter's match; a starter shows for those of its sessions that do.
-    /// An active lead's card lists its tree instead of a fold.
+    /// shows its newest sessions up to its limit, then a Show more. An
+    /// ordinary session stands for its family unless searching or filtering,
+    /// when matching sessions appear separately. Active leads keep their cards.
     pub fn rebuild<'a>(
         &mut self,
         now: i64,
@@ -1278,21 +1236,25 @@ impl SessionList {
     ) {
         self.merge_remote();
         let families = Families::of(&self.rows);
-        self.keep_folds(&families);
         self.shelve(&families, now, watching);
         let passes: Vec<Passes> = self
             .rows
             .iter()
             .map(|row| {
-                // A holder works in no project of its own.
                 let sifted = Sifted {
                     machine: &row.id.machine,
                     kind: row.kind,
                     title: row.title.as_deref(),
-                    own: row.holder.is_none().then_some(row.workspace),
+                    own: Some(row.workspace),
                     added: &row.added,
                 };
-                self.sift(&sifted, &named)
+                let mut passes = self.sift(&sifted, &named);
+                if !passes.search {
+                    passes.search = self
+                        .client(row)
+                        .is_some_and(|name| contains_ignore_case(name, &self.query));
+                }
+                passes
             })
             .collect();
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
@@ -1313,20 +1275,14 @@ impl SessionList {
                 })
                 .map(|(ix, _)| Item::Draft(ix)),
         );
-        // Worked out up front, as the loop below folds emptied shelves.
-        let visible: Vec<bool> = (0..self.rows.len())
-            .map(|ix| self.family_shows(&families, ix, &passes))
-            .collect();
         let mut counts = [0; 3];
         for shelf in [Shelf::Active, Shelf::Snoozed, Shelf::Settled] {
-            let mut shown: Vec<(usize, FamilyMarks)> = self
+            let mut shown: Vec<_> = self
                 .rows
                 .iter()
                 .enumerate()
-                .filter_map(|(ix, row)| match row.family {
-                    Family::Top(marks) if row.shelf == shelf && visible[ix] => Some((ix, marks)),
-                    Family::Top(_) | Family::Started { .. } | Family::Hidden => None,
-                })
+                .filter(|(_, row)| row.shelf == shelf)
+                .filter_map(|(ix, _)| self.rank(ix, &families, &passes).map(|rank| (ix, rank)))
                 .collect();
             // The active by pin, then by what presses most; each shelf's
             // ties by the newest activity in the family, a lead's own.
@@ -1357,8 +1313,10 @@ impl SessionList {
             }
             let limit = self.limit(shelf);
             for &(ix, _) in shown.iter().take(limit) {
-                items.push(Item::top(ix, &self.rows[ix]));
-                self.push_family(&mut items, &families, ix, &passes);
+                items.push(match shelf {
+                    Shelf::Active => Item::Session(ix),
+                    Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
+                });
             }
             if count > limit {
                 items.push(Item::More(shelf));
@@ -1372,6 +1330,7 @@ impl SessionList {
         }
         self.counts = counts;
         self.items = items;
+        self.summarize(&families);
         self.streams = streams;
     }
 
@@ -1386,9 +1345,9 @@ impl SessionList {
         items: &mut Vec<Item>,
         streams: &mut Vec<Stream>,
         families: &Families,
-        shown: Vec<(usize, FamilyMarks)>,
+        shown: Vec<(usize, Rank)>,
         passes: &[Passes],
-    ) -> Vec<(usize, FamilyMarks)> {
+    ) -> Vec<(usize, Rank)> {
         let (leads, rest): (Vec<_>, Vec<_>) = shown
             .into_iter()
             .partition(|&(ix, _)| self.rows[ix].kind == Kind::Lead);
@@ -1504,9 +1463,8 @@ impl SessionList {
         }
     }
 
-    /// The sessions on the active shelf the filter shows, under a closed
-    /// fold too: what they watch ranks their family. `named` is
-    /// [`Self::rebuild`]'s.
+    /// Sessions on the active shelf the filter shows, including children:
+    /// what they watch ranks their family. `named` is [`Self::rebuild`]'s.
     pub fn on_active_shelf<'a>(
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
@@ -1524,9 +1482,8 @@ impl SessionList {
             .collect()
     }
 
-    /// How many families the search and the filter show on `which`: a
-    /// session and those it started count once. The active shelf leaves out
-    /// its leads, which it lists apart and never holds back.
+    /// The session rows on `which`, including any held back by paging.
+    /// The active shelf lists its leads apart and never holds those back.
     pub fn count(&self, which: Shelf) -> usize {
         self.counts[slot(which)]
     }
@@ -1558,12 +1515,12 @@ impl SessionList {
 
     /// A session or holder for checking a move again as the user takes it.
     pub fn shelf_row(&self, id: &SessionKey) -> Option<&Row> {
-        self.rows.iter().find(|row| row.id == *id)
+        self.holders.get(id).or_else(|| self.row(id))
     }
 
     /// Session `id`'s row, if it is listed.
     pub fn row(&self, id: &SessionKey) -> Option<&Row> {
-        self.shelf_row(id).filter(|row| row.holder.is_none())
+        self.rows.iter().find(|row| row.id == *id)
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live
@@ -1580,16 +1537,12 @@ impl SessionList {
     /// counts, notifies of or asks pull requests for, and the holders'
     /// rows, which are no sessions ([`Row::holder`]).
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows
-            .iter()
-            .filter(|row| row.listed() && row.holder.is_none())
+        self.rows.iter().filter(|row| row.listed())
     }
 
-    /// How many families of sessions, on any shelf, work in each project
-    /// and run on each machine, whatever the filter and the search show: a
-    /// session and those it started count once, as the shelf headers count
-    /// them. A session works in the projects `named`, [`Self::rebuild`]'s,
-    /// gives it, so the counts match what the filter lets through.
+    /// The filter's counts by project and machine, across all shelves.
+    /// Ordinary sessions match independently; each lead counts once with
+    /// its tree. `named` gives projects as in [`Self::rebuild`].
     pub fn family_counts<'a>(
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
@@ -1598,11 +1551,13 @@ impl SessionList {
         let mut in_project: HashSet<(Place, usize)> = HashSet::new();
         let mut on_machine: HashSet<(&MachineId, usize)> = HashSet::new();
         // A subagent shows nowhere in the list, so it brings its family into
-        // no project; nor does a holder, which runs nowhere: its sessions
-        // bring its family into theirs.
-        let shown = |row: &&Row| row.listed() && !row.is_delegated() && row.holder.is_none();
+        // no project. Each MCP session heads its own family.
+        let shown = |row: &&Row| row.listed() && !row.is_delegated();
         for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| shown(row)) {
-            let top = families.starter(ix).unwrap_or(ix);
+            let top = families
+                .starter(ix)
+                .filter(|&top| self.rows[top].kind == Kind::Lead)
+                .unwrap_or(ix);
             let machine = &row.id.machine;
             on_machine.insert((machine, top));
             for (_, root) in named(row.kind, Some(row.workspace), &row.added) {
@@ -1874,14 +1829,8 @@ mod tests {
         }
     }
 
-    /// What the list shows: session titles, indented under the session
-    /// that started them, fold lines as `› 2 agents, 1 waiting` (`⌄` when
-    /// open, `•` when held open) with each count that isn't 0, shelf headers as
-    /// `[Settled 2]`, the gap above them as `~`, and the break under the
-    /// leads as `-`.
+    /// Session titles in list order, with headers, lead cards and gaps.
     pub(super) fn shown(list: &SessionList) -> Vec<String> {
-        use std::fmt::Write as _;
-
         list.items()
             .iter()
             .map(|&item| match item {
@@ -1892,44 +1841,8 @@ mod tests {
                 }
                 Item::Stream(ix) => format!("= {}", list.row_at(list.stream_at(ix).row).title()),
                 Item::LeadEnd => "--".to_owned(),
-                Item::Holder(ix) => format!("@ {}", list.row_at(ix).title()),
-                Item::Session(ix)
-                | Item::Shelved(ix)
-                | Item::Child(ix)
-                | Item::Held(ix)
-                | Item::Lead(ix) => {
-                    let row = list.row_at(ix);
-                    match row.family {
-                        Family::Top(_) | Family::Hidden => row.title().to_string(),
-                        Family::Started { .. } => format!("  {}", row.title()),
-                    }
-                }
-                Item::Fold(line) => {
-                    let chevron = match line.fold {
-                        Fold::Open => "⌄",
-                        Fold::Closed => "›",
-                        Fold::Showing => "•",
-                    };
-                    let counts = line.counts;
-                    let mut counted = String::new();
-                    for (n, word) in [
-                        (counts.waiting, "waiting"),
-                        (counts.done, "done"),
-                        (counts.working, "working"),
-                    ] {
-                        if n > 0 {
-                            let _ = write!(counted, ", {n} {word}");
-                        }
-                    }
-                    format!("{chevron} {} agents{counted}", counts.agents)
-                }
-                Item::Settled(line) => {
-                    let chevron = match line.fold {
-                        Fold::Open => "⌄",
-                        Fold::Closed => "›",
-                        Fold::Showing => "•",
-                    };
-                    format!("{chevron} {} settled", line.count)
+                Item::Session(ix) | Item::Shelved(ix) | Item::Lead(ix) => {
+                    list.row_at(ix).title().to_string()
                 }
                 Item::LeadDone(line) => {
                     let chevron = match line.fold {

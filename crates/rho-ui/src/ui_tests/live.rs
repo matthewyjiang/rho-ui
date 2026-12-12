@@ -317,7 +317,7 @@ fn labels_of(ui: &mut Harness, part: &str) -> Vec<String> {
 /// session in the git repository `RHO_UI_LIVE_REPO` names and ends its
 /// turn while the worker sleeps; when the worker's turn ends, the daemon's
 /// own turn tells the lead, with no prompt from here. It prints the
-/// entries of both turns, what the lead replied and the fold line the
+/// entries of both turns, what the lead replied and the activity the
 /// sidebar shows, for a person to check. Runs as [`live_daemon`] does,
 /// through `RHO_UI_LIVE_RHO`, a rho with the `lead` agent, in a rho home
 /// set to `bypass`; it takes a few minutes.

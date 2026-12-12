@@ -1,9 +1,6 @@
-//! Sessions across linked machines (rho 3.16): a worker the lead on this
-//! machine started on the mac folds under the lead, as one row however
-//! many daemons list it, with an "on mac" tag that says when the mac is
-//! asleep or the two were unlinked; and the new-session picker dims an
-//! asleep machine (`session_list/remote.rs`, `sidebar/elsewhere.rs`,
-//! `machines/presence.rs`).
+//! Sessions across linked machines: the sidebar counts a remote worker
+//! once however many daemons list it. Its row in search and the machine
+//! picker show when its machine is asleep or the link is gone.
 
 use rho_ui_core::{AwayReason, DaemonId, DaemonIdentity, LinkState};
 
@@ -38,8 +35,7 @@ fn this_machine(state: LinkState, detached_since: Option<u64>) -> FakeDaemon {
     local
 }
 
-/// The rows the sidebar lists for the worker, with the session each folds
-/// under.
+/// Every entry for the worker and the starter it belongs to.
 fn worker_rows(ui: &mut Harness) -> Vec<(SessionKey, Option<SessionKey>)> {
     let app = ui.app.clone();
     ui.cx.update(|cx| {
@@ -51,12 +47,10 @@ fn worker_rows(ui: &mut Harness) -> Vec<(SessionKey, Option<SessionKey>)> {
     })
 }
 
-/// The worker the lead started on the mac, which rho-ui reaches too, folds
-/// under the lead with an "on mac" tag: this machine's daemon lists it as
-/// it last heard, the mac's own daemon as it runs, and the two are one row,
-/// the mac's, working as the mac says.
+/// The mac's own session takes precedence over what the starter last
+/// heard: one agent, working as the mac says, searchable by title.
 #[test]
-fn a_worker_on_another_machine_folds_under_its_lead_as_one_row() {
+fn a_worker_on_another_machine_counts_once() {
     let online = LinkState::Online {
         since: ago(3600),
         rtt_ms: Some(40),
@@ -86,11 +80,10 @@ fn a_worker_on_another_machine_folds_under_its_lead_as_one_row() {
             ..Machines::default()
         },
     );
-    ui.wait_until("the lead's fold", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
-    });
-    ui.click("session-local-s1-fold");
-    ui.wait_until("the worker under the lead, working", |window, _, _| {
+    ui.wait_for_label("session-local-s1-agents", "1 agent · 1 working");
+    ui.shot("summary");
+    ui.search_sidebar("Swift");
+    ui.wait_until("the worker on the mac, working", |window, _, _| {
         is_visible(window, "session-mac-worker-machine")
             && label_of(window, "session-mac-worker-busy")
                 .is_some_and(|says| says.starts_with("Working"))
@@ -104,10 +97,10 @@ fn a_worker_on_another_machine_folds_under_its_lead_as_one_row() {
     ui.act(|window, _| {
         assert_eq!(
             label_of(window, "session-mac-worker-machine").as_deref(),
-            Some("on mac")
+            Some("mac")
         );
     });
-    ui.shot("folded");
+    ui.shot("search");
 }
 
 /// The mac's link, asleep since `since`, in Unix seconds.
@@ -171,18 +164,14 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
 
 /// The mac is asleep, as this machine's link to it says: rho-ui can't
 /// reach it, so the picker dims it, saying since when, and the worker the
-/// lead started there folds under the lead as this machine heard of it,
-/// its tag with a moon.
+/// lead started there shows as this machine heard of it, with a moon.
 #[test]
 fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
     let since = ago(600);
     let mut ui = open_with_the_mac_away("cross-machine-asleep", asleep(since));
-    ui.wait_until("the lead's fold", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
-    });
-    ui.click("session-local-s1-fold");
+    ui.search_sidebar("Swift");
     ui.wait_until("the worker, its machine asleep", |window, _, _| {
-        label_of(window, "session-mac-worker-machine").as_deref() == Some("on mac, asleep")
+        label_of(window, "session-mac-worker-machine").as_deref() == Some("mac, asleep")
     });
     let worker = SessionKey::new(MachineId::remote("mac"), "worker".into());
     assert_eq!(
@@ -232,15 +221,12 @@ fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
         Some(local),
         Projects::default(),
     );
-    ui.wait_until("the lead's fold", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
-    });
-    ui.click("session-local-s1-fold");
+    ui.search_sidebar("Swift");
     let row: &'static str =
         Box::leak(format!("session-{}-worker", MachineId::linked(&mac())).into_boxed_str());
     let tag = SharedString::from(format!("{row}-machine"));
     ui.wait_until("the worker, detached", move |window, _, _| {
-        label_of(window, tag.clone()).as_deref() == Some("on mac, detached")
+        label_of(window, tag.clone()).as_deref() == Some("mac, detached")
     });
     ui.shot("worker");
 

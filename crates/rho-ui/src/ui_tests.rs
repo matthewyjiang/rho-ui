@@ -104,7 +104,7 @@ mod machine_links;
 mod machine_mcp;
 mod machines;
 mod mcp;
-mod mcp_holders;
+mod mcp_sessions;
 mod mcp_sign_in;
 mod message_enter;
 mod message_times;
@@ -863,6 +863,24 @@ impl Harness {
             is_usable(window, id)
         });
         self.act(|window, cx| window.click(id, cx));
+    }
+
+    /// Types into the sidebar search even with a transcript open, where
+    /// the Find shortcut searches the transcript instead.
+    fn search_sidebar(&mut self, query: &str) {
+        let app = self.app.clone();
+        self.act(|window, cx| {
+            let search = app.read(cx).sidebar_search(cx);
+            window.focus(&search, cx);
+        });
+        self.act(|window, cx| {
+            window.press("secondary-a", cx);
+            if query.is_empty() {
+                window.press("backspace", cx);
+            } else {
+                window.input(query, cx);
+            }
+        });
     }
 
     /// Clicks `id`, which opens or shuts the sidebar or the right panel,
@@ -2535,8 +2553,8 @@ fn a_move_marks_a_whole_family_in_the_daemon() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("family-move", target, Some(fake), Projects::default());
-    ui.wait_until("the starter over its fold", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
+    ui.wait_until("the starter with its agent", |window, _, _| {
+        is_visible(window, "session-local-s1-agents")
     });
     ui.act(|window, cx| window.hover("session-local-s1", cx));
     ui.click("snooze");
@@ -2557,19 +2575,15 @@ fn a_move_marks_a_whole_family_in_the_daemon() {
         matches!(fake.mark("s1"), Some(SessionMark::Pinned { .. }))
             && matches!(fake.mark("w1"), Some(SessionMark::Kept { .. }))
     });
-    ui.click("session-local-s1-fold");
     ui.wait_until("the family back on the active list", |window, _, _| {
-        is_visible(window, "session-local-w1") && !is_visible(window, "toggle-snoozed")
+        is_visible(window, "session-local-s1-agents") && !is_visible(window, "toggle-snoozed")
     });
 }
 
-/// Sessions a session started fold under it, behind a line that counts
-/// them: closed at first, opened by a click, and opened by itself when one
-/// of them comes on screen from elsewhere. A row under the fold opens its
-/// session as any row does, and one rho settled on its own, as it does when
-/// its pull request merges, shows while it is on screen.
+/// The starter's activity opens its Agents tab. A session rho settled
+/// when its pull request merged is still reachable by title.
 #[test]
-fn sessions_a_session_started_fold_under_it() {
+fn a_starters_activity_opens_its_agents() {
     let fake = FakeDaemon::start(Script::default());
     // First, so the daemon dates it no later than it stamps the mark.
     fake.start_session("s1", "w0", "Merge the lexer", Started::Idle);
@@ -2580,57 +2594,32 @@ fn sessions_a_session_started_fold_under_it() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("started", target, Some(fake), Projects::default());
-    let started = ["session-local-w1", "session-local-w2", "session-local-w3"];
-    ui.wait_until("the fold, closed, under the starter", |window, _, _| {
-        is_visible(window, "session-local-s1-fold")
-            && started.iter().all(|id| !is_visible(window, *id))
-    });
-    ui.wait_for_label("session-local-s1-fold", "3 agents · 1 working");
-
-    ui.click("session-local-s1-fold");
-    ui.wait_until("the sessions it started", |window, _, _| {
-        started.iter().all(|id| is_visible(window, *id))
+    ui.wait_for_label("session-local-s1-agents", "4 agents · 1 working");
+    ui.click("session-local-s1-agents");
+    ui.wait_for_session("the starter open", |session| session.id().as_str() == "s1");
+    ui.settle();
+    ui.wait_for_label("agents-finished", "Finished · 3");
+    ui.act(|window, _| {
+        assert!(is_visible(window, "agents-item-local-w3"));
+        assert!(!is_visible(window, "session-local-w3"));
     });
     ui.shot("open");
-
-    ui.click("session-local-w1");
-    ui.wait_for_session("the started session open", |session| {
-        session.id().as_str() == "w1"
+    ui.click("agents-item-local-w3");
+    ui.wait_for_session("the working session open", |session| {
+        session.id().as_str() == "w3"
     });
-
-    // Closed with one of its sessions on screen, it stays closed.
-    ui.click("session-local-s1-fold");
-    ui.wait_until("the fold closed", |window, _, _| {
-        started.iter().all(|id| !is_visible(window, *id))
+    ui.search_sidebar("lexer");
+    ui.click("session-local-w0");
+    ui.wait_for_session("the merged session open", |session| {
+        session.id().as_str() == "w0"
     });
-    ui.click("session-local-old");
-    ui.wait_for_session("another session open", |session| {
-        session.id().as_str() == "old"
-    });
-    // Opened from elsewhere, as from its lead's Work.
-    let app = ui.app.clone();
-    ui.act(|window, cx| {
-        app.update(cx, |app, cx| {
-            let w0 = SessionKey::local("w0");
-            app.open_session(w0, PathBuf::from("/w/a"), None, Kind::Session, window, cx);
-        });
-    });
-    ui.wait_until(
-        "the fold open on the session on screen",
-        |window, cx, app| {
-            let on_screen = app.active_session().map(|view| view.read(cx).live().id);
-            is_visible(window, "session-local-w0") && on_screen == Some(SessionKey::local("w0"))
-        },
-    );
     ui.shot("merged-on-screen");
 }
 
-/// A session another started settles on its own, from its row: it leaves
-/// its family's fold for the settled line at the fold's end, and the
-/// daemon marks it alone. There, with the one rho settled when its pull
-/// request merged, its Restore brings it back into the fold.
+/// Settling a search result marks it alone. Another session rho settled
+/// when its pull request merged can be restored the same way.
 #[test]
-fn a_started_session_settles_on_its_own_into_its_folds_settled_line() {
+fn a_started_session_settles_and_restores_independently() {
     let fake = FakeDaemon::start(Script::default());
     // First, so the daemon dates it no later than it stamps the mark.
     fake.start_session("s1", "w0", "Merge the lexer", Started::Idle);
@@ -2650,15 +2639,15 @@ fn a_started_session_settles_on_its_own_into_its_folds_settled_line() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("child-settle", target, Some(fake), Projects::default());
-    ui.wait_for_label("session-local-s1-fold", "2 agents · 1 working");
-    ui.click("session-local-s1-fold");
-    ui.wait_until("the fold over its settled line", |window, _, _| {
+    ui.wait_for_label("session-local-s1-agents", "3 agents · 1 working");
+    ui.shot("summary");
+    ui.search_sidebar("parser");
+    ui.wait_until("only the matching sessions", |window, _, _| {
         is_visible(window, "session-local-w1")
-            && is_visible(window, "session-local-s1-settled")
+            && is_visible(window, "session-local-w2")
+            && !is_visible(window, "session-local-s1")
             && !is_visible(window, "session-local-w0")
     });
-    ui.wait_for_label("session-local-s1-settled", "1 settled");
-    ui.shot("hidden");
 
     ui.act(|window, cx| window.hover("session-local-w1", cx));
     ui.wait_until("Settle on the hovered row", |window, _, _| {
@@ -2673,12 +2662,9 @@ fn a_started_session_settles_on_its_own_into_its_folds_settled_line() {
             && matches!(fake.mark("s1"), Some(SessionMark::Kept { .. }))
             && fake.mark("w2").is_none()
     });
-    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 working");
-    ui.wait_for_label("session-local-s1-settled", "2 settled");
-
-    ui.click("session-local-s1-settled");
-    ui.wait_until("the settled sessions under their line", |window, _, _| {
-        is_visible(window, "session-local-w0") && is_visible(window, "session-local-w1")
+    ui.search_sidebar("lexer");
+    ui.wait_until("the merged session in search", |window, _, _| {
+        is_visible(window, "session-local-w0")
     });
     ui.act(|window, cx| window.hover("session-local-w0", cx));
     ui.wait_until("Restore on the hovered row", |window, _, _| {
@@ -2686,11 +2672,10 @@ fn a_started_session_settles_on_its_own_into_its_folds_settled_line() {
     });
     ui.shot("opened");
     ui.click("restore");
-    ui.wait_for_daemon("w0 kept", |fake| {
+    ui.wait_for_daemon("w0 kept, w1 still settled", |fake| {
         matches!(fake.mark("w0"), Some(SessionMark::Kept { .. }))
+            && matches!(fake.mark("w1"), Some(SessionMark::Done { .. }))
     });
-    ui.wait_for_label("session-local-s1-fold", "2 agents · 1 working");
-    ui.wait_for_label("session-local-s1-settled", "1 settled");
 }
 
 /// Starts a lead, "new-2", from the sidebar with the first message "Fix
@@ -10349,7 +10334,7 @@ fn a_compaction_shows_as_a_divider() {
 }
 
 /// Two machines list their sessions side by side, though their daemons
-/// issue the same session IDs, and each row names its machine. A session
+/// issue the same session IDs, and remote rows name their machine. A session
 /// opens from the daemon it is on, and a new session starts on the machine
 /// its project is on. A project with a checkout on each machine lists
 /// once, at the chosen machine's checkout, and choosing the other machine
@@ -10402,8 +10387,8 @@ fn machines_list_side_by_side() {
     ui.act(|window, _| {
         assert!(
             is_visible(window, "session-workstation-s1-machine")
-                && is_visible(window, "session-local-s1-machine"),
-            "each row names its machine"
+                && !is_visible(window, "session-local-s1-machine"),
+            "only the remote row needs its machine's name"
         );
         assert!(
             !is_visible(window, "session-local-tui-1"),

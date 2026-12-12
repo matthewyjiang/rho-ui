@@ -41,15 +41,8 @@ fn a_worktree_session_is_named_after_its_repository() {
             ..Machines::default()
         },
     );
-    let fold: &'static str = format!("session-{HOST}-orchestrator-fold").leak();
-    ui.wait_until("the orchestrator over its fold", |window, _, _| {
-        is_visible(window, fold)
-    });
-    ui.click(fold);
+    ui.search_sidebar("MCP servers");
     let worker: &'static str = format!("session-{HOST}-worker").leak();
-    ui.wait_until("the worker's row", |window, _, _| {
-        is_visible(window, worker)
-    });
     ui.click(worker);
     ui.wait_until("the worker's title bar, naming rho-ui", |window, _, _| {
         window
