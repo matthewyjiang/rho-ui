@@ -12,11 +12,12 @@ mod row;
 
 use std::path::Path;
 
+use crate::settings_view::Section;
 use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{RenderOptions, SettingGroup, SettingItem},
+    setting::{RenderOptions, SettingItem},
     Disableable as _, Sizable as _,
 };
 use gpui_kit::{rems, App, Entity, ParentElement as _, Styled as _, Window};
@@ -105,8 +106,8 @@ pub(super) fn hooks_groups(
     listed: &Answer<HooksListResponse>,
     page: &HooksPage<'_>,
     cx: &App,
-) -> Vec<SettingGroup> {
-    let group = SettingGroup::new().title("Hooks");
+) -> Vec<Section> {
+    let group = Section::named("Hooks");
     if let Some(item) = unlisted(listed, "hooks", page.shown.label) {
         return vec![group.item(item)];
     }
@@ -137,7 +138,7 @@ pub(super) fn hooks_groups(
         if on.is_empty() {
             continue;
         }
-        groups.push(SettingGroup::new().title(heading(event)).items(on));
+        groups.push(Section::named(heading(event)).items(on));
     }
     groups
 }

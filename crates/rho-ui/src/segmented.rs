@@ -163,7 +163,11 @@ struct Look {
 /// the corners the group's joins leave.
 fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {
     let theme = cx.theme();
-    let ring = theme.ring;
+    let ring = if look.checked {
+        theme.primary_foreground
+    } else {
+        theme.ring
+    };
     radio
         .flex()
         .items_center()
@@ -178,8 +182,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .border_color(theme.border)
         .bg(theme.tokens.background)
         .when(look.checked, |this| {
-            this.bg(theme.tokens.accent)
-                .text_color(theme.accent_foreground)
+            this.bg(theme.primary).text_color(theme.primary_foreground)
         })
         // Registered always, as Kit's toggle does: GPUI refreshes a hover
         // only while one is set.
@@ -193,14 +196,11 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .when_some(shown, |this, shown| {
             // The outline fill and the checked one, on the panel.
             let fill = |color| theme.popover.blend(color);
-            let (rest, lit) = (
-                fill(theme.tokens.background.color),
-                fill(theme.tokens.accent.color),
-            );
+            let (rest, lit) = (fill(theme.tokens.background.color), fill(theme.primary));
             this.bg(rest.blend(lit.opacity(shown))).text_color(
                 theme
                     .popover_foreground
-                    .blend(theme.accent_foreground.opacity(shown)),
+                    .blend(theme.primary_foreground.opacity(shown)),
             )
         })
         .focus_visible(|style| {
