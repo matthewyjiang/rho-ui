@@ -3280,6 +3280,8 @@ fn settings_open_apply_and_close() {
         settings.appearance = Appearance::Light;
         settings.apply(cx);
     });
+    ui.frame();
+    ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("light");
 
     open_settings_page(&mut ui, "About");
@@ -3303,7 +3305,14 @@ fn check_settings_search(ui: &mut Harness) {
     });
     assert_eq!(ui.label("settings-scope").as_deref(), Some("local"));
     ui.shot("filtered");
-    ui.act(|window, cx| window.press("escape", cx));
+    ui.click("page-sections");
+    click_menu_item(ui, "General");
+    ui.wait_until(
+        "jump leaves search and shows general settings",
+        |window, _, _| window.try_find_by_label("Auto-compact").is_some(),
+    );
+    ui.shot("jumped");
+    ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input("motion", cx));
     ui.wait_until("only scrolling matches", |window, _, _| {
         is_visible(window, "scroll-off") && !is_visible(window, "setting-ui-font")

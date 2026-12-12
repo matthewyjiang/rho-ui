@@ -27,12 +27,10 @@ mod row;
 mod standing;
 mod tested;
 
+use crate::settings_view::Section;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    setting::{SettingGroup, SettingItem},
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
-};
+use gpui_kit::component::{setting::SettingItem, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{App, Entity, FontWeight, InteractiveElement as _, ParentElement as _, Styled as _};
 use rho_ui_core::{
     ConfiguredMcpServer, McpConfigGetResponse, McpListResponse, McpServerDraft, McpServerSource,
@@ -68,12 +66,8 @@ pub(super) struct McpPage<'a> {
 }
 
 /// The group: the notice of the latest change, if open, then the servers.
-pub(super) fn mcp_group(
-    listed: &Answer<McpListResponse>,
-    page: &McpPage<'_>,
-    cx: &App,
-) -> SettingGroup {
-    let group = SettingGroup::new().title("MCP servers");
+pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx: &App) -> Section {
+    let group = Section::named("MCP servers");
     if let Some(item) = unlisted(listed, "MCP servers", page.shown.label) {
         return group.item(item);
     }

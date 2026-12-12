@@ -4,13 +4,14 @@
 //! Rho's reason it failed. The rows stay while Settings is open; pickers
 //! and sessions follow the new lists on their own.
 
+use crate::settings_view::Section;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
     h_flex,
     separator::Separator,
-    setting::{SettingField, SettingGroup, SettingItem},
+    setting::{SettingField, SettingItem},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -57,11 +58,7 @@ impl SettingsView {
 
     /// The Models group for `machine`: Refresh models, and what the last
     /// refresh from here found.
-    pub(super) fn models_group(
-        &self,
-        machine: &MachineId,
-        view: &WeakEntity<Self>,
-    ) -> SettingGroup {
+    pub(super) fn models_group(&self, machine: &MachineId, view: &WeakEntity<Self>) -> Section {
         let refresh = self.providers.model_refreshes.get(machine);
         let running = refresh.is_some_and(ModelRefresh::is_running);
         let (machine, view) = (machine.clone(), view.clone());
@@ -89,8 +86,7 @@ impl SettingsView {
             Some(ModelRefresh::Done(answer)) => Some(answer.clone()),
             Some(ModelRefresh::Running) | None => None,
         };
-        SettingGroup::new()
-            .title("Models")
+        Section::named("Models")
             .item(refresh_item)
             .items(answer.map(answer_item))
     }

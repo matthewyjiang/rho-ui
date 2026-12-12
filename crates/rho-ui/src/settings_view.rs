@@ -24,6 +24,8 @@ mod detailed;
 mod file_dialog;
 mod machines;
 mod model_picker;
+mod navigation;
+use navigation::{Destination, Section};
 mod plugins;
 mod providers;
 mod rho;
@@ -411,44 +413,9 @@ fn page_header() -> StyleRefinement {
     StyleRefinement::default()
         .border_b_0()
         .pr(rems(CLOSE_ROOM_REMS))
-        .text_lg()
+        .pb_0()
+        .text_xl()
         .font_weight(FontWeight::SEMIBOLD)
-}
-
-/// Search can hide the picker rows. Keep their current target with the
-/// title, outside Kit's filtered, scrolling groups.
-fn page_scope(
-    machine: SharedString,
-    project: Option<&std::path::Path>,
-) -> impl Fn(&mut Window, &mut App) -> Div {
-    let label: SharedString = match project {
-        Some(path) => format!("{machine} · {}", path.display()).into(),
-        None => machine.clone(),
-    };
-    let folder = project.map(crate::repo::folder_name);
-    move |_, cx| {
-        let full = label.clone();
-        h_flex().min_w_0().pl(space::PART).child(
-            h_flex()
-                .id("settings-scope")
-                .test_support()
-                .aria_label(label.clone())
-                .max_w(rems(CONTROL_REMS))
-                .min_w_0()
-                .gap(space::PART)
-                .text_sm()
-                .font_weight(FontWeight::NORMAL)
-                .text_color(cx.theme().muted_foreground)
-                .child(div().min_w_0().truncate().child(machine.clone()))
-                .when_some(folder.clone(), |row, folder| {
-                    row.child("·")
-                        .child(div().min_w_0().truncate().child(folder))
-                })
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-                }),
-        )
-    }
 }
 
 /// The machine a page shows, for pages that differ by machine: the one
@@ -486,30 +453,35 @@ fn machine_picker(
     shown: &MachineId,
     view: WeakEntity<SettingsView>,
     pick: fn(&mut SettingsView, MachineId, &mut Context<'_, SettingsView>),
-) -> SettingItem {
-    SettingItem::new(
-        "Machine",
-        machine_dropdown("Machine", machines, shown, move |machine, cx| {
-            let _ = view.update(cx, |this, cx| pick(this, machine, cx));
-        }),
-    )
+) -> impl Fn(&mut Window, &mut App) -> Div {
+    let dropdown = MachineDropdown::new("Machine", machines, shown, move |machine, window, cx| {
+        let _ = view.update(cx, |this, cx| {
+            pick(this, machine, cx);
+            window.focus(&this.panel.focus_handle(cx), cx);
+        });
+    });
+    move |_, cx| {
+        let row = h_flex().min_w_0().gap(space::SIBLING);
+        let row = if dropdown.choices.len() > 1 {
+            row.child(dropdown.render_button(&RenderOptions::new(), None))
+        } else {
+            row.text_sm()
+                .text_color(cx.theme().foreground)
+                .child(dropdown.icon.clone().small())
+                .child(div().min_w_0().truncate().child(dropdown.label.clone()))
+        };
+        h_flex().min_w_0().gap(space::SIBLING).flex_wrap().child(
+            div()
+                .id("settings-scope")
+                .test_support()
+                .aria_label(dropdown.label.clone())
+                .min_w_0()
+                .child(row),
+        )
+    }
 }
 
-/// A dropdown of `machines`, each with its icon, set to `shown`; `pick`
-/// takes the one chosen. Kit's `SettingField::dropdown`, with icons: its
-/// options are text alone. `title` names it, with the machine shown, for
-/// assistive technology, and ends its element ID, `machine-picker-{title}`.
-fn machine_dropdown(
-    title: &'static str,
-    machines: &Machines,
-    shown: &MachineId,
-    pick: impl Fn(MachineId, &mut App) + 'static,
-) -> SettingField<SharedString> {
-    let dropdown = MachineDropdown::new(title, machines, shown, pick);
-    SettingField::render(move |options, _, _| dropdown.button(options))
-}
-
-/// [`machine_dropdown`]'s button, for a row outside a settings page.
+/// The target in a page header, or one side of the Machines sync row.
 struct MachineDropdown {
     id: SharedString,
     /// Its accessible name: the title, then the machine shown.
@@ -522,14 +494,14 @@ struct MachineDropdown {
 }
 
 /// What a [`MachineDropdown`] does with the machine chosen.
-type Pick = Rc<dyn Fn(MachineId, &mut App)>;
+type Pick = Rc<dyn Fn(MachineId, &mut Window, &mut App)>;
 
 impl MachineDropdown {
     fn new(
         title: &'static str,
         machines: &Machines,
         shown: &MachineId,
-        pick: impl Fn(MachineId, &mut App) + 'static,
+        pick: impl Fn(MachineId, &mut Window, &mut App) + 'static,
     ) -> Self {
         let choices = machines
             .iter()
@@ -552,6 +524,13 @@ impl MachineDropdown {
 
     /// The button, sized and enabled as `options` say.
     fn button(&self, options: &RenderOptions) -> impl IntoElement {
+        self.render_button(options, Some(rems(CONTROL_REMS)))
+    }
+    fn render_button(
+        &self,
+        options: &RenderOptions,
+        width: Option<gpui_kit::Rems>,
+    ) -> impl IntoElement {
         let (choices, shown, pick) = (
             self.choices.clone(),
             self.shown.clone(),
@@ -561,7 +540,9 @@ impl MachineDropdown {
             .outline()
             .with_size(options.size())
             .disabled(options.is_disabled())
-            .w(rems(CONTROL_REMS))
+            .when_some(width, gpui_kit::Styled::w)
+            .max_w(rems(CONTROL_REMS))
+            .tooltip(self.name.clone())
             .justify_between()
             // One child, so the caret alone goes to the end; a long label
             // ends in "…", as Kit's does.
@@ -589,7 +570,7 @@ impl MachineDropdown {
                             PopupMenuItem::new(label.clone())
                                 .icon(icon.clone())
                                 .checked(machine == shown)
-                                .on_click(move |_, _, cx| pick(machine.clone(), cx)),
+                                .on_click(move |_, window, cx| pick(machine.clone(), window, cx)),
                         )
                     },
                 )
@@ -731,10 +712,15 @@ impl SettingsView {
             .default_open(true)
             .resettable(true)
             .header_style(&page_header())
+            .group(SettingGroup::new().item(appearance::theme_item(cx)))
             .group(
-                // Untitled: a title would only repeat the page's.
                 SettingGroup::new().items([
-                    appearance::theme_item(cx),
+                    SettingItem::render(|_, _, _| {
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Typography")
+                    }),
                     SettingItem::new(
                         "UI scale",
                         SettingField::dropdown(
@@ -771,9 +757,9 @@ impl SettingsView {
                         "typeface",
                         &cx.global::<Settings>().code_font,
                     ]),
-                    scrolling_item(),
                 ]),
             )
+            .group(SettingGroup::new().item(scrolling_item()))
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
                 SettingGroup::new()
@@ -883,6 +869,7 @@ impl Render for SettingsView {
         let plugins = self.plugins_page(cx);
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
+        let finish = |page: Destination| page.finish(&self.panel);
         let theme = cx.theme();
         // The page list is tinted and rounded where it meets the dialog's
         // corners, since the dialog has no padding to keep it inside.
@@ -918,17 +905,19 @@ impl Render for SettingsView {
                         appearance,
                         notifications,
                         machines,
-                        about,
+                        finish(about),
                     ]))
                     .section(SettingSection::new("By machine").pages([
-                        rho,
-                        providers,
-                        source_control,
-                        worktrees,
+                        finish(rho),
+                        finish(providers),
+                        finish(source_control),
+                        finish(worktrees),
                     ]))
-                    .section(
-                        SettingSection::new("Extensions").pages([configured, plugins, agents]),
-                    ),
+                    .section(SettingSection::new("Extensions").pages([
+                        finish(configured),
+                        finish(plugins),
+                        finish(agents),
+                    ])),
             )
     }
 }

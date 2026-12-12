@@ -15,6 +15,7 @@ mod add;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -23,7 +24,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
-    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingField, SettingItem},
     spinner::Spinner,
     switch::Switch,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -89,9 +90,9 @@ fn failed(change: Change) -> &'static str {
 }
 
 impl SettingsView {
-    pub(super) fn plugins_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
+    pub(super) fn plugins_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = SettingPage::new("Plugins").icon(Lucide::Puzzle);
+        let page = Destination::new("Plugins", Lucide::Puzzle);
         let mut head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
@@ -191,7 +192,7 @@ impl Rows<'_> {
     }
 
     /// The group of `scope`'s plugins.
-    fn group(&self, scope: PluginScope) -> SettingGroup {
+    fn group(&self, scope: PluginScope) -> Section {
         let listed: Vec<&Plugin> = self
             .plugins
             .iter()
@@ -201,7 +202,7 @@ impl Rows<'_> {
             PluginScope::Project => "Project plugins",
             _ => "Your plugins",
         };
-        let group = SettingGroup::new().title(title);
+        let group = Section::named(title);
         if listed.is_empty() {
             return group.item(SettingItem::new("No plugins", value("", Tone::Muted)));
         }
