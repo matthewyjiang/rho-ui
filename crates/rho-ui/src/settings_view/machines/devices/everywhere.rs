@@ -275,7 +275,7 @@ fn why(on: &RevokePendingOn) -> Option<String> {
     match &on.state {
         PendingRevokeState::Waiting { link } => Presence::of_link(link)
             .and_then(Presence::words)
-            .map(|words| words.to_lowercase()),
+            .map(|words| words::following(&words)),
         PendingRevokeState::NeedsUpdate => Some("needs Rho 3.19".to_owned()),
         PendingRevokeState::Refused { .. } => Some("refused, tried again soon".to_owned()),
         _ => None,

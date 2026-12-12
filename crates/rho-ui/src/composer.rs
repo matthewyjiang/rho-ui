@@ -42,7 +42,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState},
     list::ListItem,
-    separator::Separator,
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
@@ -1177,7 +1176,6 @@ impl RenderOnce for Composer {
             .children(quotes)
             .children(attachments)
             .child(text_box)
-            .child(Separator::horizontal().color(theme.input.opacity(0.6)))
             .child(
                 h_flex()
                     .gap(space::SIBLING)
