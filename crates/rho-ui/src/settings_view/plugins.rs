@@ -189,9 +189,17 @@ impl Rows<'_> {
                     }),
             )
         });
+        let loaded = self
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.status == PluginStatus::Loaded)
+            .count();
         described(
-            SettingItem::new("Manage plugins", field)
-                .keywords(std::iter::once("Add a plugin").chain(update_keyword)),
+            SettingItem::new(format!("{loaded} of {} loaded", self.plugins.len()), field).keywords(
+                ["Manage plugins", "Add a plugin", "Add plugin"]
+                    .into_iter()
+                    .chain(update_keyword),
+            ),
             said,
         )
     }

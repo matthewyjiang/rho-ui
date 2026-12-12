@@ -9,7 +9,7 @@ use gpui_kit::component::{
     form::{field, h_form, Field},
     input::Input,
     tab::{Tab, TabBar},
-    v_flex, Disableable as _,
+    v_flex, ActiveTheme as _, Disableable as _,
 };
 use gpui_kit::{
     div, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
@@ -208,7 +208,9 @@ impl Render for ServerForm {
         let form = h_form()
             .label_width(window.rem_size() * LABEL_REMS)
             .children(self.head(&lines, cx))
-            .children(self.reach(&lines))
+            .children(self.reach(&lines));
+        let values = h_form()
+            .label_width(window.rem_size() * LABEL_REMS)
             .child(self.values_field(&lines, cx));
         let tested = match &self.test {
             Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
@@ -223,6 +225,13 @@ impl Render for ServerForm {
             .test_support()
             .gap_3()
             .child(form)
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_3()
+                    .child(values),
+            )
             .children(tested)
             .children(refusal)
             .child(self.footer(cx))

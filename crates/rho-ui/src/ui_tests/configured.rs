@@ -628,6 +628,12 @@ fn a_server_menu_tests_it_as_saved() {
             .expect("window is open")
     };
     let before = notifications(&mut ui);
+    ui.click("mcp-edit-docs");
+    ui.wait_until("the saved command", |window, _, _| {
+        is_visible(window, "mcp-command")
+    });
+    ui.click("mcp-cancel");
+    wait_gone(&mut ui, "mcp-form");
     let test_docs = |ui: &mut Harness| {
         reveal(ui, "mcp-menu-docs");
         ui.click("mcp-menu-docs");

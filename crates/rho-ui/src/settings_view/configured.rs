@@ -33,8 +33,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window,
 };
 
 use super::{
@@ -435,7 +435,8 @@ fn project_picker(
             });
             let view = view.clone();
             let subscription = cx.subscribe_in(
-                &state, window,
+                &state,
+                window,
                 move |_, _, event: &SelectEvent<SearchableVec<ProjectChoice>>, window, cx| {
                     if let SelectEvent::Confirm(Some(path)) = event {
                         let _ = view.update(cx, |this, cx| {
@@ -469,14 +470,17 @@ fn project_picker(
                 state.set_selected_value(&current, window, cx);
             });
         }
-        div().w(rems(CONTROL_REMS)).child(
-            Select::new(&state)
-                .id("configured-project")
-                .menu_width(rems(31.25))
-                .accessibility_label("Project")
-                .search_placeholder("Find a project…")
-                .small(),
-        ).into_any_element()
+        div()
+            .w(rems(CONTROL_REMS))
+            .child(
+                Select::new(&state)
+                    .id("configured-project")
+                    .menu_width(rems(31.25))
+                    .accessibility_label("Project")
+                    .search_placeholder("Find a project…")
+                    .small(),
+            )
+            .into_any_element()
     }
 }
 

@@ -1,11 +1,5 @@
-//! A Settings row with lines of details under its title, kept a fixed
-//! height: each line on one line of its own, cut with an ellipsis where
-//! it doesn't fit, and at most [`SHOWN`] of them. When any is cut, the row
-//! shows one line fewer and Show all, which opens every line in full, or
-//! what the row gives in their place, in a dialog.
-//!
-//! Laid out as Kit's own row is (`SettingItem::Item`), whose description
-//! is text Kit draws whole, however long.
+//! Compact extension summaries. The full record is always available beside
+//! the name, including when the summary fits or search matches a hidden line.
 
 use std::rc::Rc;
 
@@ -14,23 +8,18 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
-    label::Label,
     setting::{RenderOptions, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, ElementExt as _, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, AnyElement, App, Bounds, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, prelude::FluentBuilder as _, AnyElement, App, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use crate::design::space;
 
-/// The most lines of details a row shows. Four keep each row of the
-/// fixtures whole at 100% in the default window: a plugin's version and
-/// description, where it came from, what it brings, and one warning
-/// (`scratch`). A row with more shows three and Show all, as tall again.
-const SHOWN: usize = 4;
+/// Room for a description and its source, or a warning and context.
+const SHOWN: usize = 2;
 
 /// The dialog's width: 576 px at 100%. Beside the plugin dialog's labels,
 /// a line of small text holds about 65 characters (the `plugins-long-all`
@@ -45,7 +34,7 @@ pub(super) type Facts = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// A row titled `title`: its warnings, then its other lines, under the
 /// title, and its controls at its end. Warnings come first, so the cap
-/// cuts the other lines before them, and the dialog colours them.
+/// cuts the other lines before them, and the dialog shows them first.
 pub(super) struct DetailedRow {
     id: SharedString,
     title: SharedString,
@@ -127,63 +116,46 @@ impl DetailedRow {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        // Whether a line the row shows whole is too wide for it, as the
-        // last frame laid it out.
-        let cut = window.use_keyed_state(
-            SharedString::from(format!("{}-cut", self.id)),
-            cx,
-            |_, _| false,
-        );
-        let count = self.all().count();
-        let too_many = count > SHOWN;
-        // `cut` may be left over from lines the row no longer has.
-        let clipped = too_many || (count > 0 && *cut.read(cx));
-        let shown = if clipped { SHOWN - 1 } else { SHOWN };
-        let lines = (count > 0).then(|| {
-            let details = v_flex()
-                .w_full()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .children(self.all().take(shown).enumerate().map(|(ix, line)| {
-                    // `{id}-shown-{ix}`, labelled with the whole line, which
-                    // it may cut.
-                    div()
-                        .id(SharedString::from(format!("{}-shown-{ix}", self.id)))
-                        .test_support()
-                        .aria_label(line.clone())
-                        .w_full()
-                        .min_w_0()
-                        .when(ix < self.warnings.len(), |line| {
-                            line.text_color(cx.theme().foreground)
-                        })
-                        .truncate()
-                        .child(line.clone())
-                }));
-            if too_many {
-                details
-            } else {
-                let (lines, cut) = (self.all().cloned().collect::<Vec<_>>(), cut.clone());
-                details.on_prepaint(move |bounds, window, cx| {
-                    measure(&lines, &cut, bounds, window, cx);
-                })
-            }
-        });
-        let more = clipped.then(|| {
+        let lines = v_flex()
+            .w_full()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .children(self.all().take(SHOWN).enumerate().map(|(ix, line)| {
+                div()
+                    .id(SharedString::from(format!("{}-shown-{ix}", self.id)))
+                    .test_support()
+                    .aria_label(line.clone())
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .when(ix < self.warnings.len(), |line| {
+                        line.text_color(cx.theme().foreground)
+                    })
+                    .child(line.clone())
+            }));
+        let more = (self.facts.is_some() || self.all().next().is_some()).then(|| {
             let row = Rc::clone(self);
             Button::new(SharedString::from(format!("{}-all", self.id)))
-                .link()
-                .small()
-                .label("Show all")
+                .ghost()
+                .xsmall()
+                .icon(gpui_kit::assets::IconName::Info)
+                .tooltip("Show details")
                 .accessibility_label(format!("Show all of {}", self.title))
                 .on_click(move |_, window, cx| row.open(window, cx))
         });
-        let text = v_flex()
-            .flex_1()
-            .min_w_0()
-            .items_start()
-            .child(Label::new(self.title.clone()).text_sm())
-            .children(lines)
+        let heading = h_flex()
+            .w_full()
+            .gap(space::PART)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(self.title.clone()),
+            )
             .children(more);
+        let text = v_flex().flex_1().min_w_0().child(heading).child(lines);
         let row = if options.layout().is_vertical() {
             v_flex().child(text.w_full())
         } else {
@@ -237,34 +209,6 @@ impl DetailedRow {
                         .children(warnings.collect::<Vec<_>>())
                         .children(rest)
                 })
-        });
-    }
-}
-
-/// Notes in `cut` whether any of `lines`, in the text style they're drawn
-/// in, is wider than `bounds`, where each gets cut. It changes only with
-/// the width the row gets, never with what the row shows, so it settles
-/// in the next frame.
-fn measure(
-    lines: &[SharedString],
-    cut: &Entity<bool>,
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let style = window.text_style();
-    let size = style.font_size.to_pixels(window.rem_size());
-    let wider = lines.iter().any(|line| {
-        let run = style.to_run(line.len());
-        let shaped = window
-            .text_system()
-            .shape_line(line.clone(), size, &[run], None);
-        shaped.width > bounds.size.width
-    });
-    if wider != *cut.read(cx) {
-        cut.update(cx, |cut, cx| {
-            *cut = wider;
-            cx.notify();
         });
     }
 }

@@ -100,9 +100,29 @@ impl Edit {
     }
 }
 
+impl Standing {
+    fn render(&self, id: SharedString, identity: &str, cx: &App) -> gpui_kit::AnyElement {
+        let label = format!("{identity}: {}", self.text);
+        if self.busy {
+            h_flex()
+                .id(id)
+                .test_support()
+                .aria_label(label)
+                .gap(space::PART)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().small())
+                .child(self.text.clone())
+                .into_any_element()
+        } else {
+            status_mark(id, label, self.mark, self.text.clone(), cx).into_any_element()
+        }
+    }
+}
+
 /// `server`'s row, `standing` as a session found it and its latest
 /// `change` left it; its controls wait while a change to any server of its
-/// machine is on its way. With `edit`, its menu offers Edit…, and when a
+/// machine is on its way. With `edit`, the row offers Edit…, and when a
 /// session found a key missing, an Add key button before its switch opens
 /// the same on that key, or when it found a sign-in missing, a Sign in
 /// button there starts one.
@@ -135,40 +155,23 @@ pub(super) fn server_item(
     let details = SharedString::from(format!("mcp-details-{identity}"));
     let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
         let id = |part: &str| SharedString::from(format!("mcp-{part}-{identity}"));
-        let label = format!("{identity}: {}", standing.text);
-        let status = if standing.busy {
-            h_flex()
-                .id(id("config"))
-                .test_support()
-                .aria_label(label)
-                .gap(space::PART)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().small())
-                .child(standing.text.clone())
-                .into_any_element()
-        } else {
-            status_mark(
-                id("config"),
-                label,
-                standing.mark,
-                standing.text.clone(),
-                cx,
-            )
-            .into_any_element()
-        };
+        let status = standing.render(id("config"), &identity, cx);
         // An icon, as the menu's: with a label, "Needs a key" and the
         // controls outgrow their `CONTROL_REMS` column and push its switch
         // out of line with the other rows' (the `configured-mcp-seen`
         // shots).
-        let fix = edit
-            .clone()
-            .zip(standing.waits_for)
-            .map(|(edit, waits_for)| {
-                fix_button(edit, waits_for, &identity)
-                    .with_size(options.size())
-                    .disabled(held)
-            });
+        let action = edit.clone().map(|edit| {
+            let button = match standing.waits_for {
+                Some(waits_for) => fix_button(edit, waits_for, &identity),
+                None => Button::new(id("edit"))
+                    .ghost()
+                    .icon(Lucide::Pencil)
+                    .accessibility_label(format!("Edit {identity}"))
+                    .tooltip("Edit server")
+                    .on_click(move |_, window, cx| edit.open(window, cx)),
+            };
+            button.with_size(options.size()).disabled(held)
+        });
         let toggle = toggles.then(|| {
             let target = target.clone();
             Switch::new(id("enabled"))
@@ -190,7 +193,13 @@ pub(super) fn server_item(
                 .ghost()
                 .with_size(options.size())
                 .disabled(held);
-            menu(button, &identity, &target, &removal, edit.clone())
+            menu(
+                button,
+                &identity,
+                &target,
+                &removal,
+                standing.waits_for.and(edit.clone()),
+            )
         });
         h_flex()
             .w(rems(CONTROL_REMS))
@@ -199,7 +208,7 @@ pub(super) fn server_item(
             .child(
                 h_flex()
                     .gap(space::SIBLING)
-                    .children(fix)
+                    .children(action)
                     .children(toggle)
                     .children(menu),
             )
@@ -238,7 +247,7 @@ fn fix_button(edit: Edit, waits_for: WaitsFor, identity: &str) -> Button {
 }
 
 /// `button` as a row's … menu: Test connection, which waits while the
-/// server tests; Edit…, when its rho reads the entry; and Remove….
+/// server tests; Edit… when recovery occupies the edit slot; and Remove….
 fn menu(
     button: Button,
     identity: &str,

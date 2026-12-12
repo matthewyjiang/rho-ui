@@ -16,6 +16,7 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
+    form::{field, h_form, Field},
     h_flex,
     input::{Input, InputEvent, InputState},
     notification::Notification,
@@ -25,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{IfExists, PluginConflict, PluginError, PluginInstallSource, PluginScope};
@@ -273,7 +274,7 @@ impl AddPlugin {
     }
 
     /// The choice of whose plugins root it goes in.
-    fn scope_choice(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn scope_choice(&self, cx: &mut Context<'_, Self>) -> Field {
         let project = self.target.workspace.as_deref().map(|workspace| {
             format!(
                 "This project ({})",
@@ -285,8 +286,7 @@ impl AddPlugin {
             _ => 0,
         };
         let view = cx.entity().downgrade();
-        choice(
-            "For",
+        field().label("For").child(
             RadioGroup::horizontal("plugin-scope")
                 .selected_index(Some(selected))
                 .disabled(self.installing())
@@ -312,14 +312,13 @@ impl AddPlugin {
     }
 
     /// The choice of copying the folder or linking to it.
-    fn how_choice(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn how_choice(&self, cx: &mut Context<'_, Self>) -> Field {
         let view = cx.entity().downgrade();
         let selected = match self.how {
             How::Copy => 0,
             How::Link => 1,
         };
-        choice(
-            "Install",
+        field().label("Install").child(
             RadioGroup::horizontal("plugin-how")
                 .selected_index(Some(selected))
                 .disabled(self.installing())
@@ -367,17 +366,8 @@ impl AddPlugin {
     }
 }
 
-/// A labelled choice in the dialog.
-fn choice(label: &'static str, group: RadioGroup) -> impl IntoElement {
-    h_flex()
-        .gap_3()
-        .text_sm()
-        .child(div().w(rems(4.)).child(label))
-        .child(group)
-}
-
 impl Render for AddPlugin {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let typed = self.typed(cx);
         let installing = self.installing();
         let exists = match &self.phase {
@@ -428,17 +418,24 @@ impl Render for AddPlugin {
             .test_support()
             .gap_3()
             .child(
-                v_flex()
-                    .gap(space::PART)
+                h_form()
+                    .label_width(window.rem_size() * 5.)
+                    .child(self.scope_choice(cx))
                     .child(
-                        Input::new(&self.source)
-                            .id("plugin-source")
-                            .disabled(installing),
+                        field().label("Source").child(
+                            v_flex()
+                                .w_full()
+                                .gap(space::PART)
+                                .child(
+                                    Input::new(&self.source)
+                                        .id("plugin-source")
+                                        .disabled(installing),
+                                )
+                                .children(self.note(cx)),
+                        ),
                     )
-                    .children(self.note(cx)),
+                    .when(folder, |form| form.child(self.how_choice(cx))),
             )
-            .child(self.scope_choice(cx))
-            .when(folder, |this| this.child(self.how_choice(cx)))
             .children(replace)
             .child(DialogFooter::new().child(cancel).child(submit))
     }
