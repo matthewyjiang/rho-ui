@@ -1,4 +1,4 @@
-//! rho's own settings: one page with a group for each category the chosen
+//! rho's own settings: one jump destination for each category or section the chosen
 //! machine's daemon describes, drawn from its schema alone, so a setting rho adds shows up
 //! with no change here. Each item is the setting's label, why the file's
 //! value isn't used if it isn't, that a change waits for Rho to restart if
@@ -25,7 +25,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    div, rems, App, AppContext as _, Axis, Context, Entity, Focusable as _,
     InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
@@ -341,21 +341,25 @@ impl SettingsView {
         }
         let groups = categories
             .into_iter()
-            .map(|(category, shown)| self.category_group(category, shown, settings, &machine))
+            .flat_map(|(category, shown)| {
+                self.category_groups(category, shown, settings, &machine, window, cx)
+            })
             .collect::<Vec<_>>();
         page.groups(header_group(notes)).groups(groups)
     }
 
-    /// The group of `category`'s settings `shown`: those outside a section
+    /// Jump destinations for `category`: settings outside a section
     /// first, then each section under its heading, in the order the schema
     /// first names it.
-    fn category_group(
+    fn category_groups(
         &self,
         category: &ConfigCategory,
         shown: Vec<&SettingSpec>,
         settings: &AgentSettings,
         machine: &MachineId,
-    ) -> Section {
+        window: &Window,
+        cx: &App,
+    ) -> Vec<Section> {
         let mut sections: Vec<(Option<&str>, Vec<&SettingSpec>)> = vec![(None, Vec::new())];
         for spec in shown {
             let section = spec.section.as_deref();
@@ -364,21 +368,30 @@ impl SettingsView {
                 None => sections.push((section, vec![spec])),
             }
         }
-        let mut group = Section::named(category.label.clone());
-        for (section, specs) in sections {
-            if let Some(title) = section {
-                group = group.item(section_heading(title, &specs, settings));
-            }
-            group = group.items(specs.into_iter().filter_map(|spec| {
-                let setting = SettingRef {
-                    settings: self.rho.settings.clone(),
-                    machine: machine.clone(),
-                    key: spec.key.clone(),
+        sections
+            .into_iter()
+            .filter(|(_, specs)| !specs.is_empty())
+            .map(|(section, specs)| {
+                let title = match section {
+                    Some(name) => format!("{} · {name}", category.label),
+                    None => category.label.clone(),
                 };
-                self.setting_item(spec, settings, setting)
-            }));
-        }
-        group
+                Section::named(title.clone()).items(specs.into_iter().filter_map(|spec| {
+                    let setting = SettingRef {
+                        settings: self.rho.settings.clone(),
+                        machine: machine.clone(),
+                        key: spec.key.clone(),
+                    };
+                    let item = self.setting_item(spec, settings, setting)?;
+                    let item = if choices::needs_row(&spec.kind, window, cx) {
+                        item.layout(Axis::Vertical)
+                    } else {
+                        item
+                    };
+                    Some(item.keywords([title.clone(), spec.help.clone(), spec.key.to_string()]))
+                }))
+            })
+            .collect()
     }
 
     /// The item for `spec`: its label, why the file's value isn't used if
@@ -484,8 +497,7 @@ impl SettingsView {
         }
         .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
         Some(super::described(
-            SettingItem::new(spec.label.clone(), field)
-                .keywords([spec.help.clone(), spec.key.to_string()]),
+            SettingItem::new(spec.label.clone(), field),
             setting_description(spec, settings),
         ))
     }
@@ -543,26 +555,6 @@ fn file_notes(
 /// The rho settings page, before its groups.
 fn rho_page() -> Destination {
     Destination::new("Rho", Lucide::Bot)
-}
-
-/// The heading of section `title` within its category's group. It shows
-/// in a search that finds any of its settings `specs`.
-fn section_heading(title: &str, specs: &[&SettingSpec], settings: &AgentSettings) -> SettingItem {
-    let title = SharedString::from(title.to_owned());
-    let keywords = specs.iter().flat_map(|spec| {
-        [spec.label.clone(), spec.help.clone(), spec.key.to_string()]
-            .into_iter()
-            .chain(setting_description(spec, settings))
-    });
-    SettingItem::render(move |_, _, cx| {
-        div()
-            .pt_2()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().muted_foreground)
-            .child(title.clone())
-    })
-    .keywords(keywords)
 }
 
 /// Whether this app has a control for settings of `kind`.

@@ -53,20 +53,19 @@ pub(super) fn about_page(
     let machines_read = machines.read(cx);
     let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
     let updates_item = updates_item(updates, machines, cx);
-    let app = Section::named("Rho UI")
-        .items([version, updates_item].into_iter().chain([
-            SettingItem::new(
-                "Source",
-                SettingField::render(|options, _, _| {
-                    Button::new("about-source")
-                        .link()
-                        .with_size(options.size())
-                        .label(SOURCE.trim_start_matches("https://"))
-                        .on_click(|_, _, cx| cx.open_url(SOURCE))
-                }),
-            ),
-            SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
-        ]));
+    let app = Section::named("Rho UI").items([version, updates_item].into_iter().chain([
+        SettingItem::new(
+            "Source",
+            SettingField::render(|options, _, _| {
+                Button::new("about-source")
+                    .link()
+                    .with_size(options.size())
+                    .label(SOURCE.trim_start_matches("https://"))
+                    .on_click(|_, _, cx| cx.open_url(SOURCE))
+            }),
+        ),
+        SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
+    ]));
     let rho = Section::named("Rho daemons")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();

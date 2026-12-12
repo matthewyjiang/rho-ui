@@ -1,5 +1,5 @@
-//! The Providers page: the auth profiles the chosen machine's Rho is
-//! signed in to, each with Sign out, and Add provider, a menu of the rest.
+//! The Providers page: Add provider and any sign-ins in progress, then
+//! the profiles already connected to this machine's Rho, each with Sign out.
 //! One picked there joins the list to be signed in (see
 //! [`crate::sign_in`]), and leaves it again if removed first; a profile
 //! signed out goes back to the menu. Below, Refresh models fetches the
@@ -249,39 +249,41 @@ impl SettingsView {
         };
         let adding = &self.providers.adding;
         let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
-        // Signed in, in the daemon's order, then those being added, in the
-        // order picked, beside the menu that added them.
-        let signed_in = profiles
-            .iter()
-            .filter(|profile| profile.status == AuthStatus::SignedIn);
-        let being_added = adding
-            .iter()
-            .filter_map(|adding| profiles.iter().find(|profile| profile.auth == adding.auth));
-        let mut items: Vec<SettingItem> = signed_in
-            .chain(being_added)
-            .map(|profile| self.profile_item(&machine, profile, &view, cx))
-            .collect();
         let offered: Vec<AuthSummary> = profiles
             .iter()
             .filter(|profile| profile.status != AuthStatus::SignedIn && !is_adding(profile))
             .filter(|profile| matches!(profile.kind, AuthKind::ApiKey | AuthKind::Login))
             .cloned()
             .collect();
+        let mut setup = Vec::new();
         if !offered.is_empty() {
-            items.push(add_item(&machine, offered, view.clone()));
+            setup.push(add_item(&machine, offered, view.clone()));
         }
-        if items.is_empty() {
-            items.push(SettingItem::new(
-                "Status",
-                value(format!("Rho on {label} has no providers."), Tone::Muted),
-            ));
+        // Newest first, directly below the picker that focused its input.
+        setup.extend(adding.iter().rev().filter_map(|adding| {
+            let profile = profiles
+                .iter()
+                .find(|profile| profile.auth == adding.auth)?;
+            Some(self.profile_item(&machine, profile, &view, cx))
+        }));
+        let connected: Vec<_> = profiles
+            .iter()
+            .filter(|profile| profile.status == AuthStatus::SignedIn)
+            .map(|profile| self.profile_item(&machine, profile, &view, cx))
+            .collect();
+        if setup.is_empty() && connected.is_empty() {
+            page = page.group(status(format!("Rho on {label} has no providers.")));
         }
-        page = page.group(Section::named("Sign-ins").items(items));
-        page = page.group(self.models_group(&machine, &view));
-        if let Some(store) = auths.store(&machine) {
-            let store = self.store_item(&machine, store, cx);
-            page = page.group(Section::named("Storage").item(store));
+        if !setup.is_empty() {
+            page = page.group(Section::new().items(setup));
         }
+        if !connected.is_empty() {
+            page = page.group(Section::named("Connected").items(connected));
+        }
+        let store = auths
+            .store(&machine)
+            .map(|store| self.store_item(&machine, store, cx));
+        page = page.group(self.models_group(&machine, &view).items(store));
         page
     }
 
@@ -294,6 +296,8 @@ impl SettingsView {
         cx: &App,
     ) -> SettingItem {
         let problems = [
+            (store.selected_by == StoreSelectedBy::Environment)
+                .then(|| "Set by RHO_CREDENTIAL_STORE".to_owned()),
             store
                 .unreachable
                 .as_ref()
@@ -365,7 +369,11 @@ impl SettingsView {
             .login(machine)
             .is_some_and(|login| login.auth() == Some(profile.auth.as_str()));
         let keyword = profile_keyword(profile);
-        let description = format!("{} · {}", profile.provider, how(profile.kind));
+        let description = if names_method(profile) {
+            profile.provider.clone()
+        } else {
+            format!("{} · {}", profile.provider, how(profile.kind))
+        };
         let title = SharedString::from(profile.label.clone());
         let key = self
             .providers
@@ -374,6 +382,7 @@ impl SettingsView {
             .find(|adding| adding.auth == profile.auth)
             .and_then(|adding| adding.key.as_ref())
             .map(|key| key.state.clone());
+        let full_width = logging_in || key.is_some();
         let (auths, machine, profile, view) = (
             auths.clone(),
             machine.clone(),
@@ -415,7 +424,7 @@ impl SettingsView {
                 .id(SharedString::from(ids.clone()))
                 .test_support()
                 .gap_1()
-                .when(!logging_in, |this| this.w(rems(CONTROL_REMS)))
+                .when(!full_width, |this| this.w(rems(CONTROL_REMS)))
                 .child(controls)
                 .when_some(note.as_ref(), |this, note| {
                     this.child(sign_in::note_line(&ids, note, cx))
@@ -423,8 +432,8 @@ impl SettingsView {
         });
         let item = SettingItem::new(title, field)
             .description(description)
-            .keywords([keyword]);
-        if logging_in {
+            .keywords([keyword, "sign-ins".into(), "sign out".into()]);
+        if full_width {
             item.layout(Axis::Vertical)
         } else {
             item
@@ -439,6 +448,13 @@ fn how(kind: AuthKind) -> &'static str {
         AuthKind::Login => "Login",
         _ => "other",
     }
+}
+
+fn names_method(profile: &AuthSummary) -> bool {
+    profile
+        .label
+        .to_lowercase()
+        .contains(&how(profile.kind).to_lowercase())
 }
 
 /// Add provider: a menu of `offered`, the profiles of `machine` neither
@@ -458,16 +474,12 @@ fn add_item(
     let items = offered
         .into_iter()
         .map(|profile| Choice {
-            value: profile.auth.into(),
-            label: if profile
-                .label
-                .to_lowercase()
-                .contains(how(profile.kind).to_lowercase().as_str())
-            {
+            label: if names_method(&profile) {
                 profile.label.into()
             } else {
                 format!("{} · {}", profile.label, how(profile.kind)).into()
             },
+            value: profile.auth.into(),
         })
         .collect();
     let target = machine.clone();
@@ -493,10 +505,10 @@ fn add_item(
             });
         },
     );
-    SettingItem::new("Available providers", field).keywords(
+    SettingItem::new("Sign in", field).keywords(
         keywords
             .into_iter()
-            .chain(["add provider".into(), "sign in".into()]),
+            .chain(["add provider".into(), "available providers".into()]),
     )
 }
 

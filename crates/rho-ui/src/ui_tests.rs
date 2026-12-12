@@ -10920,6 +10920,19 @@ fn rho_settings_write_and_follow_the_daemon() {
     });
     scale_window(&mut ui, 125, (960., 720.));
     ui.shot("narrow");
+    click_label(&mut ui, "Jump to section");
+    click_menu_item(&mut ui, "General · Models");
+    ui.wait_until("jump to title model below the fold", |window, _, _| {
+        window
+            .try_find("setting-general.title_model")
+            .is_some_and(|field| {
+                window
+                    .find("settings-view")
+                    .bounds()
+                    .contains(&field.bounds().center())
+            })
+    });
+    ui.shot("models");
 }
 
 /// A model setting picks from the models the daemon lists, and its picker

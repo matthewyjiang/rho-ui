@@ -4,8 +4,9 @@
 use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::SettingField,
-    IndexPath, Sizable as _,
+    AxisExt as _, IndexPath, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     rems, App, AppContext as _, ClickEvent, Entity, IntoElement as _, SharedString, Styled as _,
     Subscription, Window,
@@ -30,6 +31,7 @@ impl SelectItem for Choice {
     fn value(&self) -> &SharedString {
         &self.value
     }
+
     fn matches(&self, query: &str) -> bool {
         let query = query.to_lowercase();
         self.label.to_lowercase().contains(&query) || self.value.to_lowercase().contains(&query)
@@ -40,6 +42,29 @@ struct Picker {
     items: Vec<Choice>,
     state: Entity<SelectState<SearchableVec<Choice>>>,
     _subscription: Subscription,
+}
+
+/// The width of an open picker. Choices a little wider than the trailing
+/// column can use a line under the label instead of requiring a menu.
+const PICKER_REMS: f32 = 20.;
+
+pub(super) fn needs_row(
+    kind: &rho_ui_core::agent_settings::SettingKind,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let rho_ui_core::agent_settings::SettingKind::Choice { choices } = kind else {
+        return false;
+    };
+    let fits = |width| {
+        segmented::fits(
+            choices.iter().map(|choice| choice.label.clone()),
+            rems(width).to_pixels(window.rem_size()),
+            window,
+            cx,
+        )
+    };
+    choices.len() > 1 && !fits(CONTROL_REMS) && fits(PICKER_REMS)
 }
 
 /// `None` for an action picker (Add provider) that never keeps a selection.
@@ -53,7 +78,11 @@ pub(in crate::settings_view) fn field(
 ) -> SettingField<SharedString> {
     let key = SharedString::from(format!("{id}-picker-{machine}"));
     SettingField::render(move |options, window, cx| {
-        let width = rems(CONTROL_REMS);
+        let width = rems(if options.layout().is_vertical() {
+            PICKER_REMS
+        } else {
+            CONTROL_REMS
+        });
         if let Some(current) = &current {
             if items.len() > 1
                 && segmented::fits(
@@ -83,6 +112,7 @@ pub(in crate::settings_view) fn field(
                     }),
                 )
                 .w(width)
+                .when(options.layout().is_vertical(), gpui_kit::Styled::w_full)
                 .into_any_element();
             }
         }
@@ -133,7 +163,7 @@ pub(in crate::settings_view) fn field(
             })
             .with_size(options.size())
             .w(width)
-            .menu_width(rems(20.))
+            .menu_width(rems(PICKER_REMS))
             .into_any_element()
     })
 }
