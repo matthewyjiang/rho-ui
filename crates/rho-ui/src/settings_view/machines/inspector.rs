@@ -155,12 +155,8 @@ fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App)
                 .child(list::state_line(id, machines, "machine-head-state", cx)),
         )
         .children(menu.map(|menu| div().ml_auto().child(menu)));
-    section(
-        SharedString::from(format!("machine-head-{id}")),
-        None,
-        [who.into_any_element()],
-    )
-    .into_any_element()
+    who.id(SharedString::from(format!("machine-head-{id}")))
+        .into_any_element()
 }
 
 /// What `machine` is reached over, which stays as it was added.

@@ -49,10 +49,10 @@ const CHIP_ROOM: f32 = 6.75;
 /// How many machines take fixed slots; from one more, the ellipse.
 const SLOTS: usize = 4;
 
-/// The narrowest room every layout keeps its shape in, 536 pixels: the
-/// ellipse's, this machine's compact card with one either side, a gap
-/// apart. The fixed slots need less: two compact cards and a chip, 444.
-const LEAST_WIDTH: Rems = rems(3. * COMPACT.width.0 + 2. * GAP);
+/// The ellipse needs three compact cards with a link chip between each
+/// pair. A skinnier ellipse grows tall to clear the centre, shrinking all
+/// cards even when the viewport has spare width (37% vs 62% for ten).
+const LEAST_WIDTH: Rems = rems(3. * COMPACT.width.0 + 2. * CHIP_ROOM);
 
 /// A pixel, in rems: how close the graph's height comes to the least its
 /// layout fits in.

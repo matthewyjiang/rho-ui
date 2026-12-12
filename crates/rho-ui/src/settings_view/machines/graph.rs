@@ -40,7 +40,7 @@ use gpui_kit::{
 use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
     Canvas, ConnectRole, Detail, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout,
-    Node, Satellite, Selection, Side, Spotlight, Tone, Verdict, View,
+    Node, Satellite, Selection, Side, Spotlight, Tone, Verdict,
 };
 
 use super::devices::{self, DeviceFields};
@@ -402,14 +402,6 @@ fn place(
     spread_in(rems(inside(room.height).0.max(least)))
 }
 
-/// The graph's box drawn, how tall it is, and how far down it what is
-/// selected starts.
-pub(super) struct Drawn {
-    pub(super) element: AnyElement,
-    pub(super) height: Rems,
-    pub(super) selected: Option<Rems>,
-}
-
 /// Where the graph puts the page's machines in a room, worked out before
 /// it is drawn: the links, the machines, their cards laid out, and where
 /// this machine's satellites stand, which sets how many clients show.
@@ -470,31 +462,6 @@ pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arrang
     }
 }
 
-/// How far down the graph's box, with `placed`'s cards in it, its world's
-/// corner at `origin`, shown as `view` shows them, `selection` starts: a
-/// machine's card, or above it its satellites, which can go round it,
-/// where `has_satellites`; a client, its machine's satellites; a link,
-/// both its cards, as its chip sits between them, at the midpoint of
-/// their centres.
-fn selected_top(
-    placed: &Spread<Item>,
-    origin: Point<f32>,
-    view: View,
-    selection: &Selection<Item>,
-    has_satellites: impl Fn(&Item) -> bool,
-) -> Option<Rems> {
-    let card_top = |item: &Item| Some(origin.y + placed.corner(item)?.y);
-    let top = match selection {
-        Selection::Node(Item::Client(machine, _) | Item::MoreClients(machine)) => {
-            card_top(&Item::Machine(machine.clone()))? - SATELLITE_ROOM.0
-        }
-        Selection::Node(item) if has_satellites(item) => card_top(item)? - SATELLITE_ROOM.0,
-        Selection::Node(item) => card_top(item)?,
-        Selection::Edge(a, b) => card_top(a)?.min(card_top(b)?),
-    };
-    Some(rems(PADDING.0 + view.shown(gpui_kit::point(0., top)).y))
-}
-
 /// The graph's box, `room` big: the graph of the page's machines on a
 /// canvas in it, `selected` shown selected. Selecting a machine, its devices, a
 /// client of its MCP server or a link shows it in the inspector; dragging
@@ -506,7 +473,7 @@ pub(super) fn machine_graph(
     room: Size<Rems>,
     entity: &WeakEntity<SettingsView>,
     cx: &App,
-) -> Drawn {
+) -> AnyElement {
     let state = &view.machines.graph;
     let machines_entity = view.machine_list.clone();
     let devices = &view.machines.devices;
@@ -521,10 +488,6 @@ pub(super) fn machine_graph(
         },
         labels,
     } = arranged;
-    let has_satellites = |item: &Item| match item {
-        Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
-        Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) | Item::Peer(_) => false,
-    };
     let canvas = Canvas {
         origin,
         world: placed.canvas,
@@ -548,10 +511,6 @@ pub(super) fn machine_graph(
     };
     let selection =
         (folded.clone()).or_else(|| selected.and_then(|inspected| selection_of(inspected, &mesh)));
-    let on_view = state.read(cx).view(canvas);
-    let selected_at = selection
-        .as_ref()
-        .and_then(|selection| selected_top(&placed, origin, on_view, selection, has_satellites));
     let spotlight = spotlight(view, selected, &mesh, folded);
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
@@ -603,11 +562,7 @@ pub(super) fn machine_graph(
             graph.tool(reset_button(state.clone(), entity.clone()))
         })
         .on_select(move |selection, _, cx| inspect_from(&select_view, selection, cx));
-    Drawn {
-        element: framed(graph, room, cx),
-        height: room.height,
-        selected: selected_at,
-    }
+    framed(graph, room, cx)
 }
 
 /// What `selected` lights: a client, its way to the machines it reaches,

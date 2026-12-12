@@ -277,7 +277,6 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         Button::new("machines-pair")
             .ghost()
-            .icon(Lucide::Smartphone)
             .on_click(move |_, _, cx| {
                 let _ = view.update(cx, Self::pair_shown_machine);
             })

@@ -14,7 +14,7 @@ use rho_ui_core::{
 };
 
 use super::devices::TOKEN;
-use super::machine_graph::{geometry, WIDE};
+use super::machine_graph::{assert_clear, WIDE};
 use super::machine_links::{chip, linking, node, open_machines, two_hours_ago};
 use super::*;
 use crate::settings_view::{graph_element_id, GraphItem};
@@ -230,15 +230,12 @@ fn a_machine_serving_mcp_shows_its_server_and_clients() {
 }
 
 /// Selecting Grok Bot lights it, workstation, mac, lab-gpu-1 and both
-/// links, and fades vps, the phone and Claude Desktop, without moving a
+/// links, and fades vps, the phone and Claude Desktop, without obscuring a
 /// card; the inspector lists the machines its token reaches.
 #[test]
 fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     let (mut ui, _kept) = open_workstation("machine-mcp-client", ago(5 * 3600));
     let ids = ["local", "mac", "vps", "lab-gpu-1"];
-    let mut unselected = None;
-    ui.act(|window, _| unselected = Some(geometry(window, &ids)));
-    let unselected = unselected.expect("measured");
     ui.act(|window, cx| window.click(client("grok"), cx));
     ui.wait_until("Grok Bot in the inspector", |window, _, _| {
         is_visible(window, "mcp-client-about-local=grok")
@@ -246,7 +243,7 @@ fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     ui.settle();
     ui.act(|window, _| {
         assert_eq!(window.find(client("grok")).selected(), Some(true));
-        assert_eq!(geometry(window, &ids), unselected, "the graph as it was");
+        assert_clear(window, &ids);
         let described = |id: ElementId| window.find(id).description().map(str::to_owned);
         let lit = Some("On Grok Bot's path".to_owned());
         for id in [

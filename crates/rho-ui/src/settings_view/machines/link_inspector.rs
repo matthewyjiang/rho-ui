@@ -685,16 +685,13 @@ fn head(link: &Linked, mesh: &Mesh, labels: &[SharedString; 2], cx: &App) -> Any
         .text_sm()
         .text_color(theme.muted_foreground)
         .child(state);
-    section(
-        "link-head",
-        None,
-        [v_flex()
-            .gap(space::PART)
-            .child(names)
-            .child(state)
-            .into_any_element()],
-    )
-    .into_any_element()
+    v_flex()
+        .id("link-head")
+        .pr_8()
+        .gap(space::PART)
+        .child(names)
+        .child(state)
+        .into_any_element()
 }
 
 /// Asks before unlinking the machines `ends` join, saying what that does;
