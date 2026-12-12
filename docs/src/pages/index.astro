@@ -23,21 +23,25 @@ const field = (toml: string, file: string, name: string) => {
 };
 const version = field(appCargo, 'crates/rho-ui/Cargo.toml', 'version');
 const licence = field(workspaceCargo, 'Cargo.toml', 'license');
-const installUnix = 'curl -fsSL https://matthewyjiang.github.io/rho-ui/install.sh | sh';
+const installers = [
+  {
+    label: 'macOS / Linux',
+    lines: ['curl -fsSL https://matthewyjiang.github.io/rho-ui/install.sh | sh'],
+    hint: 'Apple silicon on macOS, x86_64 on Linux. Requires Rho 3 or later.',
+  },
+  {
+    label: 'Windows',
+    lines: ['irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex'],
+    hint: 'Use PowerShell on x86_64. Requires Rho 3 or later.',
+  },
+];
 const rho = 'https://matthewyjiang.github.io/rho/';
 ---
 
 <Landing title={site.title} description={site.description}>
-  <Hero
-    title={site.title}
-    pitch={site.description}
-    actions={[
-      { label: 'Install', href: 'guide/install', kind: 'primary' },
-      { label: 'Get started', href: 'guide/getting-started', kind: 'ghost', icon: 'arrow' },
-    ]}
-    meta={[`v${version}`, 'Linux, macOS and Windows', 'Needs Rho 3 or later']}
-    install={installUnix}
-  />
+  <Hero pitch="A desktop app for coding sessions." action={{ label: 'Get started', href: 'guide/getting-started' }}>
+    <Install name="quick-install" tabs={installers} />
+  </Hero>
 
   <Shot
     hero
@@ -102,14 +106,8 @@ const rho = 'https://matthewyjiang.github.io/rho/';
   </Section>
 
   <Section title="Install" id="install">
-    <Install
-      name="rho-ui-install"
-      tabs={[
-        { label: 'Linux and macOS', lines: [installUnix] },
-        { label: 'Windows', lines: ['irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex'] },
-      ]}
-    >
-      Linux and Windows on x86_64, macOS on Apple silicon. Rho UI needs <a href={rho}>Rho</a> 3 or later to run your
+    <Install name="rho-ui-install" tabs={installers}>
+      Rho UI v{version} needs <a href={rho}>Rho</a> 3 or later to run your
       sessions, and offers to install it on a machine without it. Run the script again to update.
       <a href={siteHref('guide/requirements')}>Requirements</a> and <a href={siteHref('guide/install-by-hand')}>Install by hand</a> have the details.
     </Install>
