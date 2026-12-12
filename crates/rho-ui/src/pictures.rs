@@ -49,7 +49,7 @@ use crate::{
 
 /// The largest image file read, in bytes: what rho's own `read_file`
 /// previews (rho's `docs/tools-workspace/documents-and-images.md`).
-const FILE_LIMIT: usize = 32 << 20;
+pub(crate) const FILE_LIMIT: usize = 32 << 20;
 
 /// The most different pictures one view fetches from the web: a PR's
 /// text, which anyone who can comment on it writes. Of rho's and rho-ui's

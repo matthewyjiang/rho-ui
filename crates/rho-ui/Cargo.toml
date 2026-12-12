@@ -81,6 +81,8 @@ sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 # Off the browser: QuickJS for Mermaid diagrams, which a browser runs as
 # JavaScript itself.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Anonymous input for desktop PDF previews.
+tempfile = "3"
 # Watches the custom themes folder (src/themes/folder.rs). GPUI Kit 0.12
 # moved to notify 9, whose event paths and renames differ; this stays on
 # 8 until the folder's tests run on 9, so both build meanwhile.
@@ -124,8 +126,6 @@ workspace = true
 # Same source and version as the normal dependency, so features unify.
 gpui-kit = { workspace = true, features = ["test-support"] }
 rho-ui-core = { path = "../rho-ui-core", features = ["test-support"] }
-# Files to attach in tests.
-tempfile = "3"
 # Reads back the QR code `rho-ui serve` prints (src/serve/qr.rs).
 rqrr = { version = "0.11", default-features = false }
 

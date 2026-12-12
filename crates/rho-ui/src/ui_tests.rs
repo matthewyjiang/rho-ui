@@ -7751,8 +7751,7 @@ fn the_diff_surface_follows_the_sessions_changes() {
 
 /// The Files surface lists the session's folder as a tree: a click opens a
 /// folder, and a click on a file shows its text. A turn that ends reads the
-/// open file again, and Back returns to the tree with its folder still
-/// open.
+/// open file again. A second click switches previews without closing the tree.
 #[test]
 fn the_files_surface_opens_the_sessions_files() {
     let repo = tempfile::tempdir().unwrap();
@@ -7767,6 +7766,11 @@ fn the_files_surface_opens_the_sessions_files() {
     std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
     std::fs::write(repo.join("README.md"), "# Hi\n").unwrap();
 
+    std::fs::write(
+        repo.join("logo.png"),
+        include_bytes!("../../../assets/rho-light.png"),
+    )
+    .unwrap();
     let daemon = FakeDaemon::start(Script::default());
     keep(&daemon, &["s1"]);
     let mut ui = Harness::open_with(
@@ -7813,7 +7817,20 @@ fn the_files_surface_opens_the_sessions_files() {
         app.open_file(cx) == Some(("src/main.rs".to_owned(), edited.to_owned()))
     });
 
-    ui.click("files-back");
+    ui.click("files-entry-README.md");
+    ui.wait_until("rendered Markdown below the tree", |window, _, _| {
+        is_visible(window, "files-markdown") && is_visible(window, "files-entry-src/main.rs")
+    });
+    ui.shot("markdown");
+    ui.click("files-toggle-source");
+    ui.wait_until("Markdown source", |window, cx, app| {
+        !is_visible(window, "files-markdown")
+            && app.open_file(cx) == Some(("README.md".to_owned(), "# Hi\n".to_owned()))
+    });
+    ui.click("files-entry-logo.png");
+    ui.wait_until("the logo", |window, _, _| is_visible(window, "files-image"));
+    ui.shot("image");
+    ui.click("files-close");
     ui.act(|window, _| {
         assert!(
             is_visible(window, "files-entry-src/main.rs"),

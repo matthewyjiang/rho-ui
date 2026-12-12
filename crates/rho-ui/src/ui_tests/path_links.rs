@@ -156,7 +156,7 @@ fn paths_link_to_the_files_they_name() {
                 .as_deref()
                 == Some("src/transcript.rs")
     });
-    ui.click("files-back");
+    ui.click("files-close");
     ui.wait_until("transcript.rs selected in the tree", |window, _, _| {
         is_visible(window, "files-entry-src/transcript.rs")
     });
