@@ -218,7 +218,7 @@ fn model(mesh: &Mesh, devices: &DeviceFields, mcp: &McpFields, cx: &App) -> Grap
 pub(super) fn item_label(item: &Item, mesh: &Mesh, cx: &App) -> SharedString {
     match item {
         Item::Machine(id) | Item::Devices(id) | Item::Client(id, _) | Item::MoreClients(id) => {
-            list::label(id, cx)
+            list::spoken_label(id, cx).into()
         }
         Item::Peer(daemon) => mesh.peers.iter().find(|(id, _)| id == daemon).map_or_else(
             || daemon.to_string().into(),

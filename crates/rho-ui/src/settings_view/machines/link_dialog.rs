@@ -22,7 +22,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
-    select::{Select, SelectEvent, SelectState},
+    select::{SearchableVec, Select, SelectEvent, SelectState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
 };
 use gpui_kit::{
@@ -58,7 +58,7 @@ struct LinkDialog {
 
 /// A select for each machine to link, and what follows each.
 struct Pickers {
-    selects: [Entity<SelectState<Vec<SharedString>>>; 2],
+    selects: [Entity<SelectState<SearchableVec<SharedString>>>; 2],
     _subscriptions: [Subscription; 2],
 }
 
@@ -131,11 +131,18 @@ impl LinkDialog {
             let selected = shown
                 .and_then(|shown| self.linkable.iter().position(|(id, _)| id == shown))
                 .map(|row| IndexPath::default().row(row));
-            let state = cx.new(|cx| SelectState::new(labels.clone(), selected, window, cx));
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(labels.clone()), selected, window, cx)
+                    .searchable(labels.len() > super::VISIBLE_ROWS)
+            });
             let subscription = cx.subscribe_in(
                 &state,
                 window,
-                move |this: &mut Self, _, event: &SelectEvent<Vec<SharedString>>, _, cx| {
+                move |this: &mut Self,
+                      _,
+                      event: &SelectEvent<SearchableVec<SharedString>>,
+                      _,
+                      cx| {
                     let SelectEvent::Confirm(Some(label)) = event else {
                         return;
                     };
@@ -175,8 +182,8 @@ impl LinkDialog {
         match self.pair(mesh) {
             Some((from, to)) => format!(
                 "Link {} and {}",
-                list::label(&from, cx),
-                list::label(&to, cx)
+                list::spoken_label(&from, cx),
+                list::spoken_label(&to, cx)
             )
             .into(),
             None => "Link machines".into(),
@@ -400,12 +407,12 @@ fn preview(from: &MachineId, to: &MachineId, cx: &App) -> impl IntoElement {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("On {}", list::label(keeper, cx))),
+                    .child(format!("On {}", list::spoken_label(keeper, cx))),
             )
             .child(
                 div()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}'s agents may", list::label(other, cx))),
+                    .child(format!("{}'s agents may", list::spoken_label(other, cx))),
             )
             .children(grant.iter().map(|line| div().child(line.clone())))
     };
@@ -415,8 +422,8 @@ fn preview(from: &MachineId, to: &MachineId, cx: &App) -> impl IntoElement {
         .w_full()
         .items_start()
         .gap_4()
-        .child(column(to, from))
         .child(column(from, to))
+        .child(column(to, from))
 }
 
 #[cfg(test)]

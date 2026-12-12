@@ -689,6 +689,29 @@ fn ten_machines_fit_the_smallest_window() {
     });
 }
 
+/// Finding a machine below the fold must open its own settings, even
+/// when the inspector can't sit beside the list.
+#[test]
+fn find_a_machine_and_inspect_it() {
+    let (mut ui, _daemons) = ten_machines("machine-find", size(px(720.), px(480.)));
+    ui.click("machines-view-list");
+    ui.wait_until("the filter", |window, _, _| {
+        is_visible(window, "machine-filter")
+    });
+    ui.click("machine-filter");
+    ui.act(|window, cx| window.input("NAS", cx));
+    ui.wait_until("just nas", |window, _, _| {
+        is_visible(window, "machine-row-nas") && !is_visible(window, "machine-row-local")
+    });
+    ui.click("machine-row-nas");
+    ui.wait_until("nas in the inspector", |window, _, _| {
+        is_visible(window, "machine-head-state-nas")
+    });
+    ui.settle();
+    ui.shot("selected");
+    assert_eq!(ui.label("settings-scope").as_deref(), Some("nas"));
+}
+
 /// A wheel's glide over the graph stays a scroll when Ctrl (Cmd on macOS)
 /// goes down before it ends, as to zoom next: it doesn't zoom.
 #[test]
