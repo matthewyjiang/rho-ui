@@ -1,5 +1,5 @@
-//! The active inbox. A row's title has a line to itself, so neither
-//! activity nor hover actions change how much of it fits.
+//! The active inbox. Shelf actions share the title line on hover;
+//! activity sits beside the project.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -77,8 +77,22 @@ impl SidebarView {
         let state = self.row_state(row);
         let lines = self.inbox_layout(row, cx);
         let workspace = self.workspaces.read(cx).get(row.workspace);
-        let title = self.rename_box(row, cx).unwrap_or_else(|| {
+        let rename = self.rename_box(row, cx);
+        let actions = state
+            .hovered
+            .then(|| self.render_actions(row, cx))
+            .flatten();
+        let (title_actions, activity) = match actions {
+            Some(actions) if row.pinned.is_none() && rename.is_none() => (Some(actions), None),
+            Some(actions) => (None, Some(actions)),
+            None => (None, Some(self.row_activity(row, clock, cx))),
+        };
+        let title = rename.unwrap_or_else(|| {
             title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
+                .when_some(title_actions, |line, actions| {
+                    line.child(div().flex_1())
+                        .child(h_flex().flex_shrink_0().text_xs().child(actions))
+                })
                 .into_any_element()
         });
         let mut inner = v_flex()
@@ -96,7 +110,6 @@ impl SidebarView {
                 .text_color(theme.muted_foreground)
         };
         let identity = self.identity(row, state, cx);
-        let right = self.row_activity(row, state, clock, cx);
         let machine = self.inbox_machine(row, cx).or_else(|| {
             machine.filter(|_| !row.id.machine.is_local()).map(|tag| {
                 tag.element(
@@ -120,7 +133,7 @@ impl SidebarView {
                 )
                 .child(div().min_w_0().truncate().text_ellipsis_start().child(name))
         });
-        let end = h_flex().flex_shrink_0().child(right);
+        let end = h_flex().flex_shrink_0().children(activity);
         inner = match lines {
             Lines::Compact => inner.child(
                 line()
@@ -198,20 +211,7 @@ impl SidebarView {
             )
     }
 
-    fn row_activity(
-        &self,
-        row: &Row,
-        state: super::RowState,
-        clock: Clock,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let actions = state
-            .hovered
-            .then(|| self.render_actions(row, cx))
-            .flatten();
-        if let Some(actions) = actions {
-            return actions;
-        }
+    fn row_activity(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
         let agents = self.agent_button(row, cx);
         let show_own = agents.is_none() || row.pinned.is_some() || row.status().is_some();
         h_flex()

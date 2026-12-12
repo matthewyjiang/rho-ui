@@ -395,7 +395,8 @@ fn a_leads_activity_opens_the_requester_or_the_tree() {
 }
 
 /// In the narrowest default sidebar, activity gets its own line. An idle
-/// lead needs less space and keeps that height when its actions appear.
+/// lead keeps its height on hover. Its actions and a plain session's
+/// actions line up on their title rows.
 #[test]
 fn a_lead_row_fits_its_activity_in_a_narrow_sidebar() {
     let mut tree = open("lead-rows-narrow", NARROW_REMS);
@@ -425,6 +426,18 @@ fn a_lead_row_fits_its_activity_in_a_narrow_sidebar() {
     });
     assert_eq!(ui.bounds_of(idle), rest);
     ui.shot("hover");
+    let snooze = ui.bounds_of("snooze").center() - rest.origin;
+    let session = "session-local-p-docs";
+    ui.act(|window, cx| window.hover(session, cx));
+    ui.shot("session-hover");
+    let target = ui.bounds_of(session).origin + snooze;
+    ui.act(|window, cx| {
+        window.pointer_down(target, MouseButton::Left, cx);
+        window.pointer_up(target, MouseButton::Left, cx);
+    });
+    ui.wait_until("snooze durations on the session", |window, _, _| {
+        is_visible(window, "snooze-4h")
+    });
     ui.click(idle);
     ui.wait_for_session("the idle lead", |session| {
         session.id().as_str() == "lead-next"
