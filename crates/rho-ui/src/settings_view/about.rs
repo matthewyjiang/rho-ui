@@ -5,12 +5,13 @@
 //! it, and under it an install of rho it needs; then whether the sidebar
 //! warns of a daemon of another build.
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingField, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
@@ -18,7 +19,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _,
 };
 
-use super::{page_header, value, Tone};
+use super::{value, Tone};
 use crate::design::space;
 use crate::{
     machine_icon::MachineIcon,
@@ -48,11 +49,11 @@ pub(super) fn about_page(
     installs: &Entity<Installs>,
     updates: &Entity<Updates>,
     cx: &App,
-) -> SettingPage {
+) -> Destination {
     let machines_read = machines.read(cx);
     let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
     let updates_item = updates_item(updates, machines, cx);
-    let app = SettingGroup::new().items([version, updates_item].into_iter().chain([
+    let app = Section::new().items([version, updates_item].into_iter().chain([
         SettingItem::new(
             "Source",
             SettingField::render(|options, _, _| {
@@ -65,8 +66,7 @@ pub(super) fn about_page(
         ),
         SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
     ]));
-    let rho = SettingGroup::new()
-        .title("Rho")
+    let rho = Section::named("Rho")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();
             let id = &machine.id;
@@ -138,9 +138,7 @@ pub(super) fn about_page(
             std::iter::once(item).chain(install_item(installs, id, &label, cx))
         }))
         .item(warn_item());
-    SettingPage::new("About")
-        .icon(IconName::Info)
-        .header_style(&page_header())
+    Destination::new("About", IconName::Info)
         .group(app)
         .group(rho)
 }

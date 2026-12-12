@@ -8,6 +8,7 @@
 //! Every machine has its own CLIs and sign-ins. With more than one
 //! machine, a picker heads the page; this machine shows first.
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -15,7 +16,7 @@ use gpui_kit::component::{
     clipboard::Clipboard,
     h_flex,
     input::{Input, InputEvent, InputState},
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
@@ -23,9 +24,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 
-use super::{
-    machine_picker, page_header, update, value, PickedMachine, SettingsView, Tone, CONTROL_REMS,
-};
+use super::{machine_picker, update, value, PickedMachine, SettingsView, Tone, CONTROL_REMS};
 use crate::{
     forge::{Account, AuthState, Check, CliProbe, CliStatus, ForgeCli, Forges, TokenSource},
     machines::{unreachable_note, MachineId, Machines},
@@ -165,31 +164,24 @@ impl SettingsView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> SettingPage {
+    ) -> Destination {
         let machine = self.source_control_machine(cx);
         if self.source_control.programs_for.as_ref() != Some(&machine) {
             self.sync_programs(&machine, window, cx);
         }
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let mut page = SettingPage::new("Source control")
-            .icon(Lucide::GitBranch)
-            .header_style(&page_header());
-        if machines.several() {
-            page = page.group(SettingGroup::new().item(machine_picker(
-                machines,
-                &machine,
-                view,
-                Self::pick_source_control_machine,
-            )));
-        }
-        // Each machine's daemon checks its CLIs, this machine's too.
+        let page = Destination::new("Source control", Lucide::GitBranch).tools(machine_picker(
+            machines,
+            &machine,
+            view,
+            Self::pick_source_control_machine,
+        ));
         if let Some(why) = unreachable_note(machines, &machine) {
-            return page.group(
-                SettingGroup::new().item(SettingItem::new("Status", value(why, Tone::Muted))),
-            );
+            return page
+                .group(Section::new().item(SettingItem::new("Status", value(why, Tone::Muted))));
         }
-        let groups: Vec<SettingGroup> = self
+        let groups: Vec<Section> = self
             .source_control
             .programs
             .iter()
@@ -201,12 +193,7 @@ impl SettingsView {
     /// The groups of `program`'s CLI: its status with Refresh, its Program
     /// box; then, once it runs, the accounts it is
     /// signed in to.
-    fn cli_groups(
-        &self,
-        program: &ProgramInput,
-        machine: &MachineId,
-        cx: &App,
-    ) -> Vec<SettingGroup> {
+    fn cli_groups(&self, program: &ProgramInput, machine: &MachineId, cx: &App) -> Vec<Section> {
         let cli = program.cli;
         let fields = &self.source_control;
         let home = fields.workspaces.read(cx).home(machine);
@@ -275,15 +262,13 @@ impl SettingsView {
             (!about.is_empty()).then_some(about),
         );
 
-        let group = SettingGroup::new()
-            .title(cli.label())
+        let group = Section::named(cli.label())
             .item(status_item)
             .item(program_item(program));
         let Some(Check::Done(CliProbe::Found(status))) = check else {
             return vec![group];
         };
-        let accounts = SettingGroup::new()
-            .title(format!("{} accounts", cli.forge_name()))
+        let accounts = Section::named(format!("{} accounts", cli.forge_name()))
             .items(account_items(cli, status));
         vec![group, accounts]
     }

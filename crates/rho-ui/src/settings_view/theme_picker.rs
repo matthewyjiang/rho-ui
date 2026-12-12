@@ -218,7 +218,6 @@ impl Render for ThemePicker {
                     .items(items)
             })
             .collect();
-        let saved = self.saved.name().clone();
         let mode = Appearance::from(self.mode).label().to_lowercase();
         // Weak: Kit's state keeps these callbacks, and this view keeps it.
         let (on_select, on_confirm) = (cx.weak_entity(), cx.weak_entity());
@@ -246,10 +245,9 @@ impl Render for ThemePicker {
                         h_flex()
                             .h_6()
                             .gap_3()
-                            // Only the last gives way to a long name.
                             .child(hint(&["up", "down"], "try").flex_none())
                             .child(hint(&["enter"], "use").flex_none())
-                            .child(hint(&["escape"], &format!("keep {saved}")))
+                            .child(hint(&["escape"], "cancel"))
                             .child(div().flex_1())
                             .children(
                                 customize_button(&customize, cx)

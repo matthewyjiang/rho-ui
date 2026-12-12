@@ -29,13 +29,16 @@ use crate::{
 pub(super) mod import;
 
 /// The group, as one item of an untitled, unboxed setting group.
-pub(super) fn item() -> SettingItem {
-    SettingItem::render(|options, _, cx| section(options.size(), cx)).keywords([
-        "custom themes",
-        "import",
-        "json",
-        "folder",
-    ])
+pub(super) fn item(cx: &App) -> SettingItem {
+    let names = cx.global::<Themes>().custom().iter().flat_map(|file| {
+        std::iter::once(file.name.as_str())
+            .chain(file.themes.iter().map(|theme| theme.name().as_ref()))
+    });
+    SettingItem::render(|options, _, cx| section(options.size(), cx)).keywords(
+        ["custom themes", "import", "json", "folder", "appearance"]
+            .into_iter()
+            .chain(names),
+    )
 }
 
 /// The group, its buttons at the page's `size`.
@@ -66,7 +69,7 @@ fn buttons(size: Size, cx: &App) -> Option<impl IntoElement> {
             .gap(space::SIBLING)
             .child(
                 Button::new("import-theme")
-                    .ghost()
+                    .outline()
                     .with_size(size)
                     .icon(Lucide::Upload)
                     .label("Import…")

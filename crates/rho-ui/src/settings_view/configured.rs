@@ -18,25 +18,28 @@ pub(super) mod form;
 mod hooks;
 mod mcp;
 
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::Focusable as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingItem},
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
-    rems, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    Styled as _, Subscription, WeakEntity, Window,
+    rems, App, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Subscription, WeakEntity, Window,
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, page_header, status_mark, value, Mark, PickedMachine,
-    SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, status_mark, value, Mark, PickedMachine, SettingsView,
+    Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -58,7 +61,7 @@ pub(super) struct Spot {
 /// Plugins and Agents each start: the machine and project pickers and
 /// Refresh, over the read the page shows.
 pub(super) struct Head<'a> {
-    page: SettingPage,
+    page: Destination,
     /// Its first group: the pickers, then what the page adds.
     pub(super) items: Vec<SettingItem>,
     pub(super) spot: Spot,
@@ -78,15 +81,15 @@ impl Head<'_> {
     }
 
     /// The page: its first group, then `groups`.
-    pub(super) fn page(self, groups: impl IntoIterator<Item = SettingGroup>) -> SettingPage {
-        let page = self.page.group(SettingGroup::new().items(self.items));
-        groups.into_iter().fold(page, SettingPage::group)
+    pub(super) fn page(self, groups: impl IntoIterator<Item = Section>) -> Destination {
+        let actions = (!self.items.is_empty()).then(|| Section::new().items(self.items));
+        self.page.groups(actions).groups(groups)
     }
 
     /// The page of a rho that couldn't list `what` (`unread`), saying why.
-    pub(super) fn unlisted<T>(self, unread: &Answer<T>, what: &str) -> SettingPage {
+    pub(super) fn unlisted<T>(self, unread: &Answer<T>, what: &str) -> Destination {
         let status = unlisted(unread, what, &self.label);
-        self.page([SettingGroup::new().title("Status").items(status)])
+        self.page([Section::named("Status").items(status)])
     }
 }
 
@@ -252,45 +255,48 @@ impl SettingsView {
     /// can't be reached or its read isn't in.
     pub(super) fn configured_head<'a>(
         &'a self,
-        page: SettingPage,
+        page: Destination,
         view: WeakEntity<Self>,
         cx: &'a App,
-    ) -> Result<Head<'a>, Box<SettingPage>> {
+    ) -> Result<Head<'a>, Box<Destination>> {
         let spot = self.configured_target(cx);
         let machines = self.machine_list.read(cx);
-        let page = page.header_style(&page_header());
+
+        let scope = machine_picker(
+            machines,
+            &spot.machine,
+            view.clone(),
+            Self::pick_configured_machine,
+        );
         let mut items = Vec::new();
-        if machines.several() {
-            items.push(machine_picker(
-                machines,
-                &spot.machine,
-                view.clone(),
-                Self::pick_configured_machine,
-            ));
-        }
         if let Some(why) = unreachable_note(machines, &spot.machine) {
             items.push(SettingItem::new("Status", value(why, Tone::Muted)));
-            return Err(Box::new(page.group(SettingGroup::new().items(items))));
+            return Err(Box::new(
+                page.tools(scope).group(Section::new().items(items)),
+            ));
         }
         let fields = &self.configured;
         let home = fields.workspaces.read(cx).home(&spot.machine);
-        items.push(project_picker(
+        let project = project_picker(
             fields.projects.read(cx),
             &spot.machine,
             spot.workspace.as_deref(),
             home.as_deref(),
             view,
-        ));
-        let page = page.title_suffix(refresh_button(
-            &fields.configured,
-            &spot.machine,
-            spot.workspace.clone(),
-        ));
+        );
+        let refresh = refresh_button(&fields.configured, &spot.machine, spot.workspace.clone());
+        let page = page
+            .tools(move |window, cx| {
+                scope(window, cx)
+                    .child(project())
+                    .child(refresh(window, cx))
+            })
+            .with_project();
         let configured = fields.configured.read(cx);
         let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {
             items.push(SettingItem::new("Status", value("Reading…", Tone::Muted)));
-            return Err(Box::new(page.group(SettingGroup::new().items(items))));
+            return Err(Box::new(page.group(Section::new().items(items))));
         };
         Ok(Head {
             page,
@@ -303,9 +309,9 @@ impl SettingsView {
         })
     }
 
-    pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
+    pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
-        let page = SettingPage::new("MCP & hooks").icon(Lucide::Plug);
+        let page = Destination::new("MCP & hooks", Lucide::Plug);
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
             Err(page) => return *page,
@@ -318,7 +324,7 @@ impl SettingsView {
         } = reading
         {
             let status = too_old(&head.label, "its MCP servers and hooks");
-            return head.page([SettingGroup::new().title("Status").item(status)]);
+            return head.page([Section::named("Status").item(status)]);
         }
         let fields = &self.configured;
         let machine = &head.spot.machine;
@@ -376,7 +382,7 @@ pub(super) fn project_picker(
     workspace: Option<&Path>,
     home: Option<&Path>,
     view: WeakEntity<SettingsView>,
-) -> SettingItem {
+) -> impl Fn() -> gpui_kit::AnyElement {
     let mut paths: Vec<PathBuf> = projects
         .roots()
         .filter(|root| root.machine == *machine)
@@ -386,37 +392,59 @@ pub(super) fn project_picker(
     if let Some(workspace) = workspace.filter(|shown| !paths.iter().any(|path| path == shown)) {
         paths.push(workspace.to_path_buf());
     }
-    // Options are keyed by position, "0" for none, so no path can stand
-    // for another, or for none.
-    let options: Vec<(SharedString, SharedString)> = std::iter::once("None".to_owned())
-        .chain(paths.iter().map(|path| tilde(path, home)))
-        .enumerate()
-        .map(|(ix, label)| (ix.to_string().into(), label.into()))
-        .collect();
-    let current = SharedString::from(
-        workspace
-            .and_then(|shown| paths.iter().position(|path| path == shown))
-            .map_or(0, |ix| ix + 1)
-            .to_string(),
+    let current = workspace.map(Path::to_owned);
+    let full = workspace.map_or_else(|| "None".to_owned(), |path| tilde(path, home));
+    let display = workspace.map_or_else(
+        || "No project".to_owned(),
+        |shown| {
+            if paths
+                .iter()
+                .any(|path| path != shown && path.file_name() == shown.file_name())
+            {
+                full.clone()
+            } else {
+                crate::repo::folder_name(shown)
+            }
+        },
     );
-    SettingItem::new(
-        "Project",
-        SettingField::dropdown(
-            options,
-            move |_: &App| current.clone(),
-            move |picked: SharedString, cx: &mut App| {
-                let workspace = picked
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|ix| ix.checked_sub(1))
-                    .and_then(|ix| paths.get(ix))
-                    .cloned();
-                let _ = view.update(cx, |this, cx| this.pick_configured_project(workspace, cx));
-            },
-        )
-        .w(rems(CONTROL_REMS))
-        .justify_between(),
-    )
+    let options: Vec<_> = std::iter::once((None, "None".to_owned()))
+        .chain(paths.into_iter().map(|path| {
+            let name = tilde(&path, home);
+            (Some(path), name)
+        }))
+        .collect();
+    move || {
+        let view = view.clone();
+        let options = options.clone();
+        let current = current.clone();
+        Button::new("settings-project")
+            .outline()
+            .icon(Lucide::Folder)
+            .label(display.clone())
+            .accessibility_label(format!("Project: {full}"))
+            .tooltip(full.clone())
+            .max_w(rems(CONTROL_REMS))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                options
+                    .iter()
+                    .fold(menu.scrollable(true), |menu, (path, title)| {
+                        let path = path.clone();
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new(title.clone())
+                                .checked(path == current)
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.pick_configured_project(path.clone(), cx);
+                                        window.focus(&this.panel.focus_handle(cx), cx);
+                                    });
+                                }),
+                        )
+                    })
+            })
+            .into_any_element()
+    }
 }
 
 /// Reads `machine`'s again for `workspace`; it spins while a read runs.
