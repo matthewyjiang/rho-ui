@@ -49,7 +49,7 @@ fn open_platform(ui: &mut Harness) {
     });
     ui.click("config-panel");
     ui.wait_until("the Platform row", |window, _, _| {
-        is_visible(window, "runtime-option-platform")
+        is_visible(window, "runtime-option-platform-linux")
     });
 }
 
@@ -97,14 +97,10 @@ fn a_draft_on_devin_keeps_its_platform_and_mode() {
         })
     });
     open_platform(&mut ui);
-    assert_eq!(
-        ui.label("runtime-option-platform").as_deref(),
-        Some("Platform: linux")
-    );
-    ui.click("runtime-option-platform");
+    ui.act(|window, _| assert_eq!(checked(window, "runtime-option-platform-linux"), Some(true)));
     ui.cx.advance_clock(Duration::from_millis(200));
-    shots(&mut ui, "menu");
-    click_label(&mut ui, "macos");
+    shots(&mut ui, "choices");
+    ui.click("runtime-option-platform-macos");
     let wanted = BTreeMap::from([
         ("org_id".to_owned(), "org-2".to_owned()),
         ("platform".to_owned(), "macos".to_owned()),
@@ -113,8 +109,9 @@ fn a_draft_on_devin_keeps_its_platform_and_mode() {
         fake.runtime_options(&on_devin).as_ref() == Some(&wanted)
     });
     ui.wait_until("macos shown", |window, _, _| {
-        label_of(window, "runtime-option-platform").as_deref() == Some("Platform: macos")
+        checked(window, "runtime-option-platform-macos") == Some(true)
     });
+    ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "picked");
 
     ui.act(|window, cx| window.press("escape", cx));
@@ -126,8 +123,7 @@ fn a_draft_on_devin_keeps_its_platform_and_mode() {
     assert_eq!(ui.fake().asked_mode(), Some(PermissionMode::Bypass));
 
     open_platform(&mut ui);
-    ui.click("runtime-option-platform");
-    click_label(&mut ui, "linux");
+    ui.click("runtime-option-platform-linux");
     let wanted = BTreeMap::from([
         ("org_id".to_owned(), "org-2".to_owned()),
         ("platform".to_owned(), "linux".to_owned()),
@@ -175,16 +171,14 @@ fn the_platform_is_fixed_once_a_turn_started() {
         is_visible(window, "config-runtime-options-unavailable")
     });
     ui.wait_until("the row disabled", |window, _, _| {
-        !is_usable(window, "runtime-option-platform")
+        is_visible(window, "runtime-option-platform-macos")
+            && !is_usable(window, "runtime-option-platform-macos")
     });
     assert_eq!(
         ui.label("config-runtime-options-unavailable"),
         Some(started_reason(AgentRuntime::Devin))
     );
-    assert_eq!(
-        ui.label("runtime-option-platform").as_deref(),
-        Some("Platform: linux")
-    );
+    ui.act(|window, _| assert_eq!(checked(window, "runtime-option-platform-linux"), Some(true)));
     ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "fixed");
 }

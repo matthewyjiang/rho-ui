@@ -200,7 +200,7 @@ pub(super) fn render_panel(
                 .into_any_element(),
         ),
         _ if panel.sets_own_reasoning => (panel.runtime_options.as_ref())
-            .map(|view| runtime_options::render_band(view, settings, cx)),
+            .map(|view| runtime_options::render_band(view, settings, window, cx)),
         _ => own_band(options, &panel.band, settings, width, window, cx),
     };
     v_flex()
@@ -226,10 +226,9 @@ pub(super) fn render_panel(
         .children(scope)
         .child(
             // The one part that gives way to a short window.
-            div()
-                .h(LIST_HEIGHT)
-                .min_h(LIST_LEAST)
-                .child(List::new(models).search_placeholder("Search models")),
+            div().h(LIST_HEIGHT).min_h(LIST_LEAST).child(
+                List::new(models).search_placeholder("Search models, providers or runtimes"),
+            ),
         )
         .children(band)
 }
@@ -315,13 +314,26 @@ fn own_band(
     let availability = band.levels_availability();
     // Fast mode waits for any switch: the new model's isn't known.
     let fast_off = !matches!(band, Band::Open);
+    let rem = window.rem_size();
+    let beside = (space::PART * 2.).to_pixels(rem)
+        + fast_mode.map_or(Pixels::default(), |_| {
+            rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
+        });
+    let room = width - beside;
     let fast_toggle = fast_mode.map(|on| {
+        // Give the icon its name only if no level has to move into a menu.
+        let show_name = reasoning.is_none_or(|(levels, _)| {
+            let labels = levels.iter().map(|level| level.label());
+            segmented::fits(labels.chain(["Fast mode"]), room, window, cx)
+        });
         let settings = settings.clone();
         Toggle::new("config-fast_mode")
             .ghost()
             .with_size(CHROME)
             .icon(Lucide::Zap)
-            .when(reasoning.is_none(), |toggle| toggle.label("Fast mode"))
+            .when(show_name, |toggle| {
+                toggle.gap(space::PART).label("Fast mode")
+            })
             .tooltip("Fast mode")
             .checked(on)
             .disabled(fast_off)
@@ -334,12 +346,6 @@ fn own_band(
                 });
             })
     });
-    let rem = window.rem_size();
-    // The band's padding, and the fast toggle, an icon alone, with its gap.
-    let beside = (space::PART * 2.).to_pixels(rem)
-        + fast_toggle.as_ref().map_or(Pixels::default(), |_| {
-            rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
-        });
     let levels = reasoning.map(|(levels, current)| {
         let choices = levels
             .iter()
@@ -356,7 +362,7 @@ fn own_band(
             choices,
             availability,
         };
-        reasoning_row(row, settings, width - beside, window, cx)
+        reasoning_row(row, settings, room, window, cx)
     });
     Some(
         div()
@@ -418,7 +424,10 @@ pub(super) fn reasoning_row<T: PartialEq + Copy>(
     let labels = choices.iter().map(|choice| choice.label);
     if !segmented::fits(labels, room, window, cx) {
         let named = choices.iter().find(|choice| choice.value == current);
-        let label = named.map_or("Reasoning", |choice| choice.label);
+        let label = named.map_or_else(
+            || "Reasoning".to_owned(),
+            |choice| format!("Reasoning: {}", choice.label),
+        );
         let entries = choices
             .into_iter()
             .map(|choice| MenuChoice {
@@ -428,11 +437,7 @@ pub(super) fn reasoning_row<T: PartialEq + Copy>(
             })
             .collect();
         return choice_menu(
-            Button::new(id)
-                .ghost()
-                .with_size(CHROME)
-                .label(label)
-                .accessibility_label("Reasoning"),
+            Button::new(id).ghost().with_size(CHROME).label(label),
             availability,
             Anchor::BottomLeft,
             entries,

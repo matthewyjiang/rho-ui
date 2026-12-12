@@ -615,51 +615,54 @@ fn by_provider(
         .collect()
 }
 
-/// `sections` as far as `query` matches them: a runtime whose name matches
-/// whole, else a provider whose name matches with its models, and the
-/// models that match, under their provider and after the reason they can't
-/// be picked. A section with no match goes, and so does a runtime for new
-/// sessions only, unless its name matches.
+/// Each word can match a different part of the same model's path. A
+/// runtime or provider matching the whole query keeps all its children.
 fn search(sections: &[Section], query: &str) -> Vec<Section> {
-    if query.is_empty() {
+    let words: Vec<_> = query.split_whitespace().collect();
+    if words.is_empty() {
         return sections.to_vec();
     }
-    let hit = |row: &Row| match row {
-        Row::Model { label, model, .. } => {
-            contains_ignore_case(label, query)
-                || model
-                    .as_ref()
-                    .is_some_and(|model| contains_ignore_case(&model.to_string(), query))
-        }
-        Row::Default { .. } => contains_ignore_case("Default", query),
-        Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => false,
-    };
     sections
         .iter()
         .filter_map(|section| {
-            if section
-                .heading
-                .is_some_and(|heading| contains_ignore_case(heading.runtime.name(), query))
-            {
+            let remaining = words.iter().copied().filter(|word| {
+                !section
+                    .heading
+                    .is_some_and(|heading| contains_ignore_case(heading.runtime.name(), word))
+            });
+            let terms: Vec<_> = remaining.collect();
+            if terms.is_empty() {
                 return Some(section.clone());
             }
+            let hit = |row: &Row, provider: Option<&str>| {
+                terms.iter().all(|word| {
+                    provider.is_some_and(|name| contains_ignore_case(name, word))
+                        || match row {
+                            Row::Model { label, model, .. } => {
+                                contains_ignore_case(label, word)
+                                    || model.as_ref().is_some_and(|model| {
+                                        contains_ignore_case(&model.to_string(), word)
+                                    })
+                            }
+                            Row::Default { .. } => contains_ignore_case("Default", word),
+                            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => false,
+                        }
+                })
+            };
             let matches: Vec<Row> = section
                 .rows
                 .iter()
-                .filter(|row| hit(row))
+                .filter(|row| hit(row, None))
                 .cloned()
                 .collect();
             let groups: Vec<ProviderGroup> = section
                 .groups
                 .iter()
                 .filter_map(|group| {
-                    if contains_ignore_case(&group.label.name, query) {
-                        return Some(group.clone());
-                    }
                     let models: Vec<Row> = group
                         .models
                         .iter()
-                        .filter(|row| hit(row))
+                        .filter(|row| hit(row, Some(&group.label.name)))
                         .cloned()
                         .collect();
                     (!models.is_empty()).then(|| ProviderGroup {
@@ -1676,6 +1679,15 @@ mod tests {
             rows: Vec::new(),
             groups: vec![kimi.clone(), group("xai", "xAI", &["grok"])],
         }];
+        let narrowed = search(&sections, "turbo  Rho moonshot");
+        assert_eq!(
+            narrowed[0].groups,
+            [group(
+                "kimi-code",
+                "Moonshot AI · Kimi account",
+                &["k2-turbo"]
+            )]
+        );
         let shown = search(&sections, "moonshot");
         assert_eq!(
             shown
