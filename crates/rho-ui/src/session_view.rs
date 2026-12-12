@@ -2305,7 +2305,8 @@ impl SessionView {
                 cx.emit(SessionEvent::Panel(PanelRequest::File(target.clone())));
             }
             LinksEvent::Url(url) => {
-                if let Some(pick) = link_menu::left_click(url, self.link_here(cx)) {
+                let pr = self.linked_pull_request(url, cx);
+                if let Some(pick) = link_menu::left_click(url, pr.as_ref(), self.link_here(cx)) {
                     self.pick(pick, window, cx);
                 }
             }

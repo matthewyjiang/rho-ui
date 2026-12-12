@@ -2,7 +2,7 @@
 title: Pull requests
 ---
 
-A session shows the GitHub pull request for its branch, and any you link to it.
+A session shows the GitHub pull request for its branch, and any you link to it. Links to those PRs in the transcript open in the Pull request panel. Other PR links open in your default browser.
 
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 
