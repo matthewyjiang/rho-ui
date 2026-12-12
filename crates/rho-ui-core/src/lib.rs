@@ -241,7 +241,7 @@ pub use rho_protocol::{
 /// rho-protocol has it.
 pub use rho_protocol::{
     FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, GitFolder, GitHead, GitIcon,
-    GitRepo, HostPath,
+    GitRepo, HostPath, PathStyle as HostPathStyle,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.

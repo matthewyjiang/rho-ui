@@ -3,8 +3,8 @@
 //! the folder typed, if it is there, and the folders the path can go on
 //! to), a folder's subfolders with their git checkouts ([`list`]), and the
 //! project a chosen folder belongs to ([`resolve`]). A path follows its
-//! machine's rules ([`PathStyle`]): this machine's, Windows' on Windows,
-//! and a remote machine's POSIX ones whatever this machine is. Every
+//! machine's rules ([`PathStyle`]): native here, as reported by the daemon
+//! across a link. Every
 //! machine's folders are read through its daemon's host calls, one call
 //! per lookup; a machine whose rho is from before them (3.11) can't be
 //! read ([`NoHost`]), and [`ReadError`] says why a read failed. Also the
@@ -20,7 +20,9 @@ use std::{
 use gpui_kit::{BackgroundExecutor, SharedString};
 use rho_ui_core::{platform, FsListing, FsResolved, Host, HostError, HostFile};
 
-use crate::{machines::MachineId, repo};
+use typed_path::{TypedComponent, TypedPath, UnixComponent, WindowsComponent, WindowsPath};
+
+use crate::repo;
 
 /// How long a remote lookup waits for the next key before it runs. Kit
 /// drops a search's task when the next one starts, so a burst of keys asks
@@ -36,21 +38,15 @@ pub(crate) enum PathStyle {
     /// This machine's, as `std::path` has them: on Windows, `\` or `/`
     /// between names, and absolute from a drive's root.
     Native,
-    /// A remote machine's, which is Unix, whatever this machine is: `/`
-    /// between names, and absolute from `/`.
     Posix,
+    Windows,
 }
 
 impl PathStyle {
-    /// The rules `machine`'s paths follow: this platform's where rho-ui
-    /// reads them itself, else POSIX, as a machine reached through a link
-    /// is Unix. In a browser that is this machine too, whose paths std
-    /// can't read there (it finds no path absolute).
-    pub(crate) fn of(machine: &MachineId) -> Self {
-        if crate::workspaces::reads_here(machine) {
-            Self::Native
-        } else {
-            Self::Posix
+    pub(crate) fn remote(paths: rho_ui_core::HostPathStyle) -> Self {
+        match paths {
+            rho_ui_core::HostPathStyle::Windows => Self::Windows,
+            _ => Self::Posix,
         }
     }
 
@@ -58,6 +54,7 @@ impl PathStyle {
         match self {
             Self::Native => std::path::is_separator(c),
             Self::Posix => c == '/',
+            Self::Windows => matches!(c, '/' | '\\'),
         }
     }
 
@@ -65,6 +62,7 @@ impl PathStyle {
         match self {
             Self::Native => Path::new(text).is_absolute(),
             Self::Posix => text.starts_with('/'),
+            Self::Windows => WindowsPath::new(text).is_absolute(),
         }
     }
 
@@ -72,56 +70,71 @@ impl PathStyle {
     pub(crate) fn join(self, folder: &Path, name: &OsStr) -> PathBuf {
         match self {
             Self::Native => folder.join(name),
-            Self::Posix => {
-                let mut bytes = platform::path_to_bytes(folder.as_os_str());
-                if !bytes.ends_with(b"/") {
-                    bytes.push(b'/');
+            Self::Windows | Self::Posix => {
+                let mut path = folder.as_os_str().to_owned();
+                let sep = if self == Self::Windows { "\\" } else { "/" };
+                if !path.as_encoded_bytes().ends_with(sep.as_bytes()) {
+                    path.push(sep);
                 }
-                bytes.extend(platform::path_to_bytes(name));
-                platform::path_from_bytes(&bytes)
+                path.push(name);
+                path.into()
             }
         }
     }
 
-    /// `path` without `.` names, or separators repeated or at its end; on
-    /// Windows, this machine's with `\` between names.
+    /// Remove redundant separators and dots, preserving `..` for the daemon
+    /// to resolve through symlinks.
     fn tidy(self, path: &Path) -> PathBuf {
-        match self {
-            Self::Native => path.components().collect(),
-            Self::Posix => {
-                let bytes = platform::path_to_bytes(path.as_os_str());
-                let names: Vec<&[u8]> = bytes
-                    .split(|&byte| byte == b'/')
-                    .filter(|name| !matches!(*name, b"" | b"."))
-                    .collect();
-                let mut tidy = if bytes.starts_with(b"/") {
-                    vec![b'/']
-                } else {
-                    Vec::new()
-                };
-                tidy.extend(names.join(&b'/'));
-                platform::path_from_bytes(&tidy)
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let (path, sep) = match self {
+            Self::Native => return path.components().collect(),
+            Self::Windows => (TypedPath::windows(bytes), b'\\'),
+            Self::Posix => (TypedPath::unix(bytes), b'/'),
+        };
+        let mut tidy = Vec::with_capacity(bytes.len());
+        for part in path.components() {
+            if matches!(
+                part,
+                TypedComponent::Windows(WindowsComponent::RootDir)
+                    | TypedComponent::Unix(UnixComponent::RootDir)
+            ) {
+                tidy.push(sep);
+            } else {
+                if !tidy.is_empty() && tidy.last() != Some(&sep) {
+                    tidy.push(sep);
+                }
+                tidy.extend(part.as_bytes());
             }
         }
+        platform::path_from_bytes(&tidy)
     }
 
     /// The folder `path` is in, and its last name; `None` at a root, or
     /// after a last `..`, which names a folder but not by its name (as
     /// `std::path`'s `file_name` has it), so the path is browsed itself.
     fn split(self, path: &Path) -> Option<(PathBuf, OsString)> {
-        match self {
-            Self::Native => Some((path.parent()?.to_path_buf(), path.file_name()?.to_owned())),
-            Self::Posix => {
-                let bytes = platform::path_to_bytes(path.as_os_str());
-                let at = bytes.iter().rposition(|&byte| byte == b'/')?;
-                let (folder, name) = bytes.split_at(at);
-                let name = name.get(1..).filter(|name| !matches!(*name, b"" | b".."))?;
-                let folder: &[u8] = if folder.is_empty() { b"/" } else { folder };
-                Some((
-                    platform::path_from_bytes(folder),
-                    platform::path_from_bytes(name).into_os_string(),
-                ))
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let path = match self {
+            Self::Native => {
+                return Some((path.parent()?.to_path_buf(), path.file_name()?.to_owned()))
             }
+            Self::Windows => TypedPath::windows(bytes),
+            Self::Posix => TypedPath::unix(bytes),
+        };
+        Some((
+            platform::path_from_bytes(path.parent()?.as_bytes()),
+            platform::path_from_bytes(path.file_name()?).into_os_string(),
+        ))
+    }
+
+    /// Whether `path` is `root` or one of its descendants.
+    pub(crate) fn under(self, path: &Path, root: &Path) -> bool {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let prefix = root.as_os_str().as_encoded_bytes();
+        match self {
+            Self::Native => path.starts_with(root),
+            Self::Posix => TypedPath::unix(bytes).starts_with(prefix),
+            Self::Windows => TypedPath::windows(bytes).starts_with(prefix),
         }
     }
 
@@ -147,29 +160,19 @@ impl PathStyle {
         let under_home = text
             .strip_prefix('~')
             .filter(|rest| rest.is_empty() || rest.starts_with(|c: char| self.is_separator(c)));
-        match self {
-            Self::Native => {
-                let joined = match under_home {
-                    Some(rest) => {
-                        home?.join(rest.trim_start_matches(|c: char| self.is_separator(c)))
-                    }
-                    None => from.join(text),
-                };
-                Some(platform::lexical_path(&joined))
-            }
-            Self::Posix => {
-                let (start, rest) = match under_home {
-                    Some(rest) => (home?.to_path_buf(), rest),
-                    None if text.starts_with('/') => (PathBuf::from("/"), text),
-                    None => (from.to_path_buf(), text),
-                };
-                Some(rest.split('/').fold(start, |at, name| match name {
-                    "" | "." => at,
-                    ".." => self.parent(&at).unwrap_or(at),
-                    name => self.join(&at, OsStr::new(name)),
-                }))
-            }
-        }
+        let (base, tail) = match under_home {
+            Some(rest) => (home?, rest.trim_start_matches(|c| self.is_separator(c))),
+            None => (from, text),
+        };
+        let bytes = base.as_os_str().as_encoded_bytes();
+        let base = match self {
+            Self::Native => return Some(platform::lexical_path(&base.join(tail))),
+            Self::Windows => TypedPath::windows(bytes),
+            Self::Posix => TypedPath::unix(bytes),
+        };
+        Some(platform::path_from_bytes(
+            base.join(tail).normalize().as_bytes(),
+        ))
     }
 
     /// The folders from the top of `path` down to it, each with the name a
@@ -229,7 +232,7 @@ pub(crate) struct Typed {
 impl Typed {
     /// The path `text` names on a machine whose paths follow `style`, if
     /// it is one: absolute, `~`, or under `~` and a separator (`~/`, and
-    /// on Windows here `~\` too), with `home` as the machine's home
+    /// on Windows `~\` too), with `home` as the machine's home
     /// directory. Whether it exists is for [`look`] to find out.
     pub(crate) fn parse(text: &str, home: Option<&Path>, style: PathStyle) -> Option<Self> {
         let under_home = text
@@ -597,10 +600,9 @@ pub(crate) async fn real(host: &Host, folder: &Path) -> Result<Option<Resolved>,
     Ok(Resolved::new(looked.resolved))
 }
 
-/// Waits [`REMOTE_PAUSE`] before a remote machine's lookup, whose paths
-/// are POSIX, for the next key or move, which drops this one.
+/// Waits for another key or move before a remote lookup.
 async fn pause(style: PathStyle, executor: &BackgroundExecutor) {
-    if style == PathStyle::Posix {
+    if style != PathStyle::Native {
         executor.timer(REMOTE_PAUSE).await;
     }
 }
@@ -623,9 +625,8 @@ mod tests {
 
     use super::*;
 
-    /// A typed path follows its machine's rules, a remote machine's POSIX
-    /// ones on any host, and browses its folder after a separator, else
-    /// its parent.
+    /// A typed path follows its machine's rules and browses its folder
+    /// after a separator, else its parent.
     #[test]
     fn a_typed_path_browses_its_folder_after_a_slash_else_its_parent() {
         type Case = (
@@ -658,11 +659,15 @@ mod tests {
             (r"~\x", None),
         ];
         check(remote, "/home/me", PathStyle::Posix);
-        #[cfg(windows)]
-        let (home, here): (&str, &[Case]) = (
+        let (windows_home, windows): (&str, &[Case]) = (
             r"C:\Users\me",
             &[
                 (r"C:\code\", Some((r"C:\code", r"C:\code", ""))),
+                (
+                    r"\\server\share\repo",
+                    Some((r"\\server\share\repo", r"\\server\share\", "repo")),
+                ),
+                (r"\\?\C:\code", Some((r"\\?\C:\code", r"\\?\C:\", "code"))),
                 ("C:/code", Some((r"C:\code", r"C:\", "code"))),
                 (r"C:\code\..", Some((r"C:\code\..", r"C:\code\..", ""))),
                 (r"~\x", Some((r"C:\Users\me\x", r"C:\Users\me", "x"))),
@@ -671,6 +676,13 @@ mod tests {
                 ("rho-ui", None),
             ],
         );
+        check(
+            windows,
+            windows_home,
+            PathStyle::remote(rho_ui_core::HostPathStyle::Windows),
+        );
+        #[cfg(windows)]
+        let (home, here) = (windows_home, windows);
         #[cfg(not(windows))]
         let (home, here): (&str, &[Case]) = (
             "/home/me",
@@ -726,7 +738,6 @@ mod tests {
             "/home/me",
             PathStyle::Native,
         );
-        #[cfg(windows)]
         check(
             &[
                 (r"..\b\", Some(r"C:\srv\b")),
@@ -736,7 +747,7 @@ mod tests {
             ],
             r"C:\srv\app",
             r"C:\Users\me",
-            PathStyle::Native,
+            PathStyle::Windows,
         );
 
         let crumbs = |path: &str, home: &str| -> Vec<String> {

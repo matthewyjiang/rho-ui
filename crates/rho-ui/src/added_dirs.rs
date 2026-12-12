@@ -38,7 +38,7 @@ use rho_ui_core::{Daemon, Kind, Session, SessionId};
 
 use crate::{
     design::{space, FIELD},
-    folders::{PathStyle, Typed},
+    folders::Typed,
     machines::{MachineId, Place},
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
@@ -352,7 +352,11 @@ impl AddedDirs {
             return;
         }
         let home = self.workspaces.read(cx).home(&self.machine);
-        let Some(typed) = Typed::parse(&text, home.as_deref(), PathStyle::of(&self.machine)) else {
+        let Some(typed) = Typed::parse(
+            &text,
+            home.as_deref(),
+            self.workspaces.read(cx).path_style(&self.machine),
+        ) else {
             form.error = Some("Type an absolute path, or one under ~/".into());
             cx.notify();
             return;

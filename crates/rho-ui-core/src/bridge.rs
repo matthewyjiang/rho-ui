@@ -1054,16 +1054,23 @@ mod native {
         wire: Arc<Wire>,
         limit: Duration,
     ) -> Result<Machine, DaemonError> {
-        let (environment, home) = match crate::host::served_machine_info(client, limit).await? {
-            Some(info) => (
-                info.login_environment,
-                Some(PathBuf::from(info.home.as_str())),
-            ),
-            None => (ClientEnvironment::default(), None),
-        };
+        let (environment, home, paths) =
+            match crate::host::served_machine_info(client, limit).await? {
+                Some(info) => (
+                    info.login_environment,
+                    Some(PathBuf::from(info.home.as_str())),
+                    info.paths,
+                ),
+                None => (
+                    ClientEnvironment::default(),
+                    None,
+                    crate::HostPathStyle::Unknown,
+                ),
+            };
         Ok(Machine {
             environment,
             home,
+            paths,
             link: None,
             wire: Some(wire),
         })

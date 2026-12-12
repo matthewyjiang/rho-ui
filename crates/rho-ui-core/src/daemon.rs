@@ -403,6 +403,7 @@ pub struct DaemonInfo {
     pid: u32,
     skew: Option<RestartCost>,
     home: Option<PathBuf>,
+    paths: crate::HostPathStyle,
     /// What it does that an earlier daemon may not, as its hello named.
     features: BTreeSet<DaemonFeature>,
     /// Which daemon it is, as its hello named it; `None` from a rho before
@@ -434,6 +435,11 @@ impl DaemonInfo {
     /// no `HOME`, for a daemon on this machine.
     pub fn home(&self) -> Option<&Path> {
         self.home.as_deref()
+    }
+
+    /// The path syntax used by this daemon.
+    pub fn paths(&self) -> crate::HostPathStyle {
+        self.paths
     }
 
     /// Which daemon it is: its id, which outlasts restarts, upgrades and
@@ -979,6 +985,7 @@ pub(crate) struct Machine {
     pub(crate) environment: ClientEnvironment,
     /// The home directory there.
     pub(crate) home: Option<PathBuf>,
+    pub(crate) paths: crate::HostPathStyle,
     /// How to run commands there, for a machine reached through ssh or
     /// `rho-ui serve`.
     pub(crate) link: Option<Link>,
@@ -1025,6 +1032,7 @@ impl Machine {
                 login_path,
             ),
             home: platform::home_dir(),
+            paths: crate::HostPathStyle::native(),
             link: None,
             wire: None,
         })
@@ -1143,7 +1151,10 @@ pub(crate) async fn handshake(
 ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
     let (options, deadline) = match reach {
         Reach::Local => (HandshakeOptions::default(), HANDSHAKE_DEADLINE),
-        Reach::Remote => (HandshakeOptions::compressed(), HANDSHAKE_DEADLINE),
+        Reach::Remote => (
+            HandshakeOptions::compressed().with_host_info(),
+            HANDSHAKE_DEADLINE,
+        ),
         #[cfg(not(target_family = "wasm"))]
         Reach::Bridge => (
             HandshakeOptions::compressed().with_host_info(),
@@ -1219,6 +1230,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),
         home: machine.home,
+        paths: machine.paths,
         identity: client.daemon_identity().cloned(),
     };
     let (sender, changes) = mpsc::unbounded();

@@ -47,7 +47,7 @@ use crate::{
     badge::Badge,
     cloning::Source,
     design::{quiet, space, TOOL},
-    folders::{PathStyle, Typed},
+    folders::Typed,
     machines::{self, MachineId, Presence},
     project_stack::{self, Naming},
     session_list::contains_ignore_case,
@@ -502,7 +502,12 @@ impl ProjectList {
     fn types_path(&self, cx: &App) -> bool {
         let machine = self.machine();
         let home = self.workspaces.read(cx).home(machine);
-        Typed::parse(&self.query, home.as_deref(), PathStyle::of(machine)).is_some()
+        Typed::parse(
+            &self.query,
+            home.as_deref(),
+            self.workspaces.read(cx).path_style(machine),
+        )
+        .is_some()
     }
 
     /// The draft's machine's scratch root, with the home directory as `~`,

@@ -7813,6 +7813,7 @@ dependencies = [
  "sqlite-wasm-rs",
  "tempfile",
  "tokio",
+ "typed-path",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -9782,6 +9783,12 @@ dependencies = [
  "serde_derive",
  "syntect",
 ]
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"

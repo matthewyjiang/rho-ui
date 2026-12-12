@@ -31,6 +31,7 @@ use gpui_kit::component::{
     kbd::Kbd,
     list::{List, ListEvent, ListItem, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    notification::Notification,
     scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
@@ -202,9 +203,24 @@ pub(crate) fn open(
     if window.has_active_dialog(cx) {
         return;
     }
+    let spaces = workspaces.read(cx);
+    let start = projects
+        .first()
+        .and_then(|project| spaces.path_style(&machine).parent(project))
+        .or_else(|| spaces.home(&machine))
+        .or_else(|| projects.first().cloned());
+    let Some(start) = start else {
+        let why = machines::unreachable_note(machines.read(cx), &machine)
+            .unwrap_or_else(|| "The machine didn't report its home folder.".to_owned());
+        window.push_notification(
+            Notification::error(why).title("Couldn't browse folders"),
+            cx,
+        );
+        return;
+    };
     let view = cx.new(|cx| {
         FolderChooser::new(
-            machine,
+            Place::new(machine, start),
             projects,
             workspaces,
             machines,
@@ -288,7 +304,7 @@ impl Places {
 
 impl FolderChooser {
     fn new(
-        machine: MachineId,
+        start: Place,
         projects: Vec<PathBuf>,
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
@@ -296,17 +312,12 @@ impl FolderChooser {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let style = PathStyle::of(&machine);
+        let machine = start.machine;
+        let style = workspaces.read(cx).path_style(&machine);
         let home = workspaces.read(cx).home(&machine);
-        // Where its projects live, as the most recent one, else home.
-        let start = projects
-            .first()
-            .and_then(|project| style.parent(project))
-            .or_else(|| home.clone())
-            .unwrap_or_else(|| PathBuf::from("/"));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Filter or type a path"));
         let places = Places::new(&projects, home.as_deref(), style);
-        let delegate = FolderList::new(cx.weak_entity(), style, home.clone(), start, projects);
+        let delegate = FolderList::new(cx.weak_entity(), style, home.clone(), start.path, projects);
         let list = cx.new(|cx| ListState::new(delegate, window, cx));
         let list_focus = list.read(cx).focus_handle(cx);
         let subscriptions = [
