@@ -30,11 +30,13 @@ use gpui_kit::component::{
     h_flex,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingItem},
+    tooltip::Tooltip,
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 
 use super::{
@@ -376,11 +378,33 @@ pub(super) fn too_old(machine: &str, what: &str) -> SettingItem {
 
 #[derive(Clone, PartialEq)]
 struct ProjectChoice {
+    short: SharedString,
     title: SharedString,
     path: Option<PathBuf>,
 }
 
+impl ProjectChoice {
+    fn label(&self, text: SharedString) -> gpui_kit::AnyElement {
+        let full = self.title.clone();
+        div()
+            .id("project-path")
+            .min_w_0()
+            .truncate()
+            .child(text)
+            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+            .into_any_element()
+    }
+}
+
 impl SelectItem for ProjectChoice {
+    fn display_title(&self) -> Option<gpui_kit::AnyElement> {
+        Some(self.label(self.short.clone()))
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.label(self.title.clone())
+    }
+
     type Value = Option<PathBuf>;
 
     fn title(&self) -> SharedString {
@@ -419,11 +443,25 @@ fn project_picker(
     }
     let mut choices = vec![ProjectChoice {
         title: "No project".into(),
+        short: "No project".into(),
         path: None,
     }];
-    choices.extend(paths.into_iter().map(|path| ProjectChoice {
-        title: tilde(&path, home).into(),
-        path: Some(path),
+    let mut names = std::collections::HashMap::new();
+    for path in &paths {
+        *names.entry(path.file_name()).or_insert(0) += 1;
+    }
+    choices.extend(paths.iter().map(|path| {
+        let title = SharedString::from(tilde(path, home));
+        let short = if names[&path.file_name()] > 1 {
+            title.clone()
+        } else {
+            crate::repo::folder_name(path).into()
+        };
+        ProjectChoice {
+            title,
+            short,
+            path: Some(path.clone()),
+        }
     }));
     let current = workspace.map(Path::to_path_buf);
     let machine = machine.clone();

@@ -149,7 +149,7 @@ impl DetailedRow {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
+                    .when(more.is_some(), gpui_kit::Styled::truncate)
                     .text_sm()
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                     .child(self.title.clone()),

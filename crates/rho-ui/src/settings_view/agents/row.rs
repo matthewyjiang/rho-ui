@@ -158,6 +158,7 @@ fn facts(
             "Runtime",
             runtime_name(agent.runtime, previews).map_or_else(|| "Rho".to_owned(), String::from),
         )),
+        agent.fast.then(|| ("Fast mode", "On".to_owned())),
         Some(("Tools", tools)),
         Some(("Prompt", prompt.to_owned())),
         source.map(|source| ("Source", source.to_owned())),

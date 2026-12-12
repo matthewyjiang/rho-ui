@@ -204,10 +204,11 @@ pub(super) fn server_item(
         h_flex()
             .w(rems(CONTROL_REMS))
             .justify_between()
-            .child(status)
+            .child(gpui_kit::div().flex_1().min_w_0().child(status))
             .child(
                 h_flex()
-                    .gap(space::SIBLING)
+                    .flex_shrink_0()
+                    .gap(space::PART)
                     .children(action)
                     .children(toggle)
                     .children(menu),
