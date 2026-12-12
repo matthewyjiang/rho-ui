@@ -45,5 +45,10 @@ pub(super) fn buttons(target: &Where, size: Size) -> impl IntoElement {
 /// The row above the servers.
 pub(super) fn item(target: Where) -> SettingItem {
     let field = SettingField::render(move |options, _, _| buttons(&target, options.size()));
-    SettingItem::new("Add a server", field)
+    SettingItem::new("Your servers", field).keywords([
+        "Add a server",
+        "Paste config",
+        "JSON",
+        "TOML",
+    ])
 }

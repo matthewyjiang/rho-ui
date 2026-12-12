@@ -175,7 +175,7 @@ pub(super) fn open(
         let (content, closing, entered) = (view.clone(), view.downgrade(), view.downgrade());
         dialog
             .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
-            .title("Add plugin")
+            .title(format!("Add plugin on {}", view.read(cx).target.label))
             .w(window.rem_size() * WIDTH_REMS)
             // Enter confirms the dialog: it sends what was typed, and the
             // dialog stays to say how that went. Replacing takes a click

@@ -1,6 +1,6 @@
 //! An agent's row: what it says of the agent, and its controls, which
 //! follow from what rho lets the user change of it: a model picker for an
-//! agent whose model the user may override, with View file in its menu for
+//! agent whose model the user may override, with View file for
 //! a plugin's; Edit… and, in its menu, Delete… for one of the user's files;
 //! View… for any other file. While a change is on its way they wait.
 
@@ -223,16 +223,8 @@ impl Controls {
         }
         match self.access {
             AgentAccess::Internal | AgentAccess::ModelOnly => {
-                let view = (self.access == AgentAccess::ModelOnly && self.has_file).then(|| {
-                    let file = self.file.clone();
-                    self.menu(options, move |menu| {
-                        let file = file.clone();
-                        menu.item(
-                            PopupMenuItem::new("View file")
-                                .on_click(move |_, window, cx| file.open(window, cx)),
-                        )
-                    })
-                });
+                let view = (self.access == AgentAccess::ModelOnly && self.has_file)
+                    .then(|| self.opener("view", "View…", options));
                 controls
                     .child(div().flex_1().min_w_0().child(self.picker(options, cx)))
                     .children(view)
@@ -285,6 +277,7 @@ impl Controls {
             .outline()
             .with_size(options.size())
             .label(label)
+            .accessibility_label(format!("{label} {}", self.row.agent.key.id))
             .disabled(self.busy.is_some())
             .on_click(move |_, window, cx| file.open(window, cx))
     }

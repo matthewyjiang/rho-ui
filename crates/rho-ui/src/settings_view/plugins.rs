@@ -187,7 +187,10 @@ impl Rows<'_> {
                     }),
             )
         });
-        described(SettingItem::new("Add a plugin", field), said)
+        described(
+            SettingItem::new("Manage plugins", field).keywords(["Add a plugin", "Update all"]),
+            said,
+        )
     }
 
     /// The group of `scope`'s plugins.

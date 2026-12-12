@@ -22,8 +22,9 @@ fn open_agents(ui: &mut Harness, project: Option<&str>) {
         is_visible(window, "agent-def-new")
     });
     if let Some(project) = project {
-        click_label(ui, "Project: None");
-        click_label(ui, project);
+        ui.click("configured-project");
+        ui.act(|window, cx| window.input(project, cx));
+        ui.act(|window, cx| window.press("enter", cx));
         ui.wait_until("the project's agents", |window, _, _| {
             window.try_find("agent-def-deployer/edit").is_some()
         });

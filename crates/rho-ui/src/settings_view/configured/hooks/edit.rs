@@ -18,8 +18,9 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{InputEvent, InputState},
+    select::{SearchableVec, SelectEvent, SelectState},
     setting::{SettingField, SettingItem},
-    Disableable as _, Sizable as _, WindowExt as _,
+    Disableable as _, IndexPath, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
@@ -30,7 +31,7 @@ use rho_ui_core::{
     HooksFileStatus, HooksListResponse, HooksProjectTrust, TimeUnit,
 };
 
-use super::HooksPage;
+use super::{HooksPage, EVENTS};
 use crate::settings_view::configured::form::Tried;
 use crate::{
     configured::{Configured, Outcome},
@@ -139,7 +140,7 @@ pub(super) fn item(target: Where) -> SettingItem {
                 }),
         )
     });
-    SettingItem::new("Add a hook", field)
+    SettingItem::new("Hook files", field).keywords(["Add a hook", "hooks.toml"])
 }
 
 /// What the dialog opens on: a new draft adds a hook, one read from its
@@ -164,6 +165,7 @@ pub(super) struct HookForm {
     base: HookDraft,
     file: HooksConfigScope,
     event: HookEvent,
+    events: Entity<SelectState<SearchableVec<&'static str>>>,
     unit: TimeUnit,
     name: Entity<InputState>,
     tools: Entity<InputState>,
@@ -257,7 +259,29 @@ impl HookForm {
                 }
             }),
         );
+        let selected = EVENTS
+            .iter()
+            .position(|(event, _)| *event == draft.event)
+            .map(|row| IndexPath::default().row(row));
+        let events = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(EVENTS.map(|(_, name)| name)),
+                selected,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        edits.push(cx.subscribe(&events, |this, _, event, cx| {
+            if let SelectEvent::Confirm(Some(name)) = event {
+                if let Some((event, _)) = EVENTS.iter().find(|(_, label)| label == name) {
+                    this.event = *event;
+                    this.edited(cx);
+                }
+            }
+        }));
         Self {
+            events,
             target,
             named: !draft.id.is_empty(),
             event: draft.event,
@@ -294,11 +318,6 @@ impl HookForm {
             self.phase = Phase::Editing(None);
         }
         cx.notify();
-    }
-
-    fn set_event(&mut self, event: HookEvent, cx: &mut Context<'_, Self>) {
-        self.event = event;
-        self.edited(cx);
     }
 
     fn set_unit(&mut self, unit: TimeUnit, cx: &mut Context<'_, Self>) {

@@ -99,6 +99,7 @@ pub(super) fn hook_item(
     let id = |part: &str| SharedString::from(format!("hook-{part}{}", hook.id));
     let (status_id, switch_id, menu_id) = (id(""), id("enabled-"), id("menu-"));
     let details = id("details-");
+    let edit_id = id("edit-");
     let held = page.held;
     let controls = target.map(|(key, draft)| {
         let target = Target {
@@ -117,27 +118,7 @@ pub(super) fn hook_item(
     });
     let removal = removal(&tilde(&file.path, page.shown.home), &page.shown.place());
     let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
-        let status = if standing.busy {
-            h_flex()
-                .id(status_id.clone())
-                .test_support()
-                .aria_label(label.clone())
-                .gap(space::PART)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().small())
-                .child(standing.text.clone())
-                .into_any_element()
-        } else {
-            status_mark(
-                status_id.clone(),
-                label.clone(),
-                standing.mark,
-                standing.text.clone(),
-                cx,
-            )
-            .into_any_element()
-        };
+        let status = standing.render(status_id.clone(), label.clone(), cx);
         let controls = controls.clone().map(|(target, on, opened)| {
             let toggled = target.clone();
             let switch = Switch::new(switch_id.clone())
@@ -148,14 +129,31 @@ pub(super) fn hook_item(
                 .on_click(move |on: &bool, _, cx| {
                     toggled.set_enabled(Enablement::from(*on), cx);
                 });
+            let edit = opened.map(|(place, draft)| {
+                let file = target.key.file.clone();
+                Button::new(edit_id.clone())
+                    .outline()
+                    .with_size(options.size())
+                    .disabled(held)
+                    .label("Edit…")
+                    .accessibility_label(format!("Edit {}", target.key.id))
+                    .on_click(move |_, window, cx| {
+                        let opened = Opened {
+                            draft: draft.clone(),
+                            file: file.clone(),
+                        };
+                        edit::open(place.clone(), opened, window, cx);
+                    })
+            });
             let button = Button::new(menu_id.clone())
                 .ghost()
                 .with_size(options.size())
                 .disabled(held);
             h_flex()
                 .gap(space::SIBLING)
+                .children(edit)
                 .child(switch)
-                .child(menu(button, &target, &removal, opened))
+                .child(menu(button, &target, &removal))
         });
         h_flex()
             .w(rems(CONTROL_REMS))
@@ -207,6 +205,25 @@ struct Standing {
     busy: bool,
 }
 
+impl Standing {
+    fn render(&self, status_id: SharedString, label: String, cx: &App) -> gpui_kit::AnyElement {
+        if self.busy {
+            h_flex()
+                .id(status_id)
+                .test_support()
+                .aria_label(label)
+                .gap(space::PART)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().small())
+                .child(self.text.clone())
+                .into_any_element()
+        } else {
+            status_mark(status_id, label, self.mark, self.text.clone(), cx).into_any_element()
+        }
+    }
+}
+
 /// How `hook` stands: a change on its way or that failed first, then what
 /// its file says of it.
 fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> Standing {
@@ -254,14 +271,8 @@ fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> St
     }
 }
 
-/// `button` as a row's … menu: Edit…, when Add hook… is offered, and
-/// Remove….
-fn menu(
-    button: Button,
-    target: &Target,
-    removal: &SharedString,
-    opened: Option<(Where, HookDraft)>,
-) -> impl IntoElement {
+/// Keeps removal behind the actions menu.
+fn menu(button: Button, target: &Target, removal: &SharedString) -> impl IntoElement {
     let (target, removal) = (target.clone(), removal.clone());
     button
         .icon(Lucide::Ellipsis)
@@ -269,19 +280,6 @@ fn menu(
         .tooltip("More actions")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let (target, removal) = (target.clone(), removal.clone());
-            let menu = match opened.clone() {
-                Some((place, draft)) => {
-                    let file = target.key.file.clone();
-                    menu.item(PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
-                        let opened = Opened {
-                            draft: draft.clone(),
-                            file: file.clone(),
-                        };
-                        edit::open(place.clone(), opened, window, cx);
-                    }))
-                }
-                None => menu,
-            };
             menu.item(
                 PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
                     let removed = target.clone();

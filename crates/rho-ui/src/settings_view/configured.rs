@@ -26,12 +26,13 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
-    rems, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _,
+    SharedString, Styled as _, Subscription, WeakEntity, Window,
 };
 
 use super::{
@@ -370,9 +371,34 @@ pub(super) fn too_old(machine: &str, what: &str) -> SettingItem {
     })
 }
 
+#[derive(Clone, PartialEq)]
+struct ProjectChoice {
+    title: SharedString,
+    path: Option<PathBuf>,
+}
+
+impl SelectItem for ProjectChoice {
+    type Value = Option<PathBuf>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.path
+    }
+}
+
+struct ProjectPicker {
+    state: Entity<SelectState<SearchableVec<ProjectChoice>>>,
+    choices: Vec<ProjectChoice>,
+    machine: MachineId,
+    _subscription: Subscription,
+}
+
 /// The picker of the project to read for, among `machine`'s projects,
-/// set to `workspace`; "None" reads for no project.
-pub(super) fn project_picker(
+/// set to `workspace`; "No project" shows only user settings.
+fn project_picker(
     projects: &Projects,
     machine: &MachineId,
     workspace: Option<&Path>,
@@ -388,37 +414,66 @@ pub(super) fn project_picker(
     if let Some(workspace) = workspace.filter(|shown| !paths.iter().any(|path| path == shown)) {
         paths.push(workspace.to_path_buf());
     }
-    // Options are keyed by position, "0" for none, so no path can stand
-    // for another, or for none.
-    let options: Vec<(SharedString, SharedString)> = std::iter::once("None".to_owned())
-        .chain(paths.iter().map(|path| tilde(path, home)))
-        .enumerate()
-        .map(|(ix, label)| (ix.to_string().into(), label.into()))
-        .collect();
-    let current = SharedString::from(
-        workspace
-            .and_then(|shown| paths.iter().position(|path| path == shown))
-            .map_or(0, |ix| ix + 1)
-            .to_string(),
-    );
-    SettingItem::new(
-        "Project",
-        SettingField::dropdown(
-            options,
-            move |_: &App| current.clone(),
-            move |picked: SharedString, cx: &mut App| {
-                let workspace = picked
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|ix| ix.checked_sub(1))
-                    .and_then(|ix| paths.get(ix))
-                    .cloned();
-                let _ = view.update(cx, |this, cx| this.pick_configured_project(workspace, cx));
-            },
+    let mut choices = vec![ProjectChoice {
+        title: "No project".into(),
+        path: None,
+    }];
+    choices.extend(paths.into_iter().map(|path| ProjectChoice {
+        title: tilde(&path, home).into(),
+        path: Some(path),
+    }));
+    let current = workspace.map(Path::to_path_buf);
+    let machine = machine.clone();
+    let field = SettingField::render(move |options, window, cx| {
+        let picker = window.use_keyed_state("extension-project", cx, |window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(choices.clone()), None, window, cx)
+                    .searchable(true)
+            });
+            let view = view.clone();
+            let subscription = cx.subscribe(
+                &state,
+                move |_, _, event: &SelectEvent<SearchableVec<ProjectChoice>>, cx| {
+                    if let SelectEvent::Confirm(Some(path)) = event {
+                        let _ = view.update(cx, |this, cx| {
+                            this.pick_configured_project(path.clone(), cx);
+                        });
+                    }
+                },
+            );
+            ProjectPicker {
+                state,
+                choices: choices.clone(),
+                machine: machine.clone(),
+                _subscription: subscription,
+            }
+        });
+        let listed = picker.read(cx);
+        let state = listed.state.clone();
+        let relist = listed.machine != machine || listed.choices != choices;
+        if relist {
+            picker.update(cx, |picker, _| {
+                picker.choices.clone_from(&choices);
+                picker.machine.clone_from(&machine);
+            });
+        }
+        if relist || state.read(cx).selected_value() != Some(&current) {
+            state.update(cx, |state, cx| {
+                if relist {
+                    state.set_items(SearchableVec::new(choices.clone()), window, cx);
+                }
+                state.set_selected_value(&current, window, cx);
+            });
+        }
+        div().w(rems(CONTROL_REMS)).child(
+            Select::new(&state)
+                .id("configured-project")
+                .accessibility_label("Project")
+                .search_placeholder("Find a project…")
+                .with_size(options.size()),
         )
-        .w(rems(CONTROL_REMS))
-        .justify_between(),
-    )
+    });
+    SettingItem::new("Project", field)
 }
 
 /// Reads `machine`'s again for `workspace`; it spins while a read runs.
