@@ -1,8 +1,29 @@
-//! Scrolling the Pull request surface (`right_panel/pull_request.rs`).
+//! Layout and scrolling on the Pull request surface (`right_panel/pull_request.rs`).
 
 use gpui_kit::{point, test::ElementSnapshot, ScrollDelta};
 
 use super::*;
+
+/// At a larger UI scale, short column names still fit on one line just
+/// like single letters. A wrap pushes the first review thread down.
+#[test]
+fn scaled_pull_request_table_headers_fit_on_one_line() {
+    let pictures = serve_pictures();
+    let thread_top = |header: &str| {
+        let body = format!("{header}\n| --- | --- |\n| A | B |");
+        let (mut ui, key) = open_pr_surface_with("pull-request-table", None, |fake, session| {
+            fake.open_pull_request_with_body(session, &pictures, &body);
+        });
+        scale_window(&mut ui, 110, (1600., 1200.));
+        ui.cx.update(|cx| {
+            let prs = ui.app.read(cx).pull_requests().read(cx);
+            let id = PullRequestId::new("github.com", "acme", "widgets", 12);
+            assert_eq!(prs.detail(&key.machine, &id).unwrap().body, body);
+        });
+        ui.bounds_of("pull-request-thread-0").top()
+    };
+    assert_eq!(thread_top("| Before | After |"), thread_top("| A | B |"));
+}
 
 /// A long PR scrolls under Kit's scrollbar, as the transcript does. Once
 /// scrolled, a button takes it back to its top; with the keyboard in the

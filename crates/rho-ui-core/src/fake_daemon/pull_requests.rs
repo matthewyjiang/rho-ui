@@ -330,6 +330,17 @@ impl FakeDaemon {
         self.open_detail(session, widgets(pictures));
     }
 
+    /// [`Self::open_pull_request`], with `body` as its Markdown description.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `session`: the test has a bug.
+    pub fn open_pull_request_with_body(&self, session: &UiSessionId, pictures: &str, body: &str) {
+        let mut detail = widgets(pictures);
+        body.clone_into(&mut detail.body);
+        self.open_detail(session, detail);
+    }
+
     /// [`Self::open_pull_request`], with `images` at `pictures` at the
     /// end of its description, and its first comment's icon.
     ///

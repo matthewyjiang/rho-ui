@@ -31,14 +31,14 @@ use gpui_kit::component::{
     input::TextareaState,
     skeleton::Skeleton,
     spinner::Spinner,
-    text::{TextView, TextViewState},
+    text::{TextView, TextViewState, TextViewStyle},
     v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, App, AppContext as _, Context, Div, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary};
 
@@ -326,6 +326,11 @@ impl PullRequestSurface {
             entry: 0,
         };
         let view = TextView::new(state)
+            .style(TextViewStyle {
+                // Kit paints px_3 but measures a fixed 12 px per side unless set.
+                table_cell: StyleRefinement::default().px_3(),
+                ..TextViewStyle::default()
+            })
             .markdown_extensions(self.diagrams.extensions().plugin(pictures))
             // Its links are anyone's: only web ones open.
             .on_link_click(web_link::open);
