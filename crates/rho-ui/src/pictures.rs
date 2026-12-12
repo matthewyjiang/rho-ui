@@ -938,6 +938,8 @@ impl Plugin {
                         .cursor_pointer()
                         .hover(|style| style.opacity(HOVER_OPACITY))
                         .on_click(move |_, _, cx| {
+                            // Retry without also following an enclosing Markdown link.
+                            cx.stop_propagation();
                             pictures.update(cx, |pictures, cx| pictures.retry_one(entry, &src, cx));
                         })
                         .child(failed(
