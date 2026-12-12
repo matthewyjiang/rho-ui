@@ -4,8 +4,8 @@
 //! [`Stage`]: what needs the user, what is in progress, and what is
 //! finished. The finished part starts folded under a header that counts it,
 //! and stays as the user leaves it while the tab is open. A started
-//! session with a pull request says its number and what it comes to, as a
-//! lead's card does ("#307 · CI passed"). A lead's surface lists its whole
+//! session with a pull request says its number and status ("#307 · CI
+//! passed"). A lead's surface lists its whole
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A

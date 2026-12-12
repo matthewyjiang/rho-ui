@@ -38,16 +38,10 @@ fn open() -> (Harness, tempfile::TempDir) {
     (ui, home)
 }
 
-/// Whether lead `upper`'s card is above lead `lower`'s.
+/// Whether lead `upper`'s row is above lead `lower`'s.
 fn above(ui: &mut Harness, upper: &str, lower: &str) -> bool {
     let mut top = |id: &str| ui.bounds_of(format!("session-local-{id}")).top();
     top(upper) < top(lower)
-}
-
-/// Whether workstream `id`'s rollup on its lead's card ends with `phase`.
-fn says(ui: &mut Harness, id: &str, phase: &str) -> bool {
-    ui.label(format!("session-local-{id}-rollup"))
-        .is_some_and(|label| label.ends_with(phase))
 }
 
 /// What runs and ends under a lead, and what rho marks Done there, leaves
@@ -63,23 +57,23 @@ fn only_a_leads_own_turns_and_questions_move_it() {
 
     // A worker under lead A's orchestrator works and reports, then one lead
     // A started itself; rho marks the orchestrator Done.
-    for (worker, stream) in [("w-a", "o-a"), ("s-a", "s-a")] {
+    let working = |ui: &mut Harness| {
+        ui.label("session-local-lead-a-activity")
+            .is_some_and(|label| label.starts_with("1 working"))
+    };
+    for worker in ["w-a", "s-a"] {
         ui.fake().pose(worker, Pose::Working);
-        advance_until(&mut ui, step, "the worker at work", |ui| {
-            says(ui, stream, "Working")
-        });
+        advance_until(&mut ui, step, "the worker at work", working);
         ui.fake().finish(worker);
-        advance_until(&mut ui, step, "the worker's report", |ui| {
-            !says(ui, stream, "Working")
-        });
+        advance_until(&mut ui, step, "the worker's report", |ui| !working(ui));
     }
     ui.fake().set_mark("o-a", &NewSessionMark::Done);
     // Lead B's worker starts a turn, so the sidebar reads the daemon's list
-    // again, which now says the worker's new title.
-    ui.fake().retitle("s-a", "Fix the fold, reported");
+    // again. A new title on the lead lets us wait for that read.
+    ui.fake().retitle("lead-a", "Ship the sidebar, reported");
     ui.fake().pose("w-b", Pose::Working);
     advance_until(&mut ui, step, "the list after the reports", |ui| {
-        ui.label("session-local-s-a").as_deref() == Some("Fix the fold, reported")
+        ui.label("session-local-lead-a").as_deref() == Some("Ship the sidebar, reported")
     });
     ui.shot("after-reports");
     assert!(above(&mut ui, "lead-b", "lead-a"), "lead A stays put");
@@ -95,10 +89,10 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     });
 
     // Its next turn doesn't sink it: the list dates its last one newest.
-    ui.fake().retitle("s-a", "Fix the fold, again");
+    ui.fake().retitle("lead-a", "Ship the sidebar, again");
     ui.fake().pose("lead-a", Pose::Working);
     advance_until(&mut ui, step, "lead A at work again", |ui| {
-        ui.label("session-local-s-a").as_deref() == Some("Fix the fold, again")
+        ui.label("session-local-lead-a").as_deref() == Some("Ship the sidebar, again")
             && ui.label("session-local-lead-a-busy").is_some()
     });
     assert!(above(&mut ui, "lead-a", "lead-b"), "lead A stays on top");

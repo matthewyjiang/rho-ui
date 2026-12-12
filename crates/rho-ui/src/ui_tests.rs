@@ -2865,8 +2865,10 @@ fn a_leads_panel_shows_its_agents_and_brief() {
         });
     ui.fake().set_mark("w2", &NewSessionMark::Done);
     // Its turn ends after the brief is written, which the panel reads.
-    ui.wait_until("the approval card", |window, _, _| {
+    ui.wait_until("the lead's own approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
+            && label_of(window, "session-local-new-2-busy")
+                .is_some_and(|label| label.starts_with("Needs you"))
     });
     ui.click("approval-allow-once");
     ui.wait_for_session("the lead's turn to end", |session| {
@@ -2894,7 +2896,10 @@ fn a_leads_panel_shows_its_agents_and_brief() {
     });
     ui.wait_for_label("agents-item-local-w1-rollup", "Working");
     ui.wait_for_label("agents-finished", "Finished · 1");
-    ui.wait_for_label("session-local-new-2-done", "1 done");
+    ui.wait_until("the active worker on the lead row", |window, _, _| {
+        label_of(window, "session-local-new-2-activity")
+            .is_some_and(|label| label.starts_with("1 working"))
+    });
     ui.shot("agents");
 
     // The finished part's header opens it, folds it, and opens it again.

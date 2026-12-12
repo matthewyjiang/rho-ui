@@ -6,4 +6,4 @@ A question a child session asks during a turn its starter prompted goes to the s
 
 - **Unanswered questions move up.** Once the starter's turn ends without answering it, Rho passes the question on: to the session the starter reports to, as an orchestrator reports to its lead, and otherwise to you, as when the starter is deleted. Once it is yours, it needs you.
 - **Some always come to you.** Approvals, plan approvals and secrets always need you.
-- **A lead's card shows only yours.** A question anywhere under a lead that waits on you shows on the lead's card. One waiting on a session doesn't.
+- **A lead counts only your requests.** A question waiting on an orchestrator or the lead doesn’t count until it passes to you.
