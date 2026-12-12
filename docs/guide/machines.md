@@ -29,7 +29,7 @@ Rho UI has its own ssh client, the same on every OS. It follows your ssh config 
 
 If `rho` isn't on the `PATH` of an ssh command there, set the machine's Rho path in **Settings → Machines**.
 
-Removing a machine reached over ssh only takes it off Rho UI's list: its sessions stay on it, and show again when you add it back.
+Removing a machine makes Rho UI forget the projects you added there. The folders and sessions stay on the machine. If you add it back, its sessions and projects in the clone folder show up again.
 
 ## Over its WebSocket bridge
 

@@ -74,7 +74,6 @@ use crate::{
     cloning,
     configured::Configured,
     draft::{DraftEvent, DraftSettings, DraftView},
-    folders::PathStyle,
     forge::Forges,
     kinetic::Kinetic,
     machines::{
@@ -703,10 +702,11 @@ impl RhoApp {
             self.installs
                 .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
             crate::machines::JoinStore::forget(&gone.machine, cx);
+            self.workspaces
+                .update(cx, |spaces, _| spaces.forget(&gone.machine));
             self.projects.update(cx, |projects, cx| {
-                if projects.set_found(&gone.machine, Vec::new()) {
-                    cx.notify();
-                }
+                projects.forget(&gone.machine);
+                cx.notify();
             });
             self.forget_sessions(&gone.machine, window, cx);
             self.drop_drafts(&gone.machine, window, cx);
@@ -785,17 +785,25 @@ impl RhoApp {
     /// can't be read, keeps what was last found there, until the next
     /// draft or connection reads it again.
     fn find_projects(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(connection) = self.connection(machine) else {
+            return;
+        };
+        let epoch = connection.epoch;
         let host = self.workspaces.read(cx).host(machine);
         let folder = self.machines.read(cx).clone_folder(machine).to_string();
-        let style = PathStyle::of(machine);
-        let (projects, machine) = (self.projects.clone(), machine.clone());
-        cx.spawn(async move |_, cx| {
+        let style = self.workspaces.read(cx).path_style(machine);
+        let machine = machine.clone();
+        cx.spawn(async move |this, cx| {
             let Some(found) = cloning::find_projects(host, folder, style).await else {
                 return;
             };
-            projects.update(cx, |projects, cx| {
-                if projects.set_found(&machine, found) {
-                    cx.notify();
+            let _ = this.update(cx, |this, cx| {
+                if this.is_current(&machine, epoch) {
+                    this.projects.update(cx, |projects, cx| {
+                        if projects.set_found(&machine, found) {
+                            cx.notify();
+                        }
+                    });
                 }
             });
         })
@@ -1762,11 +1770,10 @@ impl RhoApp {
             LaunchDir::Given(dir) => Some(dir.clone()),
             LaunchDir::Default(dir) => dir.clone(),
         };
-        let dir = dir.unwrap_or_else(|| {
-            let home = self.workspaces.read(cx).home(&local);
-            home.unwrap_or_else(|| "/".into())
-        });
-        Pick::Folder(Place::new(local, dir))
+        match dir.or_else(|| self.workspaces.read(cx).home(&local)) {
+            Some(dir) => Pick::Folder(Place::new(local, dir)),
+            None => Pick::NoProject(local),
+        }
     }
 
     /// Where a new session would start in no project

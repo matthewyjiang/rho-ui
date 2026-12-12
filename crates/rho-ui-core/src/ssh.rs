@@ -196,6 +196,9 @@ pub(crate) async fn connect(
     let machine = Machine {
         environment: setup.environment,
         home: Some(setup.home),
+        paths: client
+            .host_info()
+            .map_or(crate::HostPathStyle::Unix, |info| info.paths),
         link: Some(link),
         wire: None,
     };

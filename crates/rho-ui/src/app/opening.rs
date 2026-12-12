@@ -15,7 +15,6 @@ use rho_ui_core::{Checkout, Daemon, OpenWith, Prompt, SessionSetup};
 use super::RhoApp;
 use crate::{
     draft::DraftView,
-    folders::PathStyle,
     machines::{MachineId, Place},
     no_project::{Folder, FolderMaker, Root},
 };
@@ -214,6 +213,6 @@ impl RhoApp {
     /// `machine`'s `root`, to make folders in.
     fn folder_maker(&self, root: Root, machine: &MachineId, cx: &App) -> FolderMaker {
         let host = self.workspaces.read(cx).host(machine);
-        FolderMaker::new(root, host, PathStyle::of(machine))
+        FolderMaker::new(root, host, self.workspaces.read(cx).path_style(machine))
     }
 }

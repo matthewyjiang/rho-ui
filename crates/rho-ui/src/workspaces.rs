@@ -213,6 +213,7 @@ impl WorkspaceRef {
 /// browser, this one.
 struct Remote {
     machine: MachineId,
+    style: crate::folders::PathStyle,
     /// Its home directory, as its daemon said.
     home: Option<PathBuf>,
 }
@@ -271,6 +272,16 @@ impl Workspaces {
             scratch_roots: Vec::new(),
             pending: Vec::new(),
             _reread: reread,
+        }
+    }
+
+    pub(crate) fn path_style(&self, machine: &MachineId) -> crate::folders::PathStyle {
+        use crate::folders::PathStyle;
+        if reads_here(machine) {
+            PathStyle::Native
+        } else {
+            self.remote(machine)
+                .map_or(PathStyle::Posix, |remote| remote.style)
         }
     }
 
@@ -381,9 +392,16 @@ impl Workspaces {
         }
         self.remotes.retain(|remote| remote.machine != *machine);
         self.remotes.push(Remote {
+            style: crate::folders::PathStyle::remote(daemon.info().paths()),
             machine: machine.clone(),
             home,
         });
+    }
+
+    /// Unlike a disconnect, removal also invalidates the machine's home and path style.
+    pub(crate) fn forget(&mut self, machine: &MachineId) {
+        self.disconnected(machine);
+        self.remotes.retain(|remote| remote.machine != *machine);
     }
 
     /// Forgets `machine`'s daemon, as its connection is gone, so its files

@@ -115,6 +115,17 @@ impl Projects {
         changed
     }
 
+    /// Forgets the machine's projects without touching their folders.
+    pub(crate) fn forget(&mut self, machine: &MachineId) {
+        self.db.execute(
+            "DELETE FROM projects WHERE machine = ?1",
+            [machine.as_str()],
+        );
+        self.roots.retain(|root| root.machine != *machine);
+        self.found.retain(|root| root.machine != *machine);
+        self.read.retain(|known| known != machine);
+    }
+
     /// Adds `root`, a project's folder, unless it is in the list already.
     /// Returns whether the list changed.
     pub(crate) fn add(&mut self, root: Place) -> bool {
@@ -166,8 +177,14 @@ mod tests {
         // Not UTF-8: on Unix a path is bytes.
         projects.add(Place::local(platform::path_from_bytes(b"/w/\xff")));
         // The same folder on another machine is another project.
-        projects.add(Place::new(MachineId::remote("workstation"), "/w/c"));
+        let there = MachineId::remote("workstation");
+        let local = roots(&projects);
+        projects.add(Place::new(there.clone(), "/w/c"));
         assert_eq!(roots(&Projects::load(&db)), roots(&projects));
+        projects.set_found(&there, vec!["/w/d".into()]);
+        projects.forget(&there);
+        assert_eq!(roots(&projects), local);
+        assert_eq!(roots(&Projects::load(&db)), local);
     }
 
     #[test]

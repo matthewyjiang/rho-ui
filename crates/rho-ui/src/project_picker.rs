@@ -75,7 +75,7 @@ use crate::{
     badge::Badge,
     cloning::{self, Source},
     folder_chooser,
-    folders::{self, PathStyle, Typed},
+    folders::{self, Typed},
     machine_icon::MachineIcon,
     machines::{self, KnownDaemons, MachineId, Machines, Place, Presence},
     projects::Projects,
@@ -452,11 +452,13 @@ impl ProjectPicker {
             }
             Some(Pick::Folder(_)) => {}
         }
-        let target = list.checkout_on(&machine, cx).unwrap_or_else(|| {
-            // A daemon that didn't say its home: the root is a folder too.
-            let home = list.workspaces.read(cx).home(&machine);
-            Place::new(machine.clone(), home.unwrap_or_else(|| "/".into()))
-        });
+        let Some(target) = list.checkout_on(&machine, cx).or_else(|| {
+            let home = list.workspaces.read(cx).home(&machine)?;
+            Some(Place::new(machine.clone(), home))
+        }) else {
+            cx.emit(PickerEvent::Picked(Start::alone(Pick::NoProject(machine))));
+            return;
+        };
         // The added projects go along to their checkouts there, if it has
         // them.
         let added = list.added_on(&machine, &target, cx);
@@ -692,7 +694,7 @@ impl ProjectPicker {
         let machine = list.machine().clone();
         let host = list.workspaces.read(cx).host(&machine);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
-        let style = PathStyle::of(&machine);
+        let style = list.workspaces.read(cx).path_style(&machine);
         self.set_cloning(Some((machine.clone(), source.url.clone())), cx);
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
@@ -1535,7 +1537,7 @@ impl ListDelegate for ProjectList {
         let machine = self.machine().clone();
         let workspaces = self.workspaces.read(cx);
         let home = workspaces.home(&machine);
-        let typed = Typed::parse(query, home.as_deref(), PathStyle::of(&machine));
+        let typed = Typed::parse(query, home.as_deref(), workspaces.path_style(&machine));
         self.found
             .retain(|row| matches!((row, &typed), (Row::Next(folder), Some(typed)) if typed.leads_to(&folder.root.path)));
         // A git URL: the machine's checkout of it, else a clone of it.
