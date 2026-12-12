@@ -321,17 +321,25 @@ impl PullRequestSurface {
     fn text(&self, key: &str) -> Option<AnyElement> {
         let (_, state) = self.texts.get(key)?;
         // Every text is entry 0: an image shown twice is fetched once.
-        let pictures = pictures::Plugin {
+        let pictures = || pictures::Plugin {
             pictures: self.pictures.clone(),
             entry: 0,
         };
+        let mut table = StyleRefinement::default();
+        table.overflow.x = Some(gpui_kit::Overflow::Scroll);
         let view = TextView::new(state)
             .style(TextViewStyle {
+                table,
                 // Kit paints px_3 but measures a fixed 12 px per side unless set.
                 table_cell: StyleRefinement::default().px_3(),
                 ..TextViewStyle::default()
             })
-            .markdown_extensions(self.diagrams.extensions().plugin(pictures))
+            .markdown_extensions(
+                self.diagrams
+                    .extensions()
+                    .plugin(pictures())
+                    .plugin(pictures::Inline(pictures())),
+            )
             // Its links are anyone's: only web ones open.
             .on_link_click(web_link::open);
         Some(div().text_sm().child(view).into_any_element())
