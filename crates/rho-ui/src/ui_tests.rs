@@ -5975,6 +5975,32 @@ fn the_sidebar_collapses_to_a_rail_and_back() {
     ui.shot("open-light");
 }
 
+/// At a larger UI scale, a reply table with room for both columns keeps
+/// the measurement and its time on one line, just like single letters.
+#[test]
+fn a_scaled_reply_table_fits_its_text() {
+    let mut ui = Harness::start("reply-table", Script::default());
+    replied(&mut ui);
+    set_ui_scale(&mut ui, 125);
+    let mut height = |table: &str| {
+        ui.fake().deliver(&SessionId::from("new-1"), table);
+        ui.wait_for_session("the table", |session| {
+            session.state() == &RunState::Idle
+                && matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == table)
+        });
+        ui.settle();
+        let ix = ui.session().entries().len() - 1;
+        ui.bounds_of(SharedString::from(format!("reply-{ix}-text")))
+            .size
+            .height
+    };
+    let short = height("| A | B |\n| --- | ---: |\n| C | D |");
+    let actual =
+        height("| Measurement | Time |\n| --- | ---: |\n| Cold build and render | 3.89 s |");
+    ui.shot("scaled");
+    assert_eq!(actual, short);
+}
+
 /// A reply's Mermaid diagram and `$$` formula draw as pictures inside the
 /// reply's measure, in the theme's colors, and redraw when it changes. The
 /// reply's text stays as the model wrote it.

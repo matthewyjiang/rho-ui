@@ -80,6 +80,7 @@ use crate::{
     pictures::{self, PictureRead, Pictures},
     plain,
     rail::{self, Card, Railed},
+    settings::Settings,
     surface_view::Surfaces,
     usage,
     work::{
@@ -146,6 +147,14 @@ const CODE_BLOCK_PAD_TOP: Pixels = px(26.);
 )]
 const CODE_BLOCK_PAD_BOTTOM: Pixels = px(21.);
 
+/// Kit measures 12 px per side but paints 0.75 rem. Increasing the measured
+/// padding also widens the column minimums, clipping the last columns.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "match Kit's table column measurement in pixels"
+)]
+const TABLE_CELL_PAD: Pixels = px(12.);
+
 /// The group a message's hover shows its time through.
 const MESSAGE_GROUP: &str = "message";
 
@@ -168,9 +177,15 @@ fn heading_scale(level: u8) -> f32 {
 /// How messages and cards draw their Markdown, around body text of size
 /// `body`. Kit's heading sizes are pixels, so they come from `body` to follow
 /// the UI scale.
-pub(crate) fn message_style(body: Pixels) -> TextViewStyle {
+pub(crate) fn message_style(body: Pixels, cx: &App) -> TextViewStyle {
+    let table_cell = if cx.global::<Settings>().ui_scale.percent() >= 100 {
+        StyleRefinement::default().px(TABLE_CELL_PAD)
+    } else {
+        StyleRefinement::default()
+    };
     TextViewStyle {
         heading_base_font_size: body,
+        table_cell,
         code_block: StyleRefinement::default()
             .pt(CODE_BLOCK_PAD_TOP)
             .pb(CODE_BLOCK_PAD_BOTTOM),
@@ -1702,7 +1717,7 @@ impl Transcript {
                         });
                         if shows {
                             let detail = TextView::new(text)
-                                .style(message_style(xsmall_text(cx)))
+                                .style(message_style(xsmall_text(cx), cx))
                                 .code_block_actions(code_actions)
                                 .on_link_click(link_menu::on_url_click(&self.links))
                                 .selectable(true)
@@ -1978,7 +1993,7 @@ fn reply_part(
         links,
         phase,
     } = *shown;
-    let style = message_style(cx.theme().font_size);
+    let style = message_style(cx.theme().font_size, cx);
     // The gap Kit would leave after the part's last block, were the reply
     // one text.
     let gap = style.paragraph_gap;
@@ -2124,7 +2139,7 @@ fn render_message(
                         .test_support()
                         .child(
                             TextView::new(text)
-                                .style(message_style(small_text(cx)))
+                                .style(message_style(small_text(cx), cx))
                                 .code_block_actions(code_actions)
                                 .markdown_extensions(message_extensions(
                                     pictures, links, ix, search,
