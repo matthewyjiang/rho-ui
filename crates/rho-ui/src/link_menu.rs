@@ -138,12 +138,19 @@ pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
     "Show in folder"
 };
 
-/// What a click on `url` does: a web page opens in the system's browser,
-/// but in a remote session one on `localhost` opens in the Browser panel,
-/// on the machine whose `localhost` it is, unless the agent drives that
-/// browser. Any other scheme opens nothing ([`web_link`]).
-pub(crate) fn left_click(url: &str, here: Here) -> Option<Pick> {
-    let url = web_link::web_url(url)?.to_owned();
+/// A linked pull request opens in its panel. A remote session's `localhost`
+/// opens in its Browser panel unless the agent drives it. Other web pages
+/// open in the system's browser, and other schemes open nothing.
+pub(crate) fn left_click(
+    url: &str,
+    pull_request: Option<&PullRequestId>,
+    here: Here,
+) -> Option<Pick> {
+    let url = web_link::web_url(url)?;
+    if let Some(id) = pull_request {
+        return Some(Pick::Panel(PanelRequest::PullRequest(id.clone())));
+    }
+    let url = url.to_owned();
     Some(
         if here.remote && here.browser && !here.agent_browses && is_loopback(&url) {
             Pick::Panel(PanelRequest::Page(url))
@@ -163,7 +170,7 @@ pub(crate) fn entries(link: &MenuLink, here: Here) -> Vec<Entry> {
 
 fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> Vec<Entry> {
     let copy = item("Copy link", Lucide::Copy, Act::Copy(url.to_owned()));
-    let Some(first) = left_click(url, here) else {
+    let Some(first) = left_click(url, pull_request, here) else {
         return vec![copy];
     };
     let browse = item(
@@ -185,12 +192,12 @@ fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> V
             PanelRequest::Page(url.to_owned()),
         )
     });
-    let mut entries: Vec<Entry> = [Some(browse), pull_request, panel]
+    let mut entries: Vec<Entry> = [pull_request, Some(browse), panel]
         .into_iter()
         .flatten()
         .collect();
     // What a click does goes first.
-    if matches!(first, Pick::Panel(_)) {
+    if matches!(first, Pick::Panel(PanelRequest::Page(_))) {
         entries.rotate_right(1);
     }
     entries.extend([Entry::Separator, copy]);
@@ -413,8 +420,7 @@ mod tests {
     /// A link's menu starts with what a click does, then where else it
     /// opens, then what it copies: a web page in the system's browser, or
     /// a remote session's `localhost` in its Browser panel unless the agent
-    /// drives it, a pull request
-    /// the session links in its panel too, and any other scheme only
+    /// drives it, or a linked pull request in its own panel. Any other scheme only
     /// copies. A file opens in the Files panel, then in this machine's app
     /// when it is this machine's, or a copy of it when it isn't.
     #[test]
@@ -422,7 +428,8 @@ mod tests {
         let page = url("https://gpui-kit.com/docs", None);
         let dev = url("http://localhost:5173/", None);
         let pull_request = PullRequestId::new("github.com", "o", "rho", 12);
-        let linked = url("https://github.com/o/rho/pull/12", Some(pull_request));
+        let address = "https://github.com/o/rho/pull/12";
+        let linked = url(address, Some(pull_request.clone()));
         let local = Here {
             browser: true,
             ..Here::default()
@@ -455,7 +462,7 @@ mod tests {
             (
                 &linked,
                 local,
-                vec![open, "Open in Pull request panel", panel, "-", copy],
+                vec!["Open in Pull request panel", open, panel, "-", copy],
             ),
             (
                 &file,
@@ -484,6 +491,10 @@ mod tests {
         for (link, here, want) in cases {
             assert_eq!(labels(link, here), want, "{link:?} {here:?}");
         }
+        assert_eq!(
+            left_click(address, Some(&pull_request), local),
+            Some(Pick::Panel(PanelRequest::PullRequest(pull_request)))
+        );
         let mail = url("mailto:me@example.com", None);
         assert_eq!(labels(&mail, local), [copy]);
     }
