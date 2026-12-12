@@ -492,10 +492,7 @@ impl SettingsView {
                     Some(Inspected::Link(ends)) => {
                         let mesh = view.mesh(cx);
                         mesh.between(&ends[0], &ends[1]).map(|link| {
-                            let [a, b] = link
-                                .ends
-                                .each_ref()
-                                .map(|end| graph::item_label(end, &mesh, cx));
+                            let [a, b] = link_inspector::endpoint_labels(link, &mesh, cx);
                             format!("{a} ↔ {b}")
                         })
                     }

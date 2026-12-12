@@ -286,10 +286,13 @@ impl SettingsView {
     /// Pair device…: shows the machine the inspector shows, or this
     /// machine, with a pairing for it, unless one still works there.
     fn pair_shown_machine(&mut self, cx: &mut Context<'_, Self>) {
-        let machine = match &self.machines.inspected {
-            Some(Inspected::Machine(id)) => id.clone(),
-            _ => MachineId::local(),
-        };
+        let machine = self
+            .machines
+            .inspected
+            .as_ref()
+            .and_then(Inspected::machine)
+            .cloned()
+            .unwrap_or_else(MachineId::local);
         self.inspect(Some(Inspected::Machine(machine.clone())), cx);
         let now = (cx.background_executor().now(), SystemTime::now());
         let working = self
