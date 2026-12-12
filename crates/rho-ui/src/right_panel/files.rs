@@ -835,8 +835,8 @@ impl Read {
 }
 
 #[cfg(target_family = "wasm")]
-async fn first_page(_: Vec<u8>) -> Result<ImagePreview, String> {
-    Err("PDF previews require the desktop app.".to_owned())
+fn first_page(_: Vec<u8>) -> std::future::Ready<Result<ImagePreview, String>> {
+    std::future::ready(Err("PDF previews require the desktop app.".to_owned()))
 }
 
 #[cfg(not(target_family = "wasm"))]
