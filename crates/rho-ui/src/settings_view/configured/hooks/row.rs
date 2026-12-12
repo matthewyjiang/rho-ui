@@ -100,6 +100,7 @@ pub(super) fn hook_item(
     let (status_id, switch_id, menu_id) = (id(""), id("enabled-"), id("menu-"));
     let details = id("details-");
     let edit_id = id("edit-");
+    let edit_label = format!("Edit {}", hook.id);
     let held = page.held;
     let controls = target.map(|(key, draft)| {
         let target = Target {
@@ -136,7 +137,7 @@ pub(super) fn hook_item(
                     .with_size(options.size())
                     .disabled(held)
                     .label("Edit…")
-                    .accessibility_label(format!("Edit {}", target.key.id))
+                    .accessibility_label(edit_label.clone())
                     .on_click(move |_, window, cx| {
                         let opened = Opened {
                             draft: draft.clone(),

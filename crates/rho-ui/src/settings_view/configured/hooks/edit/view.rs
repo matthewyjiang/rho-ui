@@ -95,7 +95,7 @@ impl HookForm {
     }
 
     /// When it runs, and on which tools.
-    fn when(&self, lines: &Lines<Spot>) -> Vec<Field> {
+    fn when(&self, lines: &Lines<Spot>, draft: &HookDraft) -> Vec<Field> {
         let saving = matches!(self.phase, Phase::Saving);
         let event = Select::new(&self.events)
             .id("hooks-event")
@@ -104,7 +104,7 @@ impl HookForm {
             .search_placeholder("Find an event…")
             .disabled(saving);
         let mut fields = vec![field().label("When").child(event)];
-        if takes_tools(self.event) {
+        if takes_tools(draft.event) {
             let tools = field()
                 .label("Tools")
                 .child(Input::new(&self.tools).id("hooks-tools").disabled(saving));
@@ -239,7 +239,7 @@ impl Render for HookForm {
         let form = h_form()
             .label_width(window.rem_size() * LABEL_REMS)
             .child(self.file_field(cx))
-            .children(self.when(&lines))
+            .children(self.when(&lines, &draft))
             .children(self.runs(&lines, cx))
             .child(self.name_field(&lines));
         let place = &self.target.place;

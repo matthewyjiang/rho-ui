@@ -18,7 +18,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{InputEvent, InputState},
-    select::{SearchableVec, SelectEvent, SelectState},
+    select::{SearchableVec, SelectEvent, SelectItem, SelectState},
     setting::{SettingField, SettingItem},
     Disableable as _, IndexPath, Sizable as _, WindowExt as _,
 };
@@ -158,14 +158,28 @@ enum Phase {
     Saving,
 }
 
+#[derive(Clone)]
+struct EventChoice(HookEvent);
+
+impl SelectItem for EventChoice {
+    type Value = HookEvent;
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+
+    fn title(&self) -> SharedString {
+        super::heading(self.0).into()
+    }
+}
+
 /// The dialog's content.
 pub(super) struct HookForm {
     target: Where,
     /// The draft it opened on, which keeps the keys the form doesn't show.
     base: HookDraft,
     file: HooksConfigScope,
-    event: HookEvent,
-    events: Entity<SelectState<SearchableVec<&'static str>>>,
+    events: Entity<SelectState<SearchableVec<EventChoice>>>,
     unit: TimeUnit,
     name: Entity<InputState>,
     tools: Entity<InputState>,
@@ -265,7 +279,7 @@ impl HookForm {
             .map(|row| IndexPath::default().row(row));
         let events = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(EVENTS.map(|(_, name)| name)),
+                SearchableVec::new(EVENTS.map(|(event, _)| EventChoice(event))),
                 selected,
                 window,
                 cx,
@@ -273,18 +287,14 @@ impl HookForm {
             .searchable(true)
         });
         edits.push(cx.subscribe(&events, |this, _, event, cx| {
-            if let SelectEvent::Confirm(Some(name)) = event {
-                if let Some((event, _)) = EVENTS.iter().find(|(_, label)| label == name) {
-                    this.event = *event;
-                    this.edited(cx);
-                }
+            if let SelectEvent::Confirm(Some(_)) = event {
+                this.edited(cx);
             }
         }));
         Self {
             events,
             target,
             named: !draft.id.is_empty(),
-            event: draft.event,
             unit: draft.unit,
             base: draft,
             file,
@@ -335,7 +345,12 @@ impl HookForm {
         let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
         let mut draft = self.base.clone();
         text(&self.name).trim().clone_into(&mut draft.id);
-        draft.event = self.event;
+        draft.event = self
+            .events
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(self.base.event);
         draft.tools = text(&self.tools);
         draft.command = text(&self.command);
         draft.timeout = text(&self.timeout);

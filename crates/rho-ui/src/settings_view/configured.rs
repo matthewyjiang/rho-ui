@@ -468,6 +468,7 @@ fn project_picker(
         div().w(rems(CONTROL_REMS)).child(
             Select::new(&state)
                 .id("configured-project")
+                .menu_width(rems(31.25))
                 .accessibility_label("Project")
                 .search_placeholder("Find a project…")
                 .with_size(options.size()),

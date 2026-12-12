@@ -154,7 +154,7 @@ impl DetailedRow {
                         .w_full()
                         .min_w_0()
                         .when(ix < self.warnings.len(), |line| {
-                            line.text_color(cx.theme().warning)
+                            line.text_color(cx.theme().foreground)
                         })
                         .truncate()
                         .child(line.clone())
@@ -208,7 +208,7 @@ impl DetailedRow {
                 .w(window.rem_size() * DIALOG_REMS)
                 .title(row.title.clone())
                 .content(move |content, window, cx| {
-                    let warning = cx.theme().warning;
+                    let warning = cx.theme().foreground;
                     let warnings = row.warnings.iter().map(|line| {
                         div()
                             .text_color(warning)
