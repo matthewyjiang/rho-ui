@@ -75,10 +75,14 @@ impl MarkdownPlugin for Plugin {
         let [mdast::Node::Text(label)] = link.children.as_slice() else {
             return None;
         };
-        // Kit lays plugin nodes out atomically. Leave URLs and prose to its wrapping text.
-        if label.value.contains(char::is_whitespace)
-            || label.value.contains('/')
-            || label.value.is_empty()
+        // Kit can't wrap inside an icon link. Allow short names like “Merged PR #451”
+        // and “matthewyjiang/rho-ui#451”, but leave URLs and prose to wrapping text.
+        let name = label.value.as_str();
+        if name.trim().is_empty()
+            || name.contains(['\n', '\r', '\t'])
+            || name.contains("//")
+            || name.chars().count() > 24
+            || name.split_whitespace().count() > 3
         {
             return None;
         }
