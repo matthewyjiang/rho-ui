@@ -258,7 +258,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
             "rail-working",
             busy.working,
             Lucide::CircleDashed,
-            theme.blue,
+            theme.muted_foreground,
             ["working", "working"],
         ),
     ]

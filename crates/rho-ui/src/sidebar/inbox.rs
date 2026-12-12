@@ -234,7 +234,7 @@ impl SidebarView {
             &[
                 (counts.waiting, theme.warning, "needs you", "need you"),
                 (counts.done, theme.success, "done", "done"),
-                (counts.working, theme.blue, "working", "working"),
+                (counts.working, theme.muted_foreground, "working", "working"),
             ],
         );
         let (number, word, icon, color) = if counts.waiting > 0 {
@@ -251,7 +251,12 @@ impl SidebarView {
         } else if counts.done > 0 {
             (counts.done, "done", Lucide::CircleCheck, theme.success)
         } else if counts.working > 0 {
-            (counts.working, "working", Lucide::CircleDashed, theme.blue)
+            (
+                counts.working,
+                "working",
+                Lucide::CircleDashed,
+                theme.muted_foreground,
+            )
         } else {
             (
                 counts.agents,

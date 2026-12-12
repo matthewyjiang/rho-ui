@@ -2729,7 +2729,7 @@ pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement
 /// that links the session shows it the same way.
 pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
     let (icon, color) = match status {
-        Status::Working(_) => (Lucide::CircleDashed, theme.blue),
+        Status::Working(_) => (Lucide::CircleDashed, theme.muted_foreground),
         Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
         Status::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
         Status::Background | Status::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
