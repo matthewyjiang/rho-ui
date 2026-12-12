@@ -190,9 +190,10 @@ fn pull_request_comparison_fills_the_resized_cells() {
             let shot = w.within(screen.clone()).find("picture").bounds();
             let mark = w.within(icon.clone()).find("picture").bounds();
             let content = w.find("pull-request-title").bounds();
-            // The gaps at both sides of the first cell match, within pixel rounding.
-            let inset = shot.left() - content.left();
-            assert!((content.center().x - shot.right() - inset).abs() < px(2.));
+            // Subtract the frame, divider and two px_3 insets. Each edge
+            // can round independently to a device pixel.
+            let usable = (content.size.width - px(3.)) / 2. - w.rem_size() * 1.5;
+            assert!((shot.size.width - usable).abs() < px(2.));
             assert!((shot.size.height - shot.size.width * (9. / 16.)).abs() < px(1.));
             assert_eq!(mark.size, gpui_kit::size(px(20.), px(20.)));
         });
