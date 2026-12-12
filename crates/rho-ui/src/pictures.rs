@@ -15,6 +15,10 @@
 //! ends or it is clicked. `data:` images are GPUI Kit's own. The PR also
 //! shows Markdown images inside a line of text, including in table cells.
 
+mod comparison;
+
+pub(crate) use comparison::Comparison;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -768,6 +772,10 @@ impl MarkdownPlugin for Plugin {
     }
 }
 
+/// Kit's minimum scrolling column width for wide content (gpui-base
+/// `render_table`, `CELL_WRAP_MIN_PX`).
+const COLUMN_FLOOR: f32 = 160.;
+
 /// Kit parses table cells as inline content, not paragraph blocks. Use
 /// the same picture (including failure and retry) as a standalone image.
 pub(crate) struct Inline(pub(crate) Plugin);
@@ -797,7 +805,7 @@ impl MarkdownPlugin for Inline {
             clippy::disallowed_methods,
             reason = "Kit sets the column floor and divider in pixels"
         )]
-        let width = px(160. - 1.) - window.rem_size() * 1.5;
+        let width = px(COLUMN_FLOOR - 1.) - window.rem_size() * 1.5;
         div()
             .w(width)
             .child(self.0.picture(start, 0, wanted, window, cx))

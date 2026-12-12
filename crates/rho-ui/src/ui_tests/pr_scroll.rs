@@ -160,3 +160,48 @@ fn scrollbar_drawn(ui: &mut Harness) -> bool {
     !ui.drawn_rows(left + 1., right - 8.0..right, rows)
         .is_empty()
 }
+
+/// Dragging the divider grows just the screenshot, not its small neighbour.
+#[test]
+fn pull_request_comparison_fills_the_resized_cells() {
+    let pictures = picture::test::serve();
+    let body = format!(
+        "| Screen | Icon |\n| --- | --- |\n\
+         | ![Screen]({0}/shot-1600x900.png) | ![Icon]({0}/icon-20x20.png) |",
+        pictures.address
+    );
+    let (mut ui, key) = open_pr_surface_with("pr-comparison", None, |fake, session| {
+        fake.open_pull_request_with_body(session, &pictures.address, &body);
+    });
+    scale_window(&mut ui, 110, (1600., 1200.));
+    let row = |alt: &str| SharedString::from(format!("image-{}-0", body.find(alt).unwrap()));
+    let screen = row("![Screen]");
+    let icon = row("![Icon]");
+    ui.wait_until("both pictures loaded", |w, _, _| {
+        w.find_all("picture").len() == 2
+    });
+    for (left, step) in [(1210., "narrow"), (850., "wide")] {
+        let edge = ui.bounds_of("right-panel");
+        let from = point(edge.left() + px(2.), edge.center().y);
+        ui.act(|w, cx| w.drag(from, point(px(left), from.y), cx));
+        ui.settle();
+        assert_eq!(ui.bounds_of("right-panel").left(), px(left));
+        ui.act(|w, _| {
+            let shot = w.within(screen.clone()).find("picture").bounds();
+            let mark = w.within(icon.clone()).find("picture").bounds();
+            let content = w.find("pull-request-title").bounds();
+            // Subtract the frame, divider and two px_3 insets. Each edge
+            // can round independently to a device pixel.
+            let usable = (content.size.width - px(3.)) / 2. - w.rem_size() * 1.5;
+            assert!((shot.size.width - usable).abs() < px(2.));
+            assert!((shot.size.height - shot.size.width * (9. / 16.)).abs() < px(1.));
+            assert_eq!(mark.size, gpui_kit::size(px(20.), px(20.)));
+        });
+        ui.shot(step);
+    }
+    ui.cx.update(|cx| {
+        let prs = ui.app.read(cx).pull_requests().read(cx);
+        let id = PullRequestId::new("github.com", "acme", "widgets", 12);
+        assert_eq!(prs.detail(&key.machine, &id).unwrap().body, body);
+    });
+}
