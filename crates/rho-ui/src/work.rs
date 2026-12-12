@@ -403,9 +403,9 @@ impl BodyView {
             .on_link_click(crate::link_menu::on_url_click(links))
             .selectable(true);
         match self.kind {
-            BodyKind::Thought | BodyKind::Markdown => {
-                view.style(message_style(small_text(cx))).into_any_element()
-            }
+            BodyKind::Thought | BodyKind::Markdown => view
+                .style(message_style(small_text(cx), cx))
+                .into_any_element(),
             BodyKind::Code { hidden, .. } => tailed(hidden, code_view(view)).into_any_element(),
         }
     }
