@@ -3299,8 +3299,9 @@ fn settings_open_apply_and_close() {
 fn check_settings_search(ui: &mut Harness) {
     ui.act(|window, cx| window.input("shell timeout", cx));
     ui.wait_until("dynamic Rho setting with its target", |window, _, _| {
-        is_visible(window, "settings-scope")
+        window.try_find_by_label("Shell timeout").is_some()
     });
+    assert_eq!(ui.label("settings-scope").as_deref(), Some("local"));
     ui.shot("filtered");
     ui.act(|window, cx| window.press("escape", cx));
     ui.act(|window, cx| window.input("motion", cx));
@@ -3328,7 +3329,7 @@ fn check_settings_search(ui: &mut Harness) {
     ui.act(|window, cx| window.press("escape", cx));
     open_settings_page(ui, "Notifications");
     ui.shot("notifications");
-    click_label(ui, "Needs you only");
+    click_label(ui, "Desktop notifications: Needs you only");
     ui.cx.update(|cx| {
         assert_eq!(
             cx.global::<Settings>().notifications,
@@ -3343,7 +3344,6 @@ fn check_settings_search(ui: &mut Harness) {
         );
     });
 }
-
 
 /// Waits for the dialog whose button is labelled `ok`, then saves a
 /// screenshot named `name` once it has faded in.

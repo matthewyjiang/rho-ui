@@ -423,22 +423,27 @@ fn page_scope(
 ) -> impl Fn(&mut Window, &mut App) -> Div {
     let label: SharedString = match project {
         Some(path) => format!("{machine} · {}", path.display()).into(),
-        None => machine,
+        None => machine.clone(),
     };
+    let folder = project.map(crate::repo::folder_name);
     move |_, cx| {
         let full = label.clone();
         h_flex().min_w_0().pl(space::PART).child(
-            div()
+            h_flex()
                 .id("settings-scope")
                 .test_support()
                 .aria_label(label.clone())
                 .max_w(rems(CONTROL_REMS))
                 .min_w_0()
-                .truncate()
+                .gap(space::PART)
                 .text_sm()
                 .font_weight(FontWeight::NORMAL)
                 .text_color(cx.theme().muted_foreground)
-                .child(label.clone())
+                .child(div().min_w_0().truncate().child(machine.clone()))
+                .when_some(folder.clone(), |row, folder| {
+                    row.child("·")
+                        .child(div().min_w_0().truncate().child(folder))
+                })
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 }),
@@ -830,6 +835,7 @@ fn notifications_page() -> SettingPage {
         RadioGroup::vertical("desktop-notifications")
             .children(choices.map(|choice| {
                 Radio::new(choice.name())
+                    .accessibility_label(format!("Desktop notifications: {}", choice.label()))
                     .with_size(options.size())
                     .label(choice.label())
             }))
