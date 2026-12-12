@@ -2,7 +2,8 @@
 //! simulated clicks and keys, against rho-ui-core's scripted daemon
 //! (`fake_daemon`: rho-protocol's real server side over a real socket).
 //!
-//! Each test saves screenshots to `target/ui-shots/` for a person to review.
+//! `RHO_UI_SHOTS=1` saves the review gallery in `target/ui-shots/`.
+//! Pixel checks and timeout diagnostics always capture their screenshots.
 //! On Linux, rendering runs on Mesa lavapipe, Vulkan in software (see
 //! `SELECT_LAVAPIPE`); on macOS, on Metal.
 
@@ -176,6 +177,15 @@ static SELECT_LAVAPIPE: extern "C" fn() = {
 /// windowed platform's DirectWrite one; making that platform opens no window.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
+    // On Linux, constructing a platform also starts a pool of worker threads
+    // that outlives the window. Share only the text system, not the app.
+    #[cfg(target_os = "linux")]
+    {
+        static TEXT: LazyLock<Arc<dyn gpui_kit::PlatformTextSystem>> =
+            LazyLock::new(|| gpui_kit::platform::current_platform(true).text_system());
+        Arc::clone(&TEXT)
+    }
+    #[cfg(not(target_os = "linux"))]
     gpui_kit::platform::current_platform(!cfg!(windows)).text_system()
 }
 
@@ -592,7 +602,7 @@ impl Harness {
         while !ready(self) {
             if Instant::now() >= deadline {
                 let seen = seen(self);
-                let shot = self.shot("timeout");
+                let shot = self.save_shot("timeout");
                 panic!(
                     "timed out waiting for {what} after {limit:?}; {seen}; screenshot: {}",
                     shot.display()
@@ -1094,8 +1104,17 @@ impl Harness {
         });
     }
 
+    /// Keep the same frame sequence with or without the review gallery.
+    fn shot(&mut self, step: &str) {
+        if std::env::var("RHO_UI_SHOTS").as_deref() == Ok("1") {
+            self.save_shot(step);
+        } else {
+            self.frame();
+        }
+    }
+
     /// Saves the window as `target/ui-shots/<test>-<step>.png`.
-    fn shot(&mut self, step: &str) -> PathBuf {
+    fn save_shot(&mut self, step: &str) -> PathBuf {
         self.frame();
         let image = self
             .cx
@@ -8459,7 +8478,7 @@ fn emoji_draw_in_color_in_the_terminal() {
     // A wide cell's second reads as a space.
     let shown = format!("{}  \u{1f310}  \u{f07b} \u{e0a0}", emoji.join("  "));
     ui.wait_for_terminal("the emoji", |lines| lines.contains(&shown));
-    let shot = ui.shot("emoji");
+    let shot = ui.save_shot("emoji");
     let image = image::open(shot).expect("the screenshot").to_rgba8();
     let scale = ui
         .cx
