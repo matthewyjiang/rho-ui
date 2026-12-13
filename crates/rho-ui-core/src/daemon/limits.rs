@@ -88,8 +88,36 @@ impl Daemon {
 fn is_monitor(row: &LimitsSection) -> bool {
     let id = row.id.as_str();
     if id == "monitor-unavailable" {
-        return !row.refreshable && row.sample.is_none() && row.failure.is_some();
+        return !row.refreshable
+            && row.sample.is_none()
+            && row.failure == Some(LimitsFailure::Unavailable);
     }
-    id.strip_prefix("cliproxyapi:")
-        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    id.strip_prefix("cliproxyapi:").is_some_and(|hash| {
+        hash.len() == 64 && hash.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A similarly named source must not get a refresh or be mistaken for
+    /// the marker that reports a broken monitor activation.
+    #[test]
+    fn only_daemon_monitor_ids_are_eligible() {
+        let mut section = LimitsSection::new(
+            LimitsSectionId::new("monitor-unavailable".into()),
+            "CLIProxyAPI (daemon)".into(),
+        );
+        section.failure = Some(LimitsFailure::RateLimited);
+        assert!(!is_monitor(&section));
+        section.failure = Some(LimitsFailure::Unavailable);
+        assert!(is_monitor(&section));
+        section.refreshable = true;
+        assert!(!is_monitor(&section));
+        for invalid in ["A".repeat(64), "aF".repeat(32), "a".repeat(63)] {
+            section.id = LimitsSectionId::new(format!("cliproxyapi:{invalid}"));
+            assert!(!is_monitor(&section));
+        }
+    }
 }

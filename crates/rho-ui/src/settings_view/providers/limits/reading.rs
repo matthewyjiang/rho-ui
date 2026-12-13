@@ -98,6 +98,20 @@ fn label(raw: &str) -> String {
     }
 }
 
+fn budget(note: &str) -> Option<String> {
+    let (name, counts) = note.split_once(": ")?;
+    if !matches!(name, "inventory" | "inventory index" | "quota" | "windows") {
+        return None;
+    }
+    let (used, allowed) = counts.strip_suffix(" B")?.split_once(" B > ")?;
+    let text = format!(
+        "{name}: {} B > {} B",
+        used.parse::<u64>().ok()?,
+        allowed.parse::<u64>().ok()?
+    );
+    (text == note).then_some(text)
+}
+
 fn amount(window: &LimitsWindow) -> String {
     if let Some(left) = window
         .remaining_percent
@@ -143,7 +157,7 @@ fn amount(window: &LimitsWindow) -> String {
             "Management request failed. Check the service."
         }
         "quota request failed; check the plugin" => "Quota request failed. Check the plugin.",
-        _ => "Unavailable",
+        _ => return budget(note).unwrap_or_else(|| "Unavailable".into()),
     }
     .into()
 }
@@ -229,6 +243,11 @@ mod tests {
                 "Unavailable",
             ),
             ("4 skipped: private", "Unavailable"),
+            (
+                "inventory index: 124 B > 123 B",
+                "inventory index: 124 B > 123 B",
+            ),
+            ("windows: 124 B > 123 B: private", "Unavailable"),
         ] {
             let mut window = LimitsWindow::new("Monitor".into());
             window.note = Some(note.into());

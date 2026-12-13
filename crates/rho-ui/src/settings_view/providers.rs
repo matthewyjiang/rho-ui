@@ -242,15 +242,20 @@ impl SettingsView {
             return page.group(status(why));
         }
         let auths = self.providers.auths.read(cx);
+        let quota = self.providers.quota.as_ref().and_then(|q| q.section(&view));
         let profiles = match auths.profiles(&machine) {
             Some(Profiles::Ready(profiles)) => profiles,
             Some(Profiles::Failed(why)) => {
-                return page.group(status(format!(
-                    "Couldn't read the sign-ins on {label}: {why}"
-                )));
+                return page
+                    .group(status(format!(
+                        "Couldn't read the sign-ins on {label}: {why}"
+                    )))
+                    .groups(quota);
             }
             Some(Profiles::Reading) | None => {
-                return page.group(status(format!("Reading the sign-ins on {label}…")));
+                return page
+                    .group(status(format!("Reading the sign-ins on {label}…")))
+                    .groups(quota);
             }
         };
         let adding = &self.providers.adding;
@@ -286,14 +291,11 @@ impl SettingsView {
         if !connected.is_empty() {
             page = page.group(Section::named("Connected").items(connected));
         }
-        if let Some(quota) = self.providers.quota.as_ref().and_then(|q| q.section(&view)) {
-            page = page.group(quota);
-        }
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
-        page = page.group(self.models_group(&machine, &view).items(store));
-        page
+        page.groups(quota)
+            .group(self.models_group(&machine, &view).items(store))
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other

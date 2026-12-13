@@ -48,7 +48,8 @@ fn only_the_visible_monitor_can_refresh() {
     other.id = LimitsSectionId::new("codex".into());
     let fake = FakeDaemon::start(Script::default());
     fake.set_api_key(KEY_AUTH, None);
-    fake.answer_limits(vec![other, section.clone()]);
+    fake.answer_limits(vec![other, monitor('A'), section.clone()]);
+    fake.hold(Answers::AuthLists);
     let mut ui = Harness::open(
         "providers-quota",
         fake.target(),
@@ -59,6 +60,10 @@ fn only_the_visible_monitor_can_refresh() {
     assert_eq!(ui.fake().limits_reads(), []);
     open_settings_page(&mut ui, "Providers");
     ui.wait_until("cold quota", |w, _, _| is_usable(w, REFRESH));
+    ui.fake().release(Answers::AuthLists);
+    ui.wait_until("sign-ins resolve independently", |w, _, _| {
+        is_visible(w, "providers-add")
+    });
     shots(&mut ui, "cold");
     let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
     assert_eq!(ui.fake().limits_reads(), std::slice::from_ref(&snapshot));
