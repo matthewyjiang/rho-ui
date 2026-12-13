@@ -788,7 +788,11 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
 fn a_full_tray_clears_the_controls_with_an_inspector() {
     let local = FakeDaemon::start(linking());
     let _bridge = FakeBridge::set_up(&local, TOKEN);
-    let remotes = TEN[1..].iter().map(|id| (*id, None)).collect::<Vec<_>>();
+    let ids = TEN
+        .into_iter()
+        .chain(["server", "ci", "build", "lab"])
+        .collect::<Vec<_>>();
+    let remotes = ids[1..].iter().map(|id| (*id, None)).collect::<Vec<_>>();
     let mut ui = open_machines(
         "tray",
         &local,
@@ -804,7 +808,11 @@ fn a_full_tray_clears_the_controls_with_an_inspector() {
     ui.shot("selected");
     ui.act(|window, _| {
         let controls = window.find("graph-controls").bounds();
-        for id in TEN {
+        assert!(
+            window.find(node("local")).bounds().top()
+                >= window.find("machine-graph-view").bounds().top()
+        );
+        for id in ids {
             assert!(
                 !window.find(node(id)).bounds().intersects(&controls),
                 "{id} obscured"

@@ -602,10 +602,10 @@ impl SettingsView {
                 if (inspector.is_some() || inspected.is_none())
                     && std::mem::take(&mut self.machines.reveal)
                 {
-                    arranged.reveal(self, room, cx);
+                    let down = arranged.reveal(self, room, extra, cx);
                     self.machines
                         .view_scroll
-                        .set_offset(point(Pixels::ZERO, -(extra.0 * rem)));
+                        .set_offset(point(Pixels::ZERO, -(down.0 * rem)));
                 }
                 if self.machines.mcp.set_labels(arranged.labels) {
                     self.sync_graph(cx);

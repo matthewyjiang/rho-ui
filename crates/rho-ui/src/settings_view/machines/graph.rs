@@ -431,34 +431,50 @@ impl Arranged {
 
     /// Keep manual zoom and pan unless the shorter canvas would lose the
     /// selection. Fit changes only the viewport, never the stored places.
-    pub(super) fn reveal(&self, view: &SettingsView, room: Size<Rems>, cx: &mut App) {
+    pub(super) fn reveal(
+        &self,
+        view: &SettingsView,
+        room: Size<Rems>,
+        extra: Rems,
+        cx: &mut App,
+    ) -> Rems {
         let Some(selection) = view
             .machines
             .inspected
             .as_ref()
             .and_then(|i| selection_of(i, &self.mesh))
         else {
-            return;
+            return extra;
         };
         let canvas = self.canvas(room);
-        let shown = view.machines.graph.read(cx).view(canvas);
-        let clipped = |item: &Item| {
-            self.laid.spread.corner(item).is_some_and(|corner| {
-                let top = shown.shown(self.laid.origin + corner).y;
-                top < 0.
-                    || top + self.laid.spread.card.height.0 * shown.zoom()
-                        > Canvas::room(canvas.view).height.0
-            })
+        let span = |shown: rho_ui_widgets::graph::View| {
+            let y = |item| {
+                self.laid
+                    .spread
+                    .corner(item)
+                    .map(|corner| shown.shown(self.laid.origin + corner).y)
+            };
+            let (top, last) = match &selection {
+                Selection::Node(item) => {
+                    let top = y(item)?;
+                    (top, top)
+                }
+                Selection::Edge(a, b) => {
+                    let (a, b) = (y(a)?, y(b)?);
+                    (a.min(b), a.max(b))
+                }
+            };
+            Some((top, last + self.laid.spread.card.height.0 * shown.zoom()))
         };
-        let hidden = match selection {
-            Selection::Node(item) => clipped(&item),
-            Selection::Edge(a, b) => clipped(&a) || clipped(&b),
-        };
-        if hidden {
-            view.machines
-                .graph
-                .update(cx, |graph, cx| graph.refit("Fit machines", cx));
+        let graph = &view.machines.graph;
+        if span(graph.read(cx).view(canvas))
+            .is_some_and(|(top, bottom)| top < 0. || bottom > Canvas::room(canvas.view).height.0)
+        {
+            graph.update(cx, |graph, cx| graph.refit("Fit machines", cx));
         }
+        // Even at minimum zoom the tray can be taller than the space
+        // above the inspector. Never scroll past the selected card.
+        span(graph.read(cx).view(canvas)).map_or(extra, |(top, _)| rems(top.clamp(0., extra.0)))
     }
 }
 
