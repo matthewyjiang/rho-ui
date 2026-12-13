@@ -70,7 +70,8 @@ use crate::{
     rho_settings::RhoSettings,
     session_view::SessionView,
     settings::{
-        update, Notifications, Settings, SmoothScroll, UiScale, DEFAULT_CODE_FONT, DEFAULT_UI_FONT,
+        update, Notifications, Settings, SmoothScroll, Streaming, UiScale, DEFAULT_CODE_FONT,
+        DEFAULT_UI_FONT,
     },
     sidebar::SidebarView,
     updates::Updates,
@@ -759,13 +760,78 @@ impl SettingsView {
                     ]),
                 ]),
             )
-            .group(SettingGroup::new().item(scrolling_item()))
+            .group(
+                SettingGroup::new()
+                    .item(streaming_item(cx))
+                    .item(scrolling_item()),
+            )
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
                 SettingGroup::new()
                     .variant(GroupBoxVariant::Normal)
                     .item(custom_themes::item(cx)),
             )
+    }
+}
+
+fn streaming_item(cx: &App) -> SettingItem {
+    let title = "Output streaming";
+    let item = SettingItem::new(
+        title,
+        SettingField::render(move |_, window, cx| {
+            let settings = cx.global::<Settings>();
+            // During a shortcut override, either the temporary choice or
+            // the saved one can be picked to make it permanent and active.
+            let selected =
+                (settings.streaming() == settings.streaming).then_some(settings.streaming);
+            crate::segmented::group(
+                "output-streaming",
+                title,
+                Streaming::CHOICES.map(|mode| {
+                    crate::segmented::item(
+                        format!("stream-{}", mode.label()),
+                        mode.label(),
+                        (Some(mode), selected),
+                        Some(
+                            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                                update(cx, |settings| settings.save_streaming(mode));
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                    .flex_grow(1.)
+                }),
+            )
+            .w(rems(CONTROL_REMS))
+        })
+        .on_reset(
+            |cx| {
+                let settings = cx.global::<Settings>();
+                settings.streaming != Streaming::default()
+                    || settings.streaming() != settings.streaming
+            },
+            |_, cx| update(cx, |settings| settings.save_streaming(Streaming::default())),
+        ),
+    )
+    .keywords([
+        "appearance",
+        "assistant",
+        "reasoning",
+        "live",
+        "paragraph",
+        "off",
+        "alt+s",
+    ]);
+    let settings = cx.global::<Settings>();
+    if settings.streaming() == settings.streaming {
+        item
+    } else {
+        item.description(format!(
+            "{} temporarily · {} saved",
+            settings.streaming().label(),
+            settings.streaming.label()
+        ))
     }
 }
 

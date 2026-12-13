@@ -261,8 +261,31 @@ impl Notifications {
     }
 }
 
+/// When the transcript reveals a reply or thought.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Streaming {
+    #[default]
+    Live,
+    Paragraph,
+    Off,
+}
+
+impl Streaming {
+    pub(crate) const CHOICES: [Self; 3] = [Self::Live, Self::Paragraph, Self::Off];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Live => "Live",
+            Self::Paragraph => "Paragraph",
+            Self::Off => "Off",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
+    pub(crate) streaming: Streaming,
+    temporary_streaming: Option<Streaming>,
     pub(crate) appearance: Appearance,
     /// The names of the themes for light and for dark; see
     /// [`crate::themes::Themes::pick`].
@@ -320,6 +343,8 @@ impl Default for Settings {
             light_theme: themes::DEFAULT_LIGHT.into(),
             dark_theme: themes::DEFAULT_DARK.into(),
             ui_scale: UiScale::default(),
+            streaming: Streaming::default(),
+            temporary_streaming: None,
             smooth_scroll: SmoothScroll::default(),
             notifications: Notifications::default(),
             ui_font: DEFAULT_UI_FONT.into(),
@@ -336,6 +361,27 @@ impl Default for Settings {
 }
 
 impl Global for Settings {}
+
+impl Settings {
+    pub(crate) fn streaming(&self) -> Streaming {
+        self.temporary_streaming.unwrap_or(self.streaming)
+    }
+
+    pub(crate) fn cycle_streaming(&mut self) -> Streaming {
+        let next = match self.streaming() {
+            Streaming::Live => Streaming::Paragraph,
+            Streaming::Paragraph => Streaming::Off,
+            Streaming::Off => Streaming::Live,
+        };
+        self.temporary_streaming = (next != self.streaming).then_some(next);
+        next
+    }
+
+    pub(crate) fn save_streaming(&mut self, mode: Streaming) {
+        self.streaming = mode;
+        self.temporary_streaming = None;
+    }
+}
 
 impl Settings {
     /// Reads the settings file. A missing file, or a value it doesn't
@@ -490,12 +536,13 @@ impl Settings {
     /// `local.icon` and `machine.<id>.icon` once one is chosen.
     fn to_text(&self) -> String {
         let mut text = format!(
-            "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
+            "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\noutput_streaming = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
             self.appearance.name(),
             self.light_theme,
             self.dark_theme,
             self.ui_scale.percent(),
             self.smooth_scroll.name(),
+            self.streaming.label().to_ascii_lowercase(),
             self.notifications.name(),
             self.ui_font,
             self.code_font,
@@ -639,6 +686,14 @@ fn parse(text: &str) -> Settings {
                     settings.appearance = appearance;
                 }
             }
+            "output_streaming" => {
+                if let Some(mode) = Streaming::CHOICES
+                    .into_iter()
+                    .find(|mode| mode.label().eq_ignore_ascii_case(value))
+                {
+                    settings.streaming = mode;
+                }
+            }
             "ui_scale" => {
                 if let Some(scale) = value.parse().ok().and_then(UiScale::from_percent) {
                     settings.ui_scale = scale;
@@ -746,6 +801,17 @@ mod tests {
         assert_eq!(settings.dark_theme, themes::DEFAULT_DARK);
         assert_eq!(parse("ui_scale = 133").ui_scale, UiScale::default());
         assert_eq!(parse("appearance = sepia").appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn temporary_streaming_does_not_change_the_next_launch() {
+        let mut settings = parse("output_streaming = paragraph\n");
+        assert_eq!(settings.cycle_streaming(), Streaming::Off);
+        settings.smooth_scroll = SmoothScroll::Off;
+        assert_eq!(parse(&settings.to_text()).streaming(), Streaming::Paragraph);
+        settings.save_streaming(Streaming::Live);
+        assert_eq!(settings.streaming(), Streaming::Live);
+        assert_eq!(parse(&settings.to_text()).streaming(), Streaming::Live);
     }
 
     #[test]

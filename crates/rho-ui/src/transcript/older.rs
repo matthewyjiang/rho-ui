@@ -63,6 +63,9 @@ impl Transcript {
     /// the new entries get rows above the one being read. A work row the
     /// first entries joined is built again.
     pub(crate) fn prepend(&mut self, added: usize, entries: &[Entry], cx: &mut App) {
+        if let Some(hold) = &mut self.release {
+            hold.entry += added;
+        }
         let mut timeline = Timeline::default();
         let _ = timeline.sync(entries);
         let (replaced, front) = self.front_rows(&timeline, added);

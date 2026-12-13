@@ -26,6 +26,8 @@ mod handoff;
 pub(crate) mod moves;
 mod older;
 mod outputs;
+pub(crate) mod streaming;
+use streaming::Release;
 mod viewport;
 mod web_icons;
 
@@ -63,7 +65,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
-    ModelOptions, ModelRef, Row, SessionId, Step, Timeline, ToolContent, TurnChange, TurnClock,
+    ModelOptions, ModelRef, Row, SessionId, Timeline, ToolContent, TurnChange, TurnClock,
     TurnInstant, TurnState, UserMessage,
 };
 
@@ -86,7 +88,7 @@ use crate::{
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
-        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow,
+        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, Step, WorkRow,
     },
     workspaces::Workspaces,
 };
@@ -346,6 +348,7 @@ struct Markdown {
 pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
     timeline: Timeline,
+    release: Option<Release>,
     /// Which of the scroller's items each row takes. Shared with each
     /// [`Markdown`], which finds its item as the rows before it change.
     items: Rc<RefCell<Items>>,
@@ -448,6 +451,7 @@ impl Transcript {
             sessions: HashMap::new(),
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
             timeline: Timeline::default(),
+            release: None,
             items: Rc::default(),
             steps: Vec::new(),
             details: Vec::new(),
@@ -763,7 +767,7 @@ impl Transcript {
         let settled = self.is_settled(ix, entries);
         match entries.get(ix) {
             Some(entry @ (Entry::User(_) | Entry::Agent(_) | Entry::Handoff(_))) if settled => {
-                let parts = markdown_parts(entry);
+                let parts = markdown_parts(entry, ix, self.release.as_ref());
                 self.links
                     .update(cx, |links, cx| links.scan(ix, &parts, cx));
             }
@@ -781,7 +785,7 @@ impl Transcript {
     /// find searches, which can't mark text in a link, as Kit draws a link
     /// whole.
     fn shown_parts(&self, ix: usize, entry: &Entry, cx: &App) -> Vec<String> {
-        let sources = markdown_parts(entry);
+        let sources = markdown_parts(entry, ix, self.release.as_ref());
         if self.find_count() != find::Count::NoQuery {
             return sources.into_iter().map(str::to_owned).collect();
         }
@@ -990,6 +994,7 @@ impl Transcript {
     /// moved, as a discarded response's do; [`Self::sync`] builds what is
     /// there now.
     pub(crate) fn truncate(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
+        self.release = self.release.take().filter(|hold| hold.entry < from);
         let rows = self.timeline.truncate(from);
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
@@ -1050,7 +1055,10 @@ impl Transcript {
                 diff.update(tool, cx);
             }
         }
-        if let Some(step) = entries.get(ix).and_then(Entry::as_step) {
+        if let Some(step) = entries
+            .get(ix)
+            .and_then(|entry| Step::shown(entry, ix, self.release.as_ref()))
+        {
             if let Some(body) = self.bodies.iter_mut().find(|body| body.entry == ix) {
                 body.update(step, cx);
             }
@@ -1069,7 +1077,9 @@ impl Transcript {
     /// details, those it has and lacks, as its details open.
     fn open_views(&mut self, ix: usize, entries: &[Entry], cx: &mut App) {
         let (Some(step), Some(row)) = (
-            entries.get(ix).and_then(Entry::as_step),
+            entries
+                .get(ix)
+                .and_then(|entry| Step::shown(entry, ix, self.release.as_ref())),
             self.timeline.row_of(ix),
         ) else {
             return;
@@ -1346,6 +1356,13 @@ impl Transcript {
         self.remeasure(rows, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn reply_text(&self, ix: usize, cx: &App) -> String {
+        self.text(ix, 0).map_or_else(String::new, |text| {
+            text.read(cx).rendered_text().as_str().to_owned()
+        })
+    }
+
     /// How long `turn` worked, as its header says once it finishes.
     #[cfg(test)]
     pub(crate) fn took(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
@@ -1560,6 +1577,11 @@ impl Transcript {
                     let stretch = self.stretch(row, entries);
                     child_card::render(*entry, call, linked, excerpt, stretch, &handlers.open, cx)
                 }
+                Entry::Agent(message)
+                    if Release::shown(self.release.as_ref(), *entry, message.text()).is_empty() =>
+                {
+                    div().into_any_element()
+                }
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
@@ -1585,6 +1607,7 @@ impl Transcript {
                 work::render(
                     WorkRow {
                         entries: &entries[run.clone()],
+                        release: self.release.as_ref(),
                         start: run.start,
                         steps: self.steps[row],
                         details: &self.details[run.clone()],
@@ -1876,9 +1899,9 @@ struct Shown<'a> {
 /// The Markdown `entry` shows, each part to draw as an item of its own: a
 /// reply's text in the parts [`parts::split`] gives, a user message's text
 /// or a notice's detail whole, in its bubble or card.
-fn markdown_parts(entry: &Entry) -> Vec<&str> {
+fn markdown_parts<'a>(entry: &'a Entry, ix: usize, release: Option<&Release>) -> Vec<&'a str> {
     let whole = match entry {
-        Entry::Agent(message) => return parts::split(message.text()),
+        Entry::Agent(message) => return parts::split(Release::shown(release, ix, message.text())),
         Entry::User(message) => Some(message.text()).filter(|text| !text.is_empty()),
         Entry::Notice(notice) => notice.description(),
         // Only a handoff that completed shows its summary.
