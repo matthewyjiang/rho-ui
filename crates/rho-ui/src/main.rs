@@ -545,8 +545,8 @@ fn init(cx: &mut App, db: &StateDb) {
     ]);
     cx.bind_keys([
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
-        // On macOS Option+S types ß.
-        #[cfg(not(target_os = "macos"))]
+        // Option+S types ß on macOS, including in a browser.
+        #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
         KeyBinding::new("alt-s", CycleStreaming, Some("SessionView")),
         // The terminal takes these keys for the program in it: Tab moves the
         // keyboard elsewhere, and off macOS, where the app's shortcuts take

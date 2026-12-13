@@ -1,4 +1,4 @@
-//! Only the live tail can be held. The session owns all the text, including
+//! Only the active message can be held. The session owns all the text, including
 //! the suffix the transcript hasn't shown yet.
 
 use gpui_kit::App;
@@ -12,6 +12,10 @@ pub(crate) fn text(entry: &Entry) -> Option<&str> {
         Entry::Agent(message) | Entry::Thought(message) => Some(message.text()),
         _ => None,
     }
+}
+
+fn plain_notice(entry: &Entry) -> bool {
+    matches!(entry, Entry::Notice(notice) if !notice.is_card())
 }
 
 pub(crate) struct Release {
@@ -66,26 +70,40 @@ impl Transcript {
         }
     }
 
-    /// `before` is the old tail's length in entries and in message bytes.
+    /// A notice can follow an unfinished message. Use its known index on
+    /// the hot path, and look past notices on resuming buffered display.
+    pub(crate) fn before_chunk(&self, entries: &[Entry]) -> Option<(usize, usize)> {
+        let ix = match &self.release {
+            Some(hold) => hold.entry,
+            None => entries.iter().rposition(|entry| !plain_notice(entry))?,
+        };
+        Some((ix, text(entries.get(ix)?)?.len()))
+    }
+
     pub(crate) fn received(
         &mut self,
         entries: &[Entry],
         changed: Option<usize>,
-        before: (usize, usize),
+        before: Option<(usize, usize)>,
         mode: Streaming,
         cx: &mut App,
     ) {
-        let (count, bytes) = before;
-        if count > entries.len() {
+        if self.markdown.len() > entries.len() {
             // A discarded attempt is gone, not ready to show.
             self.release = None;
-        } else if mode == Streaming::Live || count != entries.len() {
+        } else if mode == Streaming::Live
+            || self.release.as_ref().is_some_and(|hold| {
+                changed.is_some_and(|ix| ix != hold.entry && !plain_notice(&entries[ix]))
+            })
+        {
             self.flush(entries, cx);
         }
         let Some(ix) = changed else { return };
-        if mode != Streaming::Live && ix + 1 == entries.len() {
+        if mode != Streaming::Live {
             if let Some(message) = text(&entries[ix]) {
-                let start = if count == entries.len() { bytes } else { 0 };
+                let start = before
+                    .filter(|(prior, _)| *prior == ix)
+                    .map_or(0, |(_, len)| len);
                 let hold = self.release.get_or_insert(Release {
                     entry: ix,
                     mode,

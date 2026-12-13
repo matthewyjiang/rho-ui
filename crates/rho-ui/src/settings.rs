@@ -273,6 +273,14 @@ pub(crate) enum Streaming {
 impl Streaming {
     pub(crate) const CHOICES: [Self; 3] = [Self::Live, Self::Paragraph, Self::Off];
 
+    fn name(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Paragraph => "paragraph",
+            Self::Off => "off",
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Live => "Live",
@@ -542,7 +550,7 @@ impl Settings {
             self.dark_theme,
             self.ui_scale.percent(),
             self.smooth_scroll.name(),
-            self.streaming.label().to_ascii_lowercase(),
+            self.streaming.name(),
             self.notifications.name(),
             self.ui_font,
             self.code_font,
@@ -689,7 +697,7 @@ fn parse(text: &str) -> Settings {
             "output_streaming" => {
                 if let Some(mode) = Streaming::CHOICES
                     .into_iter()
-                    .find(|mode| mode.label().eq_ignore_ascii_case(value))
+                    .find(|mode| mode.name() == value)
                 {
                     settings.streaming = mode;
                 }

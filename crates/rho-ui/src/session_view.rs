@@ -1126,14 +1126,12 @@ impl SessionView {
     ) {
         let asked = !self.session.inputs().is_empty();
         let replay = self.session.is_replaying();
-        let entries = self.session.entries();
-        let before = (
-            entries.len(),
-            entries
-                .last()
-                .and_then(crate::transcript::streaming::text)
-                .map_or(0, str::len),
-        );
+        let preference = cx.global::<Settings>().streaming();
+        let before = if !replay && preference != crate::settings::Streaming::Live {
+            self.transcript.before_chunk(self.session.entries())
+        } else {
+            None
+        };
         let changed = self.session.apply(update);
         let building = matches!(self.loading, Loading::Ready);
         // A saved session's history goes into the session alone, with no
@@ -1146,7 +1144,7 @@ impl SessionView {
         // A new entry gets its row in `after_change`.
         if building {
             let mode = if !replay && self.session.state().is_busy() {
-                cx.global::<Settings>().streaming()
+                preference
             } else {
                 crate::settings::Streaming::Live
             };
@@ -1194,9 +1192,7 @@ impl SessionView {
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => {}
             // Shown before: what it showed, and what was typed, stay.
             Err(error) if self.loading.drawn(&self.session).is_some() => {
-                self.link = Link::Refused(error.to_string());
-                self.give_back_waiting(window, cx);
-                self.report_live(cx);
+                self.set_link(Link::Refused(error.to_string()), window, cx);
             }
             Err(error) => {
                 self.loading = Loading::Failed(error.to_string());
@@ -1279,9 +1275,11 @@ impl SessionView {
     /// prompt waiting for a connection goes back in the composer once none
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let lost = link == Link::Lost;
         self.link = link;
-        if lost {
+        if matches!(self.link, Link::Lost | Link::Refused(_)) {
+            if let Some(entries) = self.loading.drawn(&self.session) {
+                self.transcript.flush(entries, cx);
+            }
             self.give_back_waiting(window, cx);
         }
         self.report_live(cx);

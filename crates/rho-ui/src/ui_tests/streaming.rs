@@ -93,6 +93,11 @@ fn streaming_boundaries() {
     chunk(&mut ui, Reply("Running tests"), "tests");
     ui.wait_for_label("find-count", "1 of 1");
     shown(&mut ui, 2, "");
+    ui.fake().notice(&SessionId::from("new-1"), "Connected");
+    ui.fake().stream(&SessionId::from("new-1"), Reply(" now"));
+    ui.wait_for_session("continued reply above the notice", |session| matches!(session.entries().get(2), Some(Entry::Agent(message)) if message.text() == "Running tests now"));
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "reply-2")));
     ui.open_old_session();
     let history = ui.session();
     let last = history.entries().len() - 1;
@@ -102,7 +107,7 @@ fn streaming_boundaries() {
     );
     ui.fake().stream(&SessionId::from("new-1"), Tool);
     ui.click("session-local-new-1");
-    shown(&mut ui, 2, "Running tests");
+    shown(&mut ui, 2, "Running tests now");
     assert!(ui.session().state().is_busy());
 }
 
@@ -115,12 +120,18 @@ fn streaming_interruptions() {
     shown(&mut ui, 1, "Before failure");
     ui.send("stream");
     ui.wait_for_session("second turn", |session| session.state().is_busy());
-    let ix = ui.session().entries().len();
     chunk(&mut ui, Reply("Before cancellation"), "cancellation");
+    let ix = ui.session().entries().len() - 1;
     ui.act(|window, cx| window.press("escape", cx));
     shown(&mut ui, ix, "Before cancellation");
     ui.fake().restart();
     ui.wait_for_daemon("reattachment", |fake| fake.attaches("new-1") == 2);
     ui.wait_for_session("replay", |session| !session.is_replaying());
     shown(&mut ui, ix, "Before cancellation");
+    ui.send("stream");
+    ui.wait_for_session("third turn", |session| session.state().is_busy());
+    chunk(&mut ui, Reply("Before disconnect"), "disconnect");
+    let ix = ui.session().entries().len() - 1;
+    ui.fake().stop();
+    shown(&mut ui, ix, "Before disconnect");
 }
