@@ -194,6 +194,25 @@ fn upload_fails_closed_after_selection_and_through_eof() {
         ));
         #[cfg(unix)]
         {
+            let big = dir.path().join("large");
+            let file = fs::File::create(&big).unwrap();
+            let size = u64::try_from(SelectedFile::INLINE_BYTES).unwrap() + 1;
+            file.set_len(size).unwrap();
+            let growing = Prompt::new(String::new(), vec![picked(&big)]);
+            let mut first_ack = None;
+            let result = d
+                .prepare_remote(id, &growing, UploadAction::Prompt, pending(), |p| {
+                    if p.acknowledged > 0 {
+                        assert!(
+                            first_ack.replace(p.acknowledged).is_none(),
+                            "a second chunk escaped"
+                        );
+                        file.set_len(size + 1).unwrap();
+                    }
+                })
+                .await;
+            assert!(first_ack.is_some());
+            assert!(matches!(result, Err(RemoteSendError::Source)));
             for replacement in [false, true] {
                 let changed = Prompt::new(String::new(), vec![picked(&path)]);
                 let result = d

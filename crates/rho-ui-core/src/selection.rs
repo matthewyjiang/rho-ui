@@ -67,14 +67,7 @@ impl SelectedFile {
             fingerprint: None,
         };
         let sample = if usize::try_from(source.stamp.bytes).is_ok_and(|n| n <= Self::INLINE_BYTES) {
-            let mut bytes = Vec::new();
-            (&file)
-                .take(source.stamp.bytes + 1)
-                .read_to_end(&mut bytes)?;
-            source.verify(&file)?;
-            if u64::try_from(bytes.len()).ok() != Some(source.stamp.bytes) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+            let bytes = source.read_sample(&file)?;
             source.fingerprint = Some(Sha256::digest(&bytes).into());
             Some(bytes)
         } else {
@@ -210,6 +203,16 @@ fn change_time(file: &File) -> io::Result<i64> {
 }
 
 impl Source {
+    fn read_sample(&self, file: &File) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.take(self.stamp.bytes + 1).read_to_end(&mut bytes)?;
+        self.verify(file)?;
+        if u64::try_from(bytes.len()).ok() != Some(self.stamp.bytes) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(bytes)
+    }
+
     fn verify(&self, file: &File) -> io::Result<()> {
         if stamp(file)? != self.stamp || open(&self.path)?.1 != self.stamp {
             return Err(io::ErrorKind::InvalidData.into());
@@ -243,8 +246,19 @@ impl UploadSource for Upload {
             if stamp != self.0.stamp {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            // Verify a bounded sample before releasing any of its bytes.
+            // Keep just this file, not samples for the rest of the batch.
+            let sample = if let Some(expected) = self.0.fingerprint {
+                let bytes = self.0.read_sample(&file)?;
+                if <[u8; 32]>::from(Sha256::digest(&bytes)) != expected {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                bytes.into()
+            } else {
+                bytes::Bytes::new()
+            };
             Ok(Reader {
-                fingerprint: self.0.fingerprint.map(|_| Sha256::new()),
+                sample,
                 source: self.0,
                 file: Arc::new(file),
                 pending: None,
@@ -254,10 +268,10 @@ impl UploadSource for Upload {
     }
 }
 
-// No read-ahead: the protocol requests exactly one chunk, then probes
-// EOF after the last acknowledgement. Revalidate at that probe too.
+// Stream larger files one requested chunk at a time. On both paths the
+// protocol probes EOF after the last acknowledgement; revalidate then too.
 pub(crate) struct Reader {
-    fingerprint: Option<Sha256>,
+    sample: bytes::Bytes,
     source: Arc<Source>,
     file: Arc<File>,
     pending: Option<Task<io::Result<Vec<u8>>>>,
@@ -274,15 +288,17 @@ impl AsyncRead for Reader {
         if len == 0 {
             return Poll::Ready(Ok(()));
         }
+        if !this.sample.is_empty() {
+            buf.put_slice(&this.sample.split_to(len.min(this.sample.len())));
+            return Poll::Ready(Ok(()));
+        }
         let pending = this.pending.get_or_insert_with(|| {
             let file = Arc::clone(&this.file);
             let source = Arc::clone(&this.source);
             unblock(move || {
                 let mut bytes = vec![0; len];
                 let count = (&*file).read(&mut bytes)?;
-                if count == 0 {
-                    source.verify(&file)?;
-                }
+                source.verify(&file)?;
                 bytes.truncate(count);
                 Ok(bytes)
             })
@@ -292,15 +308,6 @@ impl AsyncRead for Reader {
         let bytes = bytes?;
         if bytes.len() > len {
             return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
-        }
-        if let Some(hash) = &mut this.fingerprint {
-            if bytes.is_empty() {
-                if Some(hash.finalize_reset().into()) != this.source.fingerprint {
-                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
-                }
-            } else {
-                hash.update(&bytes);
-            }
         }
         buf.put_slice(&bytes);
         Poll::Ready(Ok(()))
@@ -333,8 +340,12 @@ mod tests {
         // Simulate a change timestamp indistinguishable from the original.
         std::sync::Arc::get_mut(&mut picked.source).unwrap().stamp = super::open(&path).unwrap().1;
         smol::block_on(async {
-            let mut reader = picked.linked().upload().unwrap().open().await.unwrap();
-            let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
+            let mut bytes = Vec::new();
+            let error = match picked.linked().upload().unwrap().open().await {
+                Ok(mut reader) => reader.read_to_end(&mut bytes).await.unwrap_err(),
+                Err(error) => error,
+            };
+            assert!(bytes.is_empty(), "changed bytes reached the protocol");
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         });
     }
