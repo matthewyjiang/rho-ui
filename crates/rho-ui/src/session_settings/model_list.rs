@@ -1017,7 +1017,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
             label_row(id).accessibility_label(heading_name(heading, cx))
         }
     };
-    row.border_t_1().border_color(theme.border).child(lane(
+    row.child(lane(
         Some(
             div()
                 .text_color(theme.foreground)
@@ -1380,27 +1380,6 @@ pub(crate) fn runtime_id(runtime: Runtime) -> &'static str {
     }
 }
 
-fn reason_item(lines: &str, runtime: Option<Runtime>, row: usize, cx: &App) -> ListItem {
-    let n = row.saturating_sub(1);
-    let id = match (runtime, n) {
-        (Some(runtime), 0) => format!("model-reason-{}", runtime_id(runtime)),
-        (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
-        (None, n) => format!("model-reason-{n}"),
-    };
-    label_row(id)
-        .accessibility_label(lines.replace('\n', " "))
-        // Its lines fill the row.
-        .py_0()
-        .child(lane(
-            None,
-            v_flex()
-                .text_size(REASON_TEXT)
-                .line_height(REASON_LEADING)
-                .text_color(cx.theme().muted_foreground)
-                .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
-        ))
-}
-
 impl ListDelegate for ModelList {
     type Item = ListItem;
 
@@ -1455,7 +1434,26 @@ impl ListDelegate for ModelList {
                 provider_item(&provider, fold, at, dragged.as_ref(), cx)
             }
             // Lines of the reason, which follows its runtime's heading.
-            Row::Reason(lines) => reason_item(lines, runtime, ix.row, cx),
+            Row::Reason(lines) => {
+                let n = ix.row.saturating_sub(1);
+                let id = match (runtime, n) {
+                    (Some(runtime), 0) => format!("model-reason-{}", runtime_id(runtime)),
+                    (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
+                    (None, n) => format!("model-reason-{n}"),
+                };
+                label_row(id)
+                    .accessibility_label(lines.replace('\n', " "))
+                    // Its lines fill the row.
+                    .py_0()
+                    .child(lane(
+                        None,
+                        v_flex()
+                            .text_size(REASON_TEXT)
+                            .line_height(REASON_LEADING)
+                            .text_color(theme.muted_foreground)
+                            .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
+                    ))
+            }
             Row::Default { resolves_to } => ListItem::new("model-started-default")
                 .rounded(theme.radius)
                 .check_icon(IconName::Check)
@@ -1471,11 +1469,7 @@ impl ListDelegate for ModelList {
                     h_flex()
                         .gap(space::SIBLING)
                         .justify_between()
-                        .child(
-                            Label::new("Default")
-                                .when(checked, gpui_kit::base::StyledExt::font_semibold)
-                                .truncate(),
-                        )
+                        .child(Label::new("Default").truncate())
                         .children(resolves_to.clone().map(|name| {
                             Label::new(name)
                                 .text_xs()
@@ -1516,11 +1510,7 @@ impl ListDelegate for ModelList {
                         h_flex()
                             .gap(space::SIBLING)
                             .justify_between()
-                            .child(
-                                Label::new(label.clone())
-                                    .when(checked, gpui_kit::base::StyledExt::font_semibold)
-                                    .truncate(),
-                            )
+                            .child(Label::new(label.clone()).truncate())
                             .children(mark),
                     ))
             }

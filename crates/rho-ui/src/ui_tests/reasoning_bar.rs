@@ -7,6 +7,7 @@ use std::path::Path;
 use gpui_kit::{Bounds, Pixels, Point};
 
 use super::*;
+use crate::design::space;
 
 /// The levels of [`FIVE_LEVELS`], as Claude's largest models offer them.
 const LEVELS: [&str; 5] = [
@@ -64,10 +65,11 @@ fn the_reasoning_levels_fit_the_panel_or_become_a_menu() {
                 "{level} {bounds:?} is inside the panel {panel:?}"
             );
         }
-        let fast = window.find("config-fast_mode").bounds();
-        assert!(
-            fast.top() >= levels[4].bottom() && fast.right() <= panel.right(),
-            "Fast mode has its own row below the levels"
+        let gap = window.find("config-fast_mode").bounds().left() - levels[4].right();
+        assert_eq!(
+            gap,
+            space::PART.to_pixels(window.rem_size()),
+            "the levels fill the band up to fast mode"
         );
         assert_eq!(checked(window, "config-reasoning-medium"), Some(true));
     });

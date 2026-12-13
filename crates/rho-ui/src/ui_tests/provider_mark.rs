@@ -53,13 +53,6 @@ fn the_model_button_marks_the_models_provider() {
             is_visible(window, mark) && draft_on(app, &model, cx)
         });
         shots(&mut ui, provider);
-        search(&mut ui, "opus");
-        assert_eq!(
-            ui.label("config-adjustment-target"),
-            Some(format!("GPT-6.2 · {provider}")),
-            "even when the checked row is filtered out"
-        );
-        ui.act(|window, cx| window.press("escape", cx));
     }
 
     search(&mut ui, "opus");

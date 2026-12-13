@@ -39,27 +39,6 @@ fn the_settings_panel_keeps_both_bars_in_a_short_window() {
     });
     shoot_settled(&mut ui, "child");
     ui.act(|window, _| assert_above_button(window, "config-started-mode"));
-
-    // Room for the 22-rem list, but not for both it and the scope switch.
-    ui.act(|window, cx| {
-        let footer = window.viewport_size().height - window.find("config-panel").bounds().top();
-        let rem = window.rem_size();
-        window.resize(size(rem * 62., footer + rem * 24.));
-        window.bounds_changed(cx);
-    });
-    ui.wait_until("the two columns", |window, _, _| {
-        is_visible(window, "config-adjustment-target")
-    });
-    ui.settle();
-    ui.act(|window, _| {
-        let browser = window.find("config-browser").bounds();
-        let panel = window.find("config-panel-content").bounds();
-        assert!(
-            browser.bottom() <= panel.bottom(),
-            "browser {browser:?} overflows {panel:?}"
-        );
-        assert_above_button(window, "config-started-mode");
-    });
 }
 
 /// Asserts the panel, with its surface's padding and the popover's gap

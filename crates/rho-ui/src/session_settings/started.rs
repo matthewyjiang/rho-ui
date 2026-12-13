@@ -6,7 +6,10 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button, h_flex, label::Label, v_flex, ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    label::Label,
+    v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -18,6 +21,7 @@ use rho_ui_core::{
     StartedSessionChange, StartedSessionDefaults,
 };
 
+use super::model_list::{lane, ROW_INSET};
 use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
 use crate::design::{space, CHROME};
@@ -125,16 +129,22 @@ pub(super) fn band(
     cx: &App,
 ) -> impl IntoElement {
     h_flex()
-        .p(space::PART)
-        .gap(space::SIBLING)
-        .child(
-            Label::new(label.into())
-                .text_sm()
-                .text_color(cx.theme().foreground)
-                .flex_1()
-                .truncate(),
-        )
-        .child(controls)
+        .py(space::PART)
+        .pl(ROW_INSET)
+        .pr(space::PART)
+        .child(lane(
+            None,
+            h_flex()
+                .gap(space::SIBLING)
+                .child(
+                    Label::new(label.into())
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(controls),
+        ))
 }
 
 /// The sessions' level as a [`LevelRow`]: `Default`, then `levels`. A
@@ -222,6 +232,7 @@ fn mode_menu(
         .collect();
     choice_menu(
         Button::new("config-started-mode")
+            .ghost()
             .with_size(CHROME)
             .label(label),
         availability,

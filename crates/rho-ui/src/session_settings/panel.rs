@@ -1,6 +1,10 @@
-//! The model browser and the adjustments for its current scope. Wide
-//! panels keep the target and controls beside the results. In tight spaces
-//! the list yields height to a compact strip of the same adjustments.
+//! The settings panel's layout: the switch over the model list that says
+//! whose model it picks, the list, and the band under it of what goes with
+//! the choice: the session's reasoning and fast mode, or the reasoning
+//! level and mode of the sessions it starts ([`started`]); for a runtime
+//! that sets its own reasoning, the options of its agent a person chooses
+//! ([`runtime_options`]). The list takes the height the window
+//! leaves above the panel's button, so both bars always show.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,17 +14,14 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _},
     h_flex,
-    label::Label,
     list::{List, ListState},
-    switch::Switch,
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rems, Anchor, AnyElement, App, ClickEvent, Decorations, Edges, Entity,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent,
-    ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled,
-    WeakEntity, Window,
+    ParentElement as _, Pixels, Rems, Styled, WeakEntity, Window,
 };
 use rho_ui_core::{Kind, OptionChange, ReasoningLevel, SessionOptions};
 
@@ -31,9 +32,15 @@ use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSetti
 use crate::design::{space, CHROME, DISABLED_OPACITY};
 use crate::segmented;
 
-/// One column fits the model search and five reasoning levels even at
-/// 175% in the narrowest window. A second column takes the adjustments
-/// when both fit without shrinking the model list.
+/// The width of the settings panel, which the list fills, when the window
+/// has room ([`content_width`]): ten rows of model names (Claude Fable 5.2,
+/// Kimi K3) with room for a provider id, and reasoning levels side by side
+/// beside fast mode, measured as [`segmented::fits`] does. Five, as
+/// Claude's largest models offer, fit at every UI scale even in the
+/// narrowest window: at 175% they take 525 px of its 613 in `DejaVu Sans`,
+/// the widest font measured. Seven fit at 100% in a window with room in
+/// Ubuntu (391 px of 396) and Liberation Sans (380), not in `DejaVu Sans`
+/// (412), which shows them as a menu.
 const PANEL_WIDTH: Rems = Rems(28.);
 
 /// The panel's edge to its parts: the list's rows, the search field and
@@ -147,8 +154,6 @@ impl Band {
 /// What the panel shows besides the list, read from the settings as the
 /// panel button renders.
 pub(super) struct Panel {
-    pub(super) title: (SharedString, SharedString),
-    pub(super) mode_fixed: Option<SharedString>,
     /// The switch over the list, while the sessions it starts can be
     /// chosen for: their choice, and whose model the list picks.
     pub(super) started: Option<(Shown, Picking)>,
@@ -189,74 +194,22 @@ pub(super) fn render_panel(
         .started
         .as_ref()
         .map(|(_, picking)| scope_switch(*picking, panel.kind, settings, window, cx));
-    let rem = window.rem_size();
-    let most = panel.room.most_height(window);
-    let layout = Layout::for_window(most, window);
-    let split = layout == Layout::Split;
-    let controls = if split {
-        width - (space::GROUP * 2.).to_pixels(rem)
-    } else {
-        width
-    };
-    let child = panel
-        .started
-        .as_ref()
-        .filter(|(_, picking)| *picking == Picking::Started);
-    let band = match child {
-        Some((started, _)) => Some(
-            started::render_band(started, panel, options, settings, controls, window, cx)
+    let band = match &panel.started {
+        Some((started, Picking::Started)) => Some(
+            started::render_band(started, panel, options, settings, width, window, cx)
                 .into_any_element(),
         ),
-        None if panel.sets_own_reasoning => panel
-            .runtime_options
-            .as_ref()
+        _ if panel.sets_own_reasoning => (panel.runtime_options.as_ref())
             .map(|view| runtime_options::render_band(view, settings, window, cx)),
-        None => own_band(options, &panel.band, settings, controls, layout, window, cx),
-    };
-    let browser = div()
-        .id("config-browser")
-        .test_support()
-        .w(width)
-        .min_h(LIST_LEAST)
-        .child(List::new(models).search_placeholder("Search models, providers or runtimes"));
-    let content = if split {
-        let mode = options
-            .permission_mode()
-            .filter(|_| child.is_none())
-            .map(|modes| {
-                started::band(
-                    "Permission mode",
-                    super::mode_menu(
-                        modes,
-                        panel.availability,
-                        panel.mode_fixed.clone(),
-                        settings,
-                        super::ModeButton::Inspector,
-                        cx,
-                    ),
-                    cx,
-                )
-            });
-        let inspector = inspector(panel, width, band, mode, cx);
-        h_flex()
-            .items_stretch()
-            .h(LIST_HEIGHT)
-            .min_h(LIST_LEAST)
-            .child(browser)
-            .child(inspector)
-            .into_any_element()
-    } else {
-        v_flex()
-            .min_h_0()
-            .child(browser.h(LIST_HEIGHT))
-            .children(band)
-            .into_any_element()
+        _ => own_band(options, &panel.band, settings, width, window, cx),
     };
     v_flex()
         .id("config-panel-content")
         .test_support()
-        .w(if split { width * 2. } else { width })
-        .when_some(most, Styled::max_h)
+        .w(width)
+        .when_some(panel.room.most_height(window), |this, most| {
+            this.max_h(most)
+        })
         // A drag of a model group that drops anywhere but on another
         // group's label ends there: the groups fold as they were.
         .on_mouse_up(MouseButton::Left, end_drag(models))
@@ -270,53 +223,14 @@ pub(super) fn render_panel(
                 cx.stop_propagation();
             }
         })
-        .children(scope.map(|scope| {
-            h_flex()
-                .justify_center()
-                .pb(space::PART)
-                .child(div().w(width).child(scope))
-        }))
-        .child(content)
-}
-
-fn inspector(
-    panel: &Panel,
-    width: Pixels,
-    band: Option<AnyElement>,
-    mode: Option<impl IntoElement>,
-    cx: &App,
-) -> impl IntoElement {
-    let (runtime, name) = &panel.title;
-    v_flex()
-        .id("config-adjustments")
-        .overflow_y_scroll()
-        .w(width)
-        .bg(cx.theme().secondary)
-        .rounded(cx.theme().radius)
-        .p(space::GROUP)
-        .gap(space::SIBLING)
+        .children(scope)
         .child(
-            v_flex()
-                .gap(space::PART)
-                .child(
-                    Label::new(runtime.clone())
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate(),
-                )
-                .child(
-                    div()
-                        .id("config-adjustment-target")
-                        .test_support()
-                        .aria_label(name.clone())
-                        .text_lg()
-                        .font_semibold()
-                        .truncate()
-                        .child(name.clone()),
-                ),
+            // The one part that gives way to a short window.
+            div().h(LIST_HEIGHT).min_h(LIST_LEAST).child(
+                List::new(models).search_placeholder("Search models, providers or runtimes"),
+            ),
         )
         .children(band)
-        .children(mode)
 }
 
 /// Ends the drag of a model group, if one is on, wherever the mouse
@@ -368,42 +282,8 @@ fn scope_switch(
     });
     div()
         .flex_shrink_0()
+        .pb(space::PART)
         .child(segmented::group("config-scope", "Whose model", items).w_full())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    Compact,
-    Split,
-}
-
-impl Layout {
-    fn for_window(most: Option<Pixels>, window: &Window) -> Self {
-        let clear = kept_clear(window);
-        let rem = window.rem_size();
-        if window.viewport_size().width - clear.left - clear.right
-            >= (PANEL_WIDTH * 2.).to_pixels(rem)
-            && most.is_some_and(|height| height >= LIST_HEIGHT.to_pixels(rem))
-        {
-            Self::Split
-        } else {
-            Self::Compact
-        }
-    }
-}
-
-fn reasoning_for<'a>(
-    options: &'a SessionOptions,
-    band: &'a Band,
-) -> Option<(&'a [ReasoningLevel], Option<ReasoningLevel>)> {
-    match band {
-        Band::ForSwitch { levels, current } => {
-            (!levels.is_empty()).then_some((levels.as_slice(), *current))
-        }
-        Band::Open | Band::Off | Band::AfterSwitch => options
-            .reasoning()
-            .map(|reasoning| (reasoning.available(), Some(reasoning.current()))),
-    }
 }
 
 /// The band under the session's own list: its model's reasoning levels,
@@ -416,12 +296,17 @@ fn own_band(
     band: &Band,
     settings: &WeakEntity<SessionSettings>,
     width: Pixels,
-    layout: Layout,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let reasoning = reasoning_for(options, band);
-    let split = layout == Layout::Split;
+    let reasoning = match band {
+        Band::ForSwitch { levels, current } => {
+            (!levels.is_empty()).then_some((levels.as_slice(), *current))
+        }
+        Band::Open | Band::Off | Band::AfterSwitch => options
+            .reasoning()
+            .map(|reasoning| (reasoning.available(), Some(reasoning.current()))),
+    };
     let fast_mode = options.fast_mode();
     if reasoning.is_none() && fast_mode.is_none() {
         return None;
@@ -434,39 +319,16 @@ fn own_band(
         + fast_mode.map_or(Pixels::default(), |_| {
             rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
         });
-    let mut room = if split {
-        width - (space::PART * 2.).to_pixels(rem)
-    } else {
-        width - beside
-    };
+    let room = width - beside;
     let fast_toggle = fast_mode.map(|on| {
-        let settings = settings.clone();
-        let change = move |on: &bool, window: &mut Window, cx: &mut App| {
-            let _ = settings.update(cx, |this, cx| {
-                this.request(Change::Own(OptionChange::FastMode(*on)), window, cx);
-            });
-        };
-        if split {
-            return started::band(
-                "Fast mode",
-                Switch::new("config-fast_mode")
-                    .accessibility_label("Fast mode")
-                    .checked(on)
-                    .disabled(fast_off)
-                    .on_change(change),
-                cx,
-            )
-            .into_any_element();
-        }
+        // Give the icon its name only if no level has to move into a menu.
         let show_name = reasoning.is_none_or(|(levels, _)| {
             let labels = levels.iter().map(|level| level.label());
             segmented::fits(labels.chain(["Fast mode"]), room, window, cx)
         });
-        if show_name {
-            room -= segmented::required_width(["Fast mode"], window, cx);
-        }
+        let settings = settings.clone();
         Toggle::new("config-fast_mode")
-            .outline()
+            .ghost()
             .with_size(CHROME)
             .icon(Lucide::Zap)
             .when(show_name, |toggle| {
@@ -475,10 +337,14 @@ fn own_band(
             .tooltip("Fast mode")
             .checked(on)
             .disabled(fast_off)
+            // Kit's toggle doesn't dim when disabled (gpui-component
+            // 0.12.0's `button/toggle.rs`).
             .when(fast_off, |toggle| toggle.opacity(DISABLED_OPACITY))
-            .on_click(change)
-            .ml_auto()
-            .into_any_element()
+            .on_click(move |on: &bool, window, cx| {
+                let _ = settings.update(cx, |this, cx| {
+                    this.request(Change::Own(OptionChange::FastMode(*on)), window, cx);
+                });
+            })
     });
     let levels = reasoning.map(|(levels, current)| {
         let choices = levels
@@ -505,11 +371,10 @@ fn own_band(
             .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .when(split, |this| this.flex_col().items_stretch())
                     .p(space::PART)
                     .gap(space::PART)
-                    .children(levels.map(|levels| h_flex().flex_grow(1.).min_w_0().child(levels)))
-                    .children(fast_toggle),
+                    .children(levels)
+                    .children(fast_toggle.map(Styled::ml_auto)),
             )
             .when(matches!(band, Band::AfterSwitch), |this| {
                 this.child(started::note(
@@ -556,13 +421,10 @@ pub(super) fn reasoning_row<T: PartialEq + Copy>(
         choices,
         availability,
     } = row;
-    let needed = segmented::required_width(choices.iter().map(|choice| choice.label), window, cx);
-    if needed > room {
+    let labels = choices.iter().map(|choice| choice.label);
+    if !segmented::fits(labels, room, window, cx) {
         let named = choices.iter().find(|choice| choice.value == current);
-        let label = named.map_or_else(
-            || "Reasoning".to_owned(),
-            |choice| format!("Reasoning: {}", choice.label),
-        );
+        let label = named.map_or("Choose level", |choice| choice.label);
         let entries = choices
             .into_iter()
             .map(|choice| MenuChoice {
@@ -572,7 +434,11 @@ pub(super) fn reasoning_row<T: PartialEq + Copy>(
             })
             .collect();
         return choice_menu(
-            Button::new(id).ghost().with_size(CHROME).label(label),
+            Button::new(id)
+                .ghost()
+                .with_size(CHROME)
+                .label(label)
+                .accessibility_label(format!("Reasoning, {label}")),
             availability,
             Anchor::BottomLeft,
             entries,
@@ -603,16 +469,9 @@ pub(super) fn reasoning_row<T: PartialEq + Copy>(
             .flex_grow(1.)
         })
         .collect();
-    let group = segmented::group(id, "Reasoning", items).flex_1().min_w_0();
-    let caption = segmented::required_width(["Reasoning"], window, cx);
-    h_flex()
+    segmented::group(id, "Reasoning", items)
         .flex_1()
         .min_w_0()
-        .gap(space::SIBLING)
-        .when(needed + caption <= room, |row| {
-            row.child(Label::new("Reasoning").text_sm().flex_shrink_0())
-        })
-        .child(group)
         .into_any_element()
 }
 
