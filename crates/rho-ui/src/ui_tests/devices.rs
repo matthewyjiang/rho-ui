@@ -125,7 +125,7 @@ fn a_phone_pairs_by_the_code_shown() {
         expiry.is_some_and(|expiry| expiry.starts_with("Works once · expires in ")),
         "it counts down"
     );
-    let shot = ui.shot("code");
+    let shot = ui.save_shot("code");
     assert_eq!(
         decode_qr(&mut ui, "pairing-qr-local", &shot),
         [pairing.as_str()],
