@@ -124,9 +124,13 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
         assert!(
             matches!(d.dispatch_upload(&id, &prepared).await, Ok(UploadReceipt::Steer(id)) if id == receipt)
         );
-        assert_eq!(fake.steers(TUI_SESSION).len(), 1);
+        let requests = fake.steers(TUI_SESSION);
+        let [_, accepted, repeated] = requests.as_slice() else {
+            panic!("stale, accepted and repeated requests")
+        };
+        assert_eq!(accepted, repeated);
         assert!(
-            matches!(fake.steers(TUI_SESSION)[0].attachments(),[Attachment::File(file)] if file.uri()=="file:///C:/Rho%20UI/1/0")
+            matches!(accepted.attachments(), [Attachment::File(file)] if file.uri() == "file:///C:/Rho%20UI/1/0")
         );
         fake.steer_with_text_alone();
         let (earlier, _events) = connect(&fake).await;

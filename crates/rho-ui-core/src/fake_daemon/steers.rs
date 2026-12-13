@@ -16,8 +16,8 @@ use crate::Prompt;
 /// The steers the daemon received.
 #[derive(Debug, Default)]
 pub(super) struct FakeSteers {
-    /// How many it accepted, which names each.
-    accepted: u64,
+    /// Sequence for naming new steers; a retry reuses its original ID.
+    sequence: u64,
     /// Whether it acts as a rho from before `steer_attachments`.
     text_alone: bool,
     /// What each carried, by session, oldest first.
@@ -31,23 +31,28 @@ impl FakeSteers {
         !self.text_alone
     }
 
-    /// Records `query` and names it.
+    pub(super) fn record(&mut self, query: &SessionSteerQuery) {
+        let session = query.params.session.as_str().to_owned();
+        self.received
+            .entry(session)
+            .or_default()
+            .push(Prompt::from_wire(&user_content(query)));
+    }
+
+    /// Names a new steer.
     ///
     /// # Errors
     ///
     /// `InvalidParams` for attachments, while it steers with text alone.
-    pub(super) fn receive(&mut self, query: &SessionSteerQuery) -> Result<SteerId, RpcError> {
-        let session = query.params.session.as_str().to_owned();
-        let received = self.received.entry(session).or_default();
-        received.push(Prompt::from_wire(&user_content(query)));
+    pub(super) fn name(&mut self, query: &SessionSteerQuery) -> Result<SteerId, RpcError> {
         if self.text_alone && !query.attachments.is_empty() {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 "this daemon steers with text alone",
             ));
         }
-        self.accepted += 1;
-        Ok(SteerId::new(format!("steer-{}", self.accepted)))
+        self.sequence += 1;
+        Ok(SteerId::new(format!("steer-{}", self.sequence)))
     }
 }
 

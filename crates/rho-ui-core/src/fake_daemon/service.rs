@@ -1459,6 +1459,7 @@ impl Service for Fake {
         query: SessionSteerQuery,
     ) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
+        state.steers.record(&query);
         state.require(&query.params.session, SessionCapability::Steer)?;
         if let Some(key) = &query.idempotency_key {
             if let Some(id) = state.session(&query.params.session)?.staged.get(key) {
@@ -1471,7 +1472,7 @@ impl Service for Fake {
                 return Err(not_steerable());
             }
         }
-        let id = state.steers.receive(&query)?;
+        let id = state.steers.name(&query)?;
         let content = steers::user_content(&query);
         let params = query.params;
         let date = state.next_date();
