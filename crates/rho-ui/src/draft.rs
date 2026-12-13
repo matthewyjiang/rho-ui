@@ -131,6 +131,7 @@ pub(crate) struct DraftSettings {
 struct Destination {
     checkout: Checkout,
     projects: Vec<PathBuf>,
+    selection: u64,
 }
 
 /// The draft's session.
@@ -181,7 +182,7 @@ pub(crate) struct DraftView {
     queued: Option<(Prompt, Destination)>,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
-    launching: Option<Destination>,
+    launching: Option<(Destination, Box<DraftSettings>)>,
     /// Whether the send under way goes to the project's checkout itself,
     /// whichever checkout the user last chose: the creator New agent…
     /// starts writes a project's agent where the Agents page reads it.
@@ -218,7 +219,7 @@ impl DraftView {
     /// A draft for a session in `start`, which the user can move to any of
     /// `projects`, on any of `machines`.
     pub(crate) fn new(
-        start: Pick,
+        (start, recovered): (Pick, Option<Entity<ComposerState>>),
         workspaces: &Entity<Workspaces>,
         projects: &Entity<Projects>,
         machines: &Entity<Machines>,
@@ -229,7 +230,15 @@ impl DraftView {
         let cwd = start.cwd();
         let picker =
             cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, start, window, cx));
-        Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
+        Self::with_picker(
+            picker,
+            (cwd, recovered),
+            workspaces,
+            machines,
+            auths,
+            window,
+            cx,
+        )
     }
 
     /// A lead's draft on `machine`, whose session opens in the leads root
@@ -248,7 +257,7 @@ impl DraftView {
             ProjectPicker::for_lead(workspaces, projects, machines, machine.clone(), window, cx)
         });
         let cwd = Place::new(machine, PathBuf::new());
-        Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
+        Self::with_picker(picker, (cwd, None), workspaces, machines, auths, window, cx)
     }
 
     /// A draft in `cwd` with `picker`, which says whether it is a
@@ -262,7 +271,7 @@ impl DraftView {
 
     fn with_picker(
         picker: Entity<ProjectPicker>,
-        cwd: Place,
+        (cwd, recovered): (Place, Option<Entity<ComposerState>>),
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
         auths: Entity<Auths>,
@@ -271,7 +280,12 @@ impl DraftView {
     ) -> Self {
         let kind = picker.read(cx).kind(cx);
         let remote = machines.read(cx).remote_label(&cwd.machine);
-        let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
+        let composer = if let Some(composer) = recovered {
+            composer.update(cx, |composer, cx| composer.restart(remote, cx));
+            composer
+        } else {
+            cx.new(|cx| ComposerState::new(remote, window, cx))
+        };
         let input = composer.read(cx).input().clone();
         let mut subscriptions = vec![
             cx.subscribe_in(
@@ -634,6 +648,7 @@ impl DraftView {
         Destination {
             checkout: self.picker.read(cx).checkout(cx),
             projects: self.added_dirs(cx),
+            selection: self.composer.read(cx).selection(),
         }
     }
 
@@ -643,7 +658,19 @@ impl DraftView {
         let composer = self.composer.read(cx);
         if composer.can_send(cx)
             && composer.prompt(cx) == *prompt
-            && self.launching.as_ref() == Some(&self.destination(cx))
+            && self.launching.as_ref().is_some_and(|(destination, saved)| {
+                let SessionState::Open {
+                    session, settings, ..
+                } = &self.state
+                else {
+                    return false;
+                };
+                let settings = settings.read(cx);
+                *destination == self.destination(cx)
+                    && !settings.changing()
+                    && session.options() == saved.options.as_ref()
+                    && settings.started_picked() == saved.started.as_ref()
+            })
         {
             return true;
         }
@@ -971,19 +998,11 @@ impl DraftView {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn recover(
-        &mut self,
-        prompt: Prompt,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub(crate) fn recoverable(&self, cx: &App) -> Option<Entity<ComposerState>> {
         self.composer
-            .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
-        self.fail(
-            "The destination changed. Check the conversation and choose where to send again."
-                .into(),
-            cx,
-        );
+            .read(cx)
+            .has_upload()
+            .then(|| self.composer.clone())
     }
 
     /// Sends `text` as the session's first message, as though the user
@@ -1062,7 +1081,7 @@ impl DraftView {
                         options: session.options().cloned(),
                         started: settings.read(cx).started_picked().cloned(),
                     });
-                    self.launching = Some(destination);
+                    self.launching = Some((destination, settings.clone()));
                     self.error = None;
                     cx.emit(DraftEvent::StartIn { settings, prompt });
                 }
@@ -1130,9 +1149,8 @@ fn show_open(
     });
 }
 
-#[cfg(any(test, not(target_family = "wasm")))]
+#[cfg(test)]
 impl DraftView {
-    #[cfg(test)]
     /// Whether a message the user sent waits for the session, for UI tests.
     pub(crate) fn waits_to_send(&self) -> bool {
         self.queued.is_some()

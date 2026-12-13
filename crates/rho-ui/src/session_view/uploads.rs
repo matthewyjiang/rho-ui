@@ -13,6 +13,7 @@ use crate::composer::{paths, update_required};
 pub(super) struct Upload {
     ticket: Rc<()>,
     original: Prompt,
+    restored: Option<u64>,
     action: UploadAction,
     phase: Phase,
 }
@@ -40,12 +41,13 @@ impl SessionView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Prompt> {
-        if let Some(Outgoing::Upload(upload)) = self.outgoing.take() {
-            self.give_back(upload.original, window, cx);
-        }
-        let prompt = self.composer.read(cx).prompt(cx);
-        self.needs_upload(&prompt).then_some(prompt)
+    ) -> Option<Entity<crate::composer::ComposerState>> {
+        self.restore_uncertain(window, cx);
+        self.outgoing = None;
+        self.composer
+            .read(cx)
+            .has_upload()
+            .then(|| self.composer.clone())
     }
 
     pub(super) fn needs_upload(&self, prompt: &Prompt) -> bool {
@@ -115,6 +117,7 @@ impl SessionView {
         self.outgoing = Some(Outgoing::Upload(Upload {
             ticket: Rc::clone(&ticket),
             original: original.clone(),
+            restored: None,
             action: action.clone(),
             phase: Phase::Preparing {
                 _cancel: cancel,
@@ -223,6 +226,22 @@ impl SessionView {
         .detach();
     }
 
+    /// A connection may be down indefinitely. Make the original editable
+    /// now, keeping its receipt for a later connection, never a resend.
+    fn restore_uncertain(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(Outgoing::Upload(upload)) = &mut self.outgoing else {
+            return;
+        };
+        if upload.restored.is_some() || matches!(upload.phase, Phase::Preparing { .. }) {
+            return;
+        }
+        upload.restored = Some(self.composer.update(cx, |composer, cx| {
+            composer.give_back(upload.original.clone(), window, cx);
+            composer.uncertain(cx);
+            composer.selection()
+        }));
+    }
+
     pub(super) fn check_receipt(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(Upload {
             phase: Phase::Unconfirmed(prepared),
@@ -231,13 +250,11 @@ impl SessionView {
         else {
             return;
         };
-        if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
-            || (self.link == Link::Following && self.session.is_attaching())
+        if matches!(
+            self.link,
+            Link::Reconnecting | Link::Waiting(_) | Link::Lost
+        ) || (self.link == Link::Following && self.session.is_attaching())
         {
-            return;
-        }
-        if self.link != Link::Following {
-            self.finish_upload(Err(RemoteSendError::Uncertain), window, cx);
             return;
         }
         let prepared = Arc::clone(prepared);
@@ -270,6 +287,7 @@ impl SessionView {
     }
 
     pub(super) fn interrupt_upload(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.restore_uncertain(window, cx);
         if let Some(Outgoing::Fork(question)) = &self.outgoing {
             let prompt = question.as_ref().clone();
             self.outgoing = None;
@@ -307,6 +325,16 @@ impl SessionView {
         let Some(Outgoing::Upload(upload)) = self.outgoing.take() else {
             return;
         };
+        if let Some(selection) = upload.restored {
+            if result.is_ok() {
+                self.composer.update(cx, |composer, cx| {
+                    composer.confirmed(&upload.original, selection, window, cx);
+                });
+            } else {
+                self.after_change(window, cx);
+                return;
+            }
+        }
         match result {
             Ok(UploadReceipt::Prompt(turn)) => {
                 // A historical receipt proves delivery, not which turn is live.

@@ -86,6 +86,7 @@ pub(crate) struct ComposerState {
     refusal: Option<SharedString>,
     /// Only dismissal or an explicit new send clears a lost receipt.
     delivery: Option<SharedString>,
+    unsupported: Option<u64>,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
     /// Serializes batches from successive drops, picks and pastes.
@@ -264,6 +265,7 @@ impl ComposerState {
             next_id: 0,
             refusal: None,
             delivery: None,
+            unsupported: None,
             reads: Vec::new(),
             files: VecDeque::new(),
             commands: Vec::new(),
@@ -438,7 +440,27 @@ impl ComposerState {
         cx.notify();
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn confirmed(
+        &mut self,
+        original: &Prompt,
+        selection: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.selection() == selection && self.can_send(cx) && self.prompt(cx) == *original {
+            self.take(window, cx);
+        } else {
+            self.delivery =
+                Some("Delivery confirmed. Check the draft before sending again.".into());
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
+        if self.remote != remote {
+            self.unsupported = None;
+        }
         self.remote = remote;
         cx.notify();
     }
@@ -455,13 +477,51 @@ impl ComposerState {
         daemon: &rho_ui_core::Daemon,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        if let (Some(target), Some(file)) = (&self.remote, paths(prompt).next()) {
-            if !daemon.info().uploads_attachments() {
-                self.refuse(update_required(target, file), cx);
-                return false;
-            }
+        self.unsupported = None;
+        if self.remote.is_some()
+            && paths(prompt).next().is_some()
+            && !daemon.info().uploads_attachments()
+        {
+            self.unsupported = self
+                .attachments
+                .iter()
+                .find(|item| by_path(&item.attachment))
+                .map(|item| item.id);
+            cx.notify();
+            return false;
         }
         true
+    }
+
+    fn update_warning(&self) -> Option<SharedString> {
+        let id = self.unsupported?;
+        let item = self.attachments.iter().find(|item| item.id == id)?;
+        let Attachment::File(file) = &item.attachment else {
+            return None;
+        };
+        Some(update_required(self.remote.as_ref()?, file.name()).into())
+    }
+
+    pub(crate) fn selection(&self) -> u64 {
+        self.next_id
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn has_upload(&self) -> bool {
+        !self.files.is_empty()
+            || self
+                .attachments
+                .iter()
+                .any(|item| by_path(&item.attachment))
+    }
+
+    pub(crate) fn restart(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
+        self.mcp = mcp::Mcp::default();
+        self.commands.clear();
+        self.attach_refused = None;
+        self.unsupported = None;
+        self.menu = None;
+        self.set_remote(remote, cx);
     }
 
     /// The text box. Its `PressEnter` event (without Shift) is the send
@@ -549,6 +609,7 @@ impl ComposerState {
         self.attachments.clear();
         self.quotes.clear();
         self.delivery = None;
+        self.unsupported = None;
         self.refusal = None;
         cx.notify();
         prompt
@@ -739,6 +800,9 @@ impl ComposerState {
             self.attachments.remove(at).preview.release(cx);
         }
         self.reads.retain(|read| read.id != id);
+        if self.unsupported == Some(id) {
+            self.unsupported = None;
+        }
         cx.notify();
     }
 
@@ -980,6 +1044,7 @@ impl Composer {
         let why = composer
             .delivery
             .clone()
+            .or_else(|| composer.update_warning())
             .or_else(|| composer.refusal.clone())?;
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
@@ -989,7 +1054,8 @@ impl Composer {
                     .small()
                     .on_close(move |_, _, cx| {
                         state.update(cx, |state, cx| {
-                            if state.delivery.take().is_none() {
+                            if state.delivery.take().is_none() && state.unsupported.take().is_none()
+                            {
                                 state.refusal = None;
                             }
                             cx.notify();
@@ -1298,7 +1364,6 @@ pub(crate) fn paths(prompt: &Prompt) -> impl Iterator<Item = &str> {
         })
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn update_required(target: &str, file: &str) -> String {
     format!("Update Rho on {target} or remove {file} to send this message.")
 }

@@ -69,6 +69,7 @@ impl DaemonError {
             Self::Offline(_) => Redial::Again,
             Self::Bridge(BridgeRefusal::Certificate { .. })
             | Self::Unreachable(_)
+            | Self::SessionMissing(_)
             | Self::Refused(_)
             | Self::Busy(_)
             | Self::Stopping(_)

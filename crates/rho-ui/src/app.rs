@@ -72,6 +72,7 @@ use crate::{
     attention::Notifier,
     auths::Auths,
     cloning,
+    composer::ComposerState,
     configured::Configured,
     draft::{DraftEvent, DraftSettings, DraftView},
     forge::Forges,
@@ -1929,7 +1930,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
-        let view = self.register_draft(kind, runtime, start, window, cx);
+        let view = self.register_draft(kind, runtime, start, None, window, cx);
         self.open_draft_session(&view, window, cx);
         self.show(Pane::Draft(view.clone()), window, cx);
         view
@@ -1940,6 +1941,7 @@ impl RhoApp {
         kind: Kind,
         runtime: Runtime,
         start: Pick,
+        recovered: Option<Entity<ComposerState>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
@@ -1948,9 +1950,15 @@ impl RhoApp {
         let rho_settings = self.rho_settings.clone();
         let view = cx.new(|cx| {
             match kind {
-                Kind::Session => {
-                    DraftView::new(start, workspaces, projects, machines, auths, window, cx)
-                }
+                Kind::Session => DraftView::new(
+                    (start, recovered),
+                    workspaces,
+                    projects,
+                    machines,
+                    auths,
+                    window,
+                    cx,
+                ),
                 Kind::Lead => DraftView::new_lead(
                     start.machine().clone(),
                     workspaces,
@@ -2004,13 +2012,26 @@ impl RhoApp {
     #[cfg(not(target_family = "wasm"))]
     fn recover_upload(
         &mut self,
-        prompt: Prompt,
+        composer: Entity<ComposerState>,
         start: Pick,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
-        let view = self.register_draft(Kind::Session, Runtime::Rho, start, window, cx);
-        view.update(cx, |draft, cx| draft.recover(prompt, window, cx));
+        let view = self.register_draft(
+            Kind::Session,
+            Runtime::Rho,
+            start,
+            Some(composer),
+            window,
+            cx,
+        );
+        view.update(cx, |draft, cx| {
+            draft.fail(
+                "The destination changed. Check the conversation and choose where to send again."
+                    .into(),
+                cx,
+            );
+        });
         self.leave_draft(&view, cx);
         self.sync_drafts(cx);
         view
@@ -2115,8 +2136,7 @@ impl RhoApp {
         let gone = self.drafts_on(machine, cx);
         #[cfg(not(target_family = "wasm"))]
         for draft in &gone {
-            let prompt = draft.read(cx).composer_prompt(cx);
-            if prompt.attachments().iter().any(crate::composer::by_path) {
+            if let Some(prompt) = draft.read(cx).recoverable(cx) {
                 self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
             }
         }
@@ -2336,6 +2356,8 @@ impl RhoApp {
         if !self.is_current(&id.machine, epoch) {
             return;
         }
+        #[cfg(not(target_family = "wasm"))]
+        let missing = matches!(attached, Err(DaemonError::SessionMissing(_)));
         let followed = attached.is_ok();
         if let Some(draft) = self.draft_with(id, cx) {
             draft.update(cx, |draft, cx| draft.attached(attached, window, cx));
@@ -2343,7 +2365,7 @@ impl RhoApp {
             let view = open.view.clone();
             view.update(cx, |view, cx| view.attached(attached, window, cx));
             #[cfg(not(target_family = "wasm"))]
-            if let Some(cwd) = view.read(cx).lost_first_session() {
+            if let Some(cwd) = view.read(cx).lost_first_session().filter(|_| missing) {
                 if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
                     let shown = matches!(&self.pane,Pane::Session(active) if *active==view);
                     self.forget_session(id, window, cx);

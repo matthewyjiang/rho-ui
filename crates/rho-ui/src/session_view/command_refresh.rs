@@ -50,7 +50,7 @@ impl CommandRefresh {
 /// A read in flight. Replacing it drops its task, which cancels it.
 struct Reading {
     /// The message whose send waits on it.
-    waiting: Option<(Prompt, SendTo)>,
+    waiting: Option<(Prompt, SendTo, u64)>,
     _answer: Task<()>,
 }
 
@@ -141,7 +141,7 @@ impl SessionView {
         let reading = self.command_refresh.reading.as_ref();
         if reading
             .and_then(|reading| reading.waiting.as_ref())
-            .map(|(prompt, _)| prompt)
+            .map(|(prompt, _, _)| prompt)
             != Some(message)
         {
             self.read_commands(Some(message.clone()), window, cx);
@@ -157,7 +157,7 @@ impl SessionView {
     ) {
         let waiting = waiting.map(|prompt| {
             let target = self.send_to(&prompt);
-            (prompt, target)
+            (prompt, target, self.composer.read(cx).selection())
         });
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
@@ -185,10 +185,12 @@ impl SessionView {
         if matches!(answer, Ok(None)) {
             self.command_refresh.unserved = true;
         }
-        let Some((message, target)) = waiting else {
+        let Some((message, target, selection)) = waiting else {
             return;
         };
-        if self.composer.read(cx).prompt(cx) != message {
+        if self.composer.read(cx).selection() != selection
+            || self.composer.read(cx).prompt(cx) != message
+        {
             return;
         }
         if self.send_to(&message) != target {
