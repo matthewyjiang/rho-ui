@@ -186,7 +186,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
             if look.checked || !look.takes_change {
                 return this;
             }
-            this.bg(theme.tokens.background.color.blend(selected.opacity(0.5)))
+            this.bg(selected.opacity(0.5))
         })
         .when_some(shown, |this, shown| {
             // The outline fill and the checked one, on the panel.
