@@ -16,6 +16,7 @@ use std::os::unix::fs::MetadataExt as _;
 
 use blocking::{unblock, Task};
 use rho_protocol::{methods::UploadFile, UploadSource};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{AttachedFile, MAX_PROMPT_ATTACHMENT_BYTES};
@@ -43,6 +44,8 @@ impl SelectedFile {
     pub const INLINE_BYTES: usize = MAX_PROMPT_ATTACHMENT_BYTES / 4 * 3;
 
     /// Capture a native selection for classification. Run off the UI thread.
+    /// Sampled files also get a private content fingerprint. An unread large
+    /// file relies on file identity, length and filesystem change timestamps.
     /// Never call this on a path from a message, resource or daemon.
     ///
     /// # Errors
@@ -58,7 +61,11 @@ impl SelectedFile {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (file, stamp) = open(&path)?;
-        let source = Arc::new(Source { path, stamp });
+        let mut source = Source {
+            path,
+            stamp,
+            fingerprint: None,
+        };
         let sample = if usize::try_from(source.stamp.bytes).is_ok_and(|n| n <= Self::INLINE_BYTES) {
             let mut bytes = Vec::new();
             (&file)
@@ -68,11 +75,15 @@ impl SelectedFile {
             if u64::try_from(bytes.len()).ok() != Some(source.stamp.bytes) {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+            source.fingerprint = Some(Sha256::digest(&bytes).into());
             Some(bytes)
         } else {
             None
         };
-        Ok(Self { source, sample })
+        Ok(Self {
+            source: Arc::new(source),
+            sample,
+        })
     }
 
     /// The whole file for classification, once, or `None` over the inline limit.
@@ -100,6 +111,7 @@ impl SelectedFile {
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
     stamp: Stamp,
+    fingerprint: Option<[u8; 32]>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -232,6 +244,7 @@ impl UploadSource for Upload {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             Ok(Reader {
+                fingerprint: self.0.fingerprint.map(|_| Sha256::new()),
                 source: self.0,
                 file: Arc::new(file),
                 pending: None,
@@ -244,6 +257,7 @@ impl UploadSource for Upload {
 // No read-ahead: the protocol requests exactly one chunk, then probes
 // EOF after the last acknowledgement. Revalidate at that probe too.
 pub(crate) struct Reader {
+    fingerprint: Option<Sha256>,
     source: Arc<Source>,
     file: Arc<File>,
     pending: Option<Task<io::Result<Vec<u8>>>>,
@@ -278,6 +292,15 @@ impl AsyncRead for Reader {
         let bytes = bytes?;
         if bytes.len() > len {
             return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
+        }
+        if let Some(hash) = &mut this.fingerprint {
+            if bytes.is_empty() {
+                if Some(hash.finalize_reset().into()) != this.source.fingerprint {
+                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+                }
+            } else {
+                hash.update(&bytes);
+            }
         }
         buf.put_slice(&bytes);
         Poll::Ready(Ok(()))

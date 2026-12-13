@@ -196,22 +196,30 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             .set_modified(modified)
             .unwrap();
         assert!(matches!(
-            d.prepare_remote(id, &edited, UploadAction::Prompt, pending(), |_| panic!())
+            d.prepare_remote(id, &edited, UploadAction::Prompt, pending(), |_| {})
                 .await,
             Err(RemoteSendError::Source)
         ));
         #[cfg(unix)]
         {
-            let changed = Prompt::new(String::new(), vec![picked(&path)]);
-            assert!(matches!(
-                d.prepare_remote(id, &changed, UploadAction::Prompt, pending(), |p| {
-                    if p.acknowledged > 0 {
-                        fs::write(&path, b"longer").unwrap();
-                    }
-                })
-                .await,
-                Err(RemoteSendError::Source)
-            ));
+            for replacement in [false, true] {
+                let changed = Prompt::new(String::new(), vec![picked(&path)]);
+                let result = d
+                    .prepare_remote(id, &changed, UploadAction::Prompt, pending(), |p| {
+                        if p.acknowledged == 0 {
+                            return;
+                        }
+                        if replacement {
+                            // The open descriptor still reads EOF. Only the path changed.
+                            fs::rename(&path, dir.path().join("old")).unwrap();
+                            fs::write(&path, b"sibling").unwrap();
+                        } else {
+                            fs::write(&path, b"lengths").unwrap();
+                        }
+                    })
+                    .await;
+                assert!(matches!(result, Err(RemoteSendError::Source)));
+            }
         }
         let large = Prompt::new("x".repeat(MAX_PROMPT_ATTACHMENT_BYTES), vec![picked(&path)]);
         let prepared = d
