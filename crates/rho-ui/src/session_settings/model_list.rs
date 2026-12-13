@@ -1679,7 +1679,7 @@ mod tests {
             rows: Vec::new(),
             groups: vec![kimi.clone(), group("xai", "xAI", &["grok"])],
         }];
-        assert!(search(&sections, "rho moonshot grok").is_empty());
+        assert_eq!(search(&sections, "rho moonshot grok"), []);
         let narrowed = search(&sections, "turbo  Rho moonshot");
         assert_eq!(
             narrowed[0].groups,
