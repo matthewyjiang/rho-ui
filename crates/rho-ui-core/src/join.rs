@@ -41,9 +41,10 @@ pub enum NotAdded {
     /// Its Rho takes no vouch: tried again once it reports that it does,
     /// as after an update to 3.19.
     NeedsUpdate,
-    /// It accepts no device the machine vouching vouches for: its setting
-    /// is off, or it lets that machine do less than a new link may. Pair
-    /// with it directly.
+    /// The link reports that it won't accept a vouch. Retry only when
+    /// it explicitly reports that it will.
+    VouchBlocked,
+    /// A vouch was refused for this device. Pair with it directly.
     PairDirectly,
     /// It minted a pairing, but its bridge couldn't be reached from here:
     /// it made no token.
@@ -83,7 +84,7 @@ pub async fn add_through(
         _ => return Err(NotAdded::Asleep),
     }
     if link.vouch_accepted == Some(false) {
-        return Err(NotAdded::PairDirectly);
+        return Err(NotAdded::VouchBlocked);
     }
     let mut expired = false;
     loop {
@@ -289,7 +290,7 @@ impl Join {
     /// The links of `links` to try now, each marked as being added: each
     /// machine not tried yet, each asleep that is online now, and each
     /// whose Rho needed an update that now reports whether it accepts a
-    /// vouch. A machine waiting, not being added, that `links` no longer lists,
+    /// vouch, and each blocked link now accepting vouches. A machine waiting, not being added, that `links` no longer lists,
     /// or lists unlinked, or that `known` names, as one this client reaches
     /// already, leaves the join.
     pub fn due(&mut self, links: &[MachineLink], known: &[DaemonId]) -> Vec<MachineLink> {
@@ -299,7 +300,8 @@ impl Join {
             })
         };
         self.rows.retain(|row| {
-            let idle = Self::waits(&row.step) && row.step != JoinStep::Adding;
+            let idle = (Self::waits(&row.step) && row.step != JoinStep::Adding)
+                || row.step == JoinStep::NotAdded(NotAdded::VouchBlocked);
             !idle || (listed(&row.machine.id).is_some() && !known.contains(&row.machine.id))
         });
         let mut due = Vec::new();
@@ -311,6 +313,9 @@ impl Join {
             let now = match &row.step {
                 JoinStep::Pending => true,
                 JoinStep::NotAdded(NotAdded::Asleep) => online,
+                JoinStep::NotAdded(NotAdded::VouchBlocked) => {
+                    online && link.vouch_accepted == Some(true)
+                }
                 JoinStep::NotAdded(NotAdded::NeedsUpdate) => {
                     online && link.vouch_accepted.is_some()
                 }

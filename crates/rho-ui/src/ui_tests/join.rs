@@ -165,7 +165,7 @@ fn pairing_with_one_machine_adds_the_others() {
             && says(&mac_id, "Added")
             && says(&lab_id, "Asleep. Adds when it wakes")
             && says(&vps_id, "Needs Rho 3.19. Update Rho on vps")
-            && says(&nas_id, "Pair directly on nas")
+            && says(&nas_id, "Auto-pairing blocked")
     });
     ui.act(|window, _| {
         let count = window.find("join-count-workstation");
@@ -183,25 +183,16 @@ fn pairing_with_one_machine_adds_the_others() {
         assert!(kept(&mut ui, name).is_none(), "{name} isn't added");
         assert!(machine.bridge.paired().is_empty(), "{name} paired nothing");
     }
-    let rows: Vec<String> = std::iter::once("workstation")
-        .chain(ids.iter().map(String::as_str))
-        .map(|id| format!("join-row-{id}"))
-        .collect();
-    scroll_to_foot_of(
-        &mut ui,
-        &rows.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    ui.settle();
-    shots(&mut ui, "progress");
+    show_progress(&mut ui, &ids);
 
     let online = LinkState::Online {
         since: two_hours_ago(),
         rtt_ms: Some(1),
     };
     workstation.fake.set_link(&lab.fake, &online, None);
-    // The next read of workstation's links finds it online.
+    nas.fake.set_vouch_setting(VouchSetting::Accept);
     ui.cx.advance_clock(crate::app::LINKS_POLL);
-    let [_, lab_id, ..] = ids;
+    let [_, lab_id, _, nas_id] = ids;
     ui.wait_until("lab-gpu-1 added as it wakes", move |window, _, _| {
         row_says(window, &lab_id).is_some_and(|row| row.ends_with("Added"))
     });
@@ -209,5 +200,19 @@ fn pairing_with_one_machine_adds_the_others() {
         kept(&mut ui, "lab-gpu-1").is_some(),
         "lab-gpu-1 joined the settings"
     );
+    ui.wait_until("nas accepts workstation’s vouch", move |window, _, _| {
+        row_says(window, &nas_id).is_some_and(|row| row.ends_with("Added"))
+    });
+    assert_eq!(nas.bridge.paired().len(), 1);
     drop((local, workstation, mac, lab, vps, nas));
+}
+
+fn show_progress(ui: &mut Harness, ids: &[String]) {
+    let rows: Vec<String> = std::iter::once("workstation")
+        .chain(ids.iter().map(String::as_str))
+        .map(|id| format!("join-row-{id}"))
+        .collect();
+    scroll_to_foot_of(ui, &rows.iter().map(String::as_str).collect::<Vec<_>>());
+    ui.settle();
+    shots(ui, "progress");
 }

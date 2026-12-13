@@ -137,7 +137,7 @@ fn a_client_paired_with_one_machine_adds_the_others_through_it() {
             [
                 ("lab-gpu-1".to_owned(), "Asleep".to_owned()),
                 ("mac".to_owned(), "added mac".to_owned()),
-                ("nas".to_owned(), "PairDirectly".to_owned()),
+                ("nas".to_owned(), "VouchBlocked".to_owned()),
                 ("vps".to_owned(), "NeedsUpdate".to_owned()),
             ]
         );

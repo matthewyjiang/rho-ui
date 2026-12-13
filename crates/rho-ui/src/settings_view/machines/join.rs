@@ -12,7 +12,7 @@ use gpui_kit::{
     div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
-use rho_ui_core::{JoinRow, JoinStep, LinkState, MachineLink, NotAdded};
+use rho_ui_core::{Folders, JoinRow, JoinStep, LinkState, MachineLink, NotAdded};
 
 use super::rows::section;
 use super::{list, SettingsView};
@@ -183,7 +183,7 @@ fn machine_row(
         Help::Pair => Button::new(SharedString::from(format!("join-pair-{daemon}")))
             .outline()
             .small()
-            .label("Pair…")
+            .label("Pair manually…")
             .on_click(move |_, _, cx| {
                 let _ = view.update(cx, SettingsView::pair_bridge_machine);
             })
@@ -252,6 +252,23 @@ fn said(
             ),
             None,
         ),
+        JoinStep::NotAdded(NotAdded::VouchBlocked) => {
+            let why = match link.and_then(|link| link.may_there.as_ref()) {
+                Some(grant) if matches!(grant.folders, Folders::Only(_)) => {
+                    format!("{label} has limited folder access here")
+                }
+                _ => format!("This machine won’t accept devices through {label}"),
+            };
+            (
+                Some(why.into()),
+                status(
+                    Lucide::Info,
+                    "Auto-pairing blocked".to_owned(),
+                    theme.warning,
+                ),
+                Some(Help::Pair),
+            )
+        }
         JoinStep::NotAdded(NotAdded::PairDirectly) => (
             None,
             status(
