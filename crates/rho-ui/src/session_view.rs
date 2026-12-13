@@ -431,8 +431,8 @@ struct Selected {
 }
 
 impl SessionView {
-    fn machines_changed(&mut self, machines: Entity<Machines>, cx: &mut Context<'_, Self>) {
-        let remote = machines.read(cx).remote_label(&self.cwd.machine);
+    fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
+        let remote = self.machines.read(cx).remote_label(&self.cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         cx.notify();
@@ -477,7 +477,7 @@ impl SessionView {
                 // The title bar shows the project and the machine, which
                 // can change.
                 cx.observe(workspace.table(), |_, _, cx| cx.notify()),
-                cx.observe(machines, Self::machines_changed),
+                cx.observe(machines, |this, _, cx| this.machines_changed(cx)),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
