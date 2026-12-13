@@ -597,15 +597,15 @@ impl SettingsView {
                 // How many clients this machine shows depends on where its
                 // satellites stand in this room.
                 let arranged = graph::arrange(self, room, cx);
-                let extra = arranged.extra_height(self, room, fill, cx);
+                let extra = arranged.extra_height(room, fill);
                 room.height += extra;
                 if (inspector.is_some() || inspected.is_none())
                     && std::mem::take(&mut self.machines.reveal)
                 {
-                    let down = arranged.reveal(self, room, extra, cx);
+                    arranged.reveal(self, room, cx);
                     self.machines
                         .view_scroll
-                        .set_offset(point(Pixels::ZERO, -(down.0 * rem)));
+                        .set_offset(point(Pixels::ZERO, -(extra.0 * rem)));
                 }
                 if self.machines.mcp.set_labels(arranged.labels) {
                     self.sync_graph(cx);

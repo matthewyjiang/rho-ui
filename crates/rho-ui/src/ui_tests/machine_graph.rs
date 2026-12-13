@@ -195,6 +195,17 @@ fn few_machines_take_their_slots() {
     });
     ui.settle();
     ui.shot("nothing-selected");
+    // A remote near the top after panning must survive the shorter canvas.
+    let start = ui.bounds_of("machine-graph").origin + point(px(24.), px(280.));
+    ui.act(|window, cx| window.drag(start, start - point(px(0.), px(130.)), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(node("mac"), cx));
+    ui.settle();
+    ui.act(|window, _| assert_revealed(window, &[node("mac")], "machine-head-state-mac"));
+    ui.click("machine-inspector-close");
+    ui.click("graph-fit");
+    ui.settle();
+
     ui.click("machines-view-list");
     ui.wait_until("the list", |window, _, _| {
         is_visible(window, "machine-row-mac")
@@ -537,18 +548,6 @@ fn a_moved_machine_stays_where_it_was_put() {
     });
     assert_eq!(kept_places(&state), ["machine:box", "machine:local"]);
     ui.shot("moved");
-    let low = ui.bounds_of("machine-graph").bottom() - px(105.);
-    let from = ui.bounds_of(node("box")).center() - point(px(60.), px(0.));
-    ui.act(|window, cx| window.drag(from, point(from.x, low), cx));
-    ui.settle();
-    ui.act(|window, cx| window.click(node("box"), cx));
-    ui.settle();
-    ui.shot("low");
-    ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
-    ui.click("machine-inspector-close");
-    ui.settle();
-    ui.act(|window, cx| window.drag(point(from.x, low), from, cx));
-    ui.settle();
     drop(ui);
 
     // Opened again, the view fits the world, which now reaches down to
@@ -573,14 +572,23 @@ fn a_moved_machine_stays_where_it_was_put() {
     });
     assert_eq!(kept_places(&state), Vec::<String>::new());
 
-    ui.act(|window, cx| {
-        let from = center(window, node("box")) - point(px(60.), px(0.));
-        window.drag(from, from + point(px(0.), px(150.)), cx);
-    });
-    ui.wait_until("Reset layout", |window, _, _| {
-        is_visible(window, "graph-reset")
-    });
+    let high = ui.bounds_of("machine-graph").top() + px(50.);
+    let before = ui.bounds_of(node("box")).center() - point(px(60.), px(0.));
+    ui.act(|window, cx| window.drag(before, point(before.x, high), cx));
+    ui.settle();
     ui.act(|window, cx| window.click(node("box"), cx));
+    ui.settle();
+    ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
+    ui.click("machine-inspector-close");
+    ui.settle();
+    let low = ui.bounds_of("machine-graph").bottom() - px(105.);
+    let from = ui.bounds_of(node("box")).center() - point(px(60.), px(0.));
+    ui.act(|window, cx| window.drag(from, point(from.x, low), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(node("box"), cx));
+    ui.settle();
+    ui.shot("low");
+    ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
     to_details(&mut ui);
     ui.click("remove-machine-box");
     ui.wait_until("box gone", |window, _, _| !is_visible(window, node("box")));

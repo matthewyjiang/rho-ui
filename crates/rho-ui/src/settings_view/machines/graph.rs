@@ -421,51 +421,44 @@ impl Arranged {
         }
     }
 
-    /// On opening, scroll only as far as the selection permits. Switching
-    /// cards in an already open inspector leaves the panned view alone.
-    pub(super) fn reveal(
-        &self,
-        view: &SettingsView,
-        room: Size<Rems>,
-        extra: Rems,
-        cx: &App,
-    ) -> Rems {
-        let shown = view.machines.graph.read(cx).view(self.canvas(room));
-        let top = |item: &Item| {
-            self.laid
-                .spread
-                .corner(item)
-                .map(|corner| shown.shown(self.laid.origin + corner).y)
-        };
-        let selected = view
+    /// At the graph widget's minimum zoom (graph/canvas.rs), fitting a
+    /// tall tray may still cover the controls. Reserve that space first.
+    pub(super) fn extra_height(&self, room: Size<Rems>, fill: Rems) -> Rems {
+        let canvas = self.canvas(room);
+        let available = Canvas::room(canvas.view).height.0;
+        rems((canvas.world.height.0 * 0.35 - available).clamp(0., fill.0 - room.height.0))
+    }
+
+    /// Keep manual zoom and pan unless the shorter canvas would lose the
+    /// selection. Fit changes only the viewport, never the stored places.
+    pub(super) fn reveal(&self, view: &SettingsView, room: Size<Rems>, cx: &mut App) {
+        let Some(selection) = view
             .machines
             .inspected
             .as_ref()
-            .and_then(|i| selection_of(i, &self.mesh));
-        let limit = match selected {
-            Some(Selection::Node(item)) => top(&item),
-            Some(Selection::Edge(a, b)) => top(&a).zip(top(&b)).map(|(a, b)| a.min(b)),
-            None => None,
+            .and_then(|i| selection_of(i, &self.mesh))
+        else {
+            return;
         };
-        rems(limit.unwrap_or(extra.0).clamp(0., extra.0))
-    }
-
-    /// Give back just enough of the inspector reservation to keep the
-    /// lowest card above the controls. Fitted views normally need none;
-    /// at the zoom floor or after a pan the world may extend below them.
-    pub(super) fn extra_height(
-        &self,
-        view: &SettingsView,
-        room: Size<Rems>,
-        fill: Rems,
-        cx: &App,
-    ) -> Rems {
         let canvas = self.canvas(room);
         let shown = view.machines.graph.read(cx).view(canvas);
-        let available = Canvas::room(canvas.view).height.0;
-        let world = canvas.world.height.0 * shown.zoom();
-        let bottom = shown.shown(canvas.origin).y + world;
-        rems((bottom.max(world) - available).clamp(0., fill.0 - room.height.0))
+        let clipped = |item: &Item| {
+            self.laid.spread.corner(item).is_some_and(|corner| {
+                let top = shown.shown(self.laid.origin + corner).y;
+                top < 0.
+                    || top + self.laid.spread.card.height.0 * shown.zoom()
+                        > Canvas::room(canvas.view).height.0
+            })
+        };
+        let hidden = match selection {
+            Selection::Node(item) => clipped(&item),
+            Selection::Edge(a, b) => clipped(&a) || clipped(&b),
+        };
+        if hidden {
+            view.machines
+                .graph
+                .update(cx, |graph, cx| graph.refit("Fit machines", cx));
+        }
     }
 }
 
