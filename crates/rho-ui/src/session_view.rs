@@ -431,6 +431,13 @@ struct Selected {
 }
 
 impl SessionView {
+    fn machines_changed(&mut self, machines: Entity<Machines>, cx: &mut Context<'_, Self>) {
+        let remote = machines.read(cx).remote_label(&self.cwd.machine);
+        self.composer
+            .update(cx, |composer, cx| composer.set_remote(remote, cx));
+        cx.notify();
+    }
+
     /// A saved session starts as [`Loading::Attaching`] until its replay
     /// has caught up.
     pub(crate) fn new(
@@ -470,12 +477,7 @@ impl SessionView {
                 // The title bar shows the project and the machine, which
                 // can change.
                 cx.observe(workspace.table(), |_, _, cx| cx.notify()),
-                cx.observe(machines, |this, machines, cx| {
-                    let remote = machines.read(cx).remote_label(&this.cwd.machine);
-                    this.composer
-                        .update(cx, |composer, cx| composer.set_remote(remote, cx));
-                    cx.notify();
-                }),
+                cx.observe(machines, Self::machines_changed),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
