@@ -1209,6 +1209,7 @@ impl SessionView {
                 self.history_attached(cx);
                 self.transcript.reattached();
                 self.attachments += 1;
+                self.give_back_dropped_steers(window, cx);
             }
             // The connection ends next; the next one follows the session
             // again.
@@ -1716,6 +1717,13 @@ impl SessionView {
             return;
         }
         if let Some(question) = side {
+            #[cfg(not(target_family = "wasm"))]
+            if self.needs_upload(&current) && self.settings.read(cx).changing() {
+                self.composer.update(cx, |composer, cx| {
+                    composer.refuse("Wait for the settings change, then send again.".into(), cx);
+                });
+                return;
+            }
             self.send_side_question(question, window, cx);
             return;
         }

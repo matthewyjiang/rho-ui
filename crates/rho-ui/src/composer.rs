@@ -110,6 +110,15 @@ pub(crate) struct ComposerState {
     attach_refused: Option<SharedString>,
 }
 
+/// Only the contribution added on connection loss, not later selections
+/// of the same files or text the user had already started typing.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct Returned {
+    ids: std::ops::RangeInclusive<u64>,
+    before: SharedString,
+    after: SharedString,
+}
+
 /// An attachment in the composer.
 struct Item {
     id: u64,
@@ -441,15 +450,38 @@ impl ComposerState {
     }
 
     #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn restore_uncertain(
+        &mut self,
+        original: Prompt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Returned {
+        let first = self.next_id + 1;
+        let before = self.input.read(cx).value();
+        self.give_back(original, window, cx);
+        self.uncertain(cx);
+        Returned {
+            ids: first..=self.next_id,
+            before,
+            after: self.input.read(cx).value(),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn confirmed(
         &mut self,
-        original: &Prompt,
-        selection: u64,
+        returned: &Returned,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.selection() == selection && self.can_send(cx) && self.prompt(cx) == *original {
-            self.take(window, cx);
+        self.attachments
+            .retain(|item| !returned.ids.contains(&item.id));
+        let current = self.input.read(cx).value();
+        if let Some(extra) = current.strip_prefix(returned.after.as_ref()) {
+            let text = format!("{}{extra}", returned.before);
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            self.delivery = None;
         } else {
             self.delivery =
                 Some("Delivery confirmed. Check the draft before sending again.".into());

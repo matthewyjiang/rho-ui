@@ -13,7 +13,7 @@ use crate::composer::{paths, update_required};
 pub(super) struct Upload {
     ticket: Rc<()>,
     original: Prompt,
-    restored: Option<u64>,
+    restored: Option<crate::composer::Returned>,
     action: UploadAction,
     phase: Phase,
 }
@@ -236,9 +236,7 @@ impl SessionView {
             return;
         }
         upload.restored = Some(self.composer.update(cx, |composer, cx| {
-            composer.give_back(upload.original.clone(), window, cx);
-            composer.uncertain(cx);
-            composer.selection()
+            composer.restore_uncertain(upload.original.clone(), window, cx)
         }));
     }
 
@@ -325,10 +323,10 @@ impl SessionView {
         let Some(Outgoing::Upload(upload)) = self.outgoing.take() else {
             return;
         };
-        if let Some(selection) = upload.restored {
+        if let Some(returned) = upload.restored {
             if result.is_ok() {
                 self.composer.update(cx, |composer, cx| {
-                    composer.confirmed(&upload.original, selection, window, cx);
+                    composer.confirmed(&returned, window, cx);
                 });
             } else {
                 self.after_change(window, cx);

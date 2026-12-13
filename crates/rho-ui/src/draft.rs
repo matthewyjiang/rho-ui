@@ -49,6 +49,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -111,7 +112,7 @@ pub(crate) enum DraftEvent {
     /// it starts, then show it and send `prompt` as its first.
     /// [`DraftView::launch_failed`] says it couldn't.
     StartIn {
-        settings: Box<DraftSettings>,
+        settings: Rc<DraftSettings>,
         prompt: Prompt,
     },
     /// Open a session in the draft's directory: the first failed, or the
@@ -182,7 +183,7 @@ pub(crate) struct DraftView {
     queued: Option<(Prompt, Destination)>,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
-    launching: Option<(Destination, Box<DraftSettings>)>,
+    launching: Option<(Destination, Rc<DraftSettings>)>,
     /// Whether the send under way goes to the project's checkout itself,
     /// whichever checkout the user last chose: the creator New agent…
     /// starts writes a project's agent where the Agents page reads it.
@@ -640,8 +641,10 @@ impl DraftView {
 
     /// Whether the draft still waits for its first message to start in a
     /// session of its own.
-    pub(crate) fn launching(&self) -> bool {
-        self.launching.is_some()
+    pub(crate) fn launching(&self, ticket: &Rc<DraftSettings>) -> bool {
+        self.launching
+            .as_ref()
+            .is_some_and(|(_, current)| Rc::ptr_eq(current, ticket))
     }
 
     fn destination(&self, cx: &App) -> Destination {
@@ -937,6 +940,7 @@ impl DraftView {
             // would run on settings the user didn't pick.
             SettingsEvent::Failed { message, .. } => {
                 self.error = Some(message.clone());
+                self.launching = None;
                 self.queued = None;
                 self.in_checkout = false;
             }
@@ -1077,11 +1081,11 @@ impl DraftView {
                     session, settings, ..
                 } = &state
                 {
-                    let settings = Box::new(DraftSettings {
+                    let settings = Rc::new(DraftSettings {
                         options: session.options().cloned(),
                         started: settings.read(cx).started_picked().cloned(),
                     });
-                    self.launching = Some((destination, settings.clone()));
+                    self.launching = Some((destination, Rc::clone(&settings)));
                     self.error = None;
                     cx.emit(DraftEvent::StartIn { settings, prompt });
                 }

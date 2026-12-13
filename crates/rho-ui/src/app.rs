@@ -1988,7 +1988,7 @@ impl RhoApp {
                         );
                     }
                     DraftEvent::StartIn { settings, prompt } => {
-                        this.start_in(draft, (**settings).clone(), prompt.clone(), window, cx);
+                        this.start_in(draft, Rc::clone(settings), prompt.clone(), window, cx);
                     }
                     DraftEvent::OpenSession => this.open_draft_session(draft, window, cx),
                 },
@@ -2405,12 +2405,12 @@ impl RhoApp {
     fn start_in(
         &mut self,
         draft: &Entity<DraftView>,
-        settings: DraftSettings,
+        settings: Rc<DraftSettings>,
         prompt: Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let DraftSettings { options, started } = settings;
+        let DraftSettings { options, started } = settings.as_ref().clone();
         let cwd = draft.read(cx).cwd().clone();
         let machine = cwd.machine.clone();
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
@@ -2470,7 +2470,9 @@ impl RhoApp {
             let abandoned = this.update_in(cx, |this, window, cx| {
                 let draft = draft
                     .upgrade()
-                    .filter(|draft| this.is_current(&machine, epoch) && draft.read(cx).launching())
+                    .filter(|draft| {
+                        this.is_current(&machine, epoch) && draft.read(cx).launching(&settings)
+                    })
                     .filter(|draft| draft.update(cx, |draft, cx| draft.keep_launch(&prompt, cx)));
                 let opened = opened.map(|(id, dir, attached)| {
                     let held = this
