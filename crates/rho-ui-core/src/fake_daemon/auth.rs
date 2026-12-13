@@ -337,3 +337,20 @@ impl FakeAuth {
         self.store()
     }
 }
+
+impl super::FakeDaemon {
+    /// Make the OS store effective without an explicit choice in the config.
+    pub fn use_default_store(&self) {
+        self.service.lock().auth.store = CredentialStoreStatus {
+            store: CredentialStoreKind::Os,
+            selected_by: StoreSelectedBy::Default,
+            unreachable: None,
+        };
+    }
+
+    /// Whether the daemon has saved the OS store as the user's choice.
+    pub fn os_store_chosen(&self) -> bool {
+        let store = self.service.lock().auth.store();
+        store.store == CredentialStoreKind::Os && store.selected_by == StoreSelectedBy::Config
+    }
+}

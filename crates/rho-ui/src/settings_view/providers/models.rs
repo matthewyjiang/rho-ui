@@ -80,17 +80,18 @@ impl SettingsView {
                     let _ = view.update(cx, |this, cx| this.refresh_models(machine.clone(), cx));
                 })
         });
-        let refresh_item = SettingItem::new("Model lists", field)
-            .keywords(["refresh models", "models.dev catalog"]);
+        let refresh_item = SettingItem::new("Model lists", field).keywords(MODEL_TERMS);
         let answer = match refresh {
             Some(ModelRefresh::Done(answer)) => Some(answer.clone()),
             Some(ModelRefresh::Running) | None => None,
         };
-        Section::named("Models")
+        Section::named("Models and credentials")
             .item(refresh_item)
             .items(answer.map(answer_item))
     }
 }
+
+const MODEL_TERMS: [&str; 3] = ["model lists", "refresh models", "models.dev catalog"];
 
 /// The rows under Refresh models: one for each list and the catalog, or
 /// why the refresh failed.
@@ -137,6 +138,7 @@ fn answer_item(answer: Result<ModelRefreshResponse, SharedString>) -> SettingIte
                 })),
         }
     })
+    .keywords(MODEL_TERMS)
 }
 
 /// The row of one provider list's fetch.
