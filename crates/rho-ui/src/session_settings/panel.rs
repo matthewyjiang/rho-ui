@@ -214,8 +214,9 @@ pub(super) fn render_panel(
         None => own_band(options, &panel.band, settings, controls, layout, window, cx),
     };
     let browser = div()
+        .id("config-browser")
+        .test_support()
         .w(width)
-        .h(LIST_HEIGHT)
         .min_h(LIST_LEAST)
         .child(List::new(models).search_placeholder("Search models, providers or runtimes"));
     let content = if split {
@@ -239,14 +240,15 @@ pub(super) fn render_panel(
         let inspector = inspector(panel, width, band, mode, cx);
         h_flex()
             .items_stretch()
-            .min_h_0()
+            .h(LIST_HEIGHT)
+            .min_h(LIST_LEAST)
             .child(browser)
             .child(inspector)
             .into_any_element()
     } else {
         v_flex()
             .min_h_0()
-            .child(browser)
+            .child(browser.h(LIST_HEIGHT))
             .children(band)
             .into_any_element()
     };

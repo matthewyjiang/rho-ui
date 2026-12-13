@@ -1293,44 +1293,51 @@ impl SessionSettings {
         )
     }
 
+    fn adjustment_name(&self, model: &ModelRef, label: &str) -> SharedString {
+        if self.choices().any(|(_, choice)| {
+            choice.label() == label && choice.model().provider() != model.provider()
+        }) {
+            format!("{label} · {}", model.provider()).into()
+        } else {
+            label.to_owned().into()
+        }
+    }
+
     /// The model being adjusted, independent of the search cursor. While
     /// a switch waits, the level controls belong to the destination.
     fn adjustment_title(&self, named: &SessionOptions, cx: &App) -> (SharedString, SharedString) {
         if let Some(started) = self.picking_started() {
-            let title = self.started_model(started).map_or_else(
-                || match started.runtime() {
-                    Some(Runtime::Rho) => self
-                        .config
-                        .as_ref()
-                        .and_then(|config| config.model(cx))
-                        .map_or_else(
-                            || "Default".into(),
-                            |model| {
-                                format!(
-                                    "Default · {}",
-                                    started::model_name(&model, named.model().available())
-                                )
-                                .into()
-                            },
-                        ),
-                    None => "Unknown model".into(),
-                    Some(_) => "Default".into(),
-                },
-                |model| self.named(&model).1.to_owned().into(),
-            );
-            let runtime = started.runtime().map_or_else(
-                || "Child sessions".into(),
-                |runtime| previews::label(runtime, cx),
-            );
-            return (runtime, title);
+            let Some(runtime) = started.runtime() else {
+                return ("Child sessions".into(), "Unknown model".into());
+            };
+            let title = if let Some(model) = self.started_model(started) {
+                self.adjustment_name(&model, self.named(&model).1)
+            } else if let Some(model) = self
+                .config
+                .as_ref()
+                .filter(|_| runtime == Runtime::Rho)
+                .and_then(|config| config.model(cx))
+            {
+                let name = started::model_name(&model, named.model().available());
+                format!("Default · {}", self.adjustment_name(&model, &name)).into()
+            } else {
+                "Default".into()
+            };
+            return (previews::label(runtime, cx), title);
         }
         if let Some(target) = self.changes.switch_target() {
-            return ("Switching to".into(), self.switch_name(target, cx).into());
+            let (runtime, label) = self.named(target);
+            return (
+                format!("Switching to · {}", previews::label(runtime, cx)).into(),
+                self.adjustment_name(target, label),
+            );
         }
-        let title = self
-            .model_label(named)
-            .unwrap_or_else(|| named.model().current().model());
-        (previews::label(self.runtime(), cx), title.to_owned().into())
+        let model = named.model().current();
+        let label = self.model_label(named).unwrap_or_else(|| model.model());
+        (
+            previews::label(self.runtime(), cx),
+            self.adjustment_name(model, label),
+        )
     }
 
     /// The button that names the model and opens the settings panel, for the
