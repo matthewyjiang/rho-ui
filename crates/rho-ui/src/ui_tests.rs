@@ -136,6 +136,7 @@ mod sessions_steps;
 mod sign_ins;
 mod stale_lists;
 mod started_reasoning;
+mod streaming;
 mod surfaces;
 mod sync;
 mod themes;
@@ -1556,6 +1557,10 @@ fn a_session_that_fails_to_open_closes_its_composer() {
 #[test]
 fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
     let mut ui = Harness::start("retry", Script::default());
+    ui.cx.update(|cx| {
+        cx.global_mut::<crate::settings::Settings>()
+            .save_streaming(crate::settings::Streaming::Off);
+    });
     ui.fake().hold(Answers::Attaches);
     new_session_with(&mut ui, "flaky");
     ui.wait_until("the message waiting for the attach", |_, cx, app| {
@@ -1612,6 +1617,7 @@ fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
         session.state() == &RunState::Idle && session.delay().is_none()
     });
     assert_eq!(last_reply(&mut ui), "The whole answer");
+    streaming::shown(&mut ui, 1, "The whole answer");
     ui.wait_until("the todo gone, every step done", |window, _, _| {
         !is_visible(window, "plan")
     });

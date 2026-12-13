@@ -145,6 +145,8 @@ gpui_kit::actions!(
         NewSession,
         /// Stop the running turn in the focused session.
         StopTurn,
+        /// Cycle output streaming without saving.
+        CycleStreaming,
         /// Find text in the focused session's transcript.
         FindInTranscript,
         /// Find the saved sessions whose conversation holds some text.
@@ -549,6 +551,9 @@ fn init(cx: &mut App, db: &StateDb) {
     ]);
     cx.bind_keys([
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
+        // Option+S types ß on macOS, including in a browser.
+        #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+        KeyBinding::new("alt-s", CycleStreaming, Some("SessionView")),
         // The terminal takes these keys for the program in it: Tab moves the
         // keyboard elsewhere, and off macOS, where the app's shortcuts take
         // Ctrl, those are the shell's (Ctrl+B, Ctrl+F and Ctrl+N move the

@@ -2,6 +2,14 @@
 title: Appearance
 ---
 
+## Output streaming
+
+**Live** shows replies and reasoning as they arrive. **Paragraph** shows text through the last blank line, even inside a code block. **Off** waits for the next message boundary: reasoning gives way to an answer, the agent calls a tool, or the response ends. Tools still appear as they run.
+
+Changing modes reveals what has arrived so far, then applies to new text across sessions. It doesn't change generation, saved conversations or Rho's terminal settings. In the Linux and Windows desktop app, **Alt+S** in a session cycles Live → Paragraph → Off without saving. Choosing a mode in Settings replaces the temporary choice.
+
+## Themes and scrolling
+
 - **A theme for each mode.** Light and Dark each keep their own theme, and **System** shows the one that matches your desktop, switching when it does.
 - **Dark by default**, not System. On Linux, Rho UI starts before the desktop says light or dark, and a desktop without a settings portal, such as bare sway or i3, never says.
 - **Your own themes** are files: see [Custom themes](./custom-themes).
