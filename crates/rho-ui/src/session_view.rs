@@ -1175,6 +1175,12 @@ impl SessionView {
                 // Ready once the replay has caught up; see `after_change`.
                 if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
                     self.replaced(shown, kept);
+                } else if matches!(self.loading, Loading::Ready) {
+                    if let Some(from) = self.session.take_removed() {
+                        self.transcript.truncate(from, self.session.entries(), cx);
+                    }
+                    self.transcript
+                        .catch_up_messages(self.session.entries(), cx);
                 }
                 // As after a move of the conversation, which detaches.
                 self.history_attached(cx);

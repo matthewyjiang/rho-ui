@@ -78,6 +78,14 @@ fn streaming_paragraphs() {
         Done("\n\nThe build passed.\r\n \t\r\n```rust\nlet x = 2;\n```"),
     );
     shown(&mut ui, 1, "The build passed.\nlet x = 2;");
+    open_settings(&mut ui);
+    ui.act(|window, cx| window.input("output streaming", cx));
+    ui.wait_until("temporary selection", |window, _, _| {
+        is_visible(window, "stream-Off")
+    });
+    ui.click("stream-Off");
+    ui.cx
+        .update(|cx| assert_eq!(cx.global::<Settings>().streaming, Streaming::Off));
 }
 
 /// Off releases reasoning at the answer and the answer at a tool, even

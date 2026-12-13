@@ -74,6 +74,18 @@ impl Transcript {
         }
     }
 
+    /// Core applies events queued during attachment in one batch. A kept
+    /// message can therefore grow without an individual `received` call.
+    pub(crate) fn catch_up_messages(&mut self, entries: &[Entry], cx: &mut App) {
+        for (ix, entry) in entries.iter().take(self.message_bytes.len()).enumerate() {
+            let len = bytes(entry);
+            if self.message_bytes[ix] != len {
+                self.message_bytes[ix] = len;
+                self.changed(entries, ix, cx);
+            }
+        }
+    }
+
     pub(crate) fn received(
         &mut self,
         entries: &[Entry],
