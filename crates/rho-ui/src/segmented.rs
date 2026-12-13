@@ -10,8 +10,9 @@
 //! `Toggle` of the same size is, and the items are joined as Kit's
 //! segmented `ToggleGroup` joins its toggles: gpui-component 0.12.0's
 //! `button/toggle.rs`, its size table (`Toggle::render`, lines 185-190),
-//! its outline and pressed colors (196-219) and its joins
-//! (`ToggleGroup::render`, 356-397). Kit's styled `Radio` is a dot and a
+//! its outline (196-219) and its joins
+//! (`ToggleGroup::render`, 356-397). Selection and hover match the sidebar.
+//! Kit's styled `Radio` is a dot and a
 //! label, and its `ToggleGroup` takes no keyboard (its test
 //! `legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback`).
 
@@ -163,11 +164,8 @@ struct Look {
 /// the corners the group's joins leave.
 fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {
     let theme = cx.theme();
-    let ring = if look.checked {
-        theme.primary_foreground
-    } else {
-        theme.ring
-    };
+    let selected = theme.sidebar_accent;
+    let label = theme.sidebar_accent_foreground;
     radio
         .flex()
         .items_center()
@@ -181,31 +179,25 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .border_1()
         .border_color(theme.border)
         .bg(theme.tokens.background)
-        .when(look.checked, |this| {
-            this.bg(theme.primary).text_color(theme.primary_foreground)
-        })
+        .when(look.checked, |this| this.bg(selected).text_color(label))
         // Registered always, as Kit's toggle does: GPUI refreshes a hover
         // only while one is set.
         .hover(|this| {
             if look.checked || !look.takes_change {
                 return this;
             }
-            this.bg(theme.tokens.accent)
-                .text_color(theme.accent_foreground)
+            this.bg(theme.tokens.background.color.blend(selected.opacity(0.5)))
         })
         .when_some(shown, |this, shown| {
             // The outline fill and the checked one, on the panel.
             let fill = |color| theme.popover.blend(color);
-            let (rest, lit) = (fill(theme.tokens.background.color), fill(theme.primary));
-            this.bg(rest.blend(lit.opacity(shown))).text_color(
-                theme
-                    .popover_foreground
-                    .blend(theme.primary_foreground.opacity(shown)),
-            )
+            let (rest, lit) = (fill(theme.tokens.background.color), fill(selected));
+            this.bg(rest.blend(lit.opacity(shown)))
+                .text_color(theme.popover_foreground.blend(label.opacity(shown)))
         })
         .focus_visible(|style| {
             style.shadow(vec![BoxShadow {
-                color: ring,
+                color: theme.ring,
                 offset: point(Pixels::ZERO, Pixels::ZERO),
                 blur_radius: Pixels::ZERO,
                 spread_radius: RING,
