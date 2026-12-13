@@ -1212,6 +1212,13 @@ impl Service for Fake {
             features.insert(DaemonFeature::Browser);
         }
         features.insert(DaemonFeature::EntryCursors);
+        if state.uploads.is_some() {
+            features.extend([
+                DaemonFeature::SessionUploads,
+                DaemonFeature::PromptRetries,
+                DaemonFeature::SteerRetries,
+            ]);
+        }
         if state.steers.reads_attachments() {
             features.insert(DaemonFeature::SteerAttachments);
         }
@@ -1359,6 +1366,24 @@ impl Service for Fake {
         })
     }
 
+    async fn prompt_sent(
+        &self,
+        params: rho_protocol::SessionPromptSentParams,
+    ) -> Result<rho_protocol::SessionPromptSentResponse, RpcError> {
+        let state = self.lock();
+        let answer = state
+            .sessions
+            .get(params.session.as_str())
+            .and_then(|session| session.prompt_receipts.get(&params.idempotency_key))
+            .map(|turn| {
+                rho_protocol::SessionPromptAnswer::retry(
+                    SessionPromptResponse { turn: turn.clone() },
+                    None,
+                )
+            });
+        Ok(rho_protocol::SessionPromptSentResponse::new(answer))
+    }
+
     async fn prompt_session(
         &self,
         params: SessionPromptParams,
@@ -1375,12 +1400,19 @@ impl Service for Fake {
         // One lock from the key's check to its record, so two tries of one
         // prompt can't both start a turn.
         let mut state = self.lock();
+        let retain_receipts = state.uploads.is_some();
         let session = state.session(&params.session)?;
         let again = session
             .last_prompt
             .as_ref()
-            .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key));
-        if let Some((_, turn)) = again {
+            .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
+            .map(|(_, turn)| turn)
+            .or_else(|| {
+                session
+                    .prompt_receipts
+                    .get(params.idempotency_key.as_ref()?)
+            });
+        if let Some(turn) = again {
             return Ok(SessionPromptResponse { turn: turn.clone() });
         }
         session.allow_prompt(&params.content)?;
@@ -1389,9 +1421,15 @@ impl Service for Fake {
         let engine = {
             let session = state.session(&params.session)?;
             session.prompts += 1;
-            session.last_prompt = params
-                .idempotency_key
-                .map(|key| (key, started.turn.clone()));
+            if retain_receipts {
+                if let Some(key) = params.idempotency_key {
+                    session.prompt_receipts.insert(key, started.turn.clone());
+                }
+            } else {
+                session.last_prompt = params
+                    .idempotency_key
+                    .map(|key| (key, started.turn.clone()));
+            }
             session.engine()
         };
         if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
@@ -1433,8 +1471,20 @@ impl Service for Fake {
         query: SessionSteerQuery,
     ) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
+        state.steers.record(&query);
         state.require(&query.params.session, SessionCapability::Steer)?;
-        let id = state.steers.receive(&query)?;
+        if let Some(key) = &query.idempotency_key {
+            if let Some(id) = state.session(&query.params.session)?.staged.get(key) {
+                return Ok(SessionSteerResponse { id: id.clone() });
+            }
+        }
+        if let Some(expected) = &query.expected_turn {
+            let active = state.session(&query.params.session)?.turn.as_ref();
+            if active.is_none_or(|turn| &turn.id != expected) {
+                return Err(not_steerable());
+            }
+        }
+        let id = state.steers.name(&query)?;
         let content = steers::user_content(&query);
         let params = query.params;
         let date = state.next_date();
@@ -1443,6 +1493,9 @@ impl Service for Fake {
         let Some(turn) = session.turn.as_mut().filter(|turn| turn.input.is_none()) else {
             return Err(not_steerable());
         };
+        if let Some(key) = query.idempotency_key {
+            session.staged.insert(key, id.clone());
+        }
         if params.text == "wait" {
             turn.queued.push(id.clone());
             return Ok(SessionSteerResponse { id });

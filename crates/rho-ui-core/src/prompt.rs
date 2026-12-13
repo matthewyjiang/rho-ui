@@ -160,20 +160,61 @@ impl Image {
 
 /// A file attached to a prompt: its text, or, for a file that isn't text
 /// or is too long to send, only where it is. Cheap to clone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AttachedFile {
     /// `file://` and the path, for a file on this machine.
     uri: String,
-    /// `None` for a link: the agent reads the file itself.
-    text: Option<Arc<str>>,
+    body: FileBody,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum FileBody {
+    Inline(Arc<str>),
+    Link,
+    /// Only for display: the daemon's spelling differs from this OS's.
+    Remote(Arc<str>),
+    #[cfg(not(target_family = "wasm"))]
+    Selected(Arc<crate::selection::Source>),
+}
+
+impl std::fmt::Debug for AttachedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachedFile")
+            .field("inline", &self.text().is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AttachedFile {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn uploaded(file: rho_protocol::methods::UploadedAttachment) -> Self {
+        Self {
+            uri: file.uri,
+            body: FileBody::Remote(file.path.as_str().into()),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn selected(source: Arc<crate::selection::Source>) -> Self {
+        Self {
+            uri: platform::file_uri(&source.path),
+            body: FileBody::Selected(source),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn upload(&self) -> Option<crate::selection::Upload> {
+        match &self.body {
+            FileBody::Selected(source) => Some(crate::selection::Upload(Arc::clone(source))),
+            _ => None,
+        }
+    }
+
     /// The file at `path`, an absolute one, sent whole as `text`.
     pub fn with_text(path: &Path, text: impl Into<Arc<str>>) -> Self {
         Self {
             uri: platform::file_uri(path),
-            text: Some(text.into()),
+            body: FileBody::Inline(text.into()),
         }
     }
 
@@ -181,7 +222,7 @@ impl AttachedFile {
     pub fn linked(path: &Path) -> Self {
         Self {
             uri: platform::file_uri(path),
-            text: None,
+            body: FileBody::Link,
         }
     }
 
@@ -190,7 +231,7 @@ impl AttachedFile {
     pub fn resource(uri: String, text: impl Into<Arc<str>>) -> Self {
         Self {
             uri,
-            text: Some(text.into()),
+            body: FileBody::Inline(text.into()),
         }
     }
 
@@ -199,9 +240,13 @@ impl AttachedFile {
         &self.uri
     }
 
-    /// Its path, for a file on this machine.
+    /// Its path for display. This can be on another machine and is
+    /// never permission to open a file here.
     pub fn path(&self) -> Option<PathBuf> {
-        platform::file_uri_path(&self.uri)
+        match &self.body {
+            FileBody::Remote(path) => Some(PathBuf::from(path.as_ref())),
+            _ => platform::file_uri_path(&self.uri),
+        }
     }
 
     /// Its name: the last part of its path.
@@ -215,17 +260,30 @@ impl AttachedFile {
 
     /// Its text when it goes whole; `None` when it goes as a link.
     pub fn text(&self) -> Option<&str> {
-        self.text.as_deref()
+        match &self.body {
+            FileBody::Inline(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn from_link(uri: &str, note: Option<&str>) -> Self {
+        let mut file = Self {
+            uri: uri.to_owned(),
+            body: FileBody::Link,
+        };
+        if let Some(path) = note.and_then(|note| uploaded_path(uri, note)) {
+            if file.link_note() != link_note(path) {
+                file.body = FileBody::Remote(path.into());
+            }
+        }
+        file
     }
 
     /// The file a resource fence the daemon made holds: `body` under `uri`.
     fn from_fence(uri: &str, body: &str) -> Self {
-        let mut file = Self {
-            uri: uri.to_owned(),
-            text: None,
-        };
+        let mut file = Self::from_link(uri, Some(body));
         if body != file.link_note() {
-            file.text = Some(body.into());
+            file.body = FileBody::Inline(body.into());
         }
         file
     }
@@ -235,11 +293,11 @@ impl AttachedFile {
         let place = self
             .path()
             .map_or_else(|| self.uri.clone(), |path| path.display().to_string());
-        format!("The user attached this file; its contents were not sent. Read it at {place}.")
+        link_note(&place)
     }
 
     fn to_wire(&self) -> ContentBlock {
-        match &self.text {
+        match self.text() {
             Some(text) => ContentBlock::Resource {
                 uri: self.uri.clone(),
                 text: text.to_string(),
@@ -251,6 +309,21 @@ impl AttachedFile {
             },
         }
     }
+}
+
+const LINK_PREFIX: &str = "The user attached this file; its contents were not sent. Read it at ";
+
+fn link_note(place: &str) -> String {
+    format!("{LINK_PREFIX}{place}.")
+}
+
+// The daemon's path and URI can both differ from the ones this OS would
+// make. Recognize the pair, but never turn replay into a local selection.
+fn uploaded_path<'a>(uri: &str, body: &'a str) -> Option<&'a str> {
+    use rho_protocol::methods::{HostPath, UploadedAttachment};
+    let path = body.strip_prefix(LINK_PREFIX)?.strip_suffix('.')?;
+    let link = UploadedAttachment::new(HostPath::new(path), 0).ok()?;
+    (link.uri == uri).then_some(path)
 }
 
 /// Something attached to a prompt.
@@ -267,7 +340,7 @@ impl Attachment {
     fn wire_bytes(&self) -> usize {
         match self {
             Self::Image(image) => image.bytes.len().div_ceil(3) * 4,
-            Self::File(file) => match &file.text {
+            Self::File(file) => match file.text() {
                 Some(text) => text.len(),
                 None => file.uri.len() + file.link_note().len(),
             },
@@ -343,12 +416,14 @@ impl Prompt {
                     .map(|(uri, body)| Attachment::File(AttachedFile::from_fence(uri, body))),
                 ContentBlock::Resource { uri, text } => Some(Attachment::File(AttachedFile {
                     uri: uri.clone(),
-                    text: Some(text.as_str().into()),
+                    body: FileBody::Inline(text.as_str().into()),
                 })),
-                ContentBlock::ResourceLink { uri, .. } => Some(Attachment::File(AttachedFile {
-                    uri: uri.clone(),
-                    text: None,
-                })),
+                ContentBlock::ResourceLink {
+                    uri, description, ..
+                } => Some(Attachment::File(AttachedFile::from_link(
+                    uri,
+                    description.as_deref(),
+                ))),
                 _ => None,
             };
             match attachment {
@@ -492,6 +567,28 @@ mod tests {
         ];
         assert_eq!(Prompt::from_wire(&echo), prompt);
         assert_eq!(Prompt::from_wire(&wire), prompt);
+    }
+
+    /// A link echoed by a daemon on the other OS is still a link, not inline text.
+    #[test]
+    fn replay_keeps_the_daemons_native_path() {
+        for (uri, path) in [
+            ("file:///C:/Rho%20UI/%CE%BB.pdf", r"C:\Rho UI\λ.pdf"),
+            ("file:///rho%20ui/%CE%BB.pdf", "/rho ui/λ.pdf"),
+        ] {
+            let note = format!(
+                "The user attached this file; its contents were not sent. Read it at {path}."
+            );
+            let prompt = Prompt::from_wire(&[fenced(uri, &note)]);
+            let [Attachment::File(file)] = prompt.attachments() else {
+                panic!("file link")
+            };
+            assert!(file.text().is_none());
+            assert_eq!(file.path().as_deref(), Some(std::path::Path::new(path)));
+            assert!(
+                matches!(&prompt.to_wire()[0], ContentBlock::ResourceLink { description: Some(body), .. } if body == &note)
+            );
+        }
     }
 
     #[test]

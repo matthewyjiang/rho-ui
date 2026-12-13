@@ -112,6 +112,8 @@ mod seen;
 mod sync_secrets;
 mod tool_output;
 mod tree;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod uploads;
 mod worktrees;
 
 pub use agents::AgentError;
@@ -1888,6 +1890,23 @@ impl Daemon {
         Ok(())
     }
 
+    fn prompt_params(
+        &self,
+        id: &SessionId,
+        content: Vec<rho_protocol::ContentBlock>,
+        key: &PromptKey,
+    ) -> SessionPromptParams {
+        SessionPromptParams {
+            session: id.to_wire(),
+            content,
+            timeout_ms: None,
+            environment: ClientEnvironment::clone(&self.environment),
+            grant: None,
+            idempotency_key: Some(key.0.clone()),
+            author: rho_protocol::PromptAuthor::Person,
+        }
+    }
+
     /// Sends a prompt, named `key`. Returns once its turn began; pass the
     /// turn to [`crate::Session::turn_began`]. The turn itself streams as
     /// events. Sending it again with the same key, on this connection or a
@@ -1910,15 +1929,7 @@ impl Daemon {
         prompt: &Prompt,
         key: &PromptKey,
     ) -> Result<TurnId, DaemonError> {
-        let params = SessionPromptParams {
-            session: id.to_wire(),
-            content: prompt.to_wire(),
-            timeout_ms: None,
-            environment: ClientEnvironment::clone(&self.environment),
-            grant: None,
-            idempotency_key: Some(key.0.clone()),
-            author: rho_protocol::PromptAuthor::Person,
-        };
+        let params = self.prompt_params(id, prompt.to_wire(), key);
         let response = self
             .client
             .request::<methods::SessionPrompt>(&params)

@@ -1243,6 +1243,7 @@ pub struct Session {
     /// IDs of steers the provider took that [`Self::steer_sent`] has not
     /// recorded, as [`Self::early_steers`] holds those that applied.
     early_deliveries: Vec<SteerId>,
+    running_turn: Option<TurnId>,
     /// The turn that last ended, so [`Self::turn_began`] can tell an answer
     /// that arrives after its whole turn.
     ended_turn: Option<TurnId>,
@@ -1358,6 +1359,7 @@ impl Session {
             dropped_steers: None,
             early_steers: Vec::new(),
             early_deliveries: Vec::new(),
+            running_turn: None,
             ended_turn: None,
             answered: None,
             opening: TurnOpening::Opened,
@@ -1432,6 +1434,7 @@ impl Session {
         // The attach's state is no turn starting or ending: the replay
         // after it marks its own, from the conversation's beginning or from
         // where the session left off.
+        self.running_turn = response.turn.as_ref().map(TurnId::from_wire);
         self.settle(response.state);
         for request in response.inputs {
             self.open_input(InputRequest::from_wire(request));
@@ -1616,12 +1619,18 @@ impl Session {
         self.state = RunState::Failed(error);
     }
 
+    /// Turn to bind a prepared steer to, when the daemon has identified it.
+    pub fn running_turn(&self) -> Option<&TurnId> {
+        self.running_turn.as_ref().filter(|_| self.state.is_busy())
+    }
+
     /// Records that the daemon took a prompt and began `turn`. The turn's
     /// own events arrive on another path, before or after this: if none
     /// has yet, the session is running from now, and if the turn already
     /// ended, nothing changes.
     pub fn turn_began(&mut self, turn: &TurnId) {
         if self.ended_turn.as_ref() != Some(turn) && !self.state.is_busy() {
+            self.running_turn = Some(turn.clone());
             self.state = RunState::Running;
         }
     }
@@ -2589,6 +2598,7 @@ impl Session {
 
     /// Applies the session's new state: a turn began or ended, or waits.
     fn change_state(&mut self, state: JobState, turn: Option<&rho_protocol::TurnId>) {
+        self.running_turn = turn.map(TurnId::from_wire);
         if !state.in_progress() {
             // A turn the daemon's restart cut short ends here, with no
             // `turn_ended` before it.
@@ -2976,6 +2986,11 @@ fn opening(event: &SessionEvent) -> Option<Opening> {
 pub struct TurnId(String);
 
 impl TurnId {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn to_wire(&self) -> rho_protocol::TurnId {
+        rho_protocol::TurnId::new(self.0.as_str())
+    }
+
     pub(crate) fn from_wire(id: &rho_protocol::TurnId) -> Self {
         Self(id.as_str().to_owned())
     }

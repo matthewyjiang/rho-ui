@@ -33,6 +33,8 @@ use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
 
 mod support;
+#[path = "daemon/uploads.rs"]
+mod uploads;
 use support::{poll_until, within, WAIT};
 
 async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents) {
