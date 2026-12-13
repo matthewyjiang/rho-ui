@@ -376,7 +376,7 @@ impl SessionView {
                     String::new()
                 }
                 RemoteSendError::Source => format!(
-                    "Couldn’t upload {file} to {target}. Check the files and attach them again."
+                    "Couldn’t upload {file} to {target}. Attach the original files again, not shortcuts or links."
                 ),
                 RemoteSendError::Cancelled => String::new(),
                 _ => {

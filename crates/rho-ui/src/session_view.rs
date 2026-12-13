@@ -1303,6 +1303,9 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        if self.link != Link::Following {
+            self.command_refresh.cancel_send();
+        }
         #[cfg(not(target_family = "wasm"))]
         if self.link != Link::Following {
             self.interrupt_upload(window, cx);
@@ -1361,6 +1364,7 @@ impl SessionView {
             && session.inputs().is_empty()
             && session.background().is_empty()
             && session.held().is_none()
+            && self.command_refresh.waiting().is_none()
             && self.outgoing.is_none()
     }
 
@@ -2499,6 +2503,7 @@ impl SessionView {
                 self.session.set_options(options.clone());
             }
             SettingsEvent::Failed { message, handoff } => {
+                self.command_refresh.cancel_send();
                 self.error = Some(message.clone());
                 self.refused_handoff = handoff.clone().map(|refused| (message.clone(), refused));
                 self.drop_explained_error();

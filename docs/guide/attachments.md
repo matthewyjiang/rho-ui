@@ -16,7 +16,7 @@ On this machine a path points to the original. Changing the file changes what th
 
 For a session on another machine, Rho UI uploads files that would go by path. The session must allow attachments and saving. Use a paired bridge or SSH. If the machine's Rho is [too old](./versions), [update it](./update-rho) or remove those files. Images and short text that fit still travel in the message.
 
-Selecting a file or switching machines doesn't upload it. The transfer starts when the message is due to go, even for a message waiting for the current turn to end. Keep the files in place and unchanged until then. The agent gets generated paths on the session's machine, not the contents. Its usual permissions still apply. A separate sandbox may not see those paths.
+Selecting a file or switching machines doesn't upload it. The transfer starts when the message is due to go, even for a message waiting for the current turn to end. Choose the original files, not symbolic links. Keep them in place and unchanged until transfer finishes. The agent gets generated paths on the session's machine, not the contents. Its usual permissions still apply. A separate sandbox may not see those paths.
 
 - Cancel during upload stops the message, not a running turn. If any file fails, none of the message goes. Keep the app open to keep your draft. Reattach files that changed.
 - If delivery is uncertain, check the conversation before sending again. A steer can be waiting for the model without having been used yet.

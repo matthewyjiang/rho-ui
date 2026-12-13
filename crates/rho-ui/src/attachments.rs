@@ -396,6 +396,29 @@ impl ReadFile {
 /// Says why when `path` isn't a file that can be read.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn read(path: &Path) -> Result<ReadFile, String> {
+    if path.is_symlink() {
+        // Preserve the local spelling for symlinks, but never make a
+        // resolved target into an upload source.
+        let original = std::path::absolute(path).map_err(|error| error.to_string())?;
+        if original.to_string_lossy().contains(['\n', '\r']) {
+            return Err("its path has a line break in it".into());
+        }
+        let resolved =
+            rho_ui_core::platform::canonicalize(&original).map_err(|error| error.to_string())?;
+        let mut read = classify(&resolved)?;
+        if let Attachment::File(file) = &mut read.attachment {
+            *file = match file.text() {
+                Some(text) => rho_ui_core::AttachedFile::with_text(&original, text),
+                None => rho_ui_core::AttachedFile::linked(&original),
+            };
+        }
+        return Ok(read);
+    }
+    classify(path)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn classify(path: &Path) -> Result<ReadFile, String> {
     let mut file = SelectedFile::read(path).map_err(|error| error.to_string())?;
     let Some(bytes) = file.take_bytes() else {
         let len = usize::try_from(file.size()).unwrap_or(usize::MAX);
@@ -530,6 +553,16 @@ mod tests {
             };
             assert_eq!(file.text(), None, "{} goes by path", linked.display());
             assert_eq!(why_linked.is_some(), says_why, "{}", linked.display());
+        }
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias.bin");
+            std::os::unix::fs::symlink(&binary, &alias).unwrap();
+            let selected = read(&alias).expect("a local symbolic link");
+            assert_eq!(
+                selected.attachment,
+                Attachment::File(rho_ui_core::AttachedFile::linked(&alias))
+            );
         }
         assert!(read(dir.path()).is_err());
     }

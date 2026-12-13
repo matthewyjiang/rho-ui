@@ -39,6 +39,16 @@ pub(super) struct CommandRefresh {
 }
 
 impl CommandRefresh {
+    pub(super) fn waiting(&self) -> Option<&PendingCommand> {
+        self.reading.as_ref()?.waiting.as_ref()
+    }
+
+    pub(super) fn cancel_send(&mut self) {
+        if let Some(reading) = &mut self.reading {
+            reading.waiting = None;
+        }
+    }
+
     /// Asks a daemon the view follows again whether it serves the read:
     /// it may have been updated since.
     pub(super) fn reattached(&mut self) {
@@ -50,7 +60,7 @@ impl CommandRefresh {
 /// A read in flight. Replacing it drops its task, which cancels it.
 struct Reading {
     /// The message whose send waits on it.
-    waiting: Option<(Prompt, SendTo, u64)>,
+    waiting: Option<PendingCommand>,
     _answer: Task<()>,
 }
 
@@ -62,6 +72,13 @@ pub(super) enum CommandCheck {
     Check,
     /// A read just answered for this message: send it as it is.
     Read,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct PendingCommand {
+    message: Prompt,
+    target: SendTo,
+    selection: u64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -138,27 +155,23 @@ impl SessionView {
         if self.session.lists_command(name) || !self.reads_commands() {
             return false;
         }
-        let reading = self.command_refresh.reading.as_ref();
-        if reading
-            .and_then(|reading| reading.waiting.as_ref())
-            .map(|(prompt, _, _)| prompt)
-            != Some(message)
-        {
-            self.read_commands(Some(message.clone()), window, cx);
+        let pending = PendingCommand {
+            message: message.clone(),
+            target: self.send_to(message),
+            selection: self.composer.read(cx).selection(),
+        };
+        if self.command_refresh.waiting() != Some(&pending) {
+            self.read_commands(Some(pending), window, cx);
         }
         true
     }
 
     fn read_commands(
         &mut self,
-        waiting: Option<Prompt>,
+        waiting: Option<PendingCommand>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let waiting = waiting.map(|prompt| {
-            let target = self.send_to(&prompt);
-            (prompt, target, self.composer.read(cx).selection())
-        });
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let answer = cx.spawn_in(window, async move |this, cx| {
@@ -185,7 +198,12 @@ impl SessionView {
         if matches!(answer, Ok(None)) {
             self.command_refresh.unserved = true;
         }
-        let Some((message, target, selection)) = waiting else {
+        let Some(PendingCommand {
+            message,
+            target,
+            selection,
+        }) = waiting
+        else {
             return;
         };
         if self.composer.read(cx).selection() != selection
