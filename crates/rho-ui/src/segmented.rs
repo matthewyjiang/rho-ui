@@ -195,6 +195,16 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
             this.bg(rest.blend(lit.opacity(shown)))
                 .text_color(theme.popover_foreground.blend(label.opacity(shown)))
         })
+        // Mark the bottom edge even when the muted fill is hard to distinguish.
+        .when(look.checked, |this| {
+            this.shadow(vec![BoxShadow {
+                color: theme.ring,
+                offset: point(Pixels::ZERO, -RING),
+                blur_radius: Pixels::ZERO,
+                spread_radius: Pixels::ZERO,
+                inset: true,
+            }])
+        })
         .focus_visible(|style| {
             style.shadow(vec![BoxShadow {
                 color: theme.ring,
