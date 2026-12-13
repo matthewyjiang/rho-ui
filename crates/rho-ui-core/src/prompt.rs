@@ -171,6 +171,8 @@ pub struct AttachedFile {
 enum FileBody {
     Inline(Arc<str>),
     Link,
+    /// Only for display: the daemon's spelling differs from this OS's.
+    Remote(Arc<str>),
     #[cfg(not(target_family = "wasm"))]
     Selected(Arc<crate::selection::Source>),
 }
@@ -230,9 +232,13 @@ impl AttachedFile {
         &self.uri
     }
 
-    /// Its path, for a file on this machine.
+    /// Its path for display. This can be on another machine and is
+    /// never permission to open a file here.
     pub fn path(&self) -> Option<PathBuf> {
-        platform::file_uri_path(&self.uri)
+        match &self.body {
+            FileBody::Remote(path) => Some(PathBuf::from(path.as_ref())),
+            _ => platform::file_uri_path(&self.uri),
+        }
     }
 
     /// Its name: the last part of its path.
@@ -252,13 +258,23 @@ impl AttachedFile {
         }
     }
 
-    /// The file a resource fence the daemon made holds: `body` under `uri`.
-    fn from_fence(uri: &str, body: &str) -> Self {
+    fn from_link(uri: &str, note: Option<&str>) -> Self {
         let mut file = Self {
             uri: uri.to_owned(),
             body: FileBody::Link,
         };
-        if body != file.link_note() && !uploaded_note(uri, body) {
+        if let Some(path) = note.and_then(|note| uploaded_path(uri, note)) {
+            if file.link_note() != link_note(path) {
+                file.body = FileBody::Remote(path.into());
+            }
+        }
+        file
+    }
+
+    /// The file a resource fence the daemon made holds: `body` under `uri`.
+    fn from_fence(uri: &str, body: &str) -> Self {
+        let mut file = Self::from_link(uri, Some(body));
+        if body != file.link_note() {
             file.body = FileBody::Inline(body.into());
         }
         file
@@ -295,15 +311,11 @@ pub(crate) fn link_note(place: &str) -> String {
 
 // The daemon's path and URI can both differ from the ones this OS would
 // make. Recognize the pair, but never turn replay into a local selection.
-fn uploaded_note(uri: &str, body: &str) -> bool {
+fn uploaded_path<'a>(uri: &str, body: &'a str) -> Option<&'a str> {
     use rho_protocol::methods::{HostPath, UploadedAttachment};
-    let Some(path) = body
-        .strip_prefix(LINK_PREFIX)
-        .and_then(|rest| rest.strip_suffix('.'))
-    else {
-        return false;
-    };
-    UploadedAttachment::new(HostPath::new(path), 0).is_ok_and(|link| link.uri == uri)
+    let path = body.strip_prefix(LINK_PREFIX)?.strip_suffix('.')?;
+    let link = UploadedAttachment::new(HostPath::new(path), 0).ok()?;
+    (link.uri == uri).then_some(path)
 }
 
 /// Something attached to a prompt.
@@ -398,10 +410,12 @@ impl Prompt {
                     uri: uri.clone(),
                     body: FileBody::Inline(text.as_str().into()),
                 })),
-                ContentBlock::ResourceLink { uri, .. } => Some(Attachment::File(AttachedFile {
-                    uri: uri.clone(),
-                    body: FileBody::Link,
-                })),
+                ContentBlock::ResourceLink {
+                    uri, description, ..
+                } => Some(Attachment::File(AttachedFile::from_link(
+                    uri,
+                    description.as_deref(),
+                ))),
                 _ => None,
             };
             match attachment {
@@ -558,8 +572,13 @@ mod tests {
                 "The user attached this file; its contents were not sent. Read it at {path}."
             );
             let prompt = Prompt::from_wire(&[fenced(uri, &note)]);
+            let [Attachment::File(file)] = prompt.attachments() else {
+                panic!("file link")
+            };
+            assert!(file.text().is_none());
+            assert_eq!(file.path().as_deref(), Some(std::path::Path::new(path)));
             assert!(
-                matches!(prompt.attachments(), [Attachment::File(file)] if file.text().is_none())
+                matches!(&prompt.to_wire()[0], ContentBlock::ResourceLink { description: Some(body), .. } if body == &note)
             );
         }
     }

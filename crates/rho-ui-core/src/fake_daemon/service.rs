@@ -1460,6 +1460,11 @@ impl Service for Fake {
     ) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
         state.require(&query.params.session, SessionCapability::Steer)?;
+        if let Some(key) = &query.idempotency_key {
+            if let Some(id) = state.session(&query.params.session)?.staged.get(key) {
+                return Ok(SessionSteerResponse { id: id.clone() });
+            }
+        }
         if let Some(expected) = &query.expected_turn {
             let active = state.session(&query.params.session)?.turn.as_ref();
             if active.is_none_or(|turn| &turn.id != expected) {
@@ -1475,6 +1480,9 @@ impl Service for Fake {
         let Some(turn) = session.turn.as_mut().filter(|turn| turn.input.is_none()) else {
             return Err(not_steerable());
         };
+        if let Some(key) = query.idempotency_key {
+            session.staged.insert(key, id.clone());
+        }
         if params.text == "wait" {
             turn.queued.push(id.clone());
             return Ok(SessionSteerResponse { id });

@@ -111,7 +111,7 @@ struct Stamp {
     #[cfg(unix)]
     changed: (i64, i64),
     #[cfg(windows)]
-    created: SystemTime,
+    changed: i64,
 }
 
 fn open(path: &Path) -> io::Result<(File, Stamp)> {
@@ -167,8 +167,34 @@ fn stamp(file: &File) -> io::Result<Stamp> {
         #[cfg(unix)]
         changed: (meta.ctime(), meta.ctime_nsec()),
         #[cfg(windows)]
-        created: meta.created()?,
+        changed: change_time(file)?,
     })
+}
+
+// LastWriteTime can be restored after an in-place edit. Like Unix ctime,
+// ChangeTime records changes to the file's metadata too.
+#[cfg(windows)]
+fn change_time(file: &File) -> io::Result<i64> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    let mut info = FILE_BASIC_INFO::default();
+    let size = u32::try_from(std::mem::size_of_val(&info)).expect("FILE_BASIC_INFO fits DWORD");
+    // SAFETY: file owns a live handle; info is the writable buffer of
+    // the exact type and size required by FileBasicInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.ChangeTime)
 }
 
 impl Source {
@@ -255,5 +281,35 @@ impl AsyncRead for Reader {
         }
         buf.put_slice(&bytes);
         Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SelectedFile;
+
+    /// Classify at most one inline file; don't follow a link to get the sample.
+    #[test]
+    fn classification_keeps_large_files_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("document");
+        let file = std::fs::File::create(&path).unwrap();
+        let size = u64::try_from(SelectedFile::INLINE_BYTES).unwrap() + 1;
+        file.set_len(size).unwrap();
+        drop(file);
+        let mut picked = SelectedFile::read(&path).unwrap();
+        assert_eq!(picked.size(), size);
+        assert!(picked.take_bytes().is_none());
+        std::fs::write(&path, b"notes").unwrap();
+        let mut picked = SelectedFile::read(&path).unwrap();
+        assert_eq!(picked.take_bytes().unwrap(), b"notes");
+        assert_eq!(picked.with_text("notes".to_owned()).text(), Some("notes"));
+        assert!(SelectedFile::read(dir.path()).is_err());
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            assert!(SelectedFile::read(&alias).is_err());
+        }
     }
 }

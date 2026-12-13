@@ -71,6 +71,10 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         assert_eq!(middle, &inline);
         assert_eq!(first.uri(), "file:///C:/Rho%20UI/1/0.pdf");
         assert_eq!(last.uri(), "file:///C:/Rho%20UI/1/1.pdf");
+        assert_eq!(
+            first.path().as_deref(),
+            Some(Path::new(r"C:\Rho UI\1\0.pdf"))
+        );
         let replay = Prompt::new(String::new(), user.attachments().to_vec());
         assert!(matches!(
             daemon
@@ -114,10 +118,13 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
             d.dispatch_upload(&id, &stale).await,
             Err(RemoteSendError::Busy)
         ));
-        assert!(matches!(
-            d.dispatch_upload(&id, &prepared).await,
-            Ok(UploadReceipt::Steer(_))
-        ));
+        let UploadReceipt::Steer(receipt) = d.dispatch_upload(&id, &prepared).await.unwrap() else {
+            panic!("steer")
+        };
+        assert!(
+            matches!(d.dispatch_upload(&id, &prepared).await, Ok(UploadReceipt::Steer(id)) if id == receipt)
+        );
+        assert_eq!(fake.steers(TUI_SESSION).len(), 1);
         assert!(
             matches!(fake.steers(TUI_SESSION)[0].attachments(),[Attachment::File(file)] if file.uri()=="file:///C:/Rho%20UI/1/0")
         );
@@ -178,6 +185,20 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             )
             .await,
             Err(RemoteSendError::Cancelled)
+        ));
+        let edited = Prompt::new(String::new(), vec![picked(&path)]);
+        let modified = path.metadata().unwrap().modified().unwrap();
+        fs::write(&path, b"six").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(matches!(
+            d.prepare_remote(id, &edited, UploadAction::Prompt, pending(), |_| panic!())
+                .await,
+            Err(RemoteSendError::Source)
         ));
         #[cfg(unix)]
         {
