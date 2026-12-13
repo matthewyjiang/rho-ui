@@ -278,6 +278,10 @@ pub(super) fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(H
     reason = "the trait's methods return futures; a read of the state has nothing to await"
 )]
 impl HostService for Fake {
+    fn uploads(&self) -> &impl rho_protocol::UploadService {
+        self
+    }
+
     async fn host_info(&self, _: Caller, _: HostInfoParams) -> Result<HostInfo, RpcError> {
         let state = self.lock();
         Ok(HostInfo::new(

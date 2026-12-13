@@ -42,7 +42,11 @@ mod prompt;
 pub mod release;
 mod rho_install;
 mod runtime;
+#[cfg(not(target_family = "wasm"))]
+mod selection;
 pub mod server;
+#[cfg(not(target_family = "wasm"))]
+pub use selection::{SelectedFile, SelectionError};
 mod session;
 pub mod session_list;
 mod session_tree;
@@ -71,6 +75,10 @@ pub use completion::{
     mcp_command, named_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention,
 };
 pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT};
+#[cfg(not(target_family = "wasm"))]
+pub use daemon::uploads::{
+    PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+};
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
     BrowserWatch, BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,

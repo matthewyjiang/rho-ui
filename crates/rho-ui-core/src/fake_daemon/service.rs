@@ -1212,6 +1212,13 @@ impl Service for Fake {
             features.insert(DaemonFeature::Browser);
         }
         features.insert(DaemonFeature::EntryCursors);
+        if state.uploads.is_some() {
+            features.extend([
+                DaemonFeature::SessionUploads,
+                DaemonFeature::PromptRetries,
+                DaemonFeature::SteerRetries,
+            ]);
+        }
         if state.steers.reads_attachments() {
             features.insert(DaemonFeature::SteerAttachments);
         }
@@ -1359,6 +1366,25 @@ impl Service for Fake {
         })
     }
 
+    async fn prompt_sent(
+        &self,
+        params: rho_protocol::SessionPromptSentParams,
+    ) -> Result<rho_protocol::SessionPromptSentResponse, RpcError> {
+        let mut state = self.lock();
+        let answer = state
+            .session(&params.session)?
+            .last_prompt
+            .as_ref()
+            .filter(|(key, _)| *key == params.idempotency_key)
+            .map(|(_, turn)| {
+                rho_protocol::SessionPromptAnswer::retry(
+                    SessionPromptResponse { turn: turn.clone() },
+                    None,
+                )
+            });
+        Ok(rho_protocol::SessionPromptSentResponse::new(answer))
+    }
+
     async fn prompt_session(
         &self,
         params: SessionPromptParams,
@@ -1434,6 +1460,12 @@ impl Service for Fake {
     ) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
         state.require(&query.params.session, SessionCapability::Steer)?;
+        if let Some(expected) = &query.expected_turn {
+            let active = state.session(&query.params.session)?.turn.as_ref();
+            if active.is_none_or(|turn| &turn.id != expected) {
+                return Err(not_steerable());
+            }
+        }
         let id = state.steers.receive(&query)?;
         let content = steers::user_content(&query);
         let params = query.params;

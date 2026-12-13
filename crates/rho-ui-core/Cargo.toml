@@ -96,6 +96,8 @@ tokio = { version = "1.36", features = ["io-util", "macros", "sync"] }
 # Off the browser: the ssh client, this machine's daemon and programs, and
 # the runtime they run on.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# File reads off the caller and socket threads, on the pool GPUI already uses.
+blocking = "1"
 # This machine's hostname, for the `%l`, `%L` and `%C` tokens of an ssh
 # config's `IdentityFile` (`ssh/config.rs`). Already in the lock, under GPUI.
 gethostname = { version = "1", optional = true }
@@ -143,6 +145,15 @@ keyring = { version = "4.1.2", optional = true }
 # in it (`bridge/lan.rs`): the interface's subnet and its gateway's hardware
 # address. `gateway` reads the default route.
 netdev = { version = "0.46.3", default-features = false, features = ["gateway"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# Open without following links or blocking on a substituted pipe.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# File identity and reparse-point checks for picked files.
+winapi-util = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 # Where keyring's store is the Secret Service: its errors, to tell a locked
 # keychain or a dismissed unlock prompt from its other refusals, which

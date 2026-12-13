@@ -457,6 +457,7 @@ mod steers;
 pub mod surface;
 mod tree;
 mod update;
+mod uploads;
 
 pub use agents::AgentMethods;
 use auth::FakeAuth;
@@ -4144,6 +4145,7 @@ struct State {
     new_session_environment: Option<ClientEnvironment>,
     turns: u64,
     steers: steers::FakeSteers,
+    uploads: Option<uploads::Uploads>,
     /// Jobs of runs no session writes, listed after the sessions' own.
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
@@ -4355,6 +4357,7 @@ impl State {
             new_session_environment: None,
             turns: 0,
             steers: steers::FakeSteers::default(),
+            uploads: None,
             extra_jobs: Vec::new(),
             config: FakeConfig::new(script.conversation_model),
             failed_provider_lists: script.failed_provider_lists,
