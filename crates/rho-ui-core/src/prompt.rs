@@ -187,6 +187,14 @@ impl std::fmt::Debug for AttachedFile {
 
 impl AttachedFile {
     #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn uploaded(file: rho_protocol::methods::UploadedAttachment) -> Self {
+        Self {
+            uri: file.uri,
+            body: FileBody::Remote(file.path.as_str().into()),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn selected(source: Arc<crate::selection::Source>) -> Self {
         Self {
             uri: platform::file_uri(&source.path),
@@ -305,7 +313,7 @@ impl AttachedFile {
 
 const LINK_PREFIX: &str = "The user attached this file; its contents were not sent. Read it at ";
 
-pub(crate) fn link_note(place: &str) -> String {
+fn link_note(place: &str) -> String {
     format!("{LINK_PREFIX}{place}.")
 }
 
@@ -339,7 +347,7 @@ impl Attachment {
         }
     }
 
-    pub(crate) fn to_wire(&self) -> ContentBlock {
+    fn to_wire(&self) -> ContentBlock {
         match self {
             Self::Image(image) => image.to_wire(),
             Self::File(file) => file.to_wire(),

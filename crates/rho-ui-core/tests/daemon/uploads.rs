@@ -59,8 +59,13 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
         else {
             panic!("prompt")
         };
+        fake.finish(id.as_str());
+        daemon
+            .prompt(&id, &"later".into(), &super::PromptKey::generate())
+            .await
+            .unwrap();
         assert_eq!(other.prompt_sent(&id, &prepared).await.unwrap(), Some(turn));
-        assert_eq!(fake.prompts(id.as_str()), 1);
+        assert_eq!(fake.prompts(id.as_str()), 2);
         until(&mut events, &mut session, |s| !s.entries().is_empty()).await;
         let Entry::User(user) = &session.entries()[0] else {
             panic!("user echo")

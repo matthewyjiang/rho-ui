@@ -2694,6 +2694,7 @@ struct FakeSession {
     /// The idempotency key of the prompt that started the latest turn, and
     /// that turn.
     last_prompt: Option<(IdempotencyKey, TurnId)>,
+    prompt_receipts: BTreeMap<IdempotencyKey, TurnId>,
     staged: BTreeMap<IdempotencyKey, SteerId>,
     live_seq: u64,
     /// A new stream starts on unload or a scripted change of branch.
@@ -2802,6 +2803,7 @@ impl FakeSession {
             resumes: 0,
             prompts: 0,
             last_prompt: None,
+            prompt_receipts: BTreeMap::new(),
             staged: BTreeMap::new(),
             live_seq: 0,
             stream_generation: 0,

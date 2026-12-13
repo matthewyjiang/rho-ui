@@ -9,12 +9,12 @@ use std::{
 
 use rho_protocol::{
     methods::{self, SessionPromptSentParams, UploadLimit},
-    Client, ClientError, ContentBlock, DaemonFeature, DaemonId, ErrorCode, FrameError,
-    SessionPromptParams, SessionSteerParams, SessionSteerQuery, UploadError,
+    Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptParams,
+    SessionSteerParams, SessionSteerQuery, UploadError,
 };
 
 use super::{Daemon, DaemonInfo, PromptKey, SessionId};
-use crate::{prompt::link_note, Attachment, Prompt, SteerId, TurnId};
+use crate::{AttachedFile, Attachment, Prompt, SteerId, TurnId};
 
 /// What the person chose to send, before transfer starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,40 +170,27 @@ impl Daemon {
             })
             .await?;
         let mut files = files.into_iter();
-        let mut blocks = Vec::new();
-        if action == UploadAction::Prompt && !original.text().is_empty() {
-            blocks.push(ContentBlock::Text {
-                text: original.text().to_owned(),
-            });
-        }
-        for attachment in original.attachments() {
-            blocks.push(match attachment {
-                Attachment::File(file) if file.text().is_none() => {
-                    let uploaded = files.next().ok_or(RemoteSendError::Refused)?;
-                    ContentBlock::ResourceLink {
-                        description: Some(link_note(uploaded.path.as_str())),
-                        name: uploaded
-                            .uri
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or_default()
-                            .to_owned(),
-                        uri: uploaded.uri,
-                    }
+        let (text, mut attachments) = original.clone().into_parts();
+        for attachment in &mut attachments {
+            if let Attachment::File(file) = attachment {
+                if file.text().is_none() {
+                    *file = AttachedFile::uploaded(files.next().ok_or(RemoteSendError::Refused)?);
                 }
-                inline => inline.to_wire(),
-            });
+            }
         }
+        let message = Prompt::new(text, attachments);
         let key = PromptKey::generate();
         let request = match action {
-            UploadAction::Prompt => Request::Prompt(self.prompt_params(id, blocks, &key)),
+            UploadAction::Prompt => {
+                Request::Prompt(self.prompt_params(id, message.to_wire(), &key))
+            }
             UploadAction::Steer(turn) => {
                 let mut query = SessionSteerQuery::new(
                     SessionSteerParams {
                         session: id.to_wire(),
-                        text: original.text().to_owned(),
+                        text: message.text().to_owned(),
                     },
-                    blocks,
+                    message.attachments_to_wire(),
                 )
                 .with_expected_turn(turn.to_wire());
                 if self.info.features.contains(&DaemonFeature::SteerRetries) {

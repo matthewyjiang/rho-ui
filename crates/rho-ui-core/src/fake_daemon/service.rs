@@ -1370,13 +1370,12 @@ impl Service for Fake {
         &self,
         params: rho_protocol::SessionPromptSentParams,
     ) -> Result<rho_protocol::SessionPromptSentResponse, RpcError> {
-        let mut state = self.lock();
+        let state = self.lock();
         let answer = state
-            .session(&params.session)?
-            .last_prompt
-            .as_ref()
-            .filter(|(key, _)| *key == params.idempotency_key)
-            .map(|(_, turn)| {
+            .sessions
+            .get(params.session.as_str())
+            .and_then(|session| session.prompt_receipts.get(&params.idempotency_key))
+            .map(|turn| {
                 rho_protocol::SessionPromptAnswer::retry(
                     SessionPromptResponse { turn: turn.clone() },
                     None,
@@ -1401,12 +1400,19 @@ impl Service for Fake {
         // One lock from the key's check to its record, so two tries of one
         // prompt can't both start a turn.
         let mut state = self.lock();
+        let retain_receipts = state.uploads.is_some();
         let session = state.session(&params.session)?;
         let again = session
             .last_prompt
             .as_ref()
-            .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key));
-        if let Some((_, turn)) = again {
+            .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
+            .map(|(_, turn)| turn)
+            .or_else(|| {
+                session
+                    .prompt_receipts
+                    .get(params.idempotency_key.as_ref()?)
+            });
+        if let Some(turn) = again {
             return Ok(SessionPromptResponse { turn: turn.clone() });
         }
         session.allow_prompt(&params.content)?;
@@ -1415,9 +1421,15 @@ impl Service for Fake {
         let engine = {
             let session = state.session(&params.session)?;
             session.prompts += 1;
-            session.last_prompt = params
-                .idempotency_key
-                .map(|key| (key, started.turn.clone()));
+            if retain_receipts {
+                if let Some(key) = params.idempotency_key {
+                    session.prompt_receipts.insert(key, started.turn.clone());
+                }
+            } else {
+                session.last_prompt = params
+                    .idempotency_key
+                    .map(|key| (key, started.turn.clone()));
+            }
             session.engine()
         };
         if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
