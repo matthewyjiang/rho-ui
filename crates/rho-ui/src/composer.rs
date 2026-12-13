@@ -780,6 +780,7 @@ impl ComposerState {
         let Some(mut selected) = self.files.front().cloned() else {
             return;
         };
+        self.refusal = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let mut refused = Vec::new();
