@@ -108,6 +108,10 @@ impl SessionView {
         }
         self.discarding = Discarding::WhenIdle { cancelling: false };
         self.opening = None;
+        #[cfg(not(target_family = "wasm"))]
+        if self.preparing() {
+            self.outgoing = None;
+        }
         self.session.take_held();
         if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
             self.outgoing = None;

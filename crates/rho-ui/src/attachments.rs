@@ -6,7 +6,7 @@
 //! same. Also reads what the user attaches, from the clipboard or from
 //! disk.
 
-use std::{ffi::OsStr, fs, io::Cursor, path::Path, sync::Arc};
+use std::{ffi::OsStr, io::Cursor, path::Path, sync::Arc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::attachment::{
@@ -14,10 +14,10 @@ use gpui_kit::component::attachment::{
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{rems, App, Axis, ParentElement as _, SharedString, Styled as _};
-use rho_ui_core::{
-    mebibytes, AttachedFile, Attachment, Image, ImageFormat, MAX_ATTACHED_TEXT_CHARS,
-    MAX_PROMPT_ATTACHMENT_BYTES,
-};
+use rho_ui_core::{Attachment, Image, ImageFormat};
+
+#[cfg(not(target_family = "wasm"))]
+use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
 
 use crate::pictures::MAX_SIDE;
 
@@ -116,6 +116,10 @@ impl Preview {
     /// a chip whose tooltip says where it is, or for an image too large to
     /// preview, why. Give a row of them one size, and it lines up.
     pub(crate) fn card(&self) -> Card {
+        self.card_with_target(None)
+    }
+
+    pub(crate) fn card_with_target(&self, target: Option<&SharedString>) -> Card {
         match self {
             Self::Image(image) => Card::new()
                 .axis(Axis::Vertical)
@@ -131,7 +135,10 @@ impl Preview {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(name.clone()))
-                        .description(AttachmentDescription::new(detail.clone())),
+                        .description(AttachmentDescription::new(target.map_or_else(
+                            || detail.clone(),
+                            |machine| format!("Uploads to {machine}").into(),
+                        ))),
                 ),
         }
     }
@@ -362,6 +369,7 @@ pub(crate) struct ReadFile {
     pub(crate) why_linked: Option<String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl ReadFile {
     fn whole(attachment: Attachment) -> Self {
         Self {
@@ -370,9 +378,9 @@ impl ReadFile {
         }
     }
 
-    fn linked(path: &Path, why: Option<String>) -> Self {
+    fn linked(file: SelectedFile, why: Option<String>) -> Self {
         Self {
-            attachment: Attachment::File(AttachedFile::linked(path)),
+            attachment: Attachment::File(file.linked()),
             why_linked: why,
         }
     }
@@ -386,28 +394,18 @@ impl ReadFile {
 /// # Errors
 ///
 /// Says why when `path` isn't a file that can be read.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn read(path: &Path) -> Result<ReadFile, String> {
-    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-    if path.to_string_lossy().contains('\n') {
-        // A link's path is a line of its own; this one would break it.
-        return Err("its path has a line break in it".to_owned());
-    }
-    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("it isn't a file".to_owned());
-    }
-    // An image no message can carry is linked unread.
-    let sendable = MAX_PROMPT_ATTACHMENT_BYTES / 4 * 3;
-    let len = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
-    if len > sendable {
+    let mut file = SelectedFile::read(path).map_err(|error| error.to_string())?;
+    let Some(bytes) = file.take_bytes() else {
+        let len = usize::try_from(file.size()).unwrap_or(usize::MAX);
         let why = format!(
             "{}, over the {} a message carries",
             mebibytes(len),
-            mebibytes(sendable)
+            mebibytes(SelectedFile::INLINE_BYTES)
         );
-        return Ok(ReadFile::linked(&path, Some(why)));
-    }
-    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+        return Ok(ReadFile::linked(file, Some(why)));
+    };
     if let Sniffed::Image(format) = sniff(&bytes) {
         if dimensions(format, &bytes).is_some() {
             return Ok(ReadFile::whole(Attachment::Image(Image::new(
@@ -415,20 +413,25 @@ pub(crate) fn read(path: &Path) -> Result<ReadFile, String> {
             ))));
         }
         let why = format!("its {} data doesn't read", format.name());
-        return Ok(ReadFile::linked(&path, Some(why)));
+        return Ok(ReadFile::linked(file, Some(why)));
     }
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => {
             let chars = text.chars().count();
             if chars <= MAX_ATTACHED_TEXT_CHARS {
-                let file = AttachedFile::with_text(&path, text);
+                let file = file.with_text(text);
                 return Ok(ReadFile::whole(Attachment::File(file)));
             }
             let why = format!("{chars} characters, over the {MAX_ATTACHED_TEXT_CHARS} sent whole");
-            Ok(ReadFile::linked(&path, Some(why)))
+            Ok(ReadFile::linked(file, Some(why)))
         }
-        _ => Ok(ReadFile::linked(&path, None)),
+        _ => Ok(ReadFile::linked(file, None)),
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn read(_: &Path) -> Result<ReadFile, String> {
+    Err("select files in the desktop app".to_owned())
 }
 
 fn decoder(format: ImageFormat) -> image::ImageFormat {
@@ -462,6 +465,7 @@ pub(crate) fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         super::png(width, height, [0, 0, 0, 255])
@@ -527,6 +531,6 @@ mod tests {
             assert_eq!(file.text(), None, "{} goes by path", linked.display());
             assert_eq!(why_linked.is_some(), says_why, "{}", linked.display());
         }
-        assert_eq!(read(dir.path()), Err("it isn't a file".to_owned()));
+        assert!(read(dir.path()).is_err());
     }
 }

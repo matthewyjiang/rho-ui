@@ -60,6 +60,8 @@ mod rewind_dialog;
 mod runtime;
 mod side_chat;
 mod subagent;
+#[cfg(not(target_family = "wasm"))]
+mod uploads;
 
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
@@ -228,6 +230,8 @@ pub(crate) struct Follow {
 
 /// A prompt on its way to the daemon.
 enum Outgoing {
+    #[cfg(not(target_family = "wasm"))]
+    Upload(uploads::Upload),
     /// Sent; the daemon has yet to answer.
     Sent,
     /// Its try reached a daemon that was stopping, or a connection that
@@ -1091,6 +1095,13 @@ impl SessionView {
             // Until the replay is in, the session has no state yet, or a
             // past turn's, so a busy state is no turn to stop.
             Loading::Attaching | Loading::Replaying { .. } => ComposerMode::Loading,
+            #[cfg(not(target_family = "wasm"))]
+            Loading::Ready
+                if matches!(self.outgoing, Some(Outgoing::Upload(_)))
+                    && !self.session.state().is_busy() =>
+            {
+                ComposerMode::Uploading
+            }
             Loading::Ready if self.is_busy() => ComposerMode::Stop,
             Loading::Ready => ComposerMode::Send,
         }
@@ -1148,6 +1159,9 @@ impl SessionView {
         // A turn that ended before reading a steer dropped it.
         self.give_back_dropped_steers(window, cx);
         self.after_change(window, cx);
+        if replay && !self.session.is_replaying() {
+            self.send_waiting(window, cx);
+        }
         if !asked {
             self.focus_new_card(window, cx);
         }
@@ -1201,6 +1215,8 @@ impl SessionView {
             }
         }
         self.after_change(window, cx);
+        #[cfg(not(target_family = "wasm"))]
+        self.check_receipt(window, cx);
         if answered {
             self.send_waiting(window, cx);
         }
@@ -1267,6 +1283,8 @@ impl SessionView {
     pub(crate) fn flowing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.link == Link::Waiting(Hold::Followed) {
             self.set_link(Link::Following, window, cx);
+            #[cfg(not(target_family = "wasm"))]
+            self.check_receipt(window, cx);
             self.send_waiting(window, cx);
         }
     }
@@ -1276,6 +1294,11 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        #[cfg(not(target_family = "wasm"))]
+        if self.link != Link::Following {
+            self.interrupt_upload(window, cx);
+            self.check_receipt(window, cx);
+        }
         if matches!(self.link, Link::Lost | Link::Refused(_)) {
             if let Some(entries) = self.loading.drawn(&self.session) {
                 self.transcript.flush(entries, cx);
@@ -1664,8 +1687,18 @@ impl SessionView {
         {
             return;
         }
-        let message = self.composer.read(cx).prompt(cx).text().to_owned();
-        let side = side_question(&message).map(str::to_owned);
+        let current = self.composer.read(cx).prompt(cx);
+        #[cfg(not(target_family = "wasm"))]
+        if self.needs_upload(&current)
+            && (self.link != Link::Following
+                || !self.composer.update(cx, |composer, cx| {
+                    composer.accepts(&current, &self.daemon, cx)
+                }))
+        {
+            return;
+        }
+        let message = current.text();
+        let side = side_question(message).map(str::to_owned);
         if prompt_only && (side.is_some() || self.session.state().is_busy()) {
             return;
         }
@@ -1673,7 +1706,7 @@ impl SessionView {
             self.send_side_question(question, window, cx);
             return;
         }
-        if check == CommandCheck::Check && self.waits_for_commands(&message, window, cx) {
+        if check == CommandCheck::Check && self.waits_for_commands(&current, window, cx) {
             return;
         }
         let prompt = self
@@ -1731,10 +1764,18 @@ impl SessionView {
         // stalled: it goes once one follows it again. Its turn runs on the
         // settings the user picked: it goes once they are answered.
         if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
+            || (self.session.is_replaying()
+                && !self.cwd.machine.is_local()
+                && prompt.attachments().iter().any(crate::composer::by_path))
             || self.settings.read(cx).changing()
         {
             self.outgoing = Some(Outgoing::Waiting { prompt, key });
             self.after_change(window, cx);
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.needs_upload(&prompt) {
+            self.start_upload(prompt, rho_ui_core::UploadAction::Prompt, window, cx);
             return;
         }
         self.outgoing = Some(Outgoing::Sent);
@@ -1760,11 +1801,7 @@ impl SessionView {
                 this.outgoing = None;
                 match result {
                     Ok(turn) => {
-                        this.session.turn_began(&turn);
-                        if !this.prompted {
-                            this.prompted = true;
-                            cx.emit(SessionEvent::Saved);
-                        }
+                        this.prompt_accepted(&turn, cx);
                     }
                     Err(DaemonError::Busy(error)) => {
                         this.refused_busy(prompt, ended, error, window, cx);
@@ -1804,6 +1841,14 @@ impl SessionView {
     /// Whether `prompt` can steer the running turn: the session's runtime
     /// takes input mid-turn, no held message would be overtaken, and its
     /// attachments, if any, go to a daemon whose steers carry them.
+    fn prompt_accepted(&mut self, turn: &TurnId, cx: &mut Context<'_, Self>) {
+        self.session.turn_began(turn);
+        if !self.prompted {
+            self.prompted = true;
+            cx.emit(SessionEvent::Saved);
+        }
+    }
+
     fn can_steer(&self, prompt: &Prompt) -> bool {
         self.session.held().is_none()
             && self.unavailable(Capability::Steer).is_none()
@@ -1813,6 +1858,15 @@ impl SessionView {
     /// Adds `steer` to the running turn. It shows above the composer until
     /// the model reads it; a refused steer goes back in the composer.
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.needs_upload(&steer) {
+            if let Some(turn) = self.session.running_turn().cloned() {
+                self.start_upload(steer, rho_ui_core::UploadAction::Steer(turn), window, cx);
+            } else {
+                self.return_upload(steer, &rho_ui_core::RemoteSendError::Busy, window, cx);
+            }
+            return;
+        }
         self.error = None;
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
@@ -1989,6 +2043,10 @@ impl SessionView {
             return;
         }
         // Only its parent stops a subagent's run.
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(self.outgoing, Some(Outgoing::Upload(_))) && !self.session.state().is_busy() {
+            return;
+        }
         if !self.is_busy() || !self.holds() {
             return;
         }
@@ -2672,6 +2730,10 @@ impl SessionView {
     /// subagent's session shows only how its run failed and its own
     /// running work.
     fn render_footer(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        #[cfg(not(target_family = "wasm"))]
+        let upload = self.render_upload(cx);
+        #[cfg(target_family = "wasm")]
+        let upload = None::<AnyElement>;
         let failure = match self.session.state() {
             RunState::Failed(message) => Some(message.clone()),
             _ => None,
@@ -2748,6 +2810,7 @@ impl SessionView {
                 }))
                 .children(self.render_steers(cx))
                 .children(self.render_held(cx))
+                .children(upload)
                 .children(self.render_not_restored(cx))
                 .child(
                     Composer::new(

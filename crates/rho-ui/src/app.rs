@@ -1230,6 +1230,20 @@ impl RhoApp {
         if shown {
             self.show(Pane::Empty, window, cx);
         }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let affected: Vec<_> = self
+                .sessions
+                .iter()
+                .filter(|open| &open.id.machine == machine)
+                .map(|open| open.view.clone())
+                .collect();
+            for view in affected {
+                if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
+                    self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
+                }
+            }
+        }
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
         if let Some(connection) = self.connection_mut(machine) {
             connection.jobs = None;
@@ -1912,6 +1926,20 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
+        let view = self.register_draft(kind, runtime, start, window, cx);
+        self.open_draft_session(&view, window, cx);
+        self.show(Pane::Draft(view.clone()), window, cx);
+        view
+    }
+
+    fn register_draft(
+        &mut self,
+        kind: Kind,
+        runtime: Runtime,
+        start: Pick,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<DraftView> {
         let (workspaces, projects, machines) = (&self.workspaces, &self.projects, &self.machines);
         let auths = self.auths.clone();
         let rho_settings = self.rho_settings.clone();
@@ -1965,8 +1993,23 @@ impl RhoApp {
         if runtime != Runtime::Rho {
             view.update(cx, |draft, cx| draft.set_runtime(runtime, window, cx));
         }
-        self.open_draft_session(&view, window, cx);
-        self.show(Pane::Draft(view.clone()), window, cx);
+        view
+    }
+
+    /// A discarded first session or removed machine can't own the message
+    /// any more. Don't create another session until the person sends again.
+    #[cfg(not(target_family = "wasm"))]
+    fn recover_upload(
+        &mut self,
+        prompt: Prompt,
+        start: Pick,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<DraftView> {
+        let view = self.register_draft(Kind::Session, Runtime::Rho, start, window, cx);
+        view.update(cx, |draft, cx| draft.recover(prompt, window, cx));
+        self.leave_draft(&view, cx);
+        self.sync_drafts(cx);
         view
     }
 
@@ -2067,6 +2110,13 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let gone = self.drafts_on(machine, cx);
+        #[cfg(not(target_family = "wasm"))]
+        for draft in &gone {
+            let prompt = draft.read(cx).composer_prompt(cx);
+            if prompt.attachments().iter().any(crate::composer::by_path) {
+                self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
+            }
+        }
         self.drafts.retain(|open| !gone.contains(&open.view));
         if matches!(&self.pane, Pane::Draft(view) if gone.contains(view)) {
             self.show(Pane::Empty, window, cx);
@@ -2287,8 +2337,21 @@ impl RhoApp {
         if let Some(draft) = self.draft_with(id, cx) {
             draft.update(cx, |draft, cx| draft.attached(attached, window, cx));
         } else if let Some(open) = self.opened(id) {
-            open.view
-                .update(cx, |view, cx| view.attached(attached, window, cx));
+            let view = open.view.clone();
+            view.update(cx, |view, cx| view.attached(attached, window, cx));
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(cwd) = view.read(cx).lost_first_session() {
+                if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
+                    let shown = matches!(&self.pane,Pane::Session(active) if *active==view);
+                    self.forget_session(id, window, cx);
+                    self.sidebar
+                        .update(cx, |sidebar, cx| sidebar.remove(id, cx));
+                    let recovered = self.recover_upload(prompt, Pick::Folder(cwd), window, cx);
+                    if shown {
+                        self.show(Pane::Draft(recovered), window, cx);
+                    }
+                }
+            }
         } else {
             if followed {
                 let (daemon, id) = (daemon.clone(), id.id.clone());
@@ -2327,6 +2390,9 @@ impl RhoApp {
         let machine = cwd.machine.clone();
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
+            draft.update(cx, |draft, cx| {
+                draft.launch_failed("Reconnect and send again.".into(), cx);
+            });
             return;
         };
         let draft = draft.downgrade();
@@ -2433,10 +2499,11 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Sent, the draft is done with, whether or not the session opens.
         let shown = matches!(&self.pane, Pane::Draft(view) if view == draft);
-        self.drafts.retain(|open| open.view != *draft);
         let Some(daemon) = self.daemon(&cwd.machine).cloned() else {
+            draft.update(cx, |draft, cx| {
+                draft.fail("Reconnect and send again.".into(), cx);
+            });
             self.sync_drafts(cx);
             return;
         };
@@ -2446,6 +2513,7 @@ impl RhoApp {
             self.last_project = Some(draft.read(cx).cwd().clone());
         }
         let view = self.open_new_session(daemon, cwd, session, prompt, window, cx);
+        self.drafts.retain(|open| open.view != *draft);
         if shown {
             self.show(Pane::Session(view), window, cx);
         } else {

@@ -172,7 +172,7 @@ pub(crate) struct DraftView {
     /// waited for the daemon's answer to a change; it goes out once open,
     /// in the session's own checkout followed, and the change answered. A
     /// refused change drops it.
-    queued: bool,
+    queued: Option<(Prompt, Checkout)>,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
     launching: bool,
@@ -318,7 +318,7 @@ impl DraftView {
             composer,
             state: SessionState::Opening,
             request: 0,
-            queued: false,
+            queued: None,
             launching: false,
             in_checkout: false,
             error: None,
@@ -585,6 +585,7 @@ impl DraftView {
     /// Lets the open session go, unfollowed and unsaved, and asks the app
     /// for one in the draft's directory.
     fn replace_session(&mut self, cx: &mut Context<'_, Self>) {
+        self.queued = None;
         self.let_session_go(cx);
         self.error = None;
         self.refused = None;
@@ -630,6 +631,14 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
+        if !self.cwd.machine.is_local()
+            && self
+                .queued
+                .as_ref()
+                .is_some_and(|(p, _)| p.attachments().iter().any(crate::composer::by_path))
+        {
+            self.queued = None;
+        }
         self.launching = false;
         self.error = None;
         cx.notify();
@@ -753,9 +762,7 @@ impl DraftView {
         };
         self.fallback = None;
         self.error = self.refused.take();
-        if std::mem::take(&mut self.queued) {
-            self.send(cx);
-        }
+        self.resume_send(cx);
         cx.notify();
     }
 
@@ -775,7 +782,7 @@ impl DraftView {
         self.set_runtime(runtime, window, cx);
         self.picked = None;
         // A message sent meanwhile was for the runtime that refused.
-        self.queued = false;
+        self.queued = None;
         self.in_checkout = false;
         self.replace_session(cx);
         self.refused = Some(error);
@@ -785,7 +792,7 @@ impl DraftView {
     pub(crate) fn fail(&mut self, error: String, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
         self.state = SessionState::Failed;
-        self.queued = false;
+        self.queued = None;
         self.in_checkout = false;
         self.error = Some(error);
         cx.notify();
@@ -825,9 +832,7 @@ impl DraftView {
             ) => {
                 session.attached(attached);
                 show_open(session, settings, &self.composer, window, cx);
-                if std::mem::take(&mut self.queued) {
-                    self.send(cx);
-                }
+                self.resume_send(cx);
             }
             (Err(error), _) => self.fail(error.to_string(), cx),
             (Ok(_), _) => {}
@@ -863,15 +868,13 @@ impl DraftView {
                 if let SessionState::Open { session, .. } = &mut self.state {
                     session.set_options(options.clone());
                 }
-                if std::mem::take(&mut self.queued) {
-                    self.send(cx);
-                }
+                self.resume_send(cx);
             }
             // A message sent meanwhile waits for another Send: the session
             // would run on settings the user didn't pick.
             SettingsEvent::Failed { message, .. } => {
                 self.error = Some(message.clone());
-                self.queued = false;
+                self.queued = None;
                 self.in_checkout = false;
             }
             SettingsEvent::Runtime { runtime, model } => {
@@ -931,6 +934,22 @@ impl DraftView {
         window.focus(&self.composer.focus_handle(cx), cx);
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recover(
+        &mut self,
+        prompt: Prompt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.composer
+            .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
+        self.fail(
+            "The destination changed. Check the conversation and choose where to send again."
+                .into(),
+            cx,
+        );
+    }
+
     /// Sends `text` as the session's first message, as though the user
     /// typed it, once the session is open, in the project's checkout.
     pub(crate) fn send_in_checkout(
@@ -945,17 +964,36 @@ impl DraftView {
         self.send(cx);
     }
 
+    fn resume_send(&mut self, cx: &mut Context<'_, Self>) {
+        if self.queued.take().is_some_and(|(prompt, checkout)| {
+            prompt == self.composer.read(cx).prompt(cx)
+                && checkout == self.picker.read(cx).checkout(cx)
+        }) {
+            self.send(cx);
+        }
+    }
+
     fn send(&mut self, cx: &mut Context<'_, Self>) {
-        if self.queued || self.launching {
+        if self.queued.is_some() || self.launching {
             return;
         }
         let prompt = self.composer.read(cx).prompt(cx);
-        if prompt.is_empty() {
+        if !self.composer.read(cx).can_send(cx) {
             return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let SessionState::Open { daemon, .. } = &self.state {
+            if !self
+                .composer
+                .update(cx, |composer, cx| composer.accepts(&prompt, daemon, cx))
+            {
+                return;
+            }
         }
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
-        let local = self.in_checkout || self.picker.read(cx).checkout(cx) == Checkout::Local;
+        let checkout = self.picker.read(cx).checkout(cx);
+        let local = self.in_checkout || checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
         // Its turn must reach the session live, not in the replay of an
         // attach the daemon answers after it; and the session that takes
@@ -973,7 +1011,7 @@ impl DraftView {
         ) {
             (state @ SessionState::Open { .. }, _) if waits => {
                 self.state = state;
-                self.queued = true;
+                self.queued = Some((prompt, checkout));
             }
             (SessionState::Open { session, .. }, true) => {
                 cx.emit(DraftEvent::Start { session, prompt });
@@ -997,10 +1035,10 @@ impl DraftView {
             }
             (SessionState::Opening, _) => {
                 self.state = SessionState::Opening;
-                self.queued = true;
+                self.queued = Some((prompt, checkout));
             }
             (SessionState::Failed, _) => {
-                self.queued = true;
+                self.queued = Some((prompt, checkout));
                 self.retry(cx);
             }
             (SessionState::Started, _) => {}
@@ -1057,14 +1095,15 @@ fn show_open(
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, not(target_family = "wasm")))]
 impl DraftView {
+    #[cfg(test)]
     /// Whether a message the user sent waits for the session, for UI tests.
     pub(crate) fn waits_to_send(&self) -> bool {
-        self.queued
+        self.queued.is_some()
     }
 
-    /// The message the composer holds, attachments and all, for UI tests.
+    /// The message the composer holds, attachments and all.
     pub(crate) fn composer_prompt(&self, cx: &App) -> Prompt {
         self.composer.read(cx).prompt(cx)
     }
@@ -1087,7 +1126,10 @@ fn let_go(state: SessionState, cx: &mut App) {
 impl Render for DraftView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let mode = if self.queued || self.launching || matches!(self.state, SessionState::Started) {
+        let mode = if self.queued.is_some()
+            || self.launching
+            || matches!(self.state, SessionState::Started)
+        {
             ComposerMode::Starting
         } else {
             ComposerMode::Send

@@ -1370,7 +1370,10 @@ impl Service for Fake {
         &self,
         params: rho_protocol::SessionPromptSentParams,
     ) -> Result<rho_protocol::SessionPromptSentResponse, RpcError> {
-        let state = self.lock();
+        let mut state = self.lock();
+        if let Some(uploads) = &mut state.uploads {
+            uploads.looked_up = true;
+        }
         let answer = state
             .sessions
             .get(params.session.as_str())
@@ -1434,6 +1437,13 @@ impl Service for Fake {
         };
         if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
             state.antigravity = Antigravity::Installed;
+        }
+        if state
+            .uploads
+            .as_mut()
+            .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
+        {
+            return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
         }
         Ok(started)
     }

@@ -31,7 +31,11 @@ mod mcp;
 
 pub(crate) use mcp::McpLink;
 
-use std::{collections::HashSet, path::PathBuf, rc::Rc};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    rc::Rc,
+};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -82,6 +86,8 @@ pub(crate) struct ComposerState {
     refusal: Option<SharedString>,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
+    /// Serializes batches from successive drops, picks and pastes.
+    files: VecDeque<PathBuf>,
     /// The session's slash commands and skills, which the menu offers.
     commands: Vec<CommandInfo>,
     /// What the session's MCP servers offer, and the requests for it.
@@ -254,6 +260,7 @@ impl ComposerState {
             next_id: 0,
             refusal: None,
             reads: Vec::new(),
+            files: VecDeque::new(),
             commands: Vec::new(),
             mcp: mcp::Mcp::default(),
             typing: None,
@@ -394,7 +401,7 @@ impl ComposerState {
     }
 
     /// Says why the session's runtime takes no attachments, from its
-    /// engine, taking off what it holds; `None` when it does.
+    /// engine, keeping what it holds; `None` when it does.
     pub(crate) fn set_attach_refused(
         &mut self,
         refused: Option<SharedString>,
@@ -403,12 +410,10 @@ impl ComposerState {
         if self.attach_refused == refused {
             return;
         }
-        // The message would be refused with them: take them off, saying why.
+
         if let Some(why) = &refused {
             if !self.attachments.is_empty() {
-                self.attachments.clear();
-                let why = why.trim_end_matches('.');
-                self.refusal = Some(format!("Took off the attachments: {why}.").into());
+                self.refusal = Some(why.clone());
             }
         }
         self.attach_refused = refused;
@@ -421,20 +426,31 @@ impl ComposerState {
         cx.notify();
     }
 
-    /// Says the message goes to the remote machine labelled `remote`, or
-    /// to this one with `None`. Files that would go by their path are
-    /// refused there, and taken off when the message moves there.
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
         self.remote = remote;
-        let Some(machine) = self.remote.clone() else {
-            return;
-        };
-        let before = self.attachments.len();
-        self.attachments.retain(|item| !by_path(&item.attachment));
-        if self.attachments.len() != before {
-            self.refusal = Some(format!("Took off the files that go by path: Rho on {machine} can't read this machine's files.").into());
-        }
+        self.refusal = None;
         cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn remote(&self) -> Option<&SharedString> {
+        self.remote.as_ref()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn accepts(
+        &mut self,
+        prompt: &Prompt,
+        daemon: &rho_ui_core::Daemon,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if let (Some(target), Some(file)) = (&self.remote, paths(prompt).next()) {
+            if !daemon.info().uploads_attachments() {
+                self.refuse(update_required(target, file), cx);
+                return false;
+            }
+        }
+        true
     }
 
     /// The text box. Its `PressEnter` event (without Shift) is the send
@@ -447,6 +463,7 @@ impl ComposerState {
     /// whitespace.
     pub(crate) fn is_empty(&self, cx: &App) -> bool {
         self.attachments.is_empty()
+            && self.files.is_empty()
             && self.reads.is_empty()
             && self.quotes.is_empty()
             && self.input.read(cx).value().is_empty()
@@ -455,7 +472,8 @@ impl ComposerState {
     /// Whether there is a message to send: more than whitespace, a quote,
     /// or an attachment.
     pub(crate) fn has_message(&self, cx: &App) -> bool {
-        !self.attachments.is_empty()
+        !self.files.is_empty()
+            || !self.attachments.is_empty()
             || !self.quotes.is_empty()
             || !self.input.read(cx).value().trim().is_empty()
     }
@@ -475,7 +493,10 @@ impl ComposerState {
     /// Whether the message can go: there is one, and no MCP resource is
     /// still being read for it, which would go missing.
     pub(crate) fn can_send(&self, cx: &App) -> bool {
-        self.reads.is_empty() && !self.prompt(cx).is_empty()
+        self.files.is_empty()
+            && self.reads.is_empty()
+            && !self.prompt(cx).is_empty()
+            && (self.attachments.is_empty() || self.attach_refused.is_none())
     }
 
     /// The message as it stands: the quotes and the text, trimmed, and the
@@ -570,7 +591,7 @@ impl ComposerState {
         cx.spawn(async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(paths))) => Self::attach_paths(paths, cx),
+                Ok(Ok(Some(paths))) => this.attach_paths(paths, cx),
                 // Cancelled, or the chooser went away.
                 Ok(Ok(None)) | Err(_) => {}
                 Ok(Err(error)) => {
@@ -584,36 +605,45 @@ impl ComposerState {
 
     /// Reads the files at `paths` off the UI thread, then attaches each, in
     /// order. Those that can't go are refused, each saying why.
-    fn attach_paths(paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
-        if paths.is_empty() {
+    fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+        let started = self.files.is_empty();
+        self.files.extend(paths);
+        if !started {
             return;
         }
-        let read = cx.background_spawn(async move {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let read = attachments::read(&path);
-                    (path, read)
-                })
-                .collect::<Vec<_>>()
-        });
+        let Some(mut path) = self.files.front().cloned() else {
+            return;
+        };
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |this, cx| {
-                let refused: Vec<String> = read
-                    .into_iter()
-                    .filter_map(|(path, read)| {
-                        let added = read
-                            .and_then(|read| this.add(read.attachment, read.why_linked.as_deref()));
-                        let why = added.err()?;
-                        let name = path.file_name().unwrap_or(path.as_os_str());
-                        let name = name.to_string_lossy();
-                        Some(format!("Couldn't attach {name}: {why}."))
+            let mut refused = Vec::new();
+            loop {
+                let (selected, read) = cx
+                    .background_spawn(async move {
+                        let read = attachments::read(&path);
+                        (path, read)
                     })
-                    .collect();
-                this.refusal = (!refused.is_empty()).then(|| refused.join("\n").into());
-                cx.notify();
-            });
+                    .await;
+                let next = this.update(cx, |this, cx| {
+                    if let Err(why) =
+                        read.and_then(|read| this.add(read.attachment, read.why_linked.as_deref()))
+                    {
+                        let name = selected
+                            .file_name()
+                            .unwrap_or(selected.as_os_str())
+                            .to_string_lossy();
+                        refused.push(format!("Couldn't attach {name}: {why}."));
+                    }
+                    this.files.pop_front();
+                    this.refusal = (!refused.is_empty()).then(|| refused.join("\n").into());
+                    cx.notify();
+                    this.files.front().cloned()
+                });
+                let Ok(Some(next)) = next else {
+                    break;
+                };
+                path = next;
+            }
         })
         .detach();
     }
@@ -633,7 +663,7 @@ impl ComposerState {
             ClipboardEntry::Image(_) | ClipboardEntry::String(_) => None,
         });
         if let Some(files) = files {
-            Self::attach_paths(files.paths().to_vec(), cx);
+            self.attach_paths(files.paths().to_vec(), cx);
         } else if let Some(image) = entries.iter().find_map(|entry| match entry {
             ClipboardEntry::Image(image) => Some(image),
             ClipboardEntry::ExternalPaths(_) | ClipboardEntry::String(_) => None,
@@ -655,12 +685,6 @@ impl ComposerState {
     fn add(&mut self, attachment: Attachment, why_linked: Option<&str>) -> Result<u64, String> {
         if let Some(why) = &self.attach_refused {
             return Err(why.trim_end_matches('.').to_owned());
-        }
-        if let (Some(machine), true) = (&self.remote, by_path(&attachment)) {
-            let because = why_linked.map_or_default(|why| format!(" ({why})"));
-            return Err(format!(
-                "it would go by its path{because}, and Rho on {machine} can't read this machine's files"
-            ));
         }
         let held = self.attachments.iter().map(|item| &item.attachment);
         check_attachment_total(held.chain([&attachment])).map_err(|error| error.to_string())?;
@@ -728,6 +752,8 @@ pub(crate) enum ComposerMode {
     Send,
     /// The session is being created: the box is disabled and Send spins.
     Starting,
+    #[cfg(not(target_family = "wasm"))]
+    Uploading,
     /// A turn is running: Stop replaces Send, and Enter steers the turn.
     Stop,
     /// The session's history is still loading: the box takes typing, and
@@ -742,10 +768,7 @@ pub(crate) enum ComposerMode {
 impl ComposerMode {
     /// Whether the box takes what the user types and attaches.
     fn takes_input(self) -> bool {
-        matches!(
-            self,
-            ComposerMode::Send | ComposerMode::Stop | ComposerMode::Loading
-        )
+        !matches!(self, ComposerMode::Starting | ComposerMode::Closed(_))
     }
 
     /// Why Send is off, whatever the box holds.
@@ -753,7 +776,7 @@ impl ComposerMode {
         match self {
             ComposerMode::Loading => Some("Loading session…"),
             ComposerMode::Closed(why) => Some(why),
-            ComposerMode::Send | ComposerMode::Starting | ComposerMode::Stop => None,
+            _ => None,
         }
     }
 }
@@ -828,12 +851,18 @@ impl Composer {
         if state.attachments.is_empty() && state.reads.is_empty() {
             return None;
         }
-        let items = state
-            .attachments
+        let items = state.attachments.iter().map(|item| {
+            (
+                item.id,
+                &item.preview,
+                state.remote.as_ref().filter(|_| by_path(&item.attachment)),
+            )
+        });
+        let reads = state
+            .reads
             .iter()
-            .map(|item| (item.id, &item.preview));
-        let reads = state.reads.iter().map(|read| (read.id, &read.preview));
-        let cards = items.chain(reads).map(|(id, preview)| {
+            .map(|read| (read.id, &read.preview, None));
+        let cards = items.chain(reads).map(|(id, preview, target)| {
             let state = self.state.clone();
             // Wrapped so UI tests can find it: Kit's Attachment does not
             // register its ID with them.
@@ -845,7 +874,7 @@ impl Composer {
                     // Large: a 4 rem square, enough to tell screenshots
                     // apart, with file chips as tall.
                     preview
-                        .card()
+                        .card_with_target(target)
                         .id(("composer-attachment-card", id))
                         .large()
                         .on_remove(move |_, _, cx| {
@@ -1163,7 +1192,7 @@ impl RenderOnce for Composer {
             .on_drop(move |paths: &ExternalPaths, _, cx| {
                 if takes_input {
                     let paths = paths.paths().to_vec();
-                    drop_into.update(cx, |_, cx| ComposerState::attach_paths(paths, cx));
+                    drop_into.update(cx, |composer, cx| composer.attach_paths(paths, cx));
                 }
             })
             .relative()
@@ -1231,8 +1260,24 @@ fn with_quotes<'a>(quotes: impl IntoIterator<Item = &'a str>, text: &str) -> Str
     blocks.join("\n\n")
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn paths(prompt: &Prompt) -> impl Iterator<Item = &str> {
+    prompt
+        .attachments()
+        .iter()
+        .filter_map(|attachment| match attachment {
+            Attachment::File(file) if file.text().is_none() => Some(file.name()),
+            _ => None,
+        })
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn update_required(target: &str, file: &str) -> String {
+    format!("Update Rho on {target} or remove {file} to send this message.")
+}
+
 /// Whether `attachment` goes as its path, for the agent to read itself.
-fn by_path(attachment: &Attachment) -> bool {
+pub(crate) fn by_path(attachment: &Attachment) -> bool {
     matches!(attachment, Attachment::File(file) if file.text().is_none())
 }
 

@@ -22,7 +22,7 @@
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{Context, Entity, Subscription, Task, Window};
-use rho_ui_core::{named_command, Commands, DaemonError};
+use rho_ui_core::{named_command, Commands, DaemonError, Prompt};
 
 use super::{Link, Loading, SessionView};
 
@@ -43,13 +43,14 @@ impl CommandRefresh {
     /// it may have been updated since.
     pub(super) fn reattached(&mut self) {
         self.unserved = false;
+        self.reading = None;
     }
 }
 
 /// A read in flight. Replacing it drops its task, which cancels it.
 struct Reading {
     /// The message whose send waits on it.
-    waiting: Option<String>,
+    waiting: Option<Prompt>,
     _answer: Task<()>,
 }
 
@@ -110,26 +111,26 @@ impl SessionView {
     /// in flight may predate the file, so another takes its place.
     pub(super) fn waits_for_commands(
         &mut self,
-        message: &str,
+        message: &Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let Some(name) = named_command(message) else {
+        let Some(name) = named_command(message.text()) else {
             return false;
         };
         if self.session.lists_command(name) || !self.reads_commands() {
             return false;
         }
         let reading = self.command_refresh.reading.as_ref();
-        if reading.and_then(|reading| reading.waiting.as_deref()) != Some(message) {
-            self.read_commands(Some(message.to_owned()), window, cx);
+        if reading.and_then(|reading| reading.waiting.as_ref()) != Some(message) {
+            self.read_commands(Some(message.clone()), window, cx);
         }
         true
     }
 
     fn read_commands(
         &mut self,
-        waiting: Option<String>,
+        waiting: Option<Prompt>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -162,10 +163,10 @@ impl SessionView {
         let Some(message) = waiting else {
             return;
         };
-        if self.composer.read(cx).prompt(cx).text() != message {
+        if self.composer.read(cx).prompt(cx) != message {
             return;
         }
-        let Some(name) = named_command(&message) else {
+        let Some(name) = named_command(message.text()) else {
             unreachable!("a send waits only for a command it names");
         };
         let why = match answer {

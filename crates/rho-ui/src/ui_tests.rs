@@ -143,6 +143,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod updates;
+mod uploads;
 mod worked_for;
 mod worktree_project;
 
@@ -10583,16 +10584,14 @@ fn machines_list_side_by_side() {
         "the workstation opened it"
     );
 
-    // rho there can't read a file here, so one that would go by its path
-    // is refused, from the draft's start.
     close_project_window(&mut ui);
     let dir = tempfile::tempdir().expect("a temporary directory");
     let (notes, report) = notes_and_report(dir.path());
     ui.paste_entry(ClipboardEntry::ExternalPaths(ExternalPaths(
         std::iter::once(report.clone()).collect(),
     )));
-    ui.wait_until("the refusal, in the first draft", |window, _, _| {
-        composer_attachments(window).is_empty() && is_visible(window, "composer-refusal")
+    ui.wait_until("the path in the first draft", |window, _, _| {
+        composer_attachments(window).len() == 1 && !is_visible(window, "composer-refusal")
     });
 
     wait_for_the_workstations_projects(&mut ui);
@@ -10603,12 +10602,12 @@ fn machines_list_side_by_side() {
     );
     ui.shot("draft-there");
 
-    // Still refused after the move, while a text file goes whole.
+    // Keep duplicates, including a second selection of the same path.
     ui.paste_entry(ClipboardEntry::ExternalPaths(ExternalPaths(
         [notes, report].into_iter().collect(),
     )));
-    ui.wait_until("the text file, and the refusal", |window, _, _| {
-        composer_attachments(window).len() == 1 && is_visible(window, "composer-refusal")
+    ui.wait_until("both copies and the text file", |window, _, _| {
+        composer_attachments(window).len() == 3 && !is_visible(window, "composer-refusal")
     });
 
     choose_this_machine(&mut ui);
