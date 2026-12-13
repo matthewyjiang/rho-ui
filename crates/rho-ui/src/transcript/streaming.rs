@@ -93,7 +93,13 @@ impl Transcript {
             self.release = None;
         } else if mode == Streaming::Live
             || self.release.as_ref().is_some_and(|hold| {
-                changed.is_some_and(|ix| ix != hold.entry && !plain_notice(&entries[ix]))
+                changed.is_some_and(|ix| {
+                    // Only a new call hands off the message. An earlier
+                    // tool can still report progress or finish in place.
+                    ix != hold.entry
+                        && (text(&entries[ix]).is_some()
+                            || (ix >= self.markdown.len() && !plain_notice(&entries[ix])))
+                })
             })
         {
             self.flush(entries, cx);

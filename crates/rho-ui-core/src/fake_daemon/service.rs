@@ -401,6 +401,20 @@ impl super::FakeDaemon {
             }),
             StreamPart::Reply(text) => session.say(&format!("m-{turn}"), text),
             StreamPart::Tool => session.move_file(&format!("move-{turn}")),
+            StreamPart::Read => session.tool(
+                &super::ToolCallId::new(format!("read-{turn}")),
+                ("read_file(src/lib.rs)", ToolKind::Read),
+                ToolStatus::InProgress,
+                Vec::new(),
+                super::card(
+                    ToolStatus::InProgress,
+                    super::ToolFamily::FileCommand,
+                    super::ToolHeader::call("read_file", Some("src/lib.rs".into())),
+                ),
+            ),
+            StreamPart::CancelRead => {
+                session.cancelled(&super::ToolCallId::new(format!("read-{turn}")))
+            }
             StreamPart::Done(text) => session.answered(text, rho_protocol::AnswerStop::EndTurn),
             StreamPart::Failed => session.end_turn(
                 TurnOutcome::Failed {
@@ -422,6 +436,10 @@ pub enum StreamPart<'a> {
     Thought(&'a str),
     /// Append to this turn's answer.
     Reply(&'a str),
+    /// Begin a file read.
+    Read,
+    /// Update the earlier read in place.
+    CancelRead,
     /// Hand off to a file edit.
     Tool,
     /// End with the complete answer.

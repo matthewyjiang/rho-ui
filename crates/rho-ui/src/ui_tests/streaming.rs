@@ -115,9 +115,15 @@ fn streaming_boundaries() {
 #[test]
 fn streaming_interruptions() {
     let mut ui = start(Streaming::Off);
+    let id = SessionId::from("new-1");
+    ui.fake().stream(&id, StreamPart::Read);
     chunk(&mut ui, Reply("Before failure"), "failure");
+    ui.fake().stream(&id, StreamPart::CancelRead);
+    ui.wait_for_session("late read cancellation", |session| matches!(&session.entries()[1], Entry::Tool(tool) if tool.status() == rho_ui_core::ToolStatus::Cancelled));
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "reply-2")));
     ui.fake().stream(&SessionId::from("new-1"), Failed);
-    shown(&mut ui, 1, "Before failure");
+    shown(&mut ui, 2, "Before failure");
     ui.send("stream");
     ui.wait_for_session("second turn", |session| session.state().is_busy());
     chunk(&mut ui, Reply("Before cancellation"), "cancellation");
