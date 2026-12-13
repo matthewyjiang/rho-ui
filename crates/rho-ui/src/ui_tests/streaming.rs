@@ -109,6 +109,14 @@ fn streaming_boundaries() {
     ui.click("session-local-new-1");
     shown(&mut ui, 2, "Running tests now");
     assert!(ui.session().state().is_busy());
+    let id = SessionId::from("new-1");
+    ui.fake().stream(&id, Reply(" again"));
+    ui.wait_for_session("resumed reply", |session| matches!(session.entries().get(2), Some(Entry::Agent(message)) if message.text().ends_with(" again")));
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "reply-2")));
+    shown(&mut ui, 2, "Running tests now");
+    ui.fake().stream(&id, Failed);
+    shown(&mut ui, 2, "Running tests now again");
 }
 
 /// An interrupted answer has no final message chunk to reveal it.

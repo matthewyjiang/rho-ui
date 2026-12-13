@@ -14,6 +14,10 @@ pub(crate) fn text(entry: &Entry) -> Option<&str> {
     }
 }
 
+pub(super) fn bytes(entry: &Entry) -> usize {
+    text(entry).map_or(0, str::len)
+}
+
 fn plain_notice(entry: &Entry) -> bool {
     matches!(entry, Entry::Notice(notice) if !notice.is_card())
 }
@@ -70,21 +74,10 @@ impl Transcript {
         }
     }
 
-    /// A notice can follow an unfinished message. Use its known index on
-    /// the hot path, and look past notices on resuming buffered display.
-    pub(crate) fn before_chunk(&self, entries: &[Entry]) -> Option<(usize, usize)> {
-        let ix = match &self.release {
-            Some(hold) => hold.entry,
-            None => entries.iter().rposition(|entry| !plain_notice(entry))?,
-        };
-        Some((ix, text(entries.get(ix)?)?.len()))
-    }
-
     pub(crate) fn received(
         &mut self,
         entries: &[Entry],
         changed: Option<usize>,
-        before: Option<(usize, usize)>,
         mode: Streaming,
         cx: &mut App,
     ) {
@@ -105,11 +98,12 @@ impl Transcript {
             self.flush(entries, cx);
         }
         let Some(ix) = changed else { return };
-        if mode != Streaming::Live {
-            if let Some(message) = text(&entries[ix]) {
-                let start = before
-                    .filter(|(prior, _)| *prior == ix)
-                    .map_or(0, |(_, len)| len);
+        if let Some(message) = text(&entries[ix]) {
+            let start = self
+                .message_bytes
+                .get_mut(ix)
+                .map_or(0, |len| std::mem::replace(len, message.len()));
+            if mode != Streaming::Live {
                 let hold = self.release.get_or_insert(Release {
                     entry: ix,
                     mode,

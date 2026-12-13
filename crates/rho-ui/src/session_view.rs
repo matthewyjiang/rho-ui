@@ -1126,12 +1126,6 @@ impl SessionView {
     ) {
         let asked = !self.session.inputs().is_empty();
         let replay = self.session.is_replaying();
-        let preference = cx.global::<Settings>().streaming();
-        let before = if !replay && preference != crate::settings::Streaming::Live {
-            self.transcript.before_chunk(self.session.entries())
-        } else {
-            None
-        };
         let changed = self.session.apply(update);
         let building = matches!(self.loading, Loading::Ready);
         // A saved session's history goes into the session alone, with no
@@ -1144,12 +1138,12 @@ impl SessionView {
         // A new entry gets its row in `after_change`.
         if building {
             let mode = if !replay && self.session.state().is_busy() {
-                preference
+                cx.global::<Settings>().streaming()
             } else {
                 crate::settings::Streaming::Live
             };
             self.transcript
-                .received(self.session.entries(), changed, before, mode, cx);
+                .received(self.session.entries(), changed, mode, cx);
         }
         // A turn that ended before reading a steer dropped it.
         self.give_back_dropped_steers(window, cx);

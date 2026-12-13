@@ -349,6 +349,9 @@ pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
     timeline: Timeline,
     release: Option<Release>,
+    /// Received bytes per entry. The daemon can resume an earlier message
+    /// by ID even after another row has released its prefix.
+    message_bytes: Vec<usize>,
     /// Which of the scroller's items each row takes. Shared with each
     /// [`Markdown`], which finds its item as the rows before it change.
     items: Rc<RefCell<Items>>,
@@ -452,6 +455,7 @@ impl Transcript {
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
             timeline: Timeline::default(),
             release: None,
+            message_bytes: Vec::new(),
             items: Rc::default(),
             steps: Vec::new(),
             details: Vec::new(),
@@ -871,6 +875,7 @@ impl Transcript {
             self.scan(ix, entries, cx);
             let markdown = self.markdown(ix, entry, cx);
             self.markdown.push(markdown);
+            self.message_bytes.push(streaming::bytes(entry));
         }
         let rows = self.timeline.rows().len();
         let counts: Vec<usize> = (rows - synced.added..rows)
@@ -1006,6 +1011,7 @@ impl Transcript {
         self.excerpts.get_mut().retain(|&entry, _| entry < from);
         self.attachments.truncate(from);
         self.markdown.truncate(from);
+        self.message_bytes.truncate(from);
         self.links.update(cx, |links, _| links.forget_from(from));
         self.pictures
             .update(cx, |pictures, _| pictures.forget_from(from));

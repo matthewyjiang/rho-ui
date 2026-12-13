@@ -116,6 +116,8 @@ impl Transcript {
             .map(|(ix, entry)| self.markdown(ix, entry, cx))
             .collect();
         self.markdown.splice(0..0, markdown);
+        self.message_bytes
+            .splice(0..0, entries[..added].iter().map(super::streaming::bytes));
         for (ix, parts) in self.markdown.iter().enumerate().skip(added) {
             if let Some(row) = self.timeline.row_of(ix) {
                 for part in parts {
