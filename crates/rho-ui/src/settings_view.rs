@@ -299,8 +299,9 @@ impl SettingsView {
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
+        let panel = cx.new(|cx| SettingsState::new(window, cx));
         let mut view = Self {
-            panel: cx.new(|cx| SettingsState::new(window, cx)),
+            panel: panel.clone(),
             ui_font,
             code_font,
             agents,
@@ -323,7 +324,7 @@ impl SettingsView {
             ),
             source_control: SourceControlFields::new(&machines, workspaces, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
-            providers: ProvidersFields::new(&machines, auths, cx),
+            providers: ProvidersFields::new(&machines, auths, &panel, cx),
             worktrees: WorktreesFields::new(&machines, worktrees, sidebar, cx),
             rho: RhoFields::new(&machines, rho_settings, window, cx),
             machine_list: machines,

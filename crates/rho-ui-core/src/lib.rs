@@ -89,11 +89,11 @@ pub use daemon::{
     McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
     McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
     McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, PullRequestError, PushError, Report, ReportError,
-    ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit,
-    SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start,
-    SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting,
-    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    PendingUpgrade, PluginError, PromptKey, ProxyQuota, PullRequestError, PushError, Report,
+    ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere,
+    RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing, SessionMark,
+    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
+    VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -257,6 +257,8 @@ pub use rho_protocol::{
     HookConfigEntry, HooksConfigGetResponse, HooksConfigScope, McpConfigGetResponse,
     McpProbeOutcome, McpServerEntry,
 };
+/// The readings in a [`ProxyQuota`].
+pub use rho_protocol::{LimitsFailure, LimitsOrigin, LimitsSample, LimitsWindow};
 /// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
 /// [`Daemon::reload_mcp_servers`] reloads them, and
 /// what they offer, as [`Daemon::mcp_catalog`] lists it, as rho-protocol

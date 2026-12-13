@@ -2617,6 +2617,22 @@ fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
     reason = "the trait's methods return futures; a scripted answer has nothing to await"
 )]
 impl SettingsService for Fake {
+    async fn read_limits(
+        &self,
+        params: rho_protocol::LimitsReadParams,
+        _: Option<rho_protocol::ClientEnvironment>,
+    ) -> Result<rho_protocol::LimitsReadResponse, RpcError> {
+        let (answer, wait) = {
+            let mut state = self.lock();
+            (
+                state.limits.read(params),
+                state.answer_holds.of(Answers::Limits).arrive(),
+            )
+        };
+        hold::released(wait).await?;
+        answer
+    }
+
     async fn config_schema(&self) -> Result<ConfigSchema, RpcError> {
         Ok(self.lock().config.schema())
     }

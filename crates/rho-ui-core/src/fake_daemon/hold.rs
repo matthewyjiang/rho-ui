@@ -102,11 +102,13 @@ pub enum Answers {
     /// released, as over a slow link, where the login's prompt can reach
     /// the client by its events' path before the answer does.
     McpLogins,
+    /// A limits snapshot or explicit refresh.
+    Limits,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 27]);
+pub(super) struct Holds([Hold; 28]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -136,6 +138,7 @@ impl Holds {
             Answers::CommandReads => 24,
             Answers::Forks => 25,
             Answers::Receipts => 26,
+            Answers::Limits => 27,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };

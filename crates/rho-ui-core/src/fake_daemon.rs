@@ -430,6 +430,7 @@ mod history;
 mod hold;
 mod hooks_files;
 mod host;
+mod limits;
 mod listener;
 mod mcp;
 mod mcp_login;
@@ -505,6 +506,7 @@ pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
+pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
 pub use runtimes::{Antigravity, RuntimeMethods};
 use secrets::FakeSecrets;
@@ -4166,6 +4168,7 @@ struct State {
     models: watch::Sender<Arc<ModelList>>,
     /// What `rho/model/refresh` finds and answers.
     model_refresh: models::FakeModelRefresh,
+    limits: limits::Limits,
     auth: FakeAuth,
     pull_requests: FakePullRequests,
     browsers: browser::FakeBrowsers,
@@ -4375,6 +4378,7 @@ impl State {
                 ConversationModel::Unchosen => model_list(&[]),
             })),
             model_refresh: models::FakeModelRefresh::default(),
+            limits: limits::Limits::default(),
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
             browsers: browser::FakeBrowsers::default(),
