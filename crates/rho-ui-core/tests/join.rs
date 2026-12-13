@@ -110,8 +110,8 @@ fn read(outcomes: &[(String, Result<Added, NotAdded>)]) -> Vec<(String, String)>
 /// Paired with workstation, the client gets a token of mac's own from
 /// mac's bridge, as workstation vouched for it there; lab-gpu-1, asleep,
 /// is added once workstation's links show it online; vps, on a Rho before
-/// vouching, needs an update; nas, whose setting is off, is paired
-/// directly. Nothing is asked of a machine twice while it waits.
+/// vouching, needs an update; nas, whose setting is off, waits
+/// for acceptance. Nothing is asked of a machine twice while it waits.
 #[test]
 fn a_client_paired_with_one_machine_adds_the_others_through_it() {
     let workstation = machine("workstation", MeshMethods::JoinOnce);
@@ -175,6 +175,32 @@ fn a_client_paired_with_one_machine_adds_the_others_through_it() {
                 .map(|machine| machine.name)
                 .collect::<Vec<_>>(),
             ["vps"]
+        );
+    });
+}
+
+#[test]
+fn a_policy_refusal_requires_a_change_in_reported_acceptance() {
+    let workstation = machine("workstation", MeshMethods::JoinOnce);
+    let nas = machine("nas", MeshMethods::JoinOnce);
+    workstation.fake.link_with(&nas.fake);
+    block_on(async {
+        let via = Box::pin(pair(&workstation)).await;
+        let stale = links(&via).await;
+        let mut join = Join::new(&stale, &[]);
+        let link = join.due(&stale, &[]).pop().expect("nas is due");
+        nas.fake.set_vouch_setting(VouchSetting::Refuse);
+        let result = Box::pin(add_through(&via, &link, &client(), "laptop", &[])).await;
+        join.finish(&link.machine, result.map(drop));
+        assert!(join.due(&stale, &[]).is_empty(), "ignore stale acceptance");
+        assert!(
+            Box::pin(run(&via, &mut join)).await.is_empty(),
+            "still blocked"
+        );
+        nas.fake.set_vouch_setting(VouchSetting::Accept);
+        assert_eq!(
+            read(&Box::pin(run(&via, &mut join)).await),
+            [("nas".to_owned(), "added nas".to_owned())]
         );
     });
 }

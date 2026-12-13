@@ -252,7 +252,7 @@ fn said(
             ),
             None,
         ),
-        JoinStep::NotAdded(NotAdded::VouchBlocked) => {
+        JoinStep::NotAdded(NotAdded::VouchBlocked | NotAdded::StaleAcceptance) => {
             let why = match link.and_then(|link| link.may_there.as_ref()) {
                 Some(grant) if matches!(grant.folders, Folders::Only(_)) => {
                     format!("{label} has limited folder access here")

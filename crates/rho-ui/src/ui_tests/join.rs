@@ -80,7 +80,7 @@ fn kept(ui: &mut Harness, label: &str) -> Option<(MachineId, String)> {
 }
 
 /// The toast as the join ends counts only the machine it added, then
-/// names those still coming; nas, to pair directly, isn't.
+/// names those still coming; nas, blocked by policy, isn't.
 fn first_open(ui: &mut Harness) {
     let (workstation_id, _) = kept(ui, "workstation").expect("workstation was added");
     let toast = SharedString::from(format!("join-added-{workstation_id}"));
@@ -104,9 +104,8 @@ fn first_open(ui: &mut Harness) {
 /// Pasting workstation's one-time pairing string offers to add the
 /// machines it is linked with, checked. Once paired, workstation's details
 /// show each: mac added, with a token of its own from its own bridge;
-/// lab-gpu-1 asleep; vps on a Rho that takes no vouch; nas, which accepts
-/// none, to pair directly. lab-gpu-1 is added once workstation's links
-/// show it online.
+/// lab-gpu-1 asleep; vps on a Rho that takes no vouch; nas blocked.
+/// The app adds lab-gpu-1 when it wakes and nas when it accepts vouches.
 #[test]
 fn pairing_with_one_machine_adds_the_others() {
     let local = FakeDaemon::start(linking());

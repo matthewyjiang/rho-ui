@@ -44,6 +44,9 @@ pub enum NotAdded {
     /// The link reports that it won't accept a vouch. Retry only when
     /// it explicitly reports that it will.
     VouchBlocked,
+    /// A policy refusal contradicted the last acceptance report. Wait for
+    /// that stale report to clear before trusting acceptance again.
+    StaleAcceptance,
     /// A vouch was refused for this device. Pair with it directly.
     PairDirectly,
     /// It minted a pairing, but its bridge couldn't be reached from here:
@@ -91,7 +94,7 @@ pub async fn add_through(
         let pairing = via
             .vouch(&link.machine, client)
             .await
-            .map_err(|error| not_vouched(&error))?;
+            .map_err(|error| not_vouched(&error, link))?;
         let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(&pairing.pairing)
         else {
             return Err(NotAdded::Failed(format!(
@@ -121,18 +124,24 @@ pub async fn add_through(
 }
 
 /// What a vouch's refusal, or failure, means for the machine.
-fn not_vouched(error: &MeshError) -> NotAdded {
+fn not_vouched(error: &MeshError, link: &MachineLink) -> NotAdded {
     match error {
         MeshError::Refused { refusal, message } => match refusal {
             VouchRefusal::Unavailable { .. } | VouchRefusal::NoAnswer => NotAdded::Asleep,
             VouchRefusal::NeedsUpdate => NotAdded::NeedsUpdate,
+            VouchRefusal::NotAccepted | VouchRefusal::GrantLowered => {
+                if link.vouch_accepted == Some(true) {
+                    NotAdded::StaleAcceptance
+                } else {
+                    NotAdded::VouchBlocked
+                }
+            }
             // A client the machine vouching doesn't know, as one paired with
             // a token rather than a code, or one vouched to it, pairs there
             // itself.
-            VouchRefusal::NotAccepted
-            | VouchRefusal::GrantLowered
-            | VouchRefusal::UnknownClient
-            | VouchRefusal::VouchedDevice { .. } => NotAdded::PairDirectly,
+            VouchRefusal::UnknownClient | VouchRefusal::VouchedDevice { .. } => {
+                NotAdded::PairDirectly
+            }
             _ => NotAdded::Failed(message.clone()),
         },
         MeshError::NeedsUpdate(_) => NotAdded::NeedsUpdate,
@@ -266,9 +275,9 @@ impl Join {
             .count()
     }
 
-    /// The machines still to be added without a person: each not tried
+    /// The machines to resume after a restart: each not tried
     /// yet or being added, each asleep, and each whose Rho needs an update.
-    /// What a join taken up again after a restart starts with.
+    /// Policy refusals are reconsidered only in the current run.
     pub fn waiting(&self) -> Vec<DaemonIdentity> {
         self.rows
             .iter()
@@ -277,7 +286,7 @@ impl Join {
             .collect()
     }
 
-    /// Whether a machine at `step` is still to be added without a person.
+    /// Whether to save a machine at `step` for the next run.
     fn waits(step: &JoinStep) -> bool {
         matches!(
             step,
@@ -290,7 +299,8 @@ impl Join {
     /// The links of `links` to try now, each marked as being added: each
     /// machine not tried yet, each asleep that is online now, and each
     /// whose Rho needed an update that now reports whether it accepts a
-    /// vouch, and each blocked link now accepting vouches. A machine waiting, not being added, that `links` no longer lists,
+    /// vouch, and each blocked link now accepting vouches. A waiting machine
+    /// that `links` no longer lists,
     /// or lists unlinked, or that `known` names, as one this client reaches
     /// already, leaves the join.
     pub fn due(&mut self, links: &[MachineLink], known: &[DaemonId]) -> Vec<MachineLink> {
@@ -301,7 +311,10 @@ impl Join {
         };
         self.rows.retain(|row| {
             let idle = (Self::waits(&row.step) && row.step != JoinStep::Adding)
-                || row.step == JoinStep::NotAdded(NotAdded::VouchBlocked);
+                || matches!(
+                    row.step,
+                    JoinStep::NotAdded(NotAdded::VouchBlocked | NotAdded::StaleAcceptance)
+                );
             !idle || (listed(&row.machine.id).is_some() && !known.contains(&row.machine.id))
         });
         let mut due = Vec::new();
@@ -310,6 +323,11 @@ impl Join {
                 continue;
             };
             let online = matches!(link.state, LinkState::Online { .. });
+            if row.step == JoinStep::NotAdded(NotAdded::StaleAcceptance)
+                && link.vouch_accepted != Some(true)
+            {
+                row.step = JoinStep::NotAdded(NotAdded::VouchBlocked);
+            }
             let now = match &row.step {
                 JoinStep::Pending => true,
                 JoinStep::NotAdded(NotAdded::Asleep) => online,
