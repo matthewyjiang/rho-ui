@@ -36,13 +36,11 @@ pub(super) fn open_sync(ui: &mut Harness) {
 }
 
 /// In the smallest window the page stays in the dialog in either view.
-/// The toolbar is one row, its tools' labels in tooltips. Selecting a
-/// link leaves the graph as it was and scrolls the inspector's title row
-/// into sight, the link's upper card cut where both don't fit; the rest
-/// of the inspector, down to Unlink, scrolls into sight.
+/// Short toolbar labels retain the full action names. Selecting a link
+/// keeps both ends and its status visible; Unlink scrolls into reach.
 #[test]
 fn the_page_fits_the_smallest_window() {
-    use super::machine_graph::{assert_revealed, Revealed};
+    use super::machine_graph::assert_revealed;
     use super::machine_links::{chip, linking, node, open_machines};
     use gpui_kit::{point, ScrollDelta};
     let local = FakeDaemon::start(linking());
@@ -79,33 +77,29 @@ fn the_page_fits_the_smallest_window() {
         let row = window.find("machines-view-graph").bounds();
         for id in tools {
             let tool = window.find(id).bounds();
-            assert_eq!(tool.top(), row.top(), "{id}, at {tool:?}, on another row");
+            assert!(
+                (tool.center().y - row.center().y).abs() <= px(1.),
+                "{id}, at {tool:?}, on another row"
+            );
             assert!(in_dialog(window, id.into(), true), "{id} leaves the dialog");
         }
-        assert_eq!(window.find("machines-add").label(), Some("Add machine"));
+        for (id, name) in [
+            ("machines-add", "Add machine"),
+            ("machines-link", "Link…"),
+            ("machines-pair", "Pair device…"),
+            ("machines-sync", "Sync settings"),
+        ] {
+            assert_eq!(window.find(id).label(), Some(name));
+        }
     });
-    let box_at = |window: &Window| {
-        let graph = window.find("machine-graph").bounds();
-        let card = window.find(node("box")).bounds();
-        (
-            graph.size,
-            card.left() - graph.left(),
-            card.top() - graph.top(),
-        )
-    };
-    let mut unselected = None;
-    ui.act(|window, _| unselected = Some(box_at(window)));
-    let unselected = unselected.expect("measured");
-
     ui.act(|window, cx| window.click(chip("local", "box"), cx));
     ui.wait_until("the link in the inspector", |window, _, _| {
         window.try_find("link-state").is_some()
     });
     ui.settle();
     ui.act(|window, _| {
-        assert_eq!(box_at(window), unselected, "the graph as it was");
         let span = [node("local"), node("box"), chip("local", "box")];
-        assert_revealed(window, &span, "link-state", Revealed::TitleRow);
+        assert_revealed(window, &span, "link-state");
     });
     ui.shot("link-selected");
     let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));

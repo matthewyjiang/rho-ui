@@ -12,6 +12,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::Input,
+    scroll::ScrollableElement as _,
     tag::Tag,
     v_flex, ActiveTheme as _, Selectable as _, Sizable as _, Size,
 };
@@ -21,7 +23,7 @@ use gpui_kit::{
     Rems, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 
-use super::{devices, devices::DeviceFields, Inspected, SettingsView};
+use super::{devices, Inspected, SettingsView};
 use crate::design::space;
 use crate::machines::{
     Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence, Reach, RemoteMachine,
@@ -32,40 +34,62 @@ use crate::settings::Settings;
 /// its icon and "This machine", and the inspector keeps the rest.
 pub(super) const WIDTH: Rems = rems(14.);
 
-/// Every machine the settings list, each with its `devices`, the machine
-/// `inspected` shown selected; picking another shows it in the inspector.
-/// It fills the page until the inspector opens beside it.
-pub(super) fn machine_list(
-    machines: &Machines,
-    inspected: Option<&Inspected>,
-    devices: &DeviceFields,
-    view: &WeakEntity<SettingsView>,
-    cx: &App,
-) -> impl IntoElement {
-    let settings = cx.global::<Settings>();
-    let ids =
-        std::iter::once(MachineId::local()).chain(settings.machines.iter().map(RemoteMachine::id));
-    let picked = match inspected {
-        Some(Inspected::Machine(id) | Inspected::Client(id, _) | Inspected::Clients(id)) => {
-            Some(id)
-        }
-        _ => None,
-    };
-    v_flex()
-        .id("machine-list")
-        .map(|list| {
-            if inspected.is_some() {
-                list.w(WIDTH).flex_shrink_0()
-            } else {
-                list.w_full()
-            }
-        })
-        .gap(space::PART)
-        .children(ids.map(|id| {
-            v_flex()
-                .child(row(&id, machines, picked, view, cx))
-                .children(devices::nested(&id, devices, cx))
-        }))
+impl SettingsView {
+    /// Keep the inspector within reach even when the last machine is selected.
+    pub(super) fn machine_rows(
+        &self,
+        height: Rems,
+        view: &WeakEntity<Self>,
+        cx: &App,
+    ) -> impl IntoElement {
+        let settings = cx.global::<Settings>();
+        let machines = self.machine_list.read(cx);
+        let picked = self
+            .machines
+            .inspected
+            .as_ref()
+            .and_then(Inspected::machine);
+        let filter = &self.machines.filter;
+        let query = filter.read(cx).value().trim().to_lowercase();
+        let ids = std::iter::once(MachineId::local())
+            .chain(settings.machines.iter().map(RemoteMachine::id));
+        let mut matching = ids
+            .filter(|id| {
+                query.is_empty()
+                    || label(id, cx).to_lowercase().contains(&query)
+                    || id.as_str().to_lowercase().contains(&query)
+            })
+            .peekable();
+        let empty = matching.peek().is_none();
+        v_flex()
+            .max_h(height)
+            .gap_2()
+            .when(
+                settings.machines.len() >= super::VISIBLE_ROWS || !query.is_empty(),
+                |list| list.child(Input::new(filter).id("machine-filter").cleanable(true)),
+            )
+            .child(
+                v_flex()
+                    .id("machine-list")
+                    .min_h_0()
+                    .gap(space::PART)
+                    .when(empty, |list| {
+                        list.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("No matching machines"),
+                        )
+                    })
+                    .children(matching.map(|id| {
+                        v_flex()
+                            .flex_shrink_0()
+                            .child(row(&id, machines, picked, view, cx))
+                            .children(devices::nested(&id, &self.machines.devices, cx))
+                    }))
+                    .overflow_y_scrollbar(),
+            )
+    }
 }
 
 /// What machine `id` is called, as the settings name it.
@@ -89,6 +113,7 @@ fn row(
     cx: &App,
 ) -> impl IntoElement {
     let selected = picked == Some(id);
+    let title = spoken_label(id, cx);
     let name = h_flex()
         .min_w_0()
         .gap_2()
@@ -97,7 +122,7 @@ fn row(
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .child(label(id, cx)),
+                .child(title.clone()),
         )
         .children(id.is_local().then(|| {
             Tag::secondary()
@@ -113,7 +138,8 @@ fn row(
         .py_2()
         .selected(selected)
         .toggled(selected)
-        .accessibility_label(spoken_label(id, cx))
+        .accessibility_label(title.clone())
+        .tooltip(title)
         .child(
             h_flex()
                 .flex_1()
