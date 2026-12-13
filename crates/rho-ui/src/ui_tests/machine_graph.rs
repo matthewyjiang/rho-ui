@@ -537,6 +537,18 @@ fn a_moved_machine_stays_where_it_was_put() {
     });
     assert_eq!(kept_places(&state), ["machine:box", "machine:local"]);
     ui.shot("moved");
+    let low = ui.bounds_of("machine-graph").bottom() - px(105.);
+    let from = ui.bounds_of(node("box")).center() - point(px(60.), px(0.));
+    ui.act(|window, cx| window.drag(from, point(from.x, low), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(node("box"), cx));
+    ui.settle();
+    ui.shot("low");
+    ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
+    ui.click("machine-inspector-close");
+    ui.settle();
+    ui.act(|window, cx| window.drag(point(from.x, low), from, cx));
+    ui.settle();
     drop(ui);
 
     // Opened again, the view fits the world, which now reaches down to
@@ -762,4 +774,33 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         rows.iter().all(|&y| y > top + quarter),
         "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
     );
+}
+
+#[test]
+fn a_full_tray_clears_the_controls_with_an_inspector() {
+    let local = FakeDaemon::start(linking());
+    let _bridge = FakeBridge::set_up(&local, TOKEN);
+    let remotes = TEN[1..].iter().map(|id| (*id, None)).collect::<Vec<_>>();
+    let mut ui = open_machines(
+        "tray",
+        &local,
+        &remotes,
+        size(px(720.), px(480.)),
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the paired device", |window, _, _| {
+        is_visible(window, devices("local"))
+    });
+    ui.act(|window, cx| window.click(node("local"), cx));
+    ui.settle();
+    ui.shot("selected");
+    ui.act(|window, _| {
+        let controls = window.find("graph-controls").bounds();
+        for id in TEN {
+            assert!(
+                !window.find(node(id)).bounds().intersects(&controls),
+                "{id} obscured"
+            );
+        }
+    });
 }

@@ -27,8 +27,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, point, rems, size, AnyElement, App, AppContext as _, BorrowAppContext as _, ClickEvent,
-    Context, Div, Entity, FontWeight, Global, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Stateful,
+    Context, Div, Entity, Focusable as _, FontWeight, Global, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_widgets::graph::{GraphModel, GraphState};
@@ -99,6 +99,7 @@ pub(super) struct MachineFields {
     pickers: GrantPickers,
     /// The graph's view, with the inspector below it.
     view_scroll: ScrollHandle,
+    reveal: bool,
     _subscriptions: [Subscription; 5],
 }
 
@@ -288,12 +289,8 @@ const TOOLBAR_LABELLED: Rems = rems(37.75);
 /// short window leave its two-line heading, in taller ones its first rows.
 /// At 720×480 this gives 81px for a 56px heading and 16px gap; the
 /// 13 rem cap fits the heading, gap and two fields at the widest size.
-fn canvas_height(fill: Rems, inspecting: bool) -> Rems {
-    if inspecting {
-        rems(fill.0 - (fill.0 / 3.).min(13.))
-    } else {
-        fill
-    }
+fn inspected_height(fill: Rems) -> Rems {
+    rems(fill.0 - (fill.0 / 3.).min(13.))
 }
 
 impl MachineFields {
@@ -362,6 +359,7 @@ impl MachineFields {
             mcp: McpFields::new(rho_settings, workspaces),
             pickers: GrantPickers::new(window, cx),
             view_scroll: ScrollHandle::new(),
+            reveal: false,
 
             _subscriptions: [
                 filtered,
@@ -379,10 +377,8 @@ impl SettingsView {
     /// graph, return to the network and the start of the new selection.
     fn inspect(&mut self, inspected: Option<Inspected>, cx: &mut Context<'_, Self>) {
         if self.machines.inspected != inspected {
+            self.machines.reveal = self.machines.inspected.is_none() || inspected.is_none();
             self.machines.inspected = inspected;
-            self.machines
-                .view_scroll
-                .set_offset(point(Pixels::ZERO, Pixels::ZERO));
             cx.notify();
         }
     }
@@ -466,7 +462,7 @@ impl SettingsView {
         SettingPage::new("Machines")
             .icon(Lucide::Server)
             .header_style(&super::page_header().pb_3())
-            .title_suffix(move |window, cx| {
+            .title_suffix(move |_, cx| {
                 let Some(view) = scope.upgrade() else {
                     return div();
                 };
@@ -477,9 +473,34 @@ impl SettingsView {
                     .and_then(Inspected::machine)
                     .filter(|id| machines.get(id).is_some())
                 {
-                    return super::machine_picker(machines, id, scope.clone(), |this, id, cx| {
-                        this.inspect(Some(Inspected::Machine(id)), cx);
-                    })(window, cx);
+                    let target = scope.clone();
+                    let mut picker = super::MachineDropdown::new(
+                        "Machine",
+                        machines,
+                        id,
+                        move |id, window, cx| {
+                            let _ = target.update(cx, |this, cx| {
+                                this.inspect(Some(Inspected::Machine(id)), cx);
+                                window.focus(&this.panel.focus_handle(cx), cx);
+                            });
+                        },
+                    );
+                    for (machine, label, _) in &mut picker.choices {
+                        *label = machines.spoken_label(machine).into();
+                    }
+                    picker.label = machines.spoken_label(id).into();
+                    picker.name = format!("Machine: {}", picker.label).into();
+                    return div().min_w_0().child(
+                        div()
+                            .id("settings-scope")
+                            .test_support()
+                            .aria_label(picker.label.clone())
+                            .min_w_0()
+                            .child(picker.render_button(
+                                &gpui_kit::component::setting::RenderOptions::new(),
+                                None,
+                            )),
+                    );
                 }
                 let scope = match inspected {
                     Some(Inspected::Sync) => view.sync.direction(machines, cx),
@@ -567,10 +588,25 @@ impl SettingsView {
                     .into_any_element()
             }
             View::Graph => {
-                let room = size(across, canvas_height(fill, inspector.is_some()));
+                let height = if inspector.is_some() {
+                    inspected_height(fill)
+                } else {
+                    fill
+                };
+                let mut room = size(across, height);
                 // How many clients this machine shows depends on where its
                 // satellites stand in this room.
                 let arranged = graph::arrange(self, room, cx);
+                let extra = arranged.extra_height(self, room, fill, cx);
+                room.height += extra;
+                if (inspector.is_some() || inspected.is_none())
+                    && std::mem::take(&mut self.machines.reveal)
+                {
+                    let down = arranged.reveal(self, room, extra, cx);
+                    self.machines
+                        .view_scroll
+                        .set_offset(point(Pixels::ZERO, -(down.0 * rem)));
+                }
                 if self.machines.mcp.set_labels(arranged.labels) {
                     self.sync_graph(cx);
                 }

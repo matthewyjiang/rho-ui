@@ -412,6 +412,63 @@ pub(super) struct Arranged {
     pub(super) labels: Labels,
 }
 
+impl Arranged {
+    fn canvas(&self, room: Size<Rems>) -> Canvas {
+        Canvas {
+            origin: self.laid.origin,
+            world: self.laid.spread.canvas,
+            view: size(inside(room.width), inside(room.height)),
+        }
+    }
+
+    /// On opening, scroll only as far as the selection permits. Switching
+    /// cards in an already open inspector leaves the panned view alone.
+    pub(super) fn reveal(
+        &self,
+        view: &SettingsView,
+        room: Size<Rems>,
+        extra: Rems,
+        cx: &App,
+    ) -> Rems {
+        let shown = view.machines.graph.read(cx).view(self.canvas(room));
+        let top = |item: &Item| {
+            self.laid
+                .spread
+                .corner(item)
+                .map(|corner| shown.shown(self.laid.origin + corner).y)
+        };
+        let selected = view
+            .machines
+            .inspected
+            .as_ref()
+            .and_then(|i| selection_of(i, &self.mesh));
+        let limit = match selected {
+            Some(Selection::Node(item)) => top(&item),
+            Some(Selection::Edge(a, b)) => top(&a).zip(top(&b)).map(|(a, b)| a.min(b)),
+            None => None,
+        };
+        rems(limit.unwrap_or(extra.0).clamp(0., extra.0))
+    }
+
+    /// Give back just enough of the inspector reservation to keep the
+    /// lowest card above the controls. Fitted views normally need none;
+    /// at the zoom floor or after a pan the world may extend below them.
+    pub(super) fn extra_height(
+        &self,
+        view: &SettingsView,
+        room: Size<Rems>,
+        fill: Rems,
+        cx: &App,
+    ) -> Rems {
+        let canvas = self.canvas(room);
+        let shown = view.machines.graph.read(cx).view(canvas);
+        let available = Canvas::room(canvas.view).height.0;
+        let world = canvas.world.height.0 * shown.zoom();
+        let bottom = shown.shown(canvas.origin).y + world;
+        rems((bottom.max(world) - available).clamp(0., fill.0 - room.height.0))
+    }
+}
+
 /// What of `length` the graph's box's padding leaves inside it.
 fn inside(length: Rems) -> Rems {
     rems((length - PADDING * 2.).0.max(0.))
@@ -478,21 +535,17 @@ pub(super) fn machine_graph(
     let machines_entity = view.machine_list.clone();
     let devices = &view.machines.devices;
     let mcp = &view.machines.mcp;
+    let canvas = arranged.canvas(room);
     let Arranged {
         mesh,
         ids,
         laid: Laid {
             spread: placed,
-            origin,
             any_kept,
+            ..
         },
         labels,
     } = arranged;
-    let canvas = Canvas {
-        origin,
-        world: placed.canvas,
-        view: size(inside(room.width), inside(room.height)),
-    };
     let any_mesh = view.machines.links.any_links_machines(cx);
     let owing = Rc::new(view.owing(cx));
     let rules = Rc::new(Rules::new(view, &ids, mesh.clone(), cx));
