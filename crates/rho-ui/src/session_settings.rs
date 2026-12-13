@@ -1293,6 +1293,46 @@ impl SessionSettings {
         )
     }
 
+    /// The model being adjusted, independent of the search cursor. While
+    /// a switch waits, the level controls belong to the destination.
+    fn adjustment_title(&self, named: &SessionOptions, cx: &App) -> (SharedString, SharedString) {
+        if let Some(started) = self.picking_started() {
+            let title = self.started_model(started).map_or_else(
+                || match started.runtime() {
+                    Some(Runtime::Rho) => self
+                        .config
+                        .as_ref()
+                        .and_then(|config| config.model(cx))
+                        .map_or_else(
+                            || "Default".into(),
+                            |model| {
+                                format!(
+                                    "Default · {}",
+                                    started::model_name(&model, named.model().available())
+                                )
+                                .into()
+                            },
+                        ),
+                    None => "Unknown model".into(),
+                    Some(_) => "Default".into(),
+                },
+                |model| self.named(&model).1.to_owned().into(),
+            );
+            let runtime = started.runtime().map_or_else(
+                || "Child sessions".into(),
+                |runtime| previews::label(runtime, cx),
+            );
+            return (runtime, title);
+        }
+        if let Some(target) = self.changes.switch_target() {
+            return ("Switching to".into(), self.switch_name(target, cx).into());
+        }
+        let title = self
+            .model_label(named)
+            .unwrap_or_else(|| named.model().current().model());
+        (previews::label(self.runtime(), cx), title.to_owned().into())
+    }
+
     /// The button that names the model and opens the settings panel, for the
     /// right of the composer footer. Nothing until the session's options
     /// arrive.
@@ -1326,6 +1366,11 @@ impl SessionSettings {
             None => name.clone(),
         };
         let panel = Panel {
+            title: settings.adjustment_title(&named, cx),
+            mode_fixed: settings
+                .engine
+                .unavailable(Capability::PermissionMode)
+                .map(|why| why.to_owned().into()),
             started: settings
                 .started_controls()
                 .map(|started| (settings.started_view(started, cx), settings.picking)),
@@ -1589,6 +1634,7 @@ enum ModeButton {
     Composer,
     /// In the quiet row under a new session's composer.
     Quiet,
+    Inspector,
 }
 
 impl ModeButton {
@@ -1596,6 +1642,7 @@ impl ModeButton {
         let (style, size) = match self {
             Self::Composer => (ghost_on_secondary(cx), CHROME),
             Self::Quiet => (quiet(cx), TOOL),
+            Self::Inspector => return Button::new("config-panel-mode").with_size(CHROME),
         };
         Button::new("config-mode").custom(style).with_size(size)
     }
@@ -1605,6 +1652,7 @@ impl ModeButton {
         match self {
             Self::Composer => Anchor::BottomLeft,
             Self::Quiet => Anchor::TopLeft,
+            Self::Inspector => Anchor::BottomRight,
         }
     }
 }

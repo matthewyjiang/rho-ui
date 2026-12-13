@@ -2040,11 +2040,15 @@ fn composer_settings_change_the_session() {
     ui.wait_until("the model list", |window, _, _| {
         is_visible(window, "model-fake/large") && is_visible(window, "config-reasoning-high")
     });
+    ui.act(|window, cx| window.press("down", cx));
+    ui.settle();
+    assert_eq!(
+        ui.label("config-adjustment-target").as_deref(),
+        Some("Small"),
+        "moving the keyboard highlight must not retarget adjustments"
+    );
     ui.shot("panel");
-    ui.act(|window, cx| {
-        window.press("down", cx);
-        window.press("enter", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
     // The session has a reply to hand off.
     confirm_switch(&mut ui);
     ui.wait_for_session("the new model", |session| {
@@ -2081,6 +2085,11 @@ fn composer_settings_change_the_session() {
     ui.click("config-panel");
     ui.wait_until("the reasoning levels", |window, _, _| {
         is_visible(window, "config-reasoning-high")
+    });
+    ui.click("config-panel-mode");
+    click_menu_item(&mut ui, "Supervised");
+    ui.wait_for_session("mode changed in the inspector", |session| {
+        permission_mode(session) == Some(PermissionMode::Supervised)
     });
     ui.click("config-reasoning-high");
     ui.wait_for_session("high reasoning", |session| {
