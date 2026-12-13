@@ -95,7 +95,7 @@ pub(super) fn render_band(
         .border_color(theme.border)
         .children(levels)
         .child(band(
-            "Mode",
+            "Permission mode",
             mode_menu(started, options, availability, settings),
             cx,
         ))
