@@ -86,7 +86,7 @@ pub(crate) struct ComposerState {
     refusal: Option<SharedString>,
     /// Only dismissal or an explicit new send clears a lost receipt.
     delivery: Option<SharedString>,
-    unsupported: Option<u64>,
+    unsupported: bool,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
     /// Serializes batches from successive drops, picks and pastes.
@@ -117,6 +117,8 @@ pub(crate) struct Returned {
     ids: std::ops::RangeInclusive<u64>,
     before: SharedString,
     after: SharedString,
+    edited: Rc<std::cell::Cell<bool>>,
+    _changes: Subscription,
 }
 
 /// An attachment in the composer.
@@ -274,7 +276,7 @@ impl ComposerState {
             next_id: 0,
             refusal: None,
             delivery: None,
-            unsupported: None,
+            unsupported: false,
             reads: Vec::new(),
             files: VecDeque::new(),
             commands: Vec::new(),
@@ -460,10 +462,21 @@ impl ComposerState {
         let before = self.input.read(cx).value();
         self.give_back(original, window, cx);
         self.uncertain(cx);
+        let after = self.input.read(cx).value();
+        let edited = Rc::new(std::cell::Cell::new(false));
+        let changed = Rc::clone(&edited);
+        let restored = after.clone();
+        let subscription = cx.observe(&self.input, move |_, input, cx| {
+            if input.read(cx).value() != restored {
+                changed.set(true);
+            }
+        });
         Returned {
             ids: first..=self.next_id,
             before,
-            after: self.input.read(cx).value(),
+            after,
+            edited,
+            _changes: subscription,
         }
     }
 
@@ -477,8 +490,8 @@ impl ComposerState {
         self.attachments
             .retain(|item| !returned.ids.contains(&item.id));
         let current = self.input.read(cx).value();
-        if let Some(extra) = current.strip_prefix(returned.after.as_ref()) {
-            let text = format!("{}{extra}", returned.before);
+        if !returned.edited.get() && current == returned.after {
+            let text = returned.before.clone();
             self.input
                 .update(cx, |input, cx| input.set_value(text, window, cx));
             self.delivery = None;
@@ -491,7 +504,7 @@ impl ComposerState {
 
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
         if self.remote != remote {
-            self.unsupported = None;
+            self.unsupported = false;
         }
         self.remote = remote;
         cx.notify();
@@ -509,16 +522,12 @@ impl ComposerState {
         daemon: &rho_ui_core::Daemon,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        self.unsupported = None;
+        self.unsupported = false;
         if self.remote.is_some()
             && paths(prompt).next().is_some()
             && !daemon.info().uploads_attachments()
         {
-            self.unsupported = self
-                .attachments
-                .iter()
-                .find(|item| by_path(&item.attachment))
-                .map(|item| item.id);
+            self.unsupported = true;
             cx.notify();
             return false;
         }
@@ -526,12 +535,20 @@ impl ComposerState {
     }
 
     fn update_warning(&self) -> Option<SharedString> {
-        let id = self.unsupported?;
-        let item = self.attachments.iter().find(|item| item.id == id)?;
-        let Attachment::File(file) = &item.attachment else {
+        if !self.unsupported {
             return None;
+        }
+        let mut files = self
+            .attachments
+            .iter()
+            .filter_map(|item| path_name(&item.attachment));
+        let first = files.next()?;
+        let what = if files.next().is_some() {
+            "the files that need uploading"
+        } else {
+            first
         };
-        Some(update_required(self.remote.as_ref()?, file.name()).into())
+        Some(update_required(self.remote.as_ref()?, what).into())
     }
 
     pub(crate) fn selection(&self) -> u64 {
@@ -551,7 +568,7 @@ impl ComposerState {
         self.mcp = mcp::Mcp::default();
         self.commands.clear();
         self.attach_refused = None;
-        self.unsupported = None;
+        self.unsupported = false;
         self.menu = None;
         self.set_remote(remote, cx);
     }
@@ -641,7 +658,7 @@ impl ComposerState {
         self.attachments.clear();
         self.quotes.clear();
         self.delivery = None;
-        self.unsupported = None;
+        self.unsupported = false;
         self.refusal = None;
         cx.notify();
         prompt
@@ -832,8 +849,13 @@ impl ComposerState {
             self.attachments.remove(at).preview.release(cx);
         }
         self.reads.retain(|read| read.id != id);
-        if self.unsupported == Some(id) {
-            self.unsupported = None;
+        if self.unsupported
+            && !self
+                .attachments
+                .iter()
+                .any(|item| by_path(&item.attachment))
+        {
+            self.unsupported = false;
         }
         cx.notify();
     }
@@ -1086,7 +1108,8 @@ impl Composer {
                     .small()
                     .on_close(move |_, _, cx| {
                         state.update(cx, |state, cx| {
-                            if state.delivery.take().is_none() && state.unsupported.take().is_none()
+                            if state.delivery.take().is_none()
+                                && !std::mem::take(&mut state.unsupported)
                             {
                                 state.refusal = None;
                             }
@@ -1387,13 +1410,14 @@ fn with_quotes<'a>(quotes: impl IntoIterator<Item = &'a str>, text: &str) -> Str
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn paths(prompt: &Prompt) -> impl Iterator<Item = &str> {
-    prompt
-        .attachments()
-        .iter()
-        .filter_map(|attachment| match attachment {
-            Attachment::File(file) if file.text().is_none() => Some(file.name()),
-            _ => None,
-        })
+    prompt.attachments().iter().filter_map(path_name)
+}
+
+fn path_name(attachment: &Attachment) -> Option<&str> {
+    match attachment {
+        Attachment::File(file) if file.text().is_none() => Some(file.name()),
+        _ => None,
+    }
 }
 
 pub(crate) fn update_required(target: &str, file: &str) -> String {
@@ -1402,7 +1426,7 @@ pub(crate) fn update_required(target: &str, file: &str) -> String {
 
 /// Whether `attachment` goes as its path, for the agent to read itself.
 pub(crate) fn by_path(attachment: &Attachment) -> bool {
-    matches!(attachment, Attachment::File(file) if file.text().is_none())
+    path_name(attachment).is_some()
 }
 
 #[cfg(test)]

@@ -1296,6 +1296,7 @@ impl SessionView {
             #[cfg(not(target_family = "wasm"))]
             self.check_receipt(window, cx);
             self.send_waiting(window, cx);
+            self.send_held(window, cx);
         }
     }
 
