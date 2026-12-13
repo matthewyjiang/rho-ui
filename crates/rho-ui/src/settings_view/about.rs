@@ -207,7 +207,12 @@ fn warn_item() -> SettingItem {
 }
 
 /// What a machine's row shows at its end.
-type RowEnd = Box<dyn Fn(&RenderOptions, &mut App) -> AnyElement>;
+type RenderEnd = Box<dyn Fn(&RenderOptions, &mut App) -> AnyElement>;
+
+struct RowEnd {
+    keywords: Vec<SharedString>,
+    render: RenderEnd,
+}
 
 /// A machine's row, laid out as Kit's setting row is, with `icon` before
 /// `label`: Kit's row titles are text alone. `end` draws the rest. Like
@@ -219,17 +224,11 @@ fn machine_row(
     description: Option<SharedString>,
     end: RowEnd,
 ) -> SettingItem {
-    let keywords: Vec<SharedString> = [
-        label.clone(),
-        "daemon".into(),
-        "version".into(),
-        "restart".into(),
-        "stop".into(),
-        "start".into(),
-    ]
-    .into_iter()
-    .chain(description.clone())
-    .collect();
+    let keywords = end
+        .keywords
+        .into_iter()
+        .chain([label.clone(), "daemon".into()])
+        .chain(description.clone());
     let label = label.clone();
     SettingItem::render(move |options, _, cx| {
         let muted = cx.theme().muted_foreground;
@@ -252,14 +251,19 @@ fn machine_row(
         } else {
             h_flex().justify_between().child(title.flex_1().max_w_3_5())
         };
-        row.w_full().gap(space::GROUP).child(end(options, cx))
+        row.w_full()
+            .gap(space::GROUP)
+            .child((end.render)(options, cx))
     })
     .keywords(keywords)
 }
 
 /// Muted `text` at a row's end, for a daemon there is none to show of yet.
 fn muted(text: &'static str) -> RowEnd {
-    Box::new(move |_, cx| Tone::Muted.text(text, cx).into_any_element())
+    RowEnd {
+        keywords: vec![text.into()],
+        render: Box::new(move |_, cx| Tone::Muted.text(text, cx).into_any_element()),
+    }
 }
 
 /// `text` about `machine`'s daemon, with a button for each of `buttons`,
@@ -272,27 +276,36 @@ fn controls(
     buttons: Vec<DaemonButton>,
 ) -> RowEnd {
     let (machines, machine) = (machines.clone(), machine.clone());
-    Box::new(move |options, cx| {
-        let buttons = buttons.iter().map(|control| {
-            let name = machines.read(cx).control_name(control.label, &machine);
-            let (machines, action) = (machines.clone(), control.action.clone());
-            Button::new(SharedString::from(format!(
-                "about-{}-{machine}",
-                control.name
-            )))
-            .outline()
-            .with_size(options.size())
-            .icon(control.icon)
-            .label(control.label)
-            .accessibility_label(name)
-            .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx))
-        });
-        h_flex()
-            .gap_2()
-            .when(!text.is_empty(), |row| {
-                row.child(div().text_sm().child(text.clone()))
-            })
-            .children(buttons)
-            .into_any_element()
-    })
+    let mut keywords: Vec<SharedString> = buttons.iter().map(|button| button.name.into()).collect();
+    keywords.push(if text.is_empty() {
+        "version".into()
+    } else {
+        text.clone()
+    });
+    RowEnd {
+        keywords,
+        render: Box::new(move |options, cx| {
+            let buttons = buttons.iter().map(|control| {
+                let name = machines.read(cx).control_name(control.label, &machine);
+                let (machines, action) = (machines.clone(), control.action.clone());
+                Button::new(SharedString::from(format!(
+                    "about-{}-{machine}",
+                    control.name
+                )))
+                .outline()
+                .with_size(options.size())
+                .icon(control.icon)
+                .label(control.label)
+                .accessibility_label(name)
+                .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx))
+            });
+            h_flex()
+                .gap_2()
+                .when(!text.is_empty(), |row| {
+                    row.child(div().text_sm().child(text.clone()))
+                })
+                .children(buttons)
+                .into_any_element()
+        }),
+    }
 }

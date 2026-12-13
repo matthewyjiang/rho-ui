@@ -48,23 +48,26 @@ struct Picker {
 /// column can use a line under the label instead of requiring a menu.
 const PICKER_REMS: f32 = 20.;
 
-pub(super) fn needs_row(
-    kind: &rho_ui_core::agent_settings::SettingKind,
-    window: &Window,
-    cx: &App,
-) -> bool {
-    let rho_ui_core::agent_settings::SettingKind::Choice { choices } = kind else {
-        return false;
-    };
-    let fits = |width| {
-        segmented::fits(
-            choices.iter().map(|choice| choice.label.clone()),
-            rems(width).to_pixels(window.rem_size()),
-            window,
-            cx,
-        )
-    };
-    choices.len() > 1 && !fits(CONTROL_REMS) && fits(PICKER_REMS)
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::settings_view) enum Layout {
+    Inline,
+    Stacked,
+    Search,
+}
+
+pub(in crate::settings_view) fn layout(items: &[Choice], window: &Window, cx: &App) -> Layout {
+    let room = rems(PICKER_REMS).to_pixels(window.rem_size());
+    if items.len() < 2 || items.iter().fold(0., |min, _| min + segmented::SQUARE.0) > PICKER_REMS {
+        return Layout::Search;
+    }
+    let width = segmented::required_width(items.iter().map(|item| item.label.clone()), window, cx);
+    if width <= rems(CONTROL_REMS).to_pixels(window.rem_size()) {
+        Layout::Inline
+    } else if width <= room {
+        Layout::Stacked
+    } else {
+        Layout::Search
+    }
 }
 
 /// `None` for an action picker (Add provider) that never keeps a selection.
@@ -73,7 +76,7 @@ pub(in crate::settings_view) fn field(
     label: SharedString,
     machine: &crate::machines::MachineId,
     items: Vec<Choice>,
-    current: Option<SharedString>,
+    selection: Option<(SharedString, Layout)>,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> SettingField<SharedString> {
     let key = SharedString::from(format!("{id}-picker-{machine}"));
@@ -83,42 +86,32 @@ pub(in crate::settings_view) fn field(
         } else {
             CONTROL_REMS
         });
-        if let Some(current) = &current {
-            if items.len() > 1
-                && segmented::fits(
-                    items.iter().map(|item| item.label.clone()),
-                    width.to_pixels(window.rem_size()),
-                    window,
-                    cx,
-                )
-            {
-                return segmented::group(
-                    id.clone(),
-                    label.clone(),
-                    items.iter().map(|item| {
-                        let value = item.value.clone();
-                        let pick = pick.clone();
-                        segmented::item(
-                            format!("{id}-{value}"),
-                            item.label.clone(),
-                            (&item.value, current),
-                            Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                pick(&value, window, cx);
-                            }),
-                            window,
-                            cx,
-                        )
-                        .flex_grow(1.)
-                    }),
-                )
-                .w(width)
-                .when(options.layout().is_vertical(), gpui_kit::Styled::w_full)
-                .into_any_element();
-            }
+        if let Some((current, Layout::Inline | Layout::Stacked)) = &selection {
+            return segmented::group(
+                id.clone(),
+                label.clone(),
+                items.iter().map(|item| {
+                    let value = item.value.clone();
+                    let pick = pick.clone();
+                    segmented::item(
+                        format!("{id}-{value}"),
+                        item.label.clone(),
+                        (&item.value, current),
+                        Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            pick(&value, window, cx);
+                        }),
+                        window,
+                        cx,
+                    )
+                    .flex_grow(1.)
+                }),
+            )
+            .w(width)
+            .when(options.layout().is_vertical(), gpui_kit::Styled::w_full)
+            .into_any_element();
         }
-        let selected = items
-            .iter()
-            .position(|item| Some(&item.value) == current.as_ref());
+        let current = selection.as_ref().map(|(value, _)| value);
+        let selected = items.iter().position(|item| Some(&item.value) == current);
         let new_picker = |window: &mut Window, cx: &mut gpui_kit::Context<'_, Picker>| {
             let listed = SearchableVec::new(items.clone());
             let index = selected.map(|row| IndexPath::default().row(row));

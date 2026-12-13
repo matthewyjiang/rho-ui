@@ -215,7 +215,7 @@ impl SettingsView {
 
     pub(super) fn providers_page(
         &mut self,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Destination {
         let machine = self.providers_machine(cx);
@@ -282,7 +282,7 @@ impl SettingsView {
         }
         let store = auths
             .store(&machine)
-            .map(|store| self.store_item(&machine, store, cx));
+            .map(|store| self.store_item(&machine, store, window, cx));
         page = page.group(self.models_group(&machine, &view).items(store));
         page
     }
@@ -293,6 +293,7 @@ impl SettingsView {
         &self,
         machine: &MachineId,
         store: &CredentialStoreStatus,
+        window: &Window,
         cx: &App,
     ) -> SettingItem {
         let problems = [
@@ -329,7 +330,7 @@ impl SettingsView {
                     "Credential store".into(),
                     machine,
                     choices.to_vec(),
-                    Some(current.into()),
+                    Some((current.into(), choices::layout(&choices, window, cx))),
                     move |chosen, _, cx| {
                         let Some(&(kind, _, _)) = STORES
                             .iter()
@@ -368,6 +369,11 @@ impl SettingsView {
         let logging_in = state
             .login(machine)
             .is_some_and(|login| login.auth() == Some(profile.auth.as_str()));
+        let action = if profile.status == AuthStatus::SignedIn {
+            "sign out"
+        } else {
+            "sign in"
+        };
         let keyword = profile_keyword(profile);
         let description = if names_method(profile) {
             profile.provider.clone()
@@ -432,7 +438,7 @@ impl SettingsView {
         });
         let item = SettingItem::new(title, field)
             .description(description)
-            .keywords([keyword, "sign-ins".into(), "sign out".into()]);
+            .keywords([keyword, "sign-ins".into(), action.into()]);
         if full_width {
             item.layout(Axis::Vertical)
         } else {

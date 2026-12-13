@@ -226,10 +226,19 @@ pub(crate) fn fits(
     window: &Window,
     cx: &App,
 ) -> bool {
+    required_width(labels, window, cx) <= room
+}
+
+/// Width the group needs, for callers comparing more than one layout.
+pub(crate) fn required_width(
+    labels: impl IntoIterator<Item = impl Into<SharedString>>,
+    window: &Window,
+    cx: &App,
+) -> Pixels {
     let rem = window.rem_size();
     let size = METRICS.text.to_pixels(rem);
     let font = font(cx.theme().font_family.clone());
-    let needed = labels.into_iter().fold(HAIRLINE, |needed, label| {
+    labels.into_iter().fold(HAIRLINE, |needed, label| {
         let label = label.into();
         let run = TextRun {
             len: label.len(),
@@ -245,6 +254,5 @@ pub(crate) fn fits(
             .width;
         let padded = text + rems(METRICS.padding.0 * 2.).to_pixels(rem);
         needed + padded.max(METRICS.least.to_pixels(rem)) + HAIRLINE
-    });
-    needed <= room
+    })
 }

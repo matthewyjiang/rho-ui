@@ -11094,6 +11094,13 @@ fn providers_add_a_login_and_sign_out() {
     ui.wait_until("the profile off the list again", |window, _, _| {
         !is_visible(window, "providers-fake-other-key") && is_visible(window, "providers-add")
     });
+    ui.click("providers-add");
+    ui.act(|window, cx| window.input(KEY_AUTH, cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until(
+        "the signed-out provider can be added again",
+        |window, _, _| is_visible(window, "providers-fake-api-key-save"),
+    );
 }
 
 /// Settings → Worktrees lists the daemon's session worktrees with what a

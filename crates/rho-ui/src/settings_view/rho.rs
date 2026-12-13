@@ -382,12 +382,7 @@ impl SettingsView {
                         machine: machine.clone(),
                         key: spec.key.clone(),
                     };
-                    let item = self.setting_item(spec, settings, setting)?;
-                    let item = if choices::needs_row(&spec.kind, window, cx) {
-                        item.layout(Axis::Vertical)
-                    } else {
-                        item
-                    };
+                    let item = self.setting_item(spec, settings, setting, window, cx)?;
                     Some(item.keywords([title.clone(), spec.help.clone(), spec.key.to_string()]))
                 }))
             })
@@ -402,7 +397,10 @@ impl SettingsView {
         spec: &SettingSpec,
         settings: &AgentSettings,
         setting: SettingRef,
+        window: &Window,
+        cx: &App,
     ) -> Option<SettingItem> {
+        let mut axis = Axis::Horizontal;
         let reset = setting.clone();
         let dirty = setting.clone();
         let field = match &spec.kind {
@@ -424,19 +422,23 @@ impl SettingsView {
                     Some(SettingValue::Text(value)) => value.clone().into(),
                     _ => SharedString::default(),
                 };
-                let items = choices
+                let items: Vec<_> = choices
                     .iter()
                     .map(|choice| choices::Choice {
                         value: choice.value.clone().into(),
                         label: choice.label.clone().into(),
                     })
                     .collect();
+                let layout = choices::layout(&items, window, cx);
+                if layout == choices::Layout::Stacked {
+                    axis = Axis::Vertical;
+                }
                 choices::field(
                     format!("setting-{}", spec.key).into(),
                     spec.label.clone().into(),
                     &reset.machine,
                     items,
-                    Some(current),
+                    Some((current, layout)),
                     move |value, _, cx| setting.set(SettingValue::Text(value.to_string()), cx),
                 )
             }
@@ -497,7 +499,7 @@ impl SettingsView {
         }
         .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
         Some(super::described(
-            SettingItem::new(spec.label.clone(), field),
+            SettingItem::new(spec.label.clone(), field).layout(axis),
             setting_description(spec, settings),
         ))
     }
