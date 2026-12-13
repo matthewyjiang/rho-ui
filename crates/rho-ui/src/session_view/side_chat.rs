@@ -4,6 +4,7 @@
 
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{Capability, Prompt};
+use std::rc::Rc;
 
 use super::{Link, Loading, Outgoing, Role, SessionEvent, SessionView};
 
@@ -71,10 +72,35 @@ impl SessionView {
             .composer
             .update(cx, |composer, cx| composer.take(window, cx))
             .into_parts();
-        let prompt = Prompt::new(question, attachments);
+        let prompt = Rc::new(Prompt::new(question, attachments));
+        #[cfg(not(target_family = "wasm"))]
+        if self.needs_upload(&prompt) {
+            self.outgoing = Some(Outgoing::Fork(Rc::clone(&prompt)));
+            cx.notify();
+        }
         cx.emit(SessionEvent::SideChat(
             (!prompt.is_empty()).then_some(prompt),
         ));
+    }
+
+    /// A fork may answer after the question was returned on disconnect.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn release_question(
+        &mut self,
+        question: &Rc<Prompt>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.needs_upload(question) {
+            return true;
+        }
+        if !matches!(&self.outgoing,Some(Outgoing::Fork(current)) if Rc::ptr_eq(question,current)) {
+            return false;
+        }
+        self.outgoing = None;
+        self.send_held(window, cx);
+        cx.notify();
+        true
     }
 
     /// A side chat asked for with `prompt` didn't open, as the app says
@@ -85,7 +111,13 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(prompt) = prompt {
+        if let Some(mut prompt) = prompt {
+            if !self.cwd.machine.is_local()
+                && prompt.attachments().iter().any(crate::composer::by_path)
+            {
+                let (question, files) = prompt.into_parts();
+                prompt = Prompt::new(format!("/side {question}"), files);
+            }
             self.give_back(prompt, window, cx);
         }
     }
@@ -96,7 +128,9 @@ impl SessionView {
         let (Some(prompt), Some(parent)) = (self.opening.take(), self.parent()) else {
             return;
         };
-        parent.update(cx, |parent, cx| parent.give_back(prompt, window, cx));
+        parent.update(cx, |parent, cx| {
+            parent.side_chat_failed(Some(prompt), window, cx);
+        });
     }
 
     /// The side chat's tab closed: winds it down, then asks the app to
@@ -108,6 +142,10 @@ impl SessionView {
         }
         self.discarding = Discarding::WhenIdle { cancelling: false };
         self.opening = None;
+        #[cfg(not(target_family = "wasm"))]
+        if self.preparing() {
+            self.outgoing = None;
+        }
         self.session.take_held();
         if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
             self.outgoing = None;

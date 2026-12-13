@@ -10,8 +10,19 @@ What the model gets depends on the file:
 | Text file up to 200,000 characters | Its whole text |
 | Anything else: a PDF, a binary, a longer text file | Its path, for the agent to read with its own tools |
 
-- **One message carries at most 16 MiB of attachments**, as the daemon reads a message as one line of up to 16 MiB.
-- **A session on a remote machine can't take files that would go by path**, since the path is on this machine.
+On this machine a path points to the original. Changing the file changes what the agent can read. Files over 12 MiB go by path even if they're text or images. The message, including inline data and links, must fit in 16 MiB.
+
+## Files on another machine
+
+For a session on another machine, Rho UI uploads files that would go by path. The session must allow attachments and saving. Use a paired bridge or SSH. If the machine's Rho is [too old](./versions), [update it](./update-rho) or remove those files. Images and short text that fit still travel in the message.
+
+Selecting a file or switching machines doesn't upload it. The transfer starts when the message is due to go, even for a message waiting for the current turn to end. Choose the original files, not symbolic links. Keep them in place and unchanged until transfer finishes. The agent gets generated paths on the session's machine, not the contents. Its usual permissions still apply. A separate sandbox may not see those paths.
+
+- Cancel during upload stops the message, not a running turn. If any file fails, none of the message goes. Keep the app open to keep your draft. Reattach files that changed.
+- If delivery is uncertain, check the conversation before sending again. A steer can be waiting for the model without having been used yet.
+- Rho keeps completed batches until it discards or deletes the session, even if sending fails or you cancel just as the upload finishes. Sending again can leave another copy. A fork still refers to the original session's files.
+
+A batch can contain up to 4,096 files. Storage includes filesystem overhead: 512 MiB per session, 1 GiB across sessions. Rho reserves 512 MiB of free space when admitting uploads. Only one batch can run per connection and four at once on a machine.
 
 ## MCP resources
 

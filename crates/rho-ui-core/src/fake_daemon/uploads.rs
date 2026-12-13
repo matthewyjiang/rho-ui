@@ -11,15 +11,45 @@ use rho_protocol::{
     Caller, ErrorCode, HostPath, RpcError, UploadService,
 };
 
-use super::{service::Fake, FakeDaemon};
+use super::{hold, service::Fake, Answers, FakeDaemon};
 
 #[derive(Default, Debug)]
 pub(super) struct Uploads {
     next: u64,
+    pub(super) lose_prompt_reply: bool,
+    pub(super) looked_up: bool,
+    sessions: Vec<String>,
     active: HashMap<UploadId, Vec<UploadedAttachment>>,
 }
 
 impl FakeDaemon {
+    /// The sessions the user started uploading to, in request order.
+    pub fn upload_sessions(&self) -> Vec<String> {
+        self.service
+            .lock()
+            .uploads
+            .as_ref()
+            .map_or_else(Vec::new, |uploads| uploads.sessions.clone())
+    }
+
+    /// Return an ambiguous error after accepting the next prompt.
+    pub fn lose_prompt_reply(&self) {
+        self.service
+            .lock()
+            .uploads
+            .get_or_insert_default()
+            .lose_prompt_reply = true;
+    }
+
+    /// Whether a client looked for a receipt after an ambiguous answer.
+    pub fn checked_prompt(&self) -> bool {
+        self.service
+            .lock()
+            .uploads
+            .as_ref()
+            .is_some_and(|uploads| uploads.looked_up)
+    }
+
     /// Advertise session uploads to subsequent connections, returning
     /// generated Windows links, including to a Unix client.
     pub fn enable_uploads(&self) {
@@ -44,6 +74,7 @@ impl UploadService for Fake {
         let mut state = self.lock();
         let uploads = state.uploads.as_mut().ok_or_else(refused)?;
         uploads.next += 1;
+        uploads.sessions.push(params.session.as_str().to_owned());
         let upload = UploadId::try_from(format!("00000000-0000-0000-0000-{:012x}", uploads.next))
             .map_err(|_| refused())?;
         let files = params
@@ -81,6 +112,8 @@ impl UploadService for Fake {
         _: Caller,
         params: UploadFinishParams,
     ) -> Result<UploadFinishResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Uploads).arrive();
+        hold::released(wait).await?;
         let files = self
             .lock()
             .uploads

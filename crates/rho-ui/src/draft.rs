@@ -49,6 +49,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -111,7 +112,7 @@ pub(crate) enum DraftEvent {
     /// it starts, then show it and send `prompt` as its first.
     /// [`DraftView::launch_failed`] says it couldn't.
     StartIn {
-        settings: Box<DraftSettings>,
+        settings: Rc<DraftSettings>,
         prompt: Prompt,
     },
     /// Open a session in the draft's directory: the first failed, or the
@@ -125,6 +126,13 @@ pub(crate) enum DraftEvent {
 pub(crate) struct DraftSettings {
     pub(crate) options: Option<SessionOptions>,
     pub(crate) started: Option<StartedSessionDefaults>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Destination {
+    checkout: Checkout,
+    projects: Vec<PathBuf>,
+    selection: u64,
 }
 
 /// The draft's session.
@@ -172,10 +180,10 @@ pub(crate) struct DraftView {
     /// waited for the daemon's answer to a change; it goes out once open,
     /// in the session's own checkout followed, and the change answered. A
     /// refused change drops it.
-    queued: bool,
+    queued: Option<(Prompt, Destination)>,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
-    launching: bool,
+    launching: Option<(Destination, Rc<DraftSettings>)>,
     /// Whether the send under way goes to the project's checkout itself,
     /// whichever checkout the user last chose: the creator New agent…
     /// starts writes a project's agent where the Agents page reads it.
@@ -212,7 +220,7 @@ impl DraftView {
     /// A draft for a session in `start`, which the user can move to any of
     /// `projects`, on any of `machines`.
     pub(crate) fn new(
-        start: Pick,
+        (start, recovered): (Pick, Option<Entity<ComposerState>>),
         workspaces: &Entity<Workspaces>,
         projects: &Entity<Projects>,
         machines: &Entity<Machines>,
@@ -223,7 +231,15 @@ impl DraftView {
         let cwd = start.cwd();
         let picker =
             cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, start, window, cx));
-        Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
+        Self::with_picker(
+            picker,
+            (cwd, recovered),
+            workspaces,
+            machines,
+            auths,
+            window,
+            cx,
+        )
     }
 
     /// A lead's draft on `machine`, whose session opens in the leads root
@@ -242,7 +258,7 @@ impl DraftView {
             ProjectPicker::for_lead(workspaces, projects, machines, machine.clone(), window, cx)
         });
         let cwd = Place::new(machine, PathBuf::new());
-        Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
+        Self::with_picker(picker, (cwd, None), workspaces, machines, auths, window, cx)
     }
 
     /// A draft in `cwd` with `picker`, which says whether it is a
@@ -256,7 +272,7 @@ impl DraftView {
 
     fn with_picker(
         picker: Entity<ProjectPicker>,
-        cwd: Place,
+        (cwd, recovered): (Place, Option<Entity<ComposerState>>),
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
         auths: Entity<Auths>,
@@ -265,7 +281,12 @@ impl DraftView {
     ) -> Self {
         let kind = picker.read(cx).kind(cx);
         let remote = machines.read(cx).remote_label(&cwd.machine);
-        let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
+        let composer = if let Some(composer) = recovered {
+            composer.update(cx, |composer, cx| composer.restart(remote, cx));
+            composer
+        } else {
+            cx.new(|cx| ComposerState::new(remote, window, cx))
+        };
         let input = composer.read(cx).input().clone();
         let mut subscriptions = vec![
             cx.subscribe_in(
@@ -279,6 +300,12 @@ impl DraftView {
             ),
             // Attachments added or removed.
             cx.observe(&composer, |_, _, cx| cx.notify()),
+            cx.observe(machines, |this, machines, cx| {
+                let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                this.composer
+                    .update(cx, |composer, cx| composer.set_remote(remote, cx));
+                cx.notify();
+            }),
             cx.observe(workspaces, |_, _, cx| cx.notify()),
             // An unused session goes with its draft: unfollowed and
             // unsaved, the daemon discards it.
@@ -318,8 +345,8 @@ impl DraftView {
             composer,
             state: SessionState::Opening,
             request: 0,
-            queued: false,
-            launching: false,
+            queued: None,
+            launching: None,
             in_checkout: false,
             error: None,
             runtime: Runtime::Rho,
@@ -549,7 +576,7 @@ impl DraftView {
 
     /// Whether the draft was sent: it starts, or started, where it is.
     fn sent(&self) -> bool {
-        self.launching || matches!(self.state, SessionState::Started)
+        self.launching.is_some() || matches!(self.state, SessionState::Started)
     }
 
     /// Opens the draft's session in `cwd`, in `workspace`, in place of the
@@ -585,6 +612,7 @@ impl DraftView {
     /// Lets the open session go, unfollowed and unsaved, and asks the app
     /// for one in the draft's directory.
     fn replace_session(&mut self, cx: &mut Context<'_, Self>) {
+        self.queued = None;
         self.let_session_go(cx);
         self.error = None;
         self.refused = None;
@@ -613,14 +641,53 @@ impl DraftView {
 
     /// Whether the draft still waits for its first message to start in a
     /// session of its own.
-    pub(crate) fn launching(&self) -> bool {
+    pub(crate) fn launching(&self, ticket: &Rc<DraftSettings>) -> bool {
         self.launching
+            .as_ref()
+            .is_some_and(|(_, current)| Rc::ptr_eq(current, ticket))
+    }
+
+    fn destination(&self, cx: &App) -> Destination {
+        Destination {
+            checkout: self.picker.read(cx).checkout(cx),
+            projects: self.added_dirs(cx),
+            selection: self.composer.read(cx).selection(),
+        }
+    }
+
+    /// The user can remove cards or change project picks while the new
+    /// session is opening. Never dispatch the superseded selection.
+    pub(crate) fn keep_launch(&mut self, prompt: &Prompt, cx: &mut Context<'_, Self>) -> bool {
+        let composer = self.composer.read(cx);
+        if composer.can_send(cx)
+            && composer.prompt(cx) == *prompt
+            && self.launching.as_ref().is_some_and(|(destination, saved)| {
+                let SessionState::Open {
+                    session, settings, ..
+                } = &self.state
+                else {
+                    return false;
+                };
+                let settings = settings.read(cx);
+                *destination == self.destination(cx)
+                    && !settings.changing()
+                    && session.options() == saved.options.as_ref()
+                    && settings.started_picked() == saved.started.as_ref()
+            })
+        {
+            return true;
+        }
+        self.launch_failed(
+            "The message or destination changed. Check it and send again.".into(),
+            cx,
+        );
+        false
     }
 
     /// The session of its own couldn't be started; the message stays in
     /// the composer for another try.
     pub(crate) fn launch_failed(&mut self, error: String, cx: &mut Context<'_, Self>) {
-        self.launching = false;
+        self.launching = None;
         self.error = Some(error);
         cx.notify();
     }
@@ -630,7 +697,15 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
-        self.launching = false;
+        if !self.cwd.machine.is_local()
+            && self
+                .queued
+                .as_ref()
+                .is_some_and(|(p, _)| p.attachments().iter().any(crate::composer::by_path))
+        {
+            self.queued = None;
+        }
+        self.launching = None;
         self.error = None;
         cx.notify();
     }
@@ -695,6 +770,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.composer.update(cx, ComposerState::reconnected);
         if dir != self.cwd.path {
             self.cwd.path = dir;
             self.workspace = Some(WorkspaceRef::new(&self.workspaces, &self.cwd, cx));
@@ -753,9 +829,7 @@ impl DraftView {
         };
         self.fallback = None;
         self.error = self.refused.take();
-        if std::mem::take(&mut self.queued) {
-            self.send(cx);
-        }
+        self.resume_send(cx);
         cx.notify();
     }
 
@@ -775,7 +849,7 @@ impl DraftView {
         self.set_runtime(runtime, window, cx);
         self.picked = None;
         // A message sent meanwhile was for the runtime that refused.
-        self.queued = false;
+        self.queued = None;
         self.in_checkout = false;
         self.replace_session(cx);
         self.refused = Some(error);
@@ -785,7 +859,7 @@ impl DraftView {
     pub(crate) fn fail(&mut self, error: String, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
         self.state = SessionState::Failed;
-        self.queued = false;
+        self.queued = None;
         self.in_checkout = false;
         self.error = Some(error);
         cx.notify();
@@ -825,9 +899,7 @@ impl DraftView {
             ) => {
                 session.attached(attached);
                 show_open(session, settings, &self.composer, window, cx);
-                if std::mem::take(&mut self.queued) {
-                    self.send(cx);
-                }
+                self.resume_send(cx);
             }
             (Err(error), _) => self.fail(error.to_string(), cx),
             (Ok(_), _) => {}
@@ -863,15 +935,14 @@ impl DraftView {
                 if let SessionState::Open { session, .. } = &mut self.state {
                     session.set_options(options.clone());
                 }
-                if std::mem::take(&mut self.queued) {
-                    self.send(cx);
-                }
+                self.resume_send(cx);
             }
             // A message sent meanwhile waits for another Send: the session
             // would run on settings the user didn't pick.
             SettingsEvent::Failed { message, .. } => {
                 self.error = Some(message.clone());
-                self.queued = false;
+                self.launching = None;
+                self.queued = None;
                 self.in_checkout = false;
             }
             SettingsEvent::Runtime { runtime, model } => {
@@ -931,6 +1002,14 @@ impl DraftView {
         window.focus(&self.composer.focus_handle(cx), cx);
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recoverable(&self, cx: &App) -> Option<Entity<ComposerState>> {
+        self.composer
+            .read(cx)
+            .has_upload()
+            .then(|| self.composer.clone())
+    }
+
     /// Sends `text` as the session's first message, as though the user
     /// typed it, once the session is open, in the project's checkout.
     pub(crate) fn send_in_checkout(
@@ -945,17 +1024,35 @@ impl DraftView {
         self.send(cx);
     }
 
+    fn resume_send(&mut self, cx: &mut Context<'_, Self>) {
+        if self.queued.take().is_some_and(|(prompt, destination)| {
+            prompt == self.composer.read(cx).prompt(cx) && destination == self.destination(cx)
+        }) {
+            self.send(cx);
+        }
+    }
+
     fn send(&mut self, cx: &mut Context<'_, Self>) {
-        if self.queued || self.launching {
+        if self.queued.is_some() || self.launching.is_some() {
             return;
         }
         let prompt = self.composer.read(cx).prompt(cx);
-        if prompt.is_empty() {
+        if !self.composer.read(cx).can_send(cx) {
             return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let SessionState::Open { daemon, .. } = &self.state {
+            if !self
+                .composer
+                .update(cx, |composer, cx| composer.accepts(&prompt, daemon, cx))
+            {
+                return;
+            }
         }
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
-        let local = self.in_checkout || self.picker.read(cx).checkout(cx) == Checkout::Local;
+        let destination = self.destination(cx);
+        let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
         // Its turn must reach the session live, not in the replay of an
         // attach the daemon answers after it; and the session that takes
@@ -973,7 +1070,7 @@ impl DraftView {
         ) {
             (state @ SessionState::Open { .. }, _) if waits => {
                 self.state = state;
-                self.queued = true;
+                self.queued = Some((prompt, destination));
             }
             (SessionState::Open { session, .. }, true) => {
                 cx.emit(DraftEvent::Start { session, prompt });
@@ -985,11 +1082,11 @@ impl DraftView {
                     session, settings, ..
                 } = &state
                 {
-                    let settings = Box::new(DraftSettings {
+                    let settings = Rc::new(DraftSettings {
                         options: session.options().cloned(),
                         started: settings.read(cx).started_picked().cloned(),
                     });
-                    self.launching = true;
+                    self.launching = Some((destination, Rc::clone(&settings)));
                     self.error = None;
                     cx.emit(DraftEvent::StartIn { settings, prompt });
                 }
@@ -997,10 +1094,10 @@ impl DraftView {
             }
             (SessionState::Opening, _) => {
                 self.state = SessionState::Opening;
-                self.queued = true;
+                self.queued = Some((prompt, destination));
             }
             (SessionState::Failed, _) => {
-                self.queued = true;
+                self.queued = Some((prompt, destination));
                 self.retry(cx);
             }
             (SessionState::Started, _) => {}
@@ -1061,10 +1158,10 @@ fn show_open(
 impl DraftView {
     /// Whether a message the user sent waits for the session, for UI tests.
     pub(crate) fn waits_to_send(&self) -> bool {
-        self.queued
+        self.queued.is_some()
     }
 
-    /// The message the composer holds, attachments and all, for UI tests.
+    /// The message the composer holds, attachments and all.
     pub(crate) fn composer_prompt(&self, cx: &App) -> Prompt {
         self.composer.read(cx).prompt(cx)
     }
@@ -1087,7 +1184,10 @@ fn let_go(state: SessionState, cx: &mut App) {
 impl Render for DraftView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let mode = if self.queued || self.launching || matches!(self.state, SessionState::Started) {
+        let mode = if self.queued.is_some()
+            || self.launching.is_some()
+            || matches!(self.state, SessionState::Started)
+        {
             ComposerMode::Starting
         } else {
             ComposerMode::Send

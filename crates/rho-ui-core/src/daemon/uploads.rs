@@ -247,6 +247,8 @@ impl Daemon {
     /// # Errors
     ///
     /// No matching target, no prompt receipt support, or a failed query.
+    /// `Interrupted` means the connection closed: retain the key until
+    /// reattachment, even if the event stream has not reported the close.
     pub async fn prompt_sent(
         &self,
         id: &SessionId,
@@ -274,7 +276,12 @@ impl Daemon {
             .client
             .request::<methods::SessionPromptSent>(&params)
             .await
-            .map_err(|_| RemoteSendError::Uncertain)?;
+            .map_err(|error| match super::DaemonError::from(error) {
+                super::DaemonError::Closed | super::DaemonError::Stopping(_) => {
+                    RemoteSendError::Interrupted
+                }
+                _ => RemoteSendError::Uncertain,
+            })?;
         Ok(result
             .answer
             .map(|answer| TurnId::from_wire(&answer.response.turn)))

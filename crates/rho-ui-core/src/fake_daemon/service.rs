@@ -1340,6 +1340,8 @@ impl Service for Fake {
         &self,
         params: SessionForkParams,
     ) -> Result<SessionForkResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Forks).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         let parent = state.session(&params.session)?;
         parent.require(SessionCapability::SideChat)?;
@@ -1370,7 +1372,12 @@ impl Service for Fake {
         &self,
         params: rho_protocol::SessionPromptSentParams,
     ) -> Result<rho_protocol::SessionPromptSentResponse, RpcError> {
-        let state = self.lock();
+        let wait = self.lock().answer_holds.of(Answers::Receipts).arrive();
+        hold::released(wait).await?;
+        let mut state = self.lock();
+        if let Some(uploads) = &mut state.uploads {
+            uploads.looked_up = true;
+        }
         let answer = state
             .sessions
             .get(params.session.as_str())
@@ -1434,6 +1441,13 @@ impl Service for Fake {
         };
         if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
             state.antigravity = Antigravity::Installed;
+        }
+        if state
+            .uploads
+            .as_mut()
+            .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
+        {
+            return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
         }
         Ok(started)
     }
@@ -1912,6 +1926,8 @@ impl Service for Fake {
         &self,
         params: rho_protocol::SessionCommandsRefreshParams,
     ) -> Result<rho_protocol::SessionCommandsRefreshResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::CommandReads).arrive();
+        hold::released(wait).await?;
         self.lock().refresh_commands(&params)
     }
 

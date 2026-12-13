@@ -244,6 +244,9 @@ pub enum Start {
 /// Why the daemon could not be reached, or refused a request.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DaemonError {
+    /// The requested session no longer exists on this daemon.
+    #[error("{0}")]
+    SessionMissing(String),
     /// The daemon could not be started or connected to. Holds the reason,
     /// which is meant for people.
     #[error("{0}")]
@@ -1808,7 +1811,14 @@ impl Daemon {
         let attach = self.client.request::<methods::SessionAttachQueried>(&query);
         let (ended, answer) = futures::future::join(self.ended_background(id), attach).await;
         Ok(Attached {
-            answer: Box::new(answer?),
+            answer: Box::new(answer.map_err(|error| match error {
+                ClientError::Rpc { error, .. }
+                    if error.error_code() == Some(ErrorCode::SessionNotFound) =>
+                {
+                    DaemonError::SessionMissing(error.message)
+                }
+                other => DaemonError::from(other),
+            })?),
             ended: ended?,
         })
     }

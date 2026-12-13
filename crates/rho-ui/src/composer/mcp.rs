@@ -214,9 +214,9 @@ impl ComposerState {
                 this.reads.retain(|read| read.id != id);
                 let added = read.map_err(|error| error.to_string()).and_then(|read| {
                     let cut = read.cut;
-                    let added = this.add(read.attachment, None)?;
+                    this.add(id, read.attachment, None)?;
                     if cut {
-                        let item = this.attachments.iter_mut().find(|item| item.id == added);
+                        let item = this.attachments.iter_mut().find(|item| item.id == id);
                         if let Some(item) = item {
                             item.preview = item.preview.clone().cut(MAX_RESOURCE_TEXT_BYTES);
                         }

@@ -22,7 +22,7 @@
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{Context, Entity, Subscription, Task, Window};
-use rho_ui_core::{named_command, Commands, DaemonError};
+use rho_ui_core::{named_command, Commands, DaemonError, Prompt, TurnId};
 
 use super::{Link, Loading, SessionView};
 
@@ -39,17 +39,28 @@ pub(super) struct CommandRefresh {
 }
 
 impl CommandRefresh {
+    pub(super) fn waiting(&self) -> Option<&PendingCommand> {
+        self.reading.as_ref()?.waiting.as_ref()
+    }
+
+    pub(super) fn cancel_send(&mut self) {
+        if let Some(reading) = &mut self.reading {
+            reading.waiting = None;
+        }
+    }
+
     /// Asks a daemon the view follows again whether it serves the read:
     /// it may have been updated since.
     pub(super) fn reattached(&mut self) {
         self.unserved = false;
+        self.reading = None;
     }
 }
 
 /// A read in flight. Replacing it drops its task, which cancels it.
 struct Reading {
     /// The message whose send waits on it.
-    waiting: Option<String>,
+    waiting: Option<PendingCommand>,
     _answer: Task<()>,
 }
 
@@ -63,7 +74,31 @@ pub(super) enum CommandCheck {
     Read,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct PendingCommand {
+    message: Prompt,
+    target: SendTo,
+    selection: u64,
+}
+
+#[derive(PartialEq, Eq)]
+enum SendTo {
+    Prompt,
+    Steer(Option<TurnId>),
+    Hold(Option<TurnId>),
+}
+
 impl SessionView {
+    fn send_to(&self, prompt: &Prompt) -> SendTo {
+        if !self.session.state().is_busy() {
+            SendTo::Prompt
+        } else if self.can_steer(prompt) {
+            SendTo::Steer(self.session.running_turn().cloned())
+        } else {
+            SendTo::Hold(self.session.running_turn().cloned())
+        }
+    }
+
     /// Whether the view can read the session's commands: a connection
     /// follows it, the view holds it, its history is in, rho's own loop
     /// runs it, and the daemon serves the read.
@@ -110,26 +145,30 @@ impl SessionView {
     /// in flight may predate the file, so another takes its place.
     pub(super) fn waits_for_commands(
         &mut self,
-        message: &str,
+        message: &Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let Some(name) = named_command(message) else {
+        let Some(name) = named_command(message.text()) else {
             return false;
         };
         if self.session.lists_command(name) || !self.reads_commands() {
             return false;
         }
-        let reading = self.command_refresh.reading.as_ref();
-        if reading.and_then(|reading| reading.waiting.as_deref()) != Some(message) {
-            self.read_commands(Some(message.to_owned()), window, cx);
+        let pending = PendingCommand {
+            message: message.clone(),
+            target: self.send_to(message),
+            selection: self.composer.read(cx).selection(),
+        };
+        if self.command_refresh.waiting() != Some(&pending) {
+            self.read_commands(Some(pending), window, cx);
         }
         true
     }
 
     fn read_commands(
         &mut self,
-        waiting: Option<String>,
+        waiting: Option<PendingCommand>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -159,13 +198,29 @@ impl SessionView {
         if matches!(answer, Ok(None)) {
             self.command_refresh.unserved = true;
         }
-        let Some(message) = waiting else {
+        let Some(PendingCommand {
+            message,
+            target,
+            selection,
+        }) = waiting
+        else {
             return;
         };
-        if self.composer.read(cx).prompt(cx).text() != message {
+        if self.composer.read(cx).selection() != selection
+            || self.composer.read(cx).prompt(cx) != message
+        {
             return;
         }
-        let Some(name) = named_command(&message) else {
+        if self.send_to(&message) != target {
+            self.composer.update(cx, |composer, cx| {
+                composer.refuse(
+                    "The turn changed. Check the conversation and send again.".into(),
+                    cx,
+                );
+            });
+            return;
+        }
+        let Some(name) = named_command(message.text()) else {
             unreachable!("a send waits only for a command it names");
         };
         let why = match answer {
