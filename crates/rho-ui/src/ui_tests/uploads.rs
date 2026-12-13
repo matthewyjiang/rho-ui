@@ -339,3 +339,36 @@ fn a_lost_answer_is_looked_up_without_sending_or_uploading_again() {
     assert_eq!(remote.upload_sessions(), ["s1"]);
     assert_eq!(remote.prompts("s1"), 1);
 }
+
+/// A command refresh must not turn a steer into a new turn.
+#[test]
+fn a_new_command_cant_retarget_a_file_after_the_turn_ends() {
+    let remote = FakeDaemon::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    remote.enable_uploads();
+    let mut ui = workstation(&remote);
+    ui.wait_until("the job", |w, _, _| {
+        is_visible(w, "session-workstation-tui-1")
+    });
+    ui.click("session-workstation-tui-1");
+    ui.wait_for_session("running", |s| s.running_turn().is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let (_, report) = notes_and_report(dir.path());
+    attach(&mut ui, &[report]);
+    ui.type_in("/");
+    ui.wait_until("command list", |_, _, _| remote.command_reads() > 0);
+    remote.hold(Answers::CommandReads);
+    remote.write_template("ship");
+    ui.send("prompt:ship now");
+    ui.wait_until("send awaiting refresh", |_, _, _| {
+        remote.waiting(Answers::CommandReads) == 1
+    });
+    ui.click("composer-stop");
+    ui.wait_for_session("ended", |s| !s.state().is_busy());
+    remote.release(Answers::CommandReads);
+    ui.wait_until("turn changed", |w, _, _| is_visible(w, "composer-refusal"));
+    assert_eq!(returned(&mut ui, 1).text(), "/prompt:ship now");
+    assert_eq!(remote.upload_sessions(), Vec::<String>::new());
+}

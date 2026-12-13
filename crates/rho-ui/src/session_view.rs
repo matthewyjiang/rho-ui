@@ -173,7 +173,7 @@ pub(crate) enum SessionEvent {
     ModelChanged,
     /// Start a side chat of this session, sending the prompt first if
     /// there is one; see [`SessionView::start_side_chat`].
-    SideChat(Option<Prompt>),
+    SideChat(Option<Rc<Prompt>>),
     /// This side chat's tab closed and its turn has ended: delete it.
     Discard,
     /// Start a new session on `Runtime` in this one's project, as one
@@ -232,6 +232,8 @@ pub(crate) struct Follow {
 enum Outgoing {
     #[cfg(not(target_family = "wasm"))]
     Upload(uploads::Upload),
+    #[cfg(not(target_family = "wasm"))]
+    Fork(Rc<Prompt>),
     /// Sent; the daemon has yet to answer.
     Sent,
     /// Its try reached a daemon that was stopping, or a connection that
@@ -1097,7 +1099,7 @@ impl SessionView {
             Loading::Attaching | Loading::Replaying { .. } => ComposerMode::Loading,
             #[cfg(not(target_family = "wasm"))]
             Loading::Ready
-                if matches!(self.outgoing, Some(Outgoing::Upload(_)))
+                if matches!(self.outgoing, Some(Outgoing::Upload(_) | Outgoing::Fork(_)))
                     && !self.session.state().is_busy() =>
             {
                 ComposerMode::Uploading
@@ -2044,7 +2046,9 @@ impl SessionView {
         }
         // Only its parent stops a subagent's run.
         #[cfg(not(target_family = "wasm"))]
-        if matches!(self.outgoing, Some(Outgoing::Upload(_))) && !self.session.state().is_busy() {
+        if matches!(self.outgoing, Some(Outgoing::Upload(_) | Outgoing::Fork(_)))
+            && !self.session.state().is_busy()
+        {
             return;
         }
         if !self.is_busy() || !self.holds() {

@@ -22,7 +22,7 @@
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{Context, Entity, Subscription, Task, Window};
-use rho_ui_core::{named_command, Commands, DaemonError, Prompt};
+use rho_ui_core::{named_command, Commands, DaemonError, Prompt, TurnId};
 
 use super::{Link, Loading, SessionView};
 
@@ -50,7 +50,7 @@ impl CommandRefresh {
 /// A read in flight. Replacing it drops its task, which cancels it.
 struct Reading {
     /// The message whose send waits on it.
-    waiting: Option<Prompt>,
+    waiting: Option<(Prompt, SendTo)>,
     _answer: Task<()>,
 }
 
@@ -64,7 +64,24 @@ pub(super) enum CommandCheck {
     Read,
 }
 
+#[derive(PartialEq, Eq)]
+enum SendTo {
+    Prompt,
+    Steer(Option<TurnId>),
+    Hold(Option<TurnId>),
+}
+
 impl SessionView {
+    fn send_to(&self, prompt: &Prompt) -> SendTo {
+        if !self.session.state().is_busy() {
+            SendTo::Prompt
+        } else if self.can_steer(prompt) {
+            SendTo::Steer(self.session.running_turn().cloned())
+        } else {
+            SendTo::Hold(self.session.running_turn().cloned())
+        }
+    }
+
     /// Whether the view can read the session's commands: a connection
     /// follows it, the view holds it, its history is in, rho's own loop
     /// runs it, and the daemon serves the read.
@@ -122,7 +139,11 @@ impl SessionView {
             return false;
         }
         let reading = self.command_refresh.reading.as_ref();
-        if reading.and_then(|reading| reading.waiting.as_ref()) != Some(message) {
+        if reading
+            .and_then(|reading| reading.waiting.as_ref())
+            .map(|(prompt, _)| prompt)
+            != Some(message)
+        {
             self.read_commands(Some(message.clone()), window, cx);
         }
         true
@@ -134,6 +155,10 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let waiting = waiting.map(|prompt| {
+            let target = self.send_to(&prompt);
+            (prompt, target)
+        });
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let answer = cx.spawn_in(window, async move |this, cx| {
@@ -160,10 +185,19 @@ impl SessionView {
         if matches!(answer, Ok(None)) {
             self.command_refresh.unserved = true;
         }
-        let Some(message) = waiting else {
+        let Some((message, target)) = waiting else {
             return;
         };
         if self.composer.read(cx).prompt(cx) != message {
+            return;
+        }
+        if self.send_to(&message) != target {
+            self.composer.update(cx, |composer, cx| {
+                composer.refuse(
+                    "The turn changed. Check the conversation and send again.".into(),
+                    cx,
+                );
+            });
             return;
         }
         let Some(name) = named_command(message.text()) else {

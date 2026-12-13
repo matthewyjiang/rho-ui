@@ -89,6 +89,8 @@ pub enum Answers {
     Prompts,
     /// Upload publication, after every chunk but before dispatch.
     Uploads,
+    /// A command refresh before it reads newly installed templates.
+    CommandReads,
     /// `rho/git/clone`, cloned once released, as a big repository is:
     /// the clone is under way meanwhile.
     Clones,
@@ -100,7 +102,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 24]);
+pub(super) struct Holds([Hold; 25]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -127,6 +129,7 @@ impl Holds {
             Answers::MeshLists => 19,
             Answers::Prompts => 20,
             Answers::Uploads => 23,
+            Answers::CommandReads => 24,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };

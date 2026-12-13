@@ -39,8 +39,6 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Prompt> {
-        self.link = Link::Lost;
-        self.interrupt_upload(window, cx);
         if let Some(Outgoing::Upload(upload)) = self.outgoing.take() {
             self.give_back(upload.original, window, cx);
         }
@@ -257,7 +255,9 @@ impl SessionView {
                 }
                 if let Ok(Some(turn)) = receipt {
                     this.finish_upload(Ok(UploadReceipt::Prompt(turn)), window, cx);
-                } else if this.link == Link::Following {
+                } else if this.link == Link::Following
+                    && !matches!(receipt, Err(RemoteSendError::Interrupted))
+                {
                     this.finish_upload(Err(RemoteSendError::Uncertain), window, cx);
                 }
             });
@@ -266,6 +266,11 @@ impl SessionView {
     }
 
     pub(super) fn interrupt_upload(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(Outgoing::Fork(question)) = &self.outgoing {
+            let prompt = question.as_ref().clone();
+            self.outgoing = None;
+            self.side_chat_failed(Some(prompt), window, cx);
+        }
         if self.preparing() {
             self.finish_upload(Err(RemoteSendError::Interrupted), window, cx);
         }
@@ -328,7 +333,8 @@ impl SessionView {
                     "Couldn’t upload {file} to {target}. Check the connection and send again."
                 ),
                 RemoteSendError::Uncertain => {
-                    "Delivery uncertain; check the conversation before sending again.".into()
+                    composer.uncertain(cx);
+                    String::new()
                 }
                 RemoteSendError::Source => format!(
                     "Couldn’t upload {file} to {target}. Check the files and attach them again."

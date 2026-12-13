@@ -84,10 +84,12 @@ pub(crate) struct ComposerState {
     /// Why the last attachments, or the last send, were refused, one line
     /// each, until it is dismissed, or the next attachment or send.
     refusal: Option<SharedString>,
+    /// Only dismissal or an explicit new send clears a lost receipt.
+    delivery: Option<SharedString>,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
     /// Serializes batches from successive drops, picks and pastes.
-    files: VecDeque<PathBuf>,
+    files: VecDeque<(u64, PathBuf)>,
     /// The session's slash commands and skills, which the menu offers.
     commands: Vec<CommandInfo>,
     /// What the session's MCP servers offer, and the requests for it.
@@ -110,6 +112,8 @@ pub(crate) struct ComposerState {
 /// An attachment in the composer.
 struct Item {
     id: u64,
+    /// Selection order, not completion order. Returned input goes first.
+    order: u64,
     attachment: Attachment,
     preview: Preview,
 }
@@ -259,6 +263,7 @@ impl ComposerState {
             quotes: Vec::new(),
             next_id: 0,
             refusal: None,
+            delivery: None,
             reads: Vec::new(),
             files: VecDeque::new(),
             commands: Vec::new(),
@@ -426,6 +431,13 @@ impl ComposerState {
         cx.notify();
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
+        self.delivery =
+            Some("Delivery uncertain; check the conversation before sending again.".into());
+        cx.notify();
+    }
+
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
         self.remote = remote;
         self.refusal = None;
@@ -537,6 +549,7 @@ impl ComposerState {
         // Their decoded images stay: the transcript shows the same ones.
         self.attachments.clear();
         self.quotes.clear();
+        self.delivery = None;
         self.refusal = None;
         cx.notify();
         prompt
@@ -572,7 +585,8 @@ impl ComposerState {
         let returned: Vec<_> = attachments
             .into_iter()
             .map(|attachment| {
-                self.item(attachment)
+                self.next_id += 1;
+                Self::item(attachment, self.next_id, 0)
                     .expect("an attachment the composer took reads as it did then")
             })
             .collect();
@@ -607,30 +621,34 @@ impl ComposerState {
     /// order. Those that can't go are refused, each saying why.
     fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
         let started = self.files.is_empty();
-        self.files.extend(paths);
+        for path in paths {
+            self.next_id += 1;
+            self.files.push_back((self.next_id, path));
+        }
         if !started {
             return;
         }
-        let Some(mut path) = self.files.front().cloned() else {
+        let Some(mut selected) = self.files.front().cloned() else {
             return;
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let mut refused = Vec::new();
             loop {
-                let (selected, read) = cx
+                let (id, path) = selected;
+                let (path, read) = cx
                     .background_spawn(async move {
                         let read = attachments::read(&path);
                         (path, read)
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {
-                    if let Err(why) =
-                        read.and_then(|read| this.add(read.attachment, read.why_linked.as_deref()))
+                    if let Err(why) = read
+                        .and_then(|read| this.add(id, read.attachment, read.why_linked.as_deref()))
                     {
-                        let name = selected
+                        let name = path
                             .file_name()
-                            .unwrap_or(selected.as_os_str())
+                            .unwrap_or(path.as_os_str())
                             .to_string_lossy();
                         refused.push(format!("Couldn't attach {name}: {why}."));
                     }
@@ -642,7 +660,7 @@ impl ComposerState {
                 let Ok(Some(next)) = next else {
                     break;
                 };
-                path = next;
+                selected = next;
             }
         })
         .detach();
@@ -668,8 +686,9 @@ impl ComposerState {
             ClipboardEntry::Image(image) => Some(image),
             ClipboardEntry::ExternalPaths(_) | ClipboardEntry::String(_) => None,
         }) {
+            self.next_id += 1;
             self.refusal = attachments::from_clipboard(image)
-                .and_then(|image| self.add(Attachment::Image(image), None))
+                .and_then(|image| self.add(self.next_id, Attachment::Image(image), None))
                 .err()
                 .map(|why| format!("Couldn't attach the image: {why}.").into());
         } else {
@@ -679,32 +698,35 @@ impl ComposerState {
         true
     }
 
-    /// Adds `attachment` after the others, if one message can carry it with
-    /// them, and gives its card's ID. `why_linked` says why a file goes by
-    /// its path, for its chip, or for the refusal when it can't go that way.
-    fn add(&mut self, attachment: Attachment, why_linked: Option<&str>) -> Result<u64, String> {
+    /// Fill the slot reserved at selection, before any later reads that
+    /// have already finished.
+    fn add(
+        &mut self,
+        id: u64,
+        attachment: Attachment,
+        why_linked: Option<&str>,
+    ) -> Result<(), String> {
         if let Some(why) = &self.attach_refused {
             return Err(why.trim_end_matches('.').to_owned());
         }
         let held = self.attachments.iter().map(|item| &item.attachment);
         check_attachment_total(held.chain([&attachment])).map_err(|error| error.to_string())?;
-        let mut item = self
-            .item(attachment)
+        let mut item = Self::item(attachment, id, id)
             .ok_or("its data doesn't read as the image it starts as")?;
         if let Some(why) = why_linked {
             item.preview = item.preview.linked_because(why);
         }
-        let id = item.id;
-        self.attachments.push(item);
-        Ok(id)
+        let at = self.attachments.partition_point(|item| item.order < id);
+        self.attachments.insert(at, item);
+        Ok(())
     }
 
     /// `attachment` as the composer holds it, under a new ID.
-    fn item(&mut self, attachment: Attachment) -> Option<Item> {
+    fn item(attachment: Attachment, id: u64, order: u64) -> Option<Item> {
         let preview = Preview::new(&attachment)?;
-        self.next_id += 1;
         Some(Item {
-            id: self.next_id,
+            id,
+            order,
             attachment,
             preview,
         })
@@ -955,7 +977,11 @@ impl Composer {
     /// Why the last attachment or send was refused, with a button to
     /// dismiss it.
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
-        let why = self.state.read(cx).refusal.clone()?;
+        let composer = self.state.read(cx);
+        let why = composer
+            .delivery
+            .clone()
+            .or_else(|| composer.refusal.clone())?;
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(
@@ -964,7 +990,9 @@ impl Composer {
                     .small()
                     .on_close(move |_, _, cx| {
                         state.update(cx, |state, cx| {
-                            state.refusal = None;
+                            if state.delivery.take().is_none() {
+                                state.refusal = None;
+                            }
                             cx.notify();
                         });
                     }),

@@ -5,6 +5,7 @@
 use gpui_kit::component::{notification::Notification, WindowExt as _};
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 use rho_ui_core::{Daemon, Prompt, Session};
+use std::rc::Rc;
 
 use super::RhoApp;
 use crate::{machines::SessionKey, right_panel::PanelLayout, session_view::SessionView};
@@ -17,14 +18,23 @@ impl RhoApp {
     pub(super) fn start_side_chat(
         &mut self,
         parent: &Entity<SessionView>,
-        prompt: Option<Prompt>,
+        prompt: Option<Rc<Prompt>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let key = parent.read(cx).key();
         let Some((daemon, epoch)) = self.ready(&key.machine) else {
             self.not_connected(&key.machine, "Couldn't start a side chat", window, cx);
-            parent.update(cx, |parent, cx| parent.side_chat_failed(prompt, window, cx));
+            parent.update(cx, |parent, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                if prompt
+                    .as_ref()
+                    .is_some_and(|p| !parent.release_question(p, cx))
+                {
+                    return;
+                }
+                parent.side_chat_failed(prompt.map(Rc::unwrap_or_clone), window, cx);
+            });
             return;
         };
         let parent = parent.downgrade();
@@ -33,6 +43,13 @@ impl RhoApp {
             let opened = this.update_in(cx, |this, window, cx| {
                 let current = this.is_current(&key.machine, epoch);
                 let parent = parent.upgrade();
+                #[cfg(not(target_family = "wasm"))]
+                let parent = parent.filter(|parent| {
+                    prompt.as_ref().is_none_or(|question| {
+                        parent.update(cx, |parent, cx| parent.release_question(question, cx))
+                    })
+                });
+                let prompt = prompt.map(Rc::unwrap_or_clone);
                 match (forked, parent) {
                     (Ok(setup), Some(parent)) if current => {
                         let session = Session::from_setup(setup);

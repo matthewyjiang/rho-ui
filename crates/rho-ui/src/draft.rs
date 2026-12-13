@@ -127,6 +127,12 @@ pub(crate) struct DraftSettings {
     pub(crate) started: Option<StartedSessionDefaults>,
 }
 
+#[derive(PartialEq, Eq)]
+struct Destination {
+    checkout: Checkout,
+    projects: Vec<PathBuf>,
+}
+
 /// The draft's session.
 enum SessionState {
     /// The app is opening it.
@@ -172,10 +178,10 @@ pub(crate) struct DraftView {
     /// waited for the daemon's answer to a change; it goes out once open,
     /// in the session's own checkout followed, and the change answered. A
     /// refused change drops it.
-    queued: Option<(Prompt, Checkout)>,
+    queued: Option<(Prompt, Destination)>,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
-    launching: bool,
+    launching: Option<Destination>,
     /// Whether the send under way goes to the project's checkout itself,
     /// whichever checkout the user last chose: the creator New agent…
     /// starts writes a project's agent where the Agents page reads it.
@@ -319,7 +325,7 @@ impl DraftView {
             state: SessionState::Opening,
             request: 0,
             queued: None,
-            launching: false,
+            launching: None,
             in_checkout: false,
             error: None,
             runtime: Runtime::Rho,
@@ -549,7 +555,7 @@ impl DraftView {
 
     /// Whether the draft was sent: it starts, or started, where it is.
     fn sent(&self) -> bool {
-        self.launching || matches!(self.state, SessionState::Started)
+        self.launching.is_some() || matches!(self.state, SessionState::Started)
     }
 
     /// Opens the draft's session in `cwd`, in `workspace`, in place of the
@@ -615,13 +621,37 @@ impl DraftView {
     /// Whether the draft still waits for its first message to start in a
     /// session of its own.
     pub(crate) fn launching(&self) -> bool {
-        self.launching
+        self.launching.is_some()
+    }
+
+    fn destination(&self, cx: &App) -> Destination {
+        Destination {
+            checkout: self.picker.read(cx).checkout(cx),
+            projects: self.added_dirs(cx),
+        }
+    }
+
+    /// The user can remove cards or change project picks while the new
+    /// session is opening. Never dispatch the superseded selection.
+    pub(crate) fn keep_launch(&mut self, prompt: &Prompt, cx: &mut Context<'_, Self>) -> bool {
+        let composer = self.composer.read(cx);
+        if composer.can_send(cx)
+            && composer.prompt(cx) == *prompt
+            && self.launching.as_ref() == Some(&self.destination(cx))
+        {
+            return true;
+        }
+        self.launch_failed(
+            "The message or destination changed. Check it and send again.".into(),
+            cx,
+        );
+        false
     }
 
     /// The session of its own couldn't be started; the message stays in
     /// the composer for another try.
     pub(crate) fn launch_failed(&mut self, error: String, cx: &mut Context<'_, Self>) {
-        self.launching = false;
+        self.launching = None;
         self.error = Some(error);
         cx.notify();
     }
@@ -639,7 +669,7 @@ impl DraftView {
         {
             self.queued = None;
         }
-        self.launching = false;
+        self.launching = None;
         self.error = None;
         cx.notify();
     }
@@ -965,16 +995,15 @@ impl DraftView {
     }
 
     fn resume_send(&mut self, cx: &mut Context<'_, Self>) {
-        if self.queued.take().is_some_and(|(prompt, checkout)| {
-            prompt == self.composer.read(cx).prompt(cx)
-                && checkout == self.picker.read(cx).checkout(cx)
+        if self.queued.take().is_some_and(|(prompt, destination)| {
+            prompt == self.composer.read(cx).prompt(cx) && destination == self.destination(cx)
         }) {
             self.send(cx);
         }
     }
 
     fn send(&mut self, cx: &mut Context<'_, Self>) {
-        if self.queued.is_some() || self.launching {
+        if self.queued.is_some() || self.launching.is_some() {
             return;
         }
         let prompt = self.composer.read(cx).prompt(cx);
@@ -992,8 +1021,8 @@ impl DraftView {
         }
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
-        let checkout = self.picker.read(cx).checkout(cx);
-        let local = self.in_checkout || checkout == Checkout::Local;
+        let destination = self.destination(cx);
+        let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
         // Its turn must reach the session live, not in the replay of an
         // attach the daemon answers after it; and the session that takes
@@ -1011,7 +1040,7 @@ impl DraftView {
         ) {
             (state @ SessionState::Open { .. }, _) if waits => {
                 self.state = state;
-                self.queued = Some((prompt, checkout));
+                self.queued = Some((prompt, destination));
             }
             (SessionState::Open { session, .. }, true) => {
                 cx.emit(DraftEvent::Start { session, prompt });
@@ -1027,7 +1056,7 @@ impl DraftView {
                         options: session.options().cloned(),
                         started: settings.read(cx).started_picked().cloned(),
                     });
-                    self.launching = true;
+                    self.launching = Some(destination);
                     self.error = None;
                     cx.emit(DraftEvent::StartIn { settings, prompt });
                 }
@@ -1035,10 +1064,10 @@ impl DraftView {
             }
             (SessionState::Opening, _) => {
                 self.state = SessionState::Opening;
-                self.queued = Some((prompt, checkout));
+                self.queued = Some((prompt, destination));
             }
             (SessionState::Failed, _) => {
-                self.queued = Some((prompt, checkout));
+                self.queued = Some((prompt, destination));
                 self.retry(cx);
             }
             (SessionState::Started, _) => {}
@@ -1127,7 +1156,7 @@ impl Render for DraftView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let mode = if self.queued.is_some()
-            || self.launching
+            || self.launching.is_some()
             || matches!(self.state, SessionState::Started)
         {
             ComposerMode::Starting

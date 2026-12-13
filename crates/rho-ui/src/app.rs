@@ -1238,6 +1238,9 @@ impl RhoApp {
                 .filter(|open| &open.id.machine == machine)
                 .map(|open| open.view.clone())
                 .collect();
+            // Interrupt forks first: an unsent opening question goes back
+            // to its parent, which must still be there to receive it.
+            self.set_link(machine, &Link::Lost, window, cx);
             for view in affected {
                 if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
                     self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
@@ -2425,6 +2428,9 @@ impl RhoApp {
                         // Held first: the replay may beat the attach's answer.
                         // With no connection to hold it, there is none to use.
                         let held = this.update(cx, |this, _| {
+                            if !this.is_current(&machine, epoch) {
+                                return None;
+                            }
                             let connection = this.connection_mut(&machine)?;
                             connection.starting.push(session);
                             Some(())
@@ -2442,7 +2448,8 @@ impl RhoApp {
             let abandoned = this.update_in(cx, |this, window, cx| {
                 let draft = draft
                     .upgrade()
-                    .filter(|draft| this.is_current(&machine, epoch) && draft.read(cx).launching());
+                    .filter(|draft| this.is_current(&machine, epoch) && draft.read(cx).launching())
+                    .filter(|draft| draft.update(cx, |draft, cx| draft.keep_launch(&prompt, cx)));
                 let opened = opened.map(|(id, dir, attached)| {
                     let held = this
                         .connection_mut(&machine)

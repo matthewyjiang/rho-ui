@@ -1922,6 +1922,8 @@ impl Service for Fake {
         &self,
         params: rho_protocol::SessionCommandsRefreshParams,
     ) -> Result<rho_protocol::SessionCommandsRefreshResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::CommandReads).arrive();
+        hold::released(wait).await?;
         self.lock().refresh_commands(&params)
     }
 
