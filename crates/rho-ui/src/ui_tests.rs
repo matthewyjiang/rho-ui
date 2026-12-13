@@ -11063,7 +11063,9 @@ fn a_signed_out_session_signs_in_from_its_card() {
 /// the list, and one picked but not signed in can be removed again.
 #[test]
 fn providers_add_a_login_and_sign_out() {
-    let mut ui = Harness::start("providers", Script::default());
+    let fake = FakeDaemon::start(Script::default());
+    fake.use_default_store();
+    let mut ui = Harness::open("providers", fake.target(), Some(fake), Projects::default());
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Providers");
     ui.wait_until("only the signed-in profile listed", |window, _, _| {
@@ -11074,6 +11076,10 @@ fn providers_add_a_login_and_sign_out() {
     ui.shot("listed");
 
     ui.click("providers-store-os");
+    ui.wait_for_daemon(
+        "the default store explicitly saved",
+        FakeDaemon::os_store_chosen,
+    );
     ui.wait_until("OS keyring selected", |window, _, _| {
         window
             .try_find("providers-store-os")
