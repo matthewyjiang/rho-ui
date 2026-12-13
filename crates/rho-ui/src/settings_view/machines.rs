@@ -378,6 +378,11 @@ impl SettingsView {
     fn inspect(&mut self, inspected: Option<Inspected>, cx: &mut Context<'_, Self>) {
         if self.machines.inspected != inspected {
             self.machines.reveal = self.machines.inspected.is_none() || inspected.is_none();
+            if !self.machines.reveal {
+                self.machines
+                    .view_scroll
+                    .set_offset(point(Pixels::ZERO, Pixels::ZERO));
+            }
             self.machines.inspected = inspected;
             cx.notify();
         }

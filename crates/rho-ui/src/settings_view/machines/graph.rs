@@ -455,6 +455,12 @@ impl Arranged {
                     .map(|corner| shown.shown(self.laid.origin + corner).y)
             };
             let (top, last) = match &selection {
+                // The widget places clients around their host, not in the spread.
+                Selection::Node(Item::Client(id, _) | Item::MoreClients(id)) => {
+                    let top = y(&Item::Machine(id.clone()))?;
+                    let reach = SATELLITE_ROOM.0 * shown.zoom();
+                    (top - reach, top + reach)
+                }
                 Selection::Node(item) => {
                     let top = y(item)?;
                     (top, top)

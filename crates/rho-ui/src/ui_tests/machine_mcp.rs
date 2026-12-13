@@ -236,12 +236,21 @@ fn a_machine_serving_mcp_shows_its_server_and_clients() {
 fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     let (mut ui, _kept) = open_workstation("machine-mcp-client", ago(5 * 3600));
     let ids = ["local", "mac", "vps", "lab-gpu-1"];
+    let graph = ui.bounds_of("machine-graph");
+    let start = graph.origin + point(px(24.), px(60.));
+    let down = graph.bottom() - ui.bounds_of(client("grok")).bottom() - px(20.);
+    ui.act(|window, cx| window.drag(start, start + point(px(0.), down), cx));
+    ui.settle();
     ui.act(|window, cx| window.click(client("grok"), cx));
     ui.wait_until("Grok Bot in the inspector", |window, _, _| {
         is_visible(window, "mcp-client-about-local=grok")
     });
     ui.settle();
     ui.act(|window, _| {
+        assert!(
+            window.find(client("grok")).bounds().bottom()
+                <= window.find("machine-graph").bounds().bottom()
+        );
         assert_eq!(window.find(client("grok")).selected(), Some(true));
         assert_clear(window, &ids);
         let described = |id: ElementId| window.find(id).description().map(str::to_owned);

@@ -782,6 +782,9 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         rows.iter().all(|&y| y > top + quarter),
         "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
     );
+    ui.click("machines-sync");
+    ui.settle();
+    assert_eq!(ui.bounds_of("machine-graph").top(), view.top());
 }
 
 #[test]
