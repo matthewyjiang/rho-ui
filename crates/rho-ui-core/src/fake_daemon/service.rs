@@ -1340,6 +1340,8 @@ impl Service for Fake {
         &self,
         params: SessionForkParams,
     ) -> Result<SessionForkResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Forks).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         let parent = state.session(&params.session)?;
         parent.require(SessionCapability::SideChat)?;
@@ -1370,6 +1372,8 @@ impl Service for Fake {
         &self,
         params: rho_protocol::SessionPromptSentParams,
     ) -> Result<rho_protocol::SessionPromptSentResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Receipts).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         if let Some(uploads) = &mut state.uploads {
             uploads.looked_up = true;

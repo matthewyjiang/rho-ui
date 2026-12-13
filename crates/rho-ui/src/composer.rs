@@ -440,7 +440,6 @@ impl ComposerState {
 
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
         self.remote = remote;
-        self.refusal = None;
         cx.notify();
     }
 

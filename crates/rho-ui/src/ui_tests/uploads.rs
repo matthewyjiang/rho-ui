@@ -322,6 +322,7 @@ fn a_lost_answer_is_looked_up_without_sending_or_uploading_again() {
         ..Script::default()
     });
     remote.lose_prompt_reply();
+    remote.hold(Answers::Receipts);
     let mut ui = workstation(&remote);
     ui.click("session-workstation-s1");
     ui.wait_for_session("ready", |s| s.state() == &RunState::Idle);
@@ -330,11 +331,22 @@ fn a_lost_answer_is_looked_up_without_sending_or_uploading_again() {
     attach(&mut ui, &[report]);
     ui.send("review this");
     ui.wait_until("the accepted prompt's receipt", |w, _, _| {
-        remote.checked_prompt() && is_visible(w, "approval-allow-once")
+        remote.waiting(Answers::Receipts) == 1 && is_visible(w, "approval-allow-once")
     });
     ui.click("approval-allow-once");
+    ui.wait_for_session("first turn complete", |s| !s.state().is_busy());
+    let first = ui.session().ended_turn().cloned();
+    remote.deliver(ui.session().id(), "later turn");
+    ui.wait_for_session("later turn complete", |s| {
+        !s.state().is_busy() && s.ended_turn() != first.as_ref()
+    });
+    remote.release(Answers::Receipts);
+    ui.type_in("next");
     ui.wait_until("the composer is available", |w, _, _| {
-        is_visible(w, "composer-send") && composer_attachments(w).is_empty()
+        remote.checked_prompt()
+            && is_visible(w, "composer-send")
+            && w.find("composer-send").disabled() != Some(true)
+            && composer_attachments(w).is_empty()
     });
     assert_eq!(remote.upload_sessions(), ["s1"]);
     assert_eq!(remote.prompts("s1"), 1);
@@ -371,4 +383,39 @@ fn a_new_command_cant_retarget_a_file_after_the_turn_ends() {
     ui.wait_until("turn changed", |w, _, _| is_visible(w, "composer-refusal"));
     assert_eq!(returned(&mut ui, 1).text(), "/prompt:ship now");
     assert_eq!(remote.upload_sessions(), Vec::<String>::new());
+}
+
+/// Finishing a fork releases the parent's outgoing slot. A held prompt
+/// already due must not need another event to get it moving.
+#[test]
+fn an_outstanding_fork_does_not_strand_a_held_prompt() {
+    let remote = FakeDaemon::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    remote.enable_uploads();
+    remote.steer_with_text_alone();
+    remote.hold(Answers::Forks);
+    let mut ui = workstation(&remote);
+    ui.wait_until("the job", |w, _, _| {
+        is_visible(w, "session-workstation-tui-1")
+    });
+    ui.click("session-workstation-tui-1");
+    ui.wait_for_session("running", |s| s.running_turn().is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let (notes, report) = notes_and_report(dir.path());
+    attach(&mut ui, &[notes]);
+    ui.send("review the notes");
+    ui.wait_until("held", |w, _, _| is_visible(w, "held"));
+    attach(&mut ui, &[report]);
+    ui.send("/side review the report");
+    ui.wait_until("fork requested", |_, _, _| {
+        remote.waiting(Answers::Forks) == 1
+    });
+    ui.click("composer-stop");
+    ui.wait_for_session("turn ended", |s| !s.state().is_busy());
+    remote.release(Answers::Forks);
+    ui.wait_until("the parent sent the notes", |w, _, _| {
+        !is_visible(w, "held") && remote.prompts(TUI_SESSION) == 1
+    });
 }

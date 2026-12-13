@@ -91,6 +91,10 @@ pub enum Answers {
     Uploads,
     /// A command refresh before it reads newly installed templates.
     CommandReads,
+    /// A fork waiting to copy its parent.
+    Forks,
+    /// A receipt lookup overtaken by later turns.
+    Receipts,
     /// `rho/git/clone`, cloned once released, as a big repository is:
     /// the clone is under way meanwhile.
     Clones,
@@ -102,7 +106,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 25]);
+pub(super) struct Holds([Hold; 27]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -130,6 +134,8 @@ impl Holds {
             Answers::Prompts => 20,
             Answers::Uploads => 23,
             Answers::CommandReads => 24,
+            Answers::Forks => 25,
+            Answers::Receipts => 26,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };

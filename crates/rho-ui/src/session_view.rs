@@ -470,7 +470,12 @@ impl SessionView {
                 // The title bar shows the project and the machine, which
                 // can change.
                 cx.observe(workspace.table(), |_, _, cx| cx.notify()),
-                cx.observe(machines, |_, _, cx| cx.notify()),
+                cx.observe(machines, |this, machines, cx| {
+                    let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                    this.composer
+                        .update(cx, |composer, cx| composer.set_remote(remote, cx));
+                    cx.notify();
+                }),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
@@ -1840,17 +1845,21 @@ impl SessionView {
         .detach();
     }
 
-    /// Whether `prompt` can steer the running turn: the session's runtime
-    /// takes input mid-turn, no held message would be overtaken, and its
-    /// attachments, if any, go to a daemon whose steers carry them.
     fn prompt_accepted(&mut self, turn: &TurnId, cx: &mut Context<'_, Self>) {
         self.session.turn_began(turn);
+        self.mark_saved(cx);
+    }
+
+    fn mark_saved(&mut self, cx: &mut Context<'_, Self>) {
         if !self.prompted {
             self.prompted = true;
             cx.emit(SessionEvent::Saved);
         }
     }
 
+    /// Whether `prompt` can steer the running turn: the session's runtime
+    /// takes input mid-turn, no held message would be overtaken, and its
+    /// attachments, if any, go to a daemon whose steers carry them.
     fn can_steer(&self, prompt: &Prompt) -> bool {
         self.session.held().is_none()
             && self.unavailable(Capability::Steer).is_none()

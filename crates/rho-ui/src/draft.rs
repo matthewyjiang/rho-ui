@@ -285,6 +285,12 @@ impl DraftView {
             ),
             // Attachments added or removed.
             cx.observe(&composer, |_, _, cx| cx.notify()),
+            cx.observe(machines, |this, machines, cx| {
+                let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                this.composer
+                    .update(cx, |composer, cx| composer.set_remote(remote, cx));
+                cx.notify();
+            }),
             cx.observe(workspaces, |_, _, cx| cx.notify()),
             // An unused session goes with its draft: unfollowed and
             // unsaved, the daemon discards it.

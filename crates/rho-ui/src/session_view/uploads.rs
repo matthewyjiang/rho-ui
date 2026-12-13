@@ -22,7 +22,9 @@ enum Phase {
         _cancel: oneshot::Sender<()>,
         progress: UploadProgress,
     },
-    Sending,
+    Sending {
+        previous: Option<TurnId>,
+    },
     Unconfirmed(Arc<PreparedUpload>),
 }
 
@@ -194,7 +196,9 @@ impl SessionView {
         let Some(Outgoing::Upload(upload)) = &mut self.outgoing else {
             return;
         };
-        upload.phase = Phase::Sending;
+        upload.phase = Phase::Sending {
+            previous: self.session.ended_turn().cloned(),
+        };
         let prompt = upload.action == UploadAction::Prompt;
         cx.notify();
         let daemon = self.daemon.clone();
@@ -304,7 +308,14 @@ impl SessionView {
             return;
         };
         match result {
-            Ok(UploadReceipt::Prompt(turn)) => self.prompt_accepted(&turn, cx),
+            Ok(UploadReceipt::Prompt(turn)) => {
+                // A historical receipt proves delivery, not which turn is live.
+                if matches!(upload.phase,Phase::Sending{previous} if previous.as_ref()==self.session.ended_turn())
+                {
+                    self.session.turn_began(&turn);
+                }
+                self.mark_saved(cx);
+            }
             Ok(UploadReceipt::Steer(id)) => {
                 self.session.steer_sent(id, upload.original);
                 self.give_back_dropped_steers(window, cx);

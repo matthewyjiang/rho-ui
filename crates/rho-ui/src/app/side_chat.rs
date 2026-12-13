@@ -29,7 +29,7 @@ impl RhoApp {
                 #[cfg(not(target_family = "wasm"))]
                 if prompt
                     .as_ref()
-                    .is_some_and(|p| !parent.release_question(p, cx))
+                    .is_some_and(|p| !parent.release_question(p, window, cx))
                 {
                     return;
                 }
@@ -46,7 +46,9 @@ impl RhoApp {
                 #[cfg(not(target_family = "wasm"))]
                 let parent = parent.filter(|parent| {
                     prompt.as_ref().is_none_or(|question| {
-                        parent.update(cx, |parent, cx| parent.release_question(question, cx))
+                        parent.update(cx, |parent, cx| {
+                            parent.release_question(question, window, cx)
+                        })
                     })
                 });
                 let prompt = prompt.map(Rc::unwrap_or_clone);

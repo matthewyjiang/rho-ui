@@ -88,6 +88,7 @@ impl SessionView {
     pub(crate) fn release_question(
         &mut self,
         question: &Rc<Prompt>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         if !self.needs_upload(question) {
@@ -97,6 +98,7 @@ impl SessionView {
             return false;
         }
         self.outgoing = None;
+        self.send_held(window, cx);
         cx.notify();
         true
     }
