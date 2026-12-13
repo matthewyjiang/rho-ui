@@ -413,7 +413,7 @@ impl super::FakeDaemon {
                 ),
             ),
             StreamPart::CancelRead => {
-                session.cancelled(&super::ToolCallId::new(format!("read-{turn}")))
+                session.cancelled(&super::ToolCallId::new(format!("read-{turn}")));
             }
             StreamPart::Done(text) => session.answered(text, rho_protocol::AnswerStop::EndTurn),
             StreamPart::Failed => session.end_turn(
