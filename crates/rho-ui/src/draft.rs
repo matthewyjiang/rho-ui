@@ -770,6 +770,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.composer.update(cx, ComposerState::reconnected);
         if dir != self.cwd.path {
             self.cwd.path = dir;
             self.workspace = Some(WorkspaceRef::new(&self.workspaces, &self.cwd, cx));

@@ -1254,6 +1254,7 @@ impl SessionView {
         self.follow_asked();
         self.reported = None;
         self.command_refresh.reattached();
+        self.composer.update(cx, ComposerState::reconnected);
         // The turn under way, if any, is timed again from what the attach
         // says: it may have ended meanwhile, or another begun.
         self.busy_since = None;

@@ -502,6 +502,12 @@ impl ComposerState {
         cx.notify();
     }
 
+    pub(crate) fn reconnected(&mut self, cx: &mut Context<'_, Self>) {
+        if std::mem::take(&mut self.unsupported) {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
         if self.remote != remote {
             self.unsupported = false;
@@ -542,6 +548,9 @@ impl ComposerState {
         cx: &mut Context<'_, Self>,
     ) {
         use rho_ui_core::RemoteSendError;
+        if matches!(error, RemoteSendError::Cancelled) {
+            return;
+        }
         self.delivery = None;
         self.unsupported = matches!(error, RemoteSendError::Unsupported);
         let target = self.remote.as_deref().unwrap_or("the other machine");
@@ -755,6 +764,11 @@ impl ComposerState {
     /// Reads the files at `paths` off the UI thread, then attaches each, in
     /// order. Those that can't go are refused, each saying why.
     fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+        if let Some(why) = &self.attach_refused {
+            self.refusal = Some(why.clone());
+            cx.notify();
+            return;
+        }
         let started = self.files.is_empty();
         for path in paths {
             self.next_id += 1;
@@ -778,9 +792,9 @@ impl ComposerState {
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {
-                    if let Err(why) = read
-                        .and_then(|read| this.add(id, read.attachment, read.why_linked.as_deref()))
-                    {
+                    if let Err(why) = read.and_then(|read| {
+                        this.insert(id, read.attachment, read.why_linked.as_deref())
+                    }) {
                         let name = path
                             .file_name()
                             .unwrap_or(path.as_os_str())
@@ -788,7 +802,11 @@ impl ComposerState {
                         refused.push(format!("Couldn't attach {name}: {why}."));
                     }
                     this.files.pop_front();
-                    this.refusal = (!refused.is_empty()).then(|| refused.join("\n").into());
+                    if !refused.is_empty() {
+                        this.refusal = Some(refused.join("\n").into());
+                    } else if let Some(why) = &this.attach_refused {
+                        this.refusal = Some(why.clone());
+                    }
                     cx.notify();
                     this.files.front().cloned()
                 });
@@ -844,6 +862,17 @@ impl ComposerState {
         if let Some(why) = &self.attach_refused {
             return Err(why.trim_end_matches('.').to_owned());
         }
+        self.insert(id, attachment, why_linked)
+    }
+
+    /// A file already admitted for classification stays in the draft
+    /// even if the current runtime now prevents sending it.
+    fn insert(
+        &mut self,
+        id: u64,
+        attachment: Attachment,
+        why_linked: Option<&str>,
+    ) -> Result<(), String> {
         let held = self.attachments.iter().map(|item| &item.attachment);
         check_attachment_total(held.chain([&attachment])).map_err(|error| error.to_string())?;
         let mut item = Self::item(attachment, id, id)
