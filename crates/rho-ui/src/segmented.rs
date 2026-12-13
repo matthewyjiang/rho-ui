@@ -163,7 +163,11 @@ struct Look {
 /// the corners the group's joins leave.
 fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {
     let theme = cx.theme();
-    let ring = theme.ring;
+    let ring = if look.checked {
+        theme.primary_foreground
+    } else {
+        theme.ring
+    };
     radio
         .flex()
         .items_center()
@@ -178,8 +182,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .border_color(theme.border)
         .bg(theme.tokens.background)
         .when(look.checked, |this| {
-            this.bg(theme.tokens.accent)
-                .text_color(theme.accent_foreground)
+            this.bg(theme.primary).text_color(theme.primary_foreground)
         })
         // Registered always, as Kit's toggle does: GPUI refreshes a hover
         // only while one is set.
@@ -193,14 +196,11 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .when_some(shown, |this, shown| {
             // The outline fill and the checked one, on the panel.
             let fill = |color| theme.popover.blend(color);
-            let (rest, lit) = (
-                fill(theme.tokens.background.color),
-                fill(theme.tokens.accent.color),
-            );
+            let (rest, lit) = (fill(theme.tokens.background.color), fill(theme.primary));
             this.bg(rest.blend(lit.opacity(shown))).text_color(
                 theme
                     .popover_foreground
-                    .blend(theme.accent_foreground.opacity(shown)),
+                    .blend(theme.primary_foreground.opacity(shown)),
             )
         })
         .focus_visible(|style| {
@@ -226,10 +226,19 @@ pub(crate) fn fits(
     window: &Window,
     cx: &App,
 ) -> bool {
+    required_width(labels, window, cx) <= room
+}
+
+/// Width the group needs, for callers comparing more than one layout.
+pub(crate) fn required_width(
+    labels: impl IntoIterator<Item = impl Into<SharedString>>,
+    window: &Window,
+    cx: &App,
+) -> Pixels {
     let rem = window.rem_size();
     let size = METRICS.text.to_pixels(rem);
     let font = font(cx.theme().font_family.clone());
-    let needed = labels.into_iter().fold(HAIRLINE, |needed, label| {
+    labels.into_iter().fold(HAIRLINE, |needed, label| {
         let label = label.into();
         let run = TextRun {
             len: label.len(),
@@ -245,6 +254,5 @@ pub(crate) fn fits(
             .width;
         let padded = text + rems(METRICS.padding.0 * 2.).to_pixels(rem);
         needed + padded.max(METRICS.least.to_pixels(rem)) + HAIRLINE
-    });
-    needed <= room
+    })
 }

@@ -1,0 +1,209 @@
+//! Local section navigation. Kit turns every named group into a sidebar
+//! branch. Keep the heading with its contents instead and use Kit's own
+//! page selection and group scrolling for jumps.
+use super::{page_header, space};
+use gpui_kit::component::text::Text;
+use gpui_kit::component::{
+    button::Button,
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    setting::{SettingGroup, SettingItem, SettingPage, SettingsState},
+    Icon, IconName, Sizable as _,
+};
+use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
+use gpui_kit::{
+    div, App, Div, Entity, FontWeight, ParentElement as _, SharedString, Styled as _, Window,
+};
+
+pub(super) struct Section {
+    title: Option<SharedString>,
+    items: Vec<SettingItem>,
+}
+
+impl Section {
+    pub(super) fn new() -> Self {
+        Self {
+            title: None,
+            items: Vec::new(),
+        }
+    }
+
+    pub(super) fn named(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: Some(title.into()),
+            items: Vec::new(),
+        }
+    }
+
+    fn into_group(mut self, scope: &[&'static str]) -> SettingGroup {
+        // Scope lives outside Kit's search surface now. A search for a
+        // target should still lead to the settings it controls.
+        for item in &mut self.items {
+            let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
+            keywords.extend(scope.iter().copied().map(SharedString::from));
+        }
+        let mut group = SettingGroup::new();
+        if let Some(title) = self.title {
+            group = group.item(heading(title, &self.items));
+        }
+        group.items(self.items)
+    }
+
+    pub(super) fn item(self, item: SettingItem) -> Self {
+        self.items([item])
+    }
+
+    pub(super) fn items(mut self, items: impl IntoIterator<Item = SettingItem>) -> Self {
+        self.items.extend(items);
+        self
+    }
+}
+
+/// Kit filters items independently, including custom headings. Keep the
+/// heading for a hit on any child title, plain-text description or alias.
+fn heading(title: SharedString, items: &[SettingItem]) -> SettingItem {
+    let mut terms = Vec::new();
+    for item in items {
+        let keywords = match item {
+            SettingItem::Item {
+                title,
+                description,
+                keywords,
+                ..
+            } => {
+                terms.push(title.clone());
+                if let Some(Text::String(text)) = description {
+                    terms.push(text.clone());
+                }
+                keywords
+            }
+            SettingItem::Element { keywords, .. } => keywords,
+        };
+        terms.extend_from_slice(keywords);
+    }
+    SettingItem::render(move |_, _, _| {
+        div()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title.clone())
+    })
+    .keywords(terms)
+}
+
+type Tools = Box<dyn Fn(&mut Window, &mut App) -> Div>;
+
+pub(super) struct Destination {
+    page: SettingPage,
+    sections: Vec<Section>,
+    tools: Option<Tools>,
+    scope: &'static [&'static str],
+}
+
+impl Destination {
+    pub(super) fn new(name: &'static str, icon: impl Into<Icon>) -> Self {
+        Self {
+            page: SettingPage::new(name)
+                .icon(icon)
+                .header_style(&page_header()),
+            sections: Vec::new(),
+            tools: None,
+            scope: &[],
+        }
+    }
+
+    pub(super) fn tools(mut self, tools: impl Fn(&mut Window, &mut App) -> Div + 'static) -> Self {
+        self.scope = &["machine"];
+        self.tools = Some(Box::new(tools));
+        self
+    }
+
+    pub(super) fn with_project(mut self) -> Self {
+        self.scope = &["machine", "project"];
+        self
+    }
+
+    pub(super) fn group(self, section: Section) -> Self {
+        self.groups([section])
+    }
+
+    pub(super) fn groups(mut self, sections: impl IntoIterator<Item = Section>) -> Self {
+        self.sections.extend(sections);
+        self
+    }
+
+    pub(super) fn finish(self, panel: &Entity<SettingsState>) -> SettingPage {
+        let mut page = self.page;
+        let mut links = Vec::new();
+        for (index, section) in self.sections.into_iter().enumerate() {
+            if let Some(title) = &section.title {
+                links.push((index, title.clone()));
+            }
+            page = page.group(section.into_group(self.scope));
+        }
+        let panel = panel.clone();
+        page.title_suffix(move |window, cx| {
+            // Once Kit has scrolled to the group, highlight its destination
+            // again. There is no sidebar item for a local section.
+            let selected = panel.read(cx).selected_index();
+            if selected.group_ix.is_some() {
+                let panel = panel.clone();
+                window.defer(cx, move |_, cx| {
+                    panel.update(cx, |state, cx| {
+                        if state.selected_index() == selected {
+                            state.set_selected_index(
+                                SelectIndex {
+                                    group_ix: None,
+                                    ..selected
+                                },
+                                cx,
+                            );
+                        }
+                    });
+                });
+            }
+            let mut row = h_flex()
+                .min_w_0()
+                .gap(space::SIBLING)
+                .pl(space::SIBLING)
+                .font_weight(FontWeight::NORMAL);
+            if !links.is_empty() {
+                let panel = panel.clone();
+                let links = links.clone();
+                row = row.child(
+                    // Kit caches an open menu by ID. A live refresh can move
+                    // a section even when its label is unchanged.
+                    Button::new(("page-sections", gpui_kit::hash(&links)))
+                        .ghost()
+                        .small()
+                        .icon(IconName::ChevronDown)
+                        .tooltip("Jump to section")
+                        .accessibility_label("Jump to section")
+                        .dropdown_menu(move |menu, _, _| {
+                            links
+                                .iter()
+                                .fold(menu.scrollable(true), |menu, (index, title)| {
+                                    let panel = panel.clone();
+                                    let group_ix = Some(*index);
+                                    menu.item(PopupMenuItem::new(title.clone()).on_click(
+                                        move |_, window, cx| {
+                                            panel.update(cx, |state, cx| {
+                                                state.set_query("", window, cx);
+                                                let page_ix = state.selected_index().page_ix;
+                                                state.set_selected_index(
+                                                    SelectIndex { page_ix, group_ix },
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                })
+                        }),
+                );
+            }
+            if let Some(tools) = &self.tools {
+                row = row.child(tools(window, cx));
+            }
+            row
+        })
+    }
+}

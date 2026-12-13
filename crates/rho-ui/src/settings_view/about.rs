@@ -5,12 +5,13 @@
 //! it, and under it an install of rho it needs; then whether the sidebar
 //! warns of a daemon of another build.
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingField, SettingItem},
     v_flex, ActiveTheme as _, AxisExt as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
@@ -18,7 +19,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _,
 };
 
-use super::{page_header, value, Tone};
+use super::{value, Tone};
 use crate::design::space;
 use crate::{
     machine_icon::MachineIcon,
@@ -48,27 +49,24 @@ pub(super) fn about_page(
     installs: &Entity<Installs>,
     updates: &Entity<Updates>,
     cx: &App,
-) -> SettingPage {
+) -> Destination {
     let machines_read = machines.read(cx);
     let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
     let updates_item = updates_item(updates, machines, cx);
-    let app = SettingGroup::new()
-        .title("Rho UI")
-        .items([version, updates_item].into_iter().chain([
-            SettingItem::new(
-                "Source",
-                SettingField::render(|options, _, _| {
-                    Button::new("about-source")
-                        .link()
-                        .with_size(options.size())
-                        .label(SOURCE.trim_start_matches("https://"))
-                        .on_click(|_, _, cx| cx.open_url(SOURCE))
-                }),
-            ),
-            SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
-        ]));
-    let rho = SettingGroup::new()
-        .title("Rho daemons")
+    let app = Section::named("Rho UI").items([version, updates_item].into_iter().chain([
+        SettingItem::new(
+            "Source",
+            SettingField::render(|options, _, _| {
+                Button::new("about-source")
+                    .link()
+                    .with_size(options.size())
+                    .label(SOURCE.trim_start_matches("https://"))
+                    .on_click(|_, _, cx| cx.open_url(SOURCE))
+            }),
+        ),
+        SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
+    ]));
+    let rho = Section::named("Rho daemons")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();
             let id = &machine.id;
@@ -139,9 +137,7 @@ pub(super) fn about_page(
             std::iter::once(item).chain(install_item(installs, id, &label, cx))
         }))
         .item(warn_item());
-    SettingPage::new("About")
-        .icon(IconName::Info)
-        .header_style(&page_header())
+    Destination::new("About", IconName::Info)
         .group(app)
         .group(rho)
 }
@@ -211,7 +207,12 @@ fn warn_item() -> SettingItem {
 }
 
 /// What a machine's row shows at its end.
-type RowEnd = Box<dyn Fn(&RenderOptions, &mut App) -> AnyElement>;
+type RenderEnd = Box<dyn Fn(&RenderOptions, &mut App) -> AnyElement>;
+
+struct RowEnd {
+    keywords: Vec<SharedString>,
+    render: RenderEnd,
+}
 
 /// A machine's row, laid out as Kit's setting row is, with `icon` before
 /// `label`: Kit's row titles are text alone. `end` draws the rest. Like
@@ -223,17 +224,11 @@ fn machine_row(
     description: Option<SharedString>,
     end: RowEnd,
 ) -> SettingItem {
-    let keywords: Vec<SharedString> = [
-        label.clone(),
-        "daemon".into(),
-        "version".into(),
-        "restart".into(),
-        "stop".into(),
-        "start".into(),
-    ]
-    .into_iter()
-    .chain(description.clone())
-    .collect();
+    let keywords = end
+        .keywords
+        .into_iter()
+        .chain([label.clone(), "daemon".into()])
+        .chain(description.clone());
     let label = label.clone();
     SettingItem::render(move |options, _, cx| {
         let muted = cx.theme().muted_foreground;
@@ -256,14 +251,19 @@ fn machine_row(
         } else {
             h_flex().justify_between().child(title.flex_1().max_w_3_5())
         };
-        row.w_full().gap(space::GROUP).child(end(options, cx))
+        row.w_full()
+            .gap(space::GROUP)
+            .child((end.render)(options, cx))
     })
     .keywords(keywords)
 }
 
 /// Muted `text` at a row's end, for a daemon there is none to show of yet.
 fn muted(text: &'static str) -> RowEnd {
-    Box::new(move |_, cx| Tone::Muted.text(text, cx).into_any_element())
+    RowEnd {
+        keywords: vec![text.into()],
+        render: Box::new(move |_, cx| Tone::Muted.text(text, cx).into_any_element()),
+    }
 }
 
 /// `text` about `machine`'s daemon, with a button for each of `buttons`,
@@ -276,27 +276,36 @@ fn controls(
     buttons: Vec<DaemonButton>,
 ) -> RowEnd {
     let (machines, machine) = (machines.clone(), machine.clone());
-    Box::new(move |options, cx| {
-        let buttons = buttons.iter().map(|control| {
-            let name = machines.read(cx).control_name(control.label, &machine);
-            let (machines, action) = (machines.clone(), control.action.clone());
-            Button::new(SharedString::from(format!(
-                "about-{}-{machine}",
-                control.name
-            )))
-            .outline()
-            .with_size(options.size())
-            .icon(control.icon)
-            .label(control.label)
-            .accessibility_label(name)
-            .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx))
-        });
-        h_flex()
-            .gap_2()
-            .when(!text.is_empty(), |row| {
-                row.child(div().text_sm().child(text.clone()))
-            })
-            .children(buttons)
-            .into_any_element()
-    })
+    let mut keywords: Vec<SharedString> = buttons.iter().map(|button| button.name.into()).collect();
+    keywords.push(if text.is_empty() {
+        "version".into()
+    } else {
+        text.clone()
+    });
+    RowEnd {
+        keywords,
+        render: Box::new(move |options, cx| {
+            let buttons = buttons.iter().map(|control| {
+                let name = machines.read(cx).control_name(control.label, &machine);
+                let (machines, action) = (machines.clone(), control.action.clone());
+                Button::new(SharedString::from(format!(
+                    "about-{}-{machine}",
+                    control.name
+                )))
+                .outline()
+                .with_size(options.size())
+                .icon(control.icon)
+                .label(control.label)
+                .accessibility_label(name)
+                .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx))
+            });
+            h_flex()
+                .gap_2()
+                .when(!text.is_empty(), |row| {
+                    row.child(div().text_sm().child(text.clone()))
+                })
+                .children(buttons)
+                .into_any_element()
+        }),
+    }
 }

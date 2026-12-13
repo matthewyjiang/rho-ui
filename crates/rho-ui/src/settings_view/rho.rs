@@ -1,4 +1,4 @@
-//! rho's own settings: one page with a group for each category the chosen
+//! rho's own settings: one jump destination for each category or section the chosen
 //! machine's daemon describes, drawn from its schema alone, so a setting rho adds shows up
 //! with no change here. Each item is the setting's label, why the file's
 //! value isn't used if it isn't, that a change waits for Rho to restart if
@@ -14,17 +14,18 @@
 //! picker heads the page; this machine shows first. One that can't be
 //! reached says so instead of showing settings.
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     input::{Input, InputEvent, InputState, NumberInput},
     select::Select,
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    div, rems, App, AppContext as _, Axis, Context, Entity, Focusable as _,
     InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
@@ -36,7 +37,7 @@ use rho_ui_core::{
 };
 
 use super::model_picker::ModelPickers;
-use super::{machine_picker, page_header, PickedMachine, SettingsView, CONTROL_REMS};
+use super::{machine_picker, PickedMachine, SettingsView, CONTROL_REMS};
 use crate::{
     machines::{unreachable_note, MachineId, Machines},
     rho_settings::{Loaded, RhoSettings},
@@ -282,7 +283,7 @@ impl SettingsView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> SettingPage {
+    ) -> Destination {
         let machine = self.rho_machine(cx);
         // The controls follow the machine picked since the last draw.
         if self.rho.controls_for.as_ref() != Some(&machine) {
@@ -291,10 +292,7 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let page = rho_page().title_suffix(super::page_scope(label.clone(), None));
-        let picker = machines
-            .several()
-            .then(|| machine_picker(machines, &machine, view, Self::pick_machine));
+        let page = rho_page().tools(machine_picker(machines, &machine, view, Self::pick_machine));
         let unreachable = unreachable_note(machines, &machine);
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = rho_settings
@@ -316,7 +314,7 @@ impl SettingsView {
             Ok(settings) => settings,
             Err(why) => {
                 notes.push(Note::Status(why));
-                return page.groups(header_group(picker, notes));
+                return page.groups(header_group(notes));
             }
         };
 
@@ -338,23 +336,30 @@ impl SettingsView {
                 "Couldn't list the models Rho runs: {why}"
             )));
         }
+        if categories.is_empty() && notes.is_empty() {
+            notes.push(Note::Status(format!("No supported settings on {label}.")));
+        }
         let groups = categories
             .into_iter()
-            .map(|(category, shown)| self.category_group(category, shown, settings, &machine))
+            .flat_map(|(category, shown)| {
+                self.category_groups(category, shown, settings, &machine, window, cx)
+            })
             .collect::<Vec<_>>();
-        page.groups(header_group(picker, notes)).groups(groups)
+        page.groups(header_group(notes)).groups(groups)
     }
 
-    /// The group of `category`'s settings `shown`: those outside a section
+    /// Jump destinations for `category`: settings outside a section
     /// first, then each section under its heading, in the order the schema
     /// first names it.
-    fn category_group(
+    fn category_groups(
         &self,
         category: &ConfigCategory,
         shown: Vec<&SettingSpec>,
         settings: &AgentSettings,
         machine: &MachineId,
-    ) -> SettingGroup {
+        window: &Window,
+        cx: &App,
+    ) -> Vec<Section> {
         let mut sections: Vec<(Option<&str>, Vec<&SettingSpec>)> = vec![(None, Vec::new())];
         for spec in shown {
             let section = spec.section.as_deref();
@@ -363,21 +368,25 @@ impl SettingsView {
                 None => sections.push((section, vec![spec])),
             }
         }
-        let mut group = SettingGroup::new().title(category.label.clone());
-        for (section, specs) in sections {
-            if let Some(title) = section {
-                group = group.item(section_heading(title, &specs, settings));
-            }
-            group = group.items(specs.into_iter().filter_map(|spec| {
-                let setting = SettingRef {
-                    settings: self.rho.settings.clone(),
-                    machine: machine.clone(),
-                    key: spec.key.clone(),
+        sections
+            .into_iter()
+            .filter(|(_, specs)| !specs.is_empty())
+            .map(|(section, specs)| {
+                let title = match section {
+                    Some(name) => format!("{} · {name}", category.label),
+                    None => category.label.clone(),
                 };
-                self.setting_item(spec, settings, setting)
-            }));
-        }
-        group
+                Section::named(title.clone()).items(specs.into_iter().filter_map(|spec| {
+                    let setting = SettingRef {
+                        settings: self.rho.settings.clone(),
+                        machine: machine.clone(),
+                        key: spec.key.clone(),
+                    };
+                    let item = self.setting_item(spec, settings, setting, window, cx)?;
+                    Some(item.keywords([title.clone(), spec.help.clone(), spec.key.to_string()]))
+                }))
+            })
+            .collect()
     }
 
     /// The item for `spec`: its label, why the file's value isn't used if
@@ -388,7 +397,10 @@ impl SettingsView {
         spec: &SettingSpec,
         settings: &AgentSettings,
         setting: SettingRef,
+        window: &Window,
+        cx: &App,
     ) -> Option<SettingItem> {
+        let mut axis = Axis::Horizontal;
         let reset = setting.clone();
         let dirty = setting.clone();
         let field = match &spec.kind {
@@ -410,19 +422,23 @@ impl SettingsView {
                     Some(SettingValue::Text(value)) => value.clone().into(),
                     _ => SharedString::default(),
                 };
-                let items = choices
+                let items: Vec<_> = choices
                     .iter()
                     .map(|choice| choices::Choice {
                         value: choice.value.clone().into(),
                         label: choice.label.clone().into(),
                     })
                     .collect();
+                let layout = choices::layout(&items, window, cx);
+                if layout == choices::Layout::Stacked {
+                    axis = Axis::Vertical;
+                }
                 choices::field(
                     format!("setting-{}", spec.key).into(),
                     spec.label.clone().into(),
                     &reset.machine,
                     items,
-                    Some(current),
+                    Some((current, layout)),
                     move |value, _, cx| setting.set(SettingValue::Text(value.to_string()), cx),
                 )
             }
@@ -483,8 +499,7 @@ impl SettingsView {
         }
         .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
         Some(super::described(
-            SettingItem::new(spec.label.clone(), field)
-                .keywords([spec.help.clone(), spec.key.to_string()]),
+            SettingItem::new(spec.label.clone(), field).layout(axis),
             setting_description(spec, settings),
         ))
     }
@@ -540,31 +555,8 @@ fn file_notes(
 }
 
 /// The rho settings page, before its groups.
-fn rho_page() -> SettingPage {
-    SettingPage::new("Rho")
-        .icon(Lucide::Bot)
-        .default_open(true)
-        .header_style(&page_header())
-}
-
-/// The heading of section `title` within its category's group. It shows
-/// in a search that finds any of its settings `specs`.
-fn section_heading(title: &str, specs: &[&SettingSpec], settings: &AgentSettings) -> SettingItem {
-    let title = SharedString::from(title.to_owned());
-    let keywords = specs.iter().flat_map(|spec| {
-        [spec.label.clone(), spec.help.clone(), spec.key.to_string()]
-            .into_iter()
-            .chain(setting_description(spec, settings))
-    });
-    SettingItem::render(move |_, _, cx| {
-        div()
-            .pt_2()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().muted_foreground)
-            .child(title.clone())
-    })
-    .keywords(keywords)
+fn rho_page() -> Destination {
+    Destination::new("Rho", Lucide::Bot)
 }
 
 /// Whether this app has a control for settings of `kind`.
@@ -579,39 +571,30 @@ fn has_control(kind: &SettingKind) -> bool {
     )
 }
 
-/// What heads the rho page: the machine picker, and what to say about
-/// the machine's settings. Nothing when there is neither.
-fn header_group(picker: Option<SettingItem>, notes: Vec<Note>) -> Option<SettingGroup> {
-    if picker.is_none() && notes.is_empty() {
+/// Notices above the machine’s settings, when present.
+fn header_group(notes: Vec<Note>) -> Option<Section> {
+    if notes.is_empty() {
         return None;
     }
-    let mut group = SettingGroup::new();
-    if let Some(picker) = picker {
-        group = group.item(picker);
-    }
-    if !notes.is_empty() {
-        let notes = std::rc::Rc::new(notes);
-        group = group.item(SettingItem::render(move |_, _, cx| {
-            let theme = cx.theme();
-            v_flex()
-                .id("rho-settings-notes")
-                .test_support()
-                .w_full()
-                .gap_1()
-                .text_sm()
-                .children(notes.iter().map(|note| {
-                    let (text, color) = match note {
-                        Note::Status(text) => {
-                            (SharedString::from(text.clone()), theme.muted_foreground)
-                        }
-                        Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
-                        Note::Problem(text) => (text.clone(), theme.danger),
-                    };
-                    div().text_color(color).child(text)
-                }))
-        }));
-    }
-    Some(group)
+    Some(Section::new().item(SettingItem::render(move |_, _, cx| {
+        let theme = cx.theme();
+        v_flex()
+            .id("rho-settings-notes")
+            .test_support()
+            .w_full()
+            .gap_1()
+            .text_sm()
+            .children(notes.iter().map(|note| {
+                let (text, color) = match note {
+                    Note::Status(text) => {
+                        (SharedString::from(text.clone()), theme.muted_foreground)
+                    }
+                    Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
+                    Note::Problem(text) => (text.clone(), theme.danger),
+                };
+                div().text_color(color).child(text)
+            }))
+    })))
 }
 
 /// Why the file's value of `spec` isn't used, if it isn't.

@@ -10,10 +10,11 @@
 
 use std::{path::Path, rc::Rc};
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,8 +22,7 @@ use gpui_kit::{div, App, Context, Entity, ParentElement as _, SharedString, Subs
 use rho_ui_core::{ReportedWorktree, WorktreeVerdict};
 
 use super::{
-    described, machine_picker, page_header, status_field, value, Mark, PickedMachine, SettingsView,
-    Tone,
+    described, machine_picker, status_field, value, Mark, PickedMachine, SettingsView, Tone,
 };
 use crate::{
     machines::{unreachable_note, MachineId, Machines, SessionKey},
@@ -97,31 +97,21 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn worktrees_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
+    pub(super) fn worktrees_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.worktrees_machine(cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let mut page = SettingPage::new("Worktrees")
-            .icon(Lucide::FolderGit2)
-            .header_style(&page_header());
-        let scope = super::page_scope(machines.label(&machine), None);
-        if machines.several() {
-            page = page.group(SettingGroup::new().item(machine_picker(
-                machines,
-                &machine,
-                view,
-                Self::pick_worktrees_machine,
-            )));
-        }
+        let mut page = Destination::new("Worktrees", Lucide::FolderGit2);
+        let scope = machine_picker(machines, &machine, view, Self::pick_worktrees_machine);
         if let Some(why) = unreachable_note(machines, &machine) {
-            return page.title_suffix(scope).group(
-                SettingGroup::new().item(SettingItem::new("Status", value(why, Tone::Muted))),
-            );
+            return page
+                .tools(scope)
+                .group(Section::new().item(SettingItem::new("Status", value(why, Tone::Muted))));
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);
         let refresh = refresh_button(&self.worktrees.worktrees, &machine, running);
-        page = page.title_suffix(move |window, cx| scope(window, cx).child(refresh(window, cx)));
+        page = page.tools(move |window, cx| scope(window, cx).child(refresh(window, cx)));
         let (summary, shown): (Summary, Vec<&ReportedWorktree>) = match state.listing(&machine) {
             Some(Listing::Unchecked) | None => (
                 Summary {
@@ -142,7 +132,7 @@ impl SettingsView {
             Some(Listing::Checked(all)) => (checked(all), all.iter().collect()),
             Some(Listing::Pruned { removed, kept }) => (pruned(*removed), kept.iter().collect()),
         };
-        page = page.group(SettingGroup::new().item(summary_item(
+        page = page.group(Section::new().item(summary_item(
             summary,
             &self.worktrees.worktrees,
             &machine,
@@ -159,7 +149,7 @@ impl SettingsView {
                 .into_iter()
                 .map(|worktree| worktree_item(worktree, title(worktree)))
                 .collect();
-            page = page.group(SettingGroup::new().title(folder_name(project)).items(items));
+            page = page.group(Section::named(folder_name(project)).items(items));
         }
         page
     }
