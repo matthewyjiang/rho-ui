@@ -445,7 +445,7 @@ impl ComposerState {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
+    fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
         self.delivery =
             Some("Delivery uncertain; check the conversation before sending again.".into());
         cx.notify();
@@ -532,6 +532,32 @@ impl ComposerState {
             return false;
         }
         true
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn upload_failed(
+        &mut self,
+        original: &Prompt,
+        error: &rho_ui_core::RemoteSendError,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use rho_ui_core::RemoteSendError;
+        self.delivery = None;
+        self.unsupported = matches!(error, RemoteSendError::Unsupported);
+        let target = self.remote.as_deref().unwrap_or("the other machine");
+        let mut files = paths(original);
+        let file = match (files.next(), files.next()) {
+            (Some(file), None) => file,
+            _ => "these files",
+        };
+        self.refusal=match error {
+            RemoteSendError::Unsupported | RemoteSendError::Cancelled=>None,
+            RemoteSendError::Uncertain=>{self.uncertain(cx);None},
+            RemoteSendError::Interrupted=>Some(format!("Couldn’t upload {file} to {target}. Check the connection and send again.")),
+            RemoteSendError::Source=>Some(format!("Couldn’t upload {file} to {target}. Attach the original files again, not shortcuts or links.")),
+            _=>Some(format!("Couldn’t send to {target}: {error}. Check the session and send again.")),
+        }.map(Into::into);
+        cx.notify();
     }
 
     fn update_warning(&self) -> Option<SharedString> {
@@ -1420,7 +1446,7 @@ fn path_name(attachment: &Attachment) -> Option<&str> {
     }
 }
 
-pub(crate) fn update_required(target: &str, file: &str) -> String {
+fn update_required(target: &str, file: &str) -> String {
     format!("Update Rho on {target} or remove {file} to send this message.")
 }
 

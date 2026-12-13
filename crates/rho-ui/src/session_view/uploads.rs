@@ -8,7 +8,7 @@ use futures::{
 use rho_ui_core::{PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt};
 
 use super::*;
-use crate::composer::{paths, update_required};
+use crate::composer::paths;
 
 pub(super) struct Upload {
     ticket: Rc<()>,
@@ -324,11 +324,11 @@ impl SessionView {
             return;
         };
         if let Some(returned) = upload.restored {
-            if result.is_ok() {
-                self.composer.update(cx, |composer, cx| {
-                    composer.confirmed(&returned, window, cx);
-                });
-            } else {
+            self.composer.update(cx, |composer, cx| match &result {
+                Ok(_) => composer.confirmed(&returned, window, cx),
+                Err(error) => composer.upload_failed(&upload.original, error, cx),
+            });
+            if result.is_err() {
                 self.after_change(window, cx);
                 return;
             }
@@ -359,32 +359,8 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         self.composer.update(cx, |composer, cx| {
-            let target = composer.remote().map_or("the other machine", AsRef::as_ref);
-            let file = match paths(&original).count() {
-                1 => paths(&original).next().unwrap_or("file"),
-                _ => "these files",
-            };
-            let message = match error {
-                RemoteSendError::Unsupported => update_required(target, file),
-                RemoteSendError::Interrupted => format!(
-                    "Couldn’t upload {file} to {target}. Check the connection and send again."
-                ),
-                RemoteSendError::Uncertain => {
-                    composer.uncertain(cx);
-                    String::new()
-                }
-                RemoteSendError::Source => format!(
-                    "Couldn’t upload {file} to {target}. Attach the original files again, not shortcuts or links."
-                ),
-                RemoteSendError::Cancelled => String::new(),
-                _ => {
-                    format!("Couldn’t send to {target}: {error}. Check the session and send again.")
-                }
-            };
+            composer.upload_failed(&original, error, cx);
             composer.give_back(original, window, cx);
-            if !message.is_empty() {
-                composer.refuse(message, cx);
-            }
         });
     }
 
