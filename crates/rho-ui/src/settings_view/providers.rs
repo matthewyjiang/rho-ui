@@ -317,12 +317,17 @@ impl SettingsView {
             store.selected_by,
             StoreSelectedBy::Default | StoreSelectedBy::Config
         );
+        let mut axis = Axis::Horizontal;
         let field = match known {
             Some(&(_, current, _)) if changeable => {
                 let choices = STORES.map(|(_, value, name)| Choice {
                     value: value.into(),
                     label: name.into(),
                 });
+                let layout = choices::layout(&choices, window, cx);
+                if layout == choices::Layout::Stacked {
+                    axis = Axis::Vertical;
+                }
                 let auths = self.providers.auths.clone();
                 let target = machine.clone();
                 choices::field(
@@ -330,7 +335,7 @@ impl SettingsView {
                     "Credential store".into(),
                     machine,
                     choices.to_vec(),
-                    Some((current.into(), choices::layout(&choices, window, cx))),
+                    Some((current.into(), layout)),
                     move |chosen, _, cx| {
                         let Some(&(kind, _, _)) = STORES
                             .iter()
@@ -346,7 +351,9 @@ impl SettingsView {
             None => value("Another store", Tone::Plain),
         };
         super::described(
-            SettingItem::new("Credential store", field).keywords(["keyring", "file"]),
+            SettingItem::new("Credential store", field)
+                .layout(axis)
+                .keywords(["keyring", "file"]),
             (!lines.is_empty()).then(|| lines.join("\n")),
         )
     }
