@@ -123,7 +123,11 @@ impl FileDialog {
                 .overlay_closable(!saving)
                 .close_button(!saving)
                 .entrance(DialogEntrance::Fade)
-                .title(title.clone())
+                .title(if view.read(cx).save.is_some() {
+                    title.clone()
+                } else {
+                    format!("{title} · Read only")
+                })
                 .w(window.rem_size() * WIDTH_REMS)
                 .on_close(move |_, _, cx| {
                     let _ = closing.update(cx, |this, _| this.closed = true);
