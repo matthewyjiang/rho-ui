@@ -55,7 +55,7 @@ fn streaming_paragraphs() {
     ui.wait_until("back in the session", |window, _, _| {
         !is_visible(window, "settings-view")
     });
-    chunk(&mut ui, Reply("The build passed.\r\n "), " ");
+    chunk(&mut ui, Reply("\n\nThe build passed.\r\n "), " ");
     chunk(&mut ui, Reply("\t\r"), "\t\r");
     ui.shot("waiting");
     ui.act(|window, _| assert!(!is_visible(window, "reply-1")));
@@ -75,7 +75,7 @@ fn streaming_paragraphs() {
     shown(&mut ui, 1, "The build passed.\nlet x");
     ui.fake().stream(
         &SessionId::from("new-1"),
-        Done("The build passed.\r\n \t\r\n```rust\nlet x = 2;\n```"),
+        Done("\n\nThe build passed.\r\n \t\r\n```rust\nlet x = 2;\n```"),
     );
     shown(&mut ui, 1, "The build passed.\nlet x = 2;");
 }

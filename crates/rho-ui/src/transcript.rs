@@ -1584,7 +1584,9 @@ impl Transcript {
                     child_card::render(*entry, call, linked, excerpt, stretch, &handlers.open, cx)
                 }
                 Entry::Agent(message)
-                    if Release::shown(self.release.as_ref(), *entry, message.text()).is_empty() =>
+                    if Release::shown(self.release.as_ref(), *entry, message.text())
+                        .trim_start()
+                        .is_empty() =>
                 {
                     div().into_any_element()
                 }
