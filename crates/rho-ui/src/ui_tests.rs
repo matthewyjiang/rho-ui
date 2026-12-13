@@ -2,7 +2,8 @@
 //! simulated clicks and keys, against rho-ui-core's scripted daemon
 //! (`fake_daemon`: rho-protocol's real server side over a real socket).
 //!
-//! Each test saves screenshots to `target/ui-shots/` for a person to review.
+//! `RHO_UI_SHOTS=1` saves the review gallery in `target/ui-shots/`.
+//! Pixel checks and timeout diagnostics always capture their screenshots.
 //! On Linux, rendering runs on Mesa lavapipe, Vulkan in software (see
 //! `SELECT_LAVAPIPE`); on macOS, on Metal.
 
@@ -135,6 +136,7 @@ mod sessions_steps;
 mod sign_ins;
 mod stale_lists;
 mod started_reasoning;
+mod streaming;
 mod surfaces;
 mod sync;
 mod themes;
@@ -176,6 +178,15 @@ static SELECT_LAVAPIPE: extern "C" fn() = {
 /// windowed platform's DirectWrite one; making that platform opens no window.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
+    // On Linux, constructing a platform also starts a pool of worker threads
+    // that outlives the window. Share only the text system, not the app.
+    #[cfg(target_os = "linux")]
+    {
+        static TEXT: LazyLock<Arc<dyn gpui_kit::PlatformTextSystem>> =
+            LazyLock::new(|| gpui_kit::platform::current_platform(true).text_system());
+        Arc::clone(&TEXT)
+    }
+    #[cfg(not(target_os = "linux"))]
     gpui_kit::platform::current_platform(!cfg!(windows)).text_system()
 }
 
@@ -592,7 +603,7 @@ impl Harness {
         while !ready(self) {
             if Instant::now() >= deadline {
                 let seen = seen(self);
-                let shot = self.shot("timeout");
+                let shot = self.save_shot("timeout");
                 panic!(
                     "timed out waiting for {what} after {limit:?}; {seen}; screenshot: {}",
                     shot.display()
@@ -1094,8 +1105,17 @@ impl Harness {
         });
     }
 
+    /// Keep the same frame sequence with or without the review gallery.
+    fn shot(&mut self, step: &str) {
+        if std::env::var("RHO_UI_SHOTS").as_deref() == Ok("1") {
+            self.save_shot(step);
+        } else {
+            self.frame();
+        }
+    }
+
     /// Saves the window as `target/ui-shots/<test>-<step>.png`.
-    fn shot(&mut self, step: &str) -> PathBuf {
+    fn save_shot(&mut self, step: &str) -> PathBuf {
         self.frame();
         let image = self
             .cx
@@ -1537,6 +1557,10 @@ fn a_session_that_fails_to_open_closes_its_composer() {
 #[test]
 fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
     let mut ui = Harness::start("retry", Script::default());
+    ui.cx.update(|cx| {
+        cx.global_mut::<crate::settings::Settings>()
+            .save_streaming(crate::settings::Streaming::Off);
+    });
     ui.fake().hold(Answers::Attaches);
     new_session_with(&mut ui, "flaky");
     ui.wait_until("the message waiting for the attach", |_, cx, app| {
@@ -1593,6 +1617,7 @@ fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
         session.state() == &RunState::Idle && session.delay().is_none()
     });
     assert_eq!(last_reply(&mut ui), "The whole answer");
+    streaming::shown(&mut ui, 1, "The whole answer");
     ui.wait_until("the todo gone, every step done", |window, _, _| {
         !is_visible(window, "plan")
     });
@@ -8499,7 +8524,11 @@ fn the_terminal_names_itself_and_draws_nerd_font_icons() {
             settings.apply(cx);
             assert_eq!(&cx.theme().mono_font_family, font, "{font} is installed");
         });
-        ui.shot(shot);
+        if cfg!(target_os = "macos") {
+            ui.save_shot(shot);
+        } else {
+            ui.shot(shot);
+        }
     }
     // Delivers the last frame's reports.
     ui.frame();
@@ -8542,7 +8571,7 @@ fn emoji_draw_in_color_in_the_terminal() {
     // A wide cell's second reads as a space.
     let shown = format!("{}  \u{1f310}  \u{f07b} \u{e0a0}", emoji.join("  "));
     ui.wait_for_terminal("the emoji", |lines| lines.contains(&shown));
-    let shot = ui.shot("emoji");
+    let shot = ui.save_shot("emoji");
     let image = image::open(shot).expect("the screenshot").to_rgba8();
     let scale = ui
         .cx
@@ -11040,7 +11069,9 @@ fn a_signed_out_session_signs_in_from_its_card() {
 /// the list, and one picked but not signed in can be removed again.
 #[test]
 fn providers_add_a_login_and_sign_out() {
-    let mut ui = Harness::start("providers", Script::default());
+    let fake = FakeDaemon::start(Script::default());
+    fake.use_default_store();
+    let mut ui = Harness::open("providers", fake.target(), Some(fake), Projects::default());
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Providers");
     ui.wait_until("only the signed-in profile listed", |window, _, _| {
@@ -11051,6 +11082,10 @@ fn providers_add_a_login_and_sign_out() {
     ui.shot("listed");
 
     ui.click("providers-store-os");
+    ui.wait_for_daemon(
+        "the default store explicitly saved",
+        FakeDaemon::os_store_chosen,
+    );
     ui.wait_until("OS keyring selected", |window, _, _| {
         window
             .try_find("providers-store-os")

@@ -45,6 +45,17 @@ pub(in crate::settings_view) struct SyncFields {
 }
 
 impl SyncFields {
+    /// The copy direction stays visible while reviewing a long comparison.
+    pub(super) fn direction(&self, machines: &Machines, cx: &App) -> Option<String> {
+        let sync = self.sync.read(cx);
+        let to = sync.to()?;
+        Some(format!(
+            "{} → {}",
+            machines.spoken_label(sync.from()),
+            machines.spoken_label(to)
+        ))
+    }
+
     /// Opens the sync on the page, and reads again once a machine it
     /// waits on connects.
     pub(in crate::settings_view) fn new(
@@ -91,7 +102,7 @@ impl SettingsView {
             let none = Tone::Muted.text("No other machines", cx);
             return vec![head(vec![Row::new("Machines", none).into_any_element()])];
         };
-        let target = machines.label(&to);
+        let target = machines.spoken_label(&to);
         let busy = sync.busy();
         let mut rows = vec![
             machine_row(

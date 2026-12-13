@@ -319,14 +319,16 @@ pub(crate) struct Find {
 impl Find {
     /// Works out the text entry `entry` shows, if it is a thought or a
     /// Markdown body and that isn't known.
-    fn index_shown(&mut self, entry: usize, entries: &[Entry]) {
+    fn index_shown(&mut self, entry: usize, entries: &[Entry], release: Option<&super::Release>) {
         if self.shown.len() < entries.len() {
             self.shown.resize(entries.len(), None);
         }
         let Some(slot @ None) = self.shown.get_mut(entry) else {
             return;
         };
-        let step = entries.get(entry).and_then(Entry::as_step);
+        let step = entries
+            .get(entry)
+            .and_then(|item| work::Step::shown(item, entry, release));
         *slot = step.and_then(work::rendered_body).map(shown::shown_text);
     }
 
@@ -556,7 +558,7 @@ impl Transcript {
     pub(crate) fn prepare_find(&mut self, entries: &[Entry]) {
         self.find.open = true;
         for entry in 0..entries.len() {
-            self.find.index_shown(entry, entries);
+            self.find.index_shown(entry, entries, self.release.as_ref());
         }
     }
 
@@ -705,7 +707,7 @@ impl Transcript {
         // One with a view is searched in it ([`Self::search_entry`]).
         let viewed = self.bodies.iter().any(|body| body.entry == entry);
         if self.find.matcher.is_some() && !viewed {
-            self.find.index_shown(entry, entries);
+            self.find.index_shown(entry, entries, self.release.as_ref());
         }
         let hits = self.search_entry(entry, entries, cx);
         self.find.hits.set(entry, hits);
@@ -741,7 +743,7 @@ impl Transcript {
                 markdown.text.read(cx).rendered_text().as_str(),
             );
         }
-        if let Some(step) = shown.as_step() {
+        if let Some(step) = work::Step::shown(shown, entry, self.release.as_ref()) {
             for (field, text) in work::searched(step) {
                 found(field, &text);
             }

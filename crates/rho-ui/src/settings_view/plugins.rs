@@ -153,6 +153,7 @@ impl Rows<'_> {
             self.spot.clone(),
             self.shown.home.map(PathBuf::from),
         );
+        let update_keyword = (!git.is_empty()).then_some("Update all");
         let field = SettingField::render(move |options, _, _| {
             let update = (!git.is_empty()).then(|| {
                 let (configured, spot, git) = (configured.clone(), spot.clone(), git.clone());
@@ -188,7 +189,19 @@ impl Rows<'_> {
                     }),
             )
         });
-        described(SettingItem::new("Add a plugin", field), said)
+        let loaded = self
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.status == PluginStatus::Loaded)
+            .count();
+        described(
+            SettingItem::new(format!("{loaded} of {} loaded", self.plugins.len()), field).keywords(
+                ["Manage plugins", "Add a plugin", "Add plugin"]
+                    .into_iter()
+                    .chain(update_keyword),
+            ),
+            said,
+        )
     }
 
     /// The group of `scope`'s plugins.

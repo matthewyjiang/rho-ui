@@ -213,16 +213,16 @@ fn the_reasoning_selection_fades_across_unless_motion_is_reduced() {
         ui.wait_until("the levels", |window, _, _| is_visible(window, to));
         ui.settle();
         let (from_at, to_at) = (fill_point(&mut ui, from), fill_point(&mut ui, to));
-        let before = ui.shot(&format!("{percent}-0ms"));
+        let before = ui.save_shot(&format!("{percent}-0ms"));
         ui.act(|window, cx| window.click(to, cx));
         park_pointer(&mut ui);
         let mut frames = Vec::new();
         for third in 1..3 {
             ui.cx.advance_clock(motion / 3);
-            frames.push(ui.shot(&format!("{percent}-{}ms", (motion / 3 * third).as_millis())));
+            frames.push(ui.save_shot(&format!("{percent}-{}ms", (motion / 3 * third).as_millis())));
         }
         ui.settle();
-        let after = ui.shot(&format!("{percent}-rest"));
+        let after = ui.save_shot(&format!("{percent}-rest"));
         for frame in &frames {
             for at in [from_at, to_at] {
                 let (was, now, end) = (
@@ -253,10 +253,10 @@ fn the_reasoning_selection_fades_across_unless_motion_is_reduced() {
         fill_point(&mut ui, "config-reasoning-low"),
         fill_point(&mut ui, "config-reasoning-medium"),
     );
-    let before = ui.shot("reduced-before");
+    let before = ui.save_shot("reduced-before");
     ui.act(|window, cx| window.click("config-reasoning-medium", cx));
     park_pointer(&mut ui);
-    let at_once = ui.shot("reduced-at-once");
+    let at_once = ui.save_shot("reduced-at-once");
     assert_eq!(pixel(&at_once, medium, scale), pixel(&before, low, scale));
     assert_eq!(pixel(&at_once, low, scale), pixel(&before, medium, scale));
 }

@@ -75,8 +75,10 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, Search},
     message_scroller::{MessageScroller, MessageScrollerState},
+    notification::Notification,
     spinner::Spinner,
     v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, ThemeStyled as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -124,6 +126,7 @@ use crate::{
     right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{Availability, RefusedHandoff, Scope, SessionSettings, SettingsEvent, Turn},
+    settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
@@ -135,7 +138,7 @@ use crate::{
     usage::UsageRing,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure},
     workspaces::{Workspace, WorkspaceRef},
-    FindInTranscript, StopTurn,
+    CycleStreaming, FindInTranscript, StopTurn,
 };
 
 /// How often a running turn's header redraws: it counts whole seconds.
@@ -751,8 +754,14 @@ impl SessionView {
         transcript: &Transcript,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> [Subscription; 3] {
+    ) -> [Subscription; 4] {
         [
+            cx.observe_global::<Settings>(|this, cx| {
+                if matches!(this.loading, Loading::Ready) {
+                    this.transcript
+                        .streaming_changed(this.session.entries(), cx);
+                }
+            }),
             cx.observe(transcript.scroller(), Self::scroller_changed),
             cx.subscribe(transcript.pictures(), |this, _, read: &PictureRead, cx| {
                 this.transcript.picture_read(read, cx);
@@ -1116,6 +1125,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let asked = !self.session.inputs().is_empty();
+        let replay = self.session.is_replaying();
         let changed = self.session.apply(update);
         let building = matches!(self.loading, Loading::Ready);
         // A saved session's history goes into the session alone, with no
@@ -1126,8 +1136,14 @@ impl SessionView {
         }
         // The session names the entry it changed; only its row is remeasured.
         // A new entry gets its row in `after_change`.
-        if let Some(ix) = changed.filter(|_| building) {
-            self.transcript.changed(self.session.entries(), ix, cx);
+        if building {
+            let mode = if !replay && self.session.state().is_busy() {
+                cx.global::<Settings>().streaming()
+            } else {
+                crate::settings::Streaming::Live
+            };
+            self.transcript
+                .received(self.session.entries(), changed, mode, cx);
         }
         // A turn that ended before reading a steer dropped it.
         self.give_back_dropped_steers(window, cx);
@@ -1153,9 +1169,18 @@ impl SessionView {
             Ok(attached) => {
                 self.transcript
                     .attached(attached.turn_elapsed(), TurnInstant::now());
+                if matches!(self.loading, Loading::Ready) {
+                    self.transcript.flush(self.session.entries(), cx);
+                }
                 // Ready once the replay has caught up; see `after_change`.
                 if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
                     self.replaced(shown, kept);
+                } else if matches!(self.loading, Loading::Ready) {
+                    if let Some(from) = self.session.take_removed() {
+                        self.transcript.truncate(from, self.session.entries(), cx);
+                    }
+                    self.transcript
+                        .catch_up_messages(self.session.entries(), cx);
                 }
                 // As after a move of the conversation, which detaches.
                 self.history_attached(cx);
@@ -1167,9 +1192,7 @@ impl SessionView {
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => {}
             // Shown before: what it showed, and what was typed, stay.
             Err(error) if self.loading.drawn(&self.session).is_some() => {
-                self.link = Link::Refused(error.to_string());
-                self.give_back_waiting(window, cx);
-                self.report_live(cx);
+                self.set_link(Link::Refused(error.to_string()), window, cx);
             }
             Err(error) => {
                 self.loading = Loading::Failed(error.to_string());
@@ -1252,9 +1275,11 @@ impl SessionView {
     /// prompt waiting for a connection goes back in the composer once none
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let lost = link == Link::Lost;
         self.link = link;
-        if lost {
+        if matches!(self.link, Link::Lost | Link::Refused(_)) {
+            if let Some(entries) = self.loading.drawn(&self.session) {
+                self.transcript.flush(entries, cx);
+            }
             self.give_back_waiting(window, cx);
         }
         self.report_live(cx);
@@ -3291,6 +3316,13 @@ impl Render for SessionView {
             .test_support()
             .key_context("SessionView")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|_, _: &CycleStreaming, window, cx| {
+                let mode = cx.global_mut::<Settings>().cycle_streaming();
+                window.push_notification(
+                    Notification::info(format!("Output streaming: {}", mode.label())),
+                    cx,
+                );
+            }))
             // Escape closes the find bar first, then cancels an untouched edit or stops the turn.
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
                 if this.find.is_some() {

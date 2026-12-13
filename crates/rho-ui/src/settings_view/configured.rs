@@ -18,7 +18,6 @@ pub(super) mod form;
 mod hooks;
 mod mcp;
 
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::Focusable as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -29,12 +28,15 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingItem},
+    tooltip::Tooltip,
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
-    rems, App, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 
 use super::{
@@ -288,7 +290,7 @@ impl SettingsView {
         let page = page
             .tools(move |window, cx| {
                 scope(window, cx)
-                    .child(project())
+                    .child(project(window, cx))
                     .child(refresh(window, cx))
             })
             .with_project();
@@ -374,15 +376,62 @@ pub(super) fn too_old(machine: &str, what: &str) -> SettingItem {
     })
 }
 
+#[derive(Clone, PartialEq)]
+struct ProjectChoice {
+    short: SharedString,
+    title: SharedString,
+    path: Option<PathBuf>,
+}
+
+impl ProjectChoice {
+    fn label(&self, text: SharedString) -> gpui_kit::AnyElement {
+        let full = self.title.clone();
+        div()
+            .id("project-path")
+            .min_w_0()
+            .truncate()
+            .child(text)
+            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+            .into_any_element()
+    }
+}
+
+impl SelectItem for ProjectChoice {
+    fn display_title(&self) -> Option<gpui_kit::AnyElement> {
+        Some(self.label(self.short.clone()))
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.label(self.title.clone())
+    }
+
+    type Value = Option<PathBuf>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.path
+    }
+}
+
+struct ProjectPicker {
+    state: Entity<SelectState<SearchableVec<ProjectChoice>>>,
+    choices: Vec<ProjectChoice>,
+    machine: MachineId,
+    _subscription: Subscription,
+}
+
 /// The picker of the project to read for, among `machine`'s projects,
-/// set to `workspace`; "None" reads for no project.
-pub(super) fn project_picker(
+/// set to `workspace`; "No project" shows only user settings.
+fn project_picker(
     projects: &Projects,
     machine: &MachineId,
     workspace: Option<&Path>,
     home: Option<&Path>,
     view: WeakEntity<SettingsView>,
-) -> impl Fn() -> gpui_kit::AnyElement {
+) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyElement {
     let mut paths: Vec<PathBuf> = projects
         .roots()
         .filter(|root| root.machine == *machine)
@@ -392,57 +441,84 @@ pub(super) fn project_picker(
     if let Some(workspace) = workspace.filter(|shown| !paths.iter().any(|path| path == shown)) {
         paths.push(workspace.to_path_buf());
     }
-    let current = workspace.map(Path::to_owned);
-    let full = workspace.map_or_else(|| "None".to_owned(), |path| tilde(path, home));
-    let display = workspace.map_or_else(
-        || "No project".to_owned(),
-        |shown| {
-            if paths
-                .iter()
-                .any(|path| path != shown && path.file_name() == shown.file_name())
-            {
-                full.clone()
-            } else {
-                crate::repo::folder_name(shown)
+    let mut choices = vec![ProjectChoice {
+        title: "No project".into(),
+        short: "No project".into(),
+        path: None,
+    }];
+    let mut names = std::collections::HashMap::new();
+    names.insert(Some(std::ffi::OsStr::new("No project")), 1);
+    for path in &paths {
+        *names.entry(path.file_name()).or_insert(0) += 1;
+    }
+    choices.extend(paths.iter().map(|path| {
+        let title = SharedString::from(tilde(path, home));
+        let short = if names[&path.file_name()] > 1 {
+            title.clone()
+        } else {
+            crate::repo::folder_name(path).into()
+        };
+        ProjectChoice {
+            title,
+            short,
+            path: Some(path.clone()),
+        }
+    }));
+    let current = workspace.map(Path::to_path_buf);
+    let machine = machine.clone();
+    move |window, cx| {
+        let picker = window.use_keyed_state("extension-project", cx, |window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(choices.clone()), None, window, cx)
+                    .searchable(true)
+            });
+            let view = view.clone();
+            let subscription = cx.subscribe_in(
+                &state,
+                window,
+                move |_, _, event: &SelectEvent<SearchableVec<ProjectChoice>>, window, cx| {
+                    if let SelectEvent::Confirm(Some(path)) = event {
+                        let _ = view.update(cx, |this, cx| {
+                            this.pick_configured_project(path.clone(), cx);
+                            window.focus(&this.panel.focus_handle(cx), cx);
+                        });
+                    }
+                },
+            );
+            ProjectPicker {
+                state,
+                choices: choices.clone(),
+                machine: machine.clone(),
+                _subscription: subscription,
             }
-        },
-    );
-    let options: Vec<_> = std::iter::once((None, "None".to_owned()))
-        .chain(paths.into_iter().map(|path| {
-            let name = tilde(&path, home);
-            (Some(path), name)
-        }))
-        .collect();
-    move || {
-        let view = view.clone();
-        let options = options.clone();
-        let current = current.clone();
-        Button::new("settings-project")
-            .outline()
-            .icon(Lucide::Folder)
-            .label(display.clone())
-            .accessibility_label(format!("Project: {full}"))
-            .tooltip(full.clone())
-            .max_w(rems(CONTROL_REMS))
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                options
-                    .iter()
-                    .fold(menu.scrollable(true), |menu, (path, title)| {
-                        let path = path.clone();
-                        let view = view.clone();
-                        menu.item(
-                            PopupMenuItem::new(title.clone())
-                                .checked(path == current)
-                                .on_click(move |_, window, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.pick_configured_project(path.clone(), cx);
-                                        window.focus(&this.panel.focus_handle(cx), cx);
-                                    });
-                                }),
-                        )
-                    })
-            })
+        });
+        let listed = picker.read(cx);
+        let state = listed.state.clone();
+        let relist = listed.machine != machine || listed.choices != choices;
+        if relist {
+            picker.update(cx, |picker, _| {
+                picker.choices.clone_from(&choices);
+                picker.machine.clone_from(&machine);
+            });
+        }
+        if relist || state.read(cx).selected_value() != Some(&current) {
+            state.update(cx, |state, cx| {
+                if relist {
+                    state.set_items(SearchableVec::new(choices.clone()), window, cx);
+                }
+                state.set_selected_value(&current, window, cx);
+            });
+        }
+        div()
+            .w(rems(CONTROL_REMS))
+            .child(
+                Select::new(&state)
+                    .id("configured-project")
+                    .menu_width(rems(31.25))
+                    .accessibility_label("Project")
+                    .search_placeholder("Find a project…")
+                    .small(),
+            )
             .into_any_element()
     }
 }

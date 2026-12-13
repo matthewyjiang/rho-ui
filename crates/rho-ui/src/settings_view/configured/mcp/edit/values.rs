@@ -10,7 +10,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
@@ -185,17 +185,7 @@ impl Rows {
         let rows = self.rows.iter().map(|row| {
             let key = row.key;
             let id = |part: &str| SharedString::from(format!("mcp-value-{part}-{key}"));
-            let pick = |from: Source| {
-                let view = view.clone();
-                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                    let _ = view.update(cx, |this, cx| this.set_from(key, from, cx));
-                }
-            };
-            let (pick_value, pick_env) = (pick(Source::Value), pick(Source::Env));
-            let label = match row.from {
-                Source::Value => "Value",
-                Source::Env => "From env",
-            };
+            let pick = view.clone();
             let field = match row.from {
                 Source::Value => Input::new(&row.value).mask_toggle(),
                 Source::Env => Input::new(&row.var).prefix("$"),
@@ -226,16 +216,15 @@ impl Rows {
                                 ),
                         )
                         .child(
-                            Button::new(id("from"))
-                                .outline()
-                                .label(label)
-                                .dropdown_caret(true)
-                                .disabled(saving)
-                                .dropdown_menu(move |menu, _, _| {
-                                    menu.item(
-                                        PopupMenuItem::new("Value").on_click(pick_value.clone()),
-                                    )
-                                    .item(PopupMenuItem::new("From env").on_click(pick_env.clone()))
+                            TabBar::new(id("from"))
+                                .segmented()
+                                .selected_index(usize::from(row.from == Source::Env))
+                                .child(Tab::new().label("Value").disabled(saving))
+                                .child(Tab::new().label("From env").disabled(saving))
+                                .on_click(move |ix: &usize, _, cx| {
+                                    let from = if *ix == 1 { Source::Env } else { Source::Value };
+                                    let _ =
+                                        pick.update(cx, |this, cx| this.set_from(key, from, cx));
                                 }),
                         )
                         .child(div().flex_1().child(field.id(id("value")).disabled(saving)))

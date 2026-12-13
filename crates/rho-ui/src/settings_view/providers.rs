@@ -309,7 +309,7 @@ impl SettingsView {
                 .store_problem(machine)
                 .map(|why| format!("Couldn't change it: {why}")),
         ];
-        let lines: Vec<String> = problems.into_iter().flatten().collect();
+        let mut lines: Vec<String> = problems.into_iter().flatten().collect();
         // A store or a choice this version doesn't know is shown, not
         // changed.
         let known = STORES.iter().find(|(kind, _, _)| *kind == store.store);
@@ -319,7 +319,15 @@ impl SettingsView {
         );
         let mut axis = Axis::Horizontal;
         let field = match known {
-            Some(&(_, current, _)) if changeable => {
+            Some(&(_, current, name)) if changeable => {
+                // The implicit store is effective but has not been confirmed.
+                // A checked radio would ignore a click to save that choice.
+                let selected = if store.selected_by == StoreSelectedBy::Default {
+                    lines.push(format!("Default: {name}"));
+                    SharedString::default()
+                } else {
+                    current.into()
+                };
                 let choices = STORES.map(|(_, value, name)| Choice {
                     value: value.into(),
                     label: name.into(),
@@ -335,7 +343,7 @@ impl SettingsView {
                     "Credential store".into(),
                     machine,
                     choices.to_vec(),
-                    Some((current.into(), layout)),
+                    Some((selected, layout)),
                     move |chosen, _, cx| {
                         let Some(&(kind, _, _)) = STORES
                             .iter()

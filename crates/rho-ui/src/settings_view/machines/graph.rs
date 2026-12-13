@@ -40,7 +40,7 @@ use gpui_kit::{
 use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
     Canvas, ConnectRole, Detail, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout,
-    Node, Satellite, Selection, Side, Spotlight, Tone, Verdict, View,
+    Node, Satellite, Selection, Side, Spotlight, Tone, Verdict,
 };
 
 use super::devices::{self, DeviceFields};
@@ -402,14 +402,6 @@ fn place(
     spread_in(rems(inside(room.height).0.max(least)))
 }
 
-/// The graph's box drawn, how tall it is, and how far down it what is
-/// selected starts.
-pub(super) struct Drawn {
-    pub(super) element: AnyElement,
-    pub(super) height: Rems,
-    pub(super) selected: Option<Rems>,
-}
-
 /// Where the graph puts the page's machines in a room, worked out before
 /// it is drawn: the links, the machines, their cards laid out, and where
 /// this machine's satellites stand, which sets how many clients show.
@@ -418,6 +410,105 @@ pub(super) struct Arranged {
     ids: Vec<MachineId>,
     laid: Laid<Item>,
     pub(super) labels: Labels,
+}
+
+impl Arranged {
+    fn canvas(&self, room: Size<Rems>) -> Canvas {
+        Canvas {
+            origin: self.laid.origin,
+            world: self.laid.spread.canvas,
+            view: size(inside(room.width), inside(room.height)),
+        }
+    }
+
+    /// At the graph widget's minimum zoom (graph/canvas.rs), fitting a
+    /// tall tray may still cover the controls. Reserve that space first.
+    pub(super) fn extra_height(&self, room: Size<Rems>, fill: Rems) -> Rems {
+        let canvas = self.canvas(room);
+        let available = Canvas::room(canvas.view).height.0;
+        rems((canvas.world.height.0 * 0.35 - available).clamp(0., fill.0 - room.height.0))
+    }
+
+    /// Keep manual zoom and pan unless the shorter canvas would lose the
+    /// selection. Fit changes only the viewport, never the stored places.
+    pub(super) fn reveal(
+        &self,
+        view: &SettingsView,
+        room: Size<Rems>,
+        extra: Rems,
+        cx: &mut App,
+    ) -> Rems {
+        let Some(selection) = view
+            .machines
+            .inspected
+            .as_ref()
+            .and_then(|i| selection_of(i, &self.mesh))
+        else {
+            return extra;
+        };
+        let canvas = self.canvas(room);
+        let graph = &view.machines.graph;
+        let client_offset = match &selection {
+            Selection::Node(item @ (Item::Client(id, _) | Item::MoreClients(id)))
+                if id.is_local() && matches!(self.labels, Labels::InALine { .. }) =>
+            {
+                // The widget centres the column on its host in model order.
+                // A client folded by the shorter view uses the final count.
+                let host = Item::Machine(id.clone());
+                let mut offset = None;
+                let mut last = -SATELLITE_ROOM.0;
+                for child in &graph.read(cx).model().satellites {
+                    if child.parent == host {
+                        last += SATELLITE_ROOM.0;
+                        if child.id == *item {
+                            offset = Some(last);
+                        }
+                    }
+                }
+                Some(offset.unwrap_or(last) - last / 2.)
+            }
+            _ => None,
+        };
+        let span = |shown: rho_ui_widgets::graph::View| {
+            let y = |item| {
+                self.laid
+                    .spread
+                    .corner(item)
+                    .map(|corner| shown.shown(self.laid.origin + corner).y)
+            };
+            let (top, last) = match &selection {
+                // The widget places clients around their host, not in the spread.
+                Selection::Node(Item::Client(id, _) | Item::MoreClients(id)) => {
+                    let top = y(&Item::Machine(id.clone()))?;
+                    if let Some(offset) = client_offset {
+                        let center =
+                            top + (self.laid.spread.card.height.0 / 2. + offset) * shown.zoom();
+                        // Keep the two-line name visible too, as in line_holds.
+                        return Some((center - shown.zoom(), center + shown.zoom()));
+                    }
+                    let reach = SATELLITE_ROOM.0 * shown.zoom();
+                    (top - reach, top + reach)
+                }
+                Selection::Node(item) => {
+                    let top = y(item)?;
+                    (top, top)
+                }
+                Selection::Edge(a, b) => {
+                    let (a, b) = (y(a)?, y(b)?);
+                    (a.min(b), a.max(b))
+                }
+            };
+            Some((top, last + self.laid.spread.card.height.0 * shown.zoom()))
+        };
+        if span(graph.read(cx).view(canvas))
+            .is_some_and(|(top, bottom)| top < 0. || bottom > Canvas::room(canvas.view).height.0)
+        {
+            graph.update(cx, |graph, cx| graph.refit("Fit machines", cx));
+        }
+        // Even at minimum zoom the tray can be taller than the space
+        // above the inspector. Never scroll past the selected card.
+        span(graph.read(cx).view(canvas)).map_or(extra, |(top, _)| rems(top.clamp(0., extra.0)))
+    }
 }
 
 /// What of `length` the graph's box's padding leaves inside it.
@@ -470,31 +561,6 @@ pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arrang
     }
 }
 
-/// How far down the graph's box, with `placed`'s cards in it, its world's
-/// corner at `origin`, shown as `view` shows them, `selection` starts: a
-/// machine's card, or above it its satellites, which can go round it,
-/// where `has_satellites`; a client, its machine's satellites; a link,
-/// both its cards, as its chip sits between them, at the midpoint of
-/// their centres.
-fn selected_top(
-    placed: &Spread<Item>,
-    origin: Point<f32>,
-    view: View,
-    selection: &Selection<Item>,
-    has_satellites: impl Fn(&Item) -> bool,
-) -> Option<Rems> {
-    let card_top = |item: &Item| Some(origin.y + placed.corner(item)?.y);
-    let top = match selection {
-        Selection::Node(Item::Client(machine, _) | Item::MoreClients(machine)) => {
-            card_top(&Item::Machine(machine.clone()))? - SATELLITE_ROOM.0
-        }
-        Selection::Node(item) if has_satellites(item) => card_top(item)? - SATELLITE_ROOM.0,
-        Selection::Node(item) => card_top(item)?,
-        Selection::Edge(a, b) => card_top(a)?.min(card_top(b)?),
-    };
-    Some(rems(PADDING.0 + view.shown(gpui_kit::point(0., top)).y))
-}
-
 /// The graph's box, `room` big: the graph of the page's machines on a
 /// canvas in it, `selected` shown selected. Selecting a machine, its devices, a
 /// client of its MCP server or a link shows it in the inspector; dragging
@@ -506,30 +572,22 @@ pub(super) fn machine_graph(
     room: Size<Rems>,
     entity: &WeakEntity<SettingsView>,
     cx: &App,
-) -> Drawn {
+) -> AnyElement {
     let state = &view.machines.graph;
     let machines_entity = view.machine_list.clone();
     let devices = &view.machines.devices;
     let mcp = &view.machines.mcp;
+    let canvas = arranged.canvas(room);
     let Arranged {
         mesh,
         ids,
         laid: Laid {
             spread: placed,
-            origin,
             any_kept,
+            ..
         },
         labels,
     } = arranged;
-    let has_satellites = |item: &Item| match item {
-        Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
-        Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) | Item::Peer(_) => false,
-    };
-    let canvas = Canvas {
-        origin,
-        world: placed.canvas,
-        view: size(inside(room.width), inside(room.height)),
-    };
     let any_mesh = view.machines.links.any_links_machines(cx);
     let owing = Rc::new(view.owing(cx));
     let rules = Rc::new(Rules::new(view, &ids, mesh.clone(), cx));
@@ -548,10 +606,6 @@ pub(super) fn machine_graph(
     };
     let selection =
         (folded.clone()).or_else(|| selected.and_then(|inspected| selection_of(inspected, &mesh)));
-    let on_view = state.read(cx).view(canvas);
-    let selected_at = selection
-        .as_ref()
-        .and_then(|selection| selected_top(&placed, origin, on_view, selection, has_satellites));
     let spotlight = spotlight(view, selected, &mesh, folded);
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
@@ -603,11 +657,7 @@ pub(super) fn machine_graph(
             graph.tool(reset_button(state.clone(), entity.clone()))
         })
         .on_select(move |selection, _, cx| inspect_from(&select_view, selection, cx));
-    Drawn {
-        element: framed(graph, room, cx),
-        height: room.height,
-        selected: selected_at,
-    }
+    framed(graph, room, cx)
 }
 
 /// What `selected` lights: a client, its way to the machines it reaches,
