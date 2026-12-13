@@ -1,0 +1,37 @@
+//! Scripted answers, captured at request time so a test can hold an old reading.
+
+use rho_protocol::{ErrorCode, LimitsReadParams, LimitsReadResponse, LimitsSection, RpcError};
+
+use super::FakeDaemon;
+
+#[derive(Debug, Default)]
+pub(super) struct Limits {
+    pub(super) reads: Vec<LimitsReadParams>,
+    pub(super) answer: Option<Vec<LimitsSection>>,
+}
+
+impl FakeDaemon {
+    /// Sets what subsequent limits calls will see. By default the daemon
+    /// predates limits; an empty list removes access to all sections.
+    pub fn answer_limits(&self, sections: Vec<LimitsSection>) {
+        self.service.lock().limits.answer = Some(sections);
+    }
+
+    /// All limits requests so far, including held ones.
+    pub fn limits_reads(&self) -> Vec<LimitsReadParams> {
+        self.service.lock().limits.reads.clone()
+    }
+}
+
+impl Limits {
+    pub(super) fn read(
+        &mut self,
+        params: LimitsReadParams,
+    ) -> Result<LimitsReadResponse, RpcError> {
+        self.reads.push(params);
+        self.answer
+            .clone()
+            .map(LimitsReadResponse::new)
+            .ok_or_else(|| RpcError::new(ErrorCode::MethodNotFound, "no limits"))
+    }
+}

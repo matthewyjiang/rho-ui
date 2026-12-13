@@ -12,6 +12,7 @@
 //! picking a machine, reads its sign-ins again, as a sign-in made in a
 //! terminal reaches rho-ui no other way.
 
+mod limits;
 mod models;
 
 use std::collections::BTreeMap;
@@ -60,7 +61,8 @@ pub(super) struct ProvidersFields {
     adding_on: Option<MachineId>,
     /// The refreshes of each machine's model lists made here.
     model_refreshes: BTreeMap<MachineId, ModelRefresh>,
-    _subscriptions: [Subscription; 2],
+    quota: Option<limits::Quota>,
+    _subscriptions: [Subscription; 3],
 }
 
 /// A signed-out profile listed to be signed in: one picked from Add
@@ -111,10 +113,12 @@ impl ProvidersFields {
     pub(super) fn new(
         machines: &Entity<Machines>,
         auths: Entity<Auths>,
+        panel: &Entity<super::SettingsState>,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         auths.update(cx, |auths, cx| auths.refresh(&MachineId::local(), cx));
         let subscriptions = [
+            cx.observe(panel, |_, _, cx| cx.notify()),
             cx.observe(&auths, |_, _, cx| cx.notify()),
             // A machine connecting, failing, or leaving the list.
             cx.observe(machines, |_, _, cx| cx.notify()),
@@ -125,6 +129,7 @@ impl ProvidersFields {
             adding: Vec::new(),
             adding_on: None,
             model_refreshes: BTreeMap::new(),
+            quota: None,
             _subscriptions: subscriptions,
         }
     }
@@ -219,6 +224,7 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) -> Destination {
         let machine = self.providers_machine(cx);
+        self.sync_quota(&machine, cx);
         self.sync_adding(&machine, cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
@@ -236,15 +242,20 @@ impl SettingsView {
             return page.group(status(why));
         }
         let auths = self.providers.auths.read(cx);
+        let quota = self.providers.quota.as_ref().and_then(|q| q.section(&view));
         let profiles = match auths.profiles(&machine) {
             Some(Profiles::Ready(profiles)) => profiles,
             Some(Profiles::Failed(why)) => {
-                return page.group(status(format!(
-                    "Couldn't read the sign-ins on {label}: {why}"
-                )));
+                return page
+                    .group(status(format!(
+                        "Couldn't read the sign-ins on {label}: {why}"
+                    )))
+                    .groups(quota);
             }
             Some(Profiles::Reading) | None => {
-                return page.group(status(format!("Reading the sign-ins on {label}…")));
+                return page
+                    .group(status(format!("Reading the sign-ins on {label}…")))
+                    .groups(quota);
             }
         };
         let adding = &self.providers.adding;
@@ -283,8 +294,8 @@ impl SettingsView {
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
-        page = page.group(self.models_group(&machine, &view).items(store));
-        page
+        page.groups(quota)
+            .group(self.models_group(&machine, &view).items(store))
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other

@@ -11,6 +11,12 @@ Sign-ins belong to each machine's Rho, and reach its sessions at once.
 - **In first-run setup, a server you run**, such as Ollama, is set up by its address, and its API key if it takes one. Rho UI writes the address to that machine's `config.toml` (`[providers.ollama]`) before it asks the server for its models, so it stays there even if the server didn't answer.
 - **A provider that takes neither a sign-in nor an address** isn't offered in first-run setup. Choose its model in Rho's terminal UI.
 
+## CLIProxyAPI quota
+
+Quota comes from the selected machine's monitor, not your sign-in. A machine can share it with a paired device that can use the matching CLIProxyAPI models, even without an API key. Only **Refresh quota** asks the monitor for a reading. It doesn't fetch models or change the one you're using.
+
+Account numbers distinguish accounts within one reading. The same number can refer to a different account next time. A partial reading can omit accounts, and an unknown amount doesn't mean the quota is exhausted.
+
 ## Model lists
 
 Model lists are fetched from each provider when you sign in, so a model released later doesn't show anywhere until you refresh them, from **Models** in Settings or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
