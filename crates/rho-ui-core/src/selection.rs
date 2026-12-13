@@ -311,6 +311,34 @@ impl AsyncRead for Reader {
 mod tests {
     use super::SelectedFile;
 
+    /// On a coarse filesystem an in-place edit can leave every timestamp
+    /// unchanged. Only the sampled bytes distinguish this revision.
+    #[test]
+    fn changed_sample_is_rejected_even_when_metadata_matches() {
+        use rho_protocol::UploadSource as _;
+        use tokio::io::AsyncReadExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picked");
+        std::fs::write(&path, b"one").unwrap();
+        let mut picked = SelectedFile::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(&path, b"two").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        // Simulate a change timestamp indistinguishable from the original.
+        std::sync::Arc::get_mut(&mut picked.source).unwrap().stamp = super::open(&path).unwrap().1;
+        smol::block_on(async {
+            let mut reader = picked.linked().upload().unwrap().open().await.unwrap();
+            let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        });
+    }
+
     /// Classify at most one inline file; don't follow a link to get the sample.
     #[test]
     fn classification_keeps_large_files_unread() {

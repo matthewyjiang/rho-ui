@@ -144,7 +144,9 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
 #[test]
 fn upload_fails_closed_after_selection_and_through_eof() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("original");
+    let folder = dir.path().join("picked");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("original");
     fs::write(&path, b"one").unwrap();
     let other = dir.path().join("other");
     fs::write(&other, b"two").unwrap();
@@ -186,20 +188,6 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             .await,
             Err(RemoteSendError::Cancelled)
         ));
-        let edited = Prompt::new(String::new(), vec![picked(&path)]);
-        let modified = path.metadata().unwrap().modified().unwrap();
-        fs::write(&path, b"six").unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
-        assert!(matches!(
-            d.prepare_remote(id, &edited, UploadAction::Prompt, pending(), |_| {})
-                .await,
-            Err(RemoteSendError::Source)
-        ));
         #[cfg(unix)]
         {
             for replacement in [false, true] {
@@ -211,7 +199,8 @@ fn upload_fails_closed_after_selection_and_through_eof() {
                         }
                         if replacement {
                             // The open descriptor still reads EOF. Only the path changed.
-                            fs::rename(&path, dir.path().join("old")).unwrap();
+                            fs::rename(&folder, dir.path().join("old")).unwrap();
+                            fs::create_dir(&folder).unwrap();
                             fs::write(&path, b"sibling").unwrap();
                         } else {
                             fs::write(&path, b"lengths").unwrap();
