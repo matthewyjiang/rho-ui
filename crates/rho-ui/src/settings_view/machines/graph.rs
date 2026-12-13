@@ -447,6 +447,28 @@ impl Arranged {
             return extra;
         };
         let canvas = self.canvas(room);
+        let graph = &view.machines.graph;
+        let client_offset = match &selection {
+            Selection::Node(item @ (Item::Client(id, _) | Item::MoreClients(id)))
+                if id.is_local() && matches!(self.labels, Labels::InALine { .. }) =>
+            {
+                // The widget centres the column on its host in model order.
+                // A client folded by the shorter view uses the final count.
+                let host = Item::Machine(id.clone());
+                let mut offset = None;
+                let mut last = -SATELLITE_ROOM.0;
+                for child in &graph.read(cx).model().satellites {
+                    if child.parent == host {
+                        last += SATELLITE_ROOM.0;
+                        if child.id == *item {
+                            offset = Some(last);
+                        }
+                    }
+                }
+                Some(offset.unwrap_or(last) - last / 2.)
+            }
+            _ => None,
+        };
         let span = |shown: rho_ui_widgets::graph::View| {
             let y = |item| {
                 self.laid
@@ -458,6 +480,12 @@ impl Arranged {
                 // The widget places clients around their host, not in the spread.
                 Selection::Node(Item::Client(id, _) | Item::MoreClients(id)) => {
                     let top = y(&Item::Machine(id.clone()))?;
+                    if let Some(offset) = client_offset {
+                        let center =
+                            top + (self.laid.spread.card.height.0 / 2. + offset) * shown.zoom();
+                        // Keep the two-line name visible too, as in line_holds.
+                        return Some((center - shown.zoom(), center + shown.zoom()));
+                    }
                     let reach = SATELLITE_ROOM.0 * shown.zoom();
                     (top - reach, top + reach)
                 }
@@ -472,7 +500,6 @@ impl Arranged {
             };
             Some((top, last + self.laid.spread.card.height.0 * shown.zoom()))
         };
-        let graph = &view.machines.graph;
         if span(graph.read(cx).view(canvas))
             .is_some_and(|(top, bottom)| top < 0. || bottom > Canvas::room(canvas.view).height.0)
         {

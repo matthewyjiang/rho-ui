@@ -282,9 +282,9 @@ fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     ui.shot("client-details");
 }
 
-/// Twelve clients' names, each the client of a token `t{index}`, used a
+/// Client names, each the client of a token `t{index}`, used a
 /// minute apart, the first most recently.
-fn twelve_clients() -> McpServe {
+fn clients(count: usize) -> McpServe {
     let names = [
         "Claude Desktop",
         "Grok Bot",
@@ -299,7 +299,7 @@ fn twelve_clients() -> McpServe {
         "OpenHands",
         "Copilot",
     ];
-    let tokens = (0..names.len())
+    let tokens = (0..count)
         .map(|index| {
             let used = McpServeTokenUse::new(
                 ago(60 * (u64::try_from(index).expect("small") + 1)),
@@ -378,10 +378,10 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
     ] {
         // The daemons the page talks to, kept until it is done.
         let (mut ui, kept): (Harness, Box<dyn std::any::Any>) = if alone {
-            let (ui, kept) = open_alone(name, twelve_clients(), window);
+            let (ui, kept) = open_alone(name, clients(12), window);
             (ui, Box::new(kept))
         } else {
-            let (ui, kept) = open_serving(name, twelve_clients(), window);
+            let (ui, kept) = open_serving(name, clients(12), window);
             (ui, Box::new(kept))
         };
         let more = graph_element_id(GraphItem::MoreClients(MachineId::local()));
@@ -466,6 +466,25 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
         });
         drop(kept);
     }
+}
+
+#[test]
+fn a_panned_column_keeps_its_last_client_visible() {
+    let (mut ui, _kept) = open_alone("machine-client-column", clients(6), WIDE);
+    ui.wait_until("the last client", |window, _, _| {
+        is_visible(window, client("t5"))
+    });
+    ui.settle();
+    let start = ui.bounds_of("machine-graph").origin + point(px(24.), px(60.));
+    ui.act(|window, cx| window.drag(start, start + point(px(0.), px(90.)), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(client("t5"), cx));
+    ui.settle();
+    ui.act(|window, _| {
+        let last = window.find(client("t5"));
+        assert_eq!(last.selected(), Some(true));
+        assert!(last.bounds().bottom() <= window.find("machine-graph").bounds().bottom());
+    });
 }
 
 /// Pair device acts on the client inspector's host, not this machine.

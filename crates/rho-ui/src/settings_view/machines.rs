@@ -604,6 +604,9 @@ impl SettingsView {
                 let arranged = graph::arrange(self, room, cx);
                 let extra = arranged.extra_height(room, fill);
                 room.height += extra;
+                if self.machines.mcp.set_labels(arranged.labels) {
+                    self.sync_graph(cx);
+                }
                 if (inspector.is_some() || inspected.is_none())
                     && std::mem::take(&mut self.machines.reveal)
                 {
@@ -611,9 +614,6 @@ impl SettingsView {
                     self.machines
                         .view_scroll
                         .set_offset(point(Pixels::ZERO, -(down.0 * rem)));
-                }
-                if self.machines.mcp.set_labels(arranged.labels) {
-                    self.sync_graph(cx);
                 }
                 let drawn =
                     graph::machine_graph(self, arranged, inspected.as_ref(), room, &entity, cx);
