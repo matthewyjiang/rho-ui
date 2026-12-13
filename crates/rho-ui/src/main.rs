@@ -509,7 +509,13 @@ fn init(cx: &mut App, db: &StateDb) {
     right_panel::bind_pull_request_keys(cx);
     themes::install(cx);
     window_chrome::install(cx);
-    #[cfg(not(target_family = "wasm"))]
+    // Linux UI tests share one font database across all their windows.
+    #[cfg(all(test, target_os = "linux"))]
+    {
+        static SYMBOLS: std::sync::Once = std::sync::Once::new();
+        SYMBOLS.call_once(|| right_panel::add_symbols_font(cx));
+    }
+    #[cfg(not(any(target_family = "wasm", all(test, target_os = "linux"))))]
     right_panel::add_symbols_font(cx);
     // Notifications name the app (on Linux, `notify-rust`'s app name).
     // Not on Windows, where this sets the AppUserModelID, which would part

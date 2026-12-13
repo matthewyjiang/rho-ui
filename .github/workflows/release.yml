@@ -16,35 +16,22 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build:
-    name: ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: x86_64-linux
-          - os: macos-15
-            platform: aarch64-macos
-          - os: windows-2025
-            platform: x86_64-windows
-    runs-on: ${{ matrix.os }}
-    # Five runs of this took 14 to 25 minutes a job (runs 44955077449,
-    # 44957352847, 44962728276 twice, 44965686463).
+  # Build the browser once. On v0.11.0 through v0.16.0 it took 8 min
+  # on Linux and another 11 to 18 on macOS for the same target.
+  web:
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
-    defaults:
-      run:
-        shell: bash
-    # No version in the name, so scripts/install.sh and install.ps1 find
-    # the latest release's at releases/latest/download/NAME.
-    env:
-      NAME: rho-ui-${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
 
       # The About screen shows the crate's version, so a tag must name it.
-      - name: Check the tag against rho-ui's version
+      - &check-tag
+        name: Check the tag against rho-ui's version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/rho-ui/Cargo.toml)
           case "$GITHUB_REF_NAME" in
@@ -56,40 +43,59 @@ jobs:
           esac
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      # GPUI's system packages, Rust and Zig (.github/actions/setup).
       - uses: ./.github/actions/setup
-
-      # Apple's clang can't build for wasm32, as the web build's SQLite
-      # (sqlite-wasm-rs) must. xtask looks for Homebrew's `llvm`; the
-      # runner has `llvm@18`, so name its clang instead.
-      - name: Give the web build a clang for wasm
-        if: runner.os == 'macOS'
+      - &prepare
+        name: Fetch locked dependencies and list cached Zig packages
         run: |
-          llvm=$(brew --prefix llvm@18)
-          if [ ! -x "$llvm/bin/clang" ]; then
-            echo "::error::no clang in $llvm: name the Homebrew LLVM the runner image has now"
-            exit 1
-          fi
-          echo "CC_wasm32_unknown_unknown=$llvm/bin/clang" >> "$GITHUB_ENV"
-          echo "AR_wasm32_unknown_unknown=$llvm/bin/llvm-ar" >> "$GITHUB_ENV"
-
-      # The release builds what Cargo.lock says, or fails.
-      - run: cargo fetch --locked
-      # The build must take every Zig package from the Ghostty cache
-      # (.github/actions/ghostty); one it fetched names an option that
-      # action doesn't configure.
-      # RHO_UI_RELEASE makes a build that updates itself (app_update.rs).
-      - name: Build
-        env:
-          RHO_UI_RELEASE: "1"
-        run: |
+          cargo fetch --locked
           ls "$GHOSTTY_SOURCE_DIR/zig-pkg" > "$RUNNER_TEMP/zig-pkg-cached"
-          cargo xtask dist
+      - run: cargo xtask dist-web
+        env: &release-env
+          RHO_UI_RELEASE: "1"
+      - &check-ghostty
+        name: Check the build used only cached Zig packages
+        run: |
           ls "$GHOSTTY_SOURCE_DIR/zig-pkg" > "$RUNNER_TEMP/zig-pkg-built"
           if ! diff "$RUNNER_TEMP/zig-pkg-cached" "$RUNNER_TEMP/zig-pkg-built"; then
             echo "::error::the build fetched Zig packages the Ghostty cache lacks (above): fetch them in .github/actions/ghostty"
             exit 1
           fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-gz
+          path: target/web-gz/
+          if-no-files-found: error
+          compression-level: 0
+
+  unix:
+    needs: web
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: x86_64-linux
+          - os: macos-15
+            platform: aarch64-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    # The install scripts find the unversioned files at releases/latest/download/NAME.
+    env:
+      NAME: rho-ui-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+      - *check-tag
+      - uses: ./.github/actions/setup
+      - *prepare
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-gz
+          path: target/web-gz
+      # RHO_UI_RELEASE makes a build that updates itself (app_update.rs).
+      - run: cargo build --locked --release -p rho-ui --features web
+        env: *release-env
+      - *check-ghostty
 
       - name: Package for Linux
         if: runner.os == 'Linux'
@@ -114,21 +120,39 @@ jobs:
           cp LICENSE "$NAME/"
           ditto -c -k --keepParent "$NAME" "dist/$NAME.zip"
 
+      - &upload-package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  # Windows has no `rho-ui serve`, so it needn't wait for the web build.
+  windows:
+    name: x86_64-windows
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      NAME: rho-ui-x86_64-windows
+    steps:
+      - uses: actions/checkout@v7
+      - *check-tag
+      - uses: ./.github/actions/setup
+      - *prepare
+      - run: cargo build --locked --release -p rho-ui
+        env: *release-env
+      - *check-ghostty
       - name: Package for Windows
-        if: runner.os == 'Windows'
         run: |
           mkdir -p "$NAME" dist
           cp target/release/rho-ui.exe LICENSE "$NAME/"
           7z a -tzip "dist/$NAME.zip" "$NAME"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.NAME }}
-          path: dist/
-          if-no-files-found: error
+      - *upload-package
 
   release:
-    needs: build
+    needs: [unix, windows]
     runs-on: ubuntu-24.04
     # It took 12 to 17 seconds, uploading 118 MB, in the same runs.
     timeout-minutes: 5
@@ -137,6 +161,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: rho-ui-*
           path: dist
           merge-multiple: true
       - name: Publish the release

@@ -78,7 +78,7 @@ fn a_reasoning_change_on_its_way_changes_nothing_else() {
     ui.act(|window, cx| window.pointer_move(high, None, cx));
     ui.settle();
     let (before, mut changing) = screen(&mut ui);
-    let shot_before = ui.shot("before");
+    let shot_before = ui.save_shot("before");
 
     ui.fake().hold(Answers::Configures);
     ui.act(|window, cx| window.click("config-reasoning-high", cx));
@@ -103,7 +103,7 @@ fn a_reasoning_change_on_its_way_changes_nothing_else() {
         .map(|(path, _)| path)
         .collect();
     assert!(changed.is_empty(), "changed meanwhile: {changed:?}");
-    let shot_during = ui.shot("during");
+    let shot_during = ui.save_shot("during");
     // The button's label is shorter now: it keeps its right edge.
     changing.extend(changed_at);
     let scale = ui
