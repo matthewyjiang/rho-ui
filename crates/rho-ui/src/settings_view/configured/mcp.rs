@@ -136,6 +136,7 @@ pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx
 /// config… when `target` takes them.
 fn empty(machine: &str, target: Option<edit::Where>) -> SettingItem {
     let title = format!("No MCP servers on {machine}");
+    let keywords = target.as_ref().map(|_| actions::KEYWORDS);
     SettingItem::render(move |options, _, cx| {
         v_flex()
             .id("mcp-none")
@@ -161,6 +162,7 @@ fn empty(machine: &str, target: Option<edit::Where>) -> SettingItem {
                     .map(|target| actions::buttons(target, options.size())),
             )
     })
+    .keywords(keywords.into_iter().flatten())
 }
 
 /// How a session reaches `server`, as one line: where it comes from when

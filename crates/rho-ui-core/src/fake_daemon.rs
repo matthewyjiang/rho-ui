@@ -449,6 +449,7 @@ pub mod runtimes;
 mod search;
 mod secrets;
 mod service;
+pub use service::StreamPart;
 mod sessions;
 mod shell;
 mod started;

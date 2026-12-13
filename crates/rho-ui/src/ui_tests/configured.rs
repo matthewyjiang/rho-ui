@@ -164,8 +164,9 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     // Another project, whose hooks file doesn't parse, which disables the
     // user's.
     scroll_page(&mut ui, End::Top);
-    click_label(&mut ui, "Project: /w/a");
-    click_label(&mut ui, INVALID_HOOKS_WORKSPACE);
+    ui.click("configured-project");
+    ui.act(|window, cx| window.input(INVALID_HOOKS_WORKSPACE, cx));
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the read for it", |window, _, _| {
         is_visible(window, "mcp-config-docs")
     });
@@ -447,10 +448,10 @@ fn a_pasted_server_is_saved_with_its_values_in_the_store() {
     });
     let pasted = r#"{"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer lin_api"}}}}"#;
     ui.act(|window, cx| window.input(pasted, cx));
-    ui.wait_until("Continue", |window, _, _| {
+    ui.wait_until("Review server…", |window, _, _| {
         window.find("mcp-paste-continue").disabled() != Some(true)
     });
-    shot_dialog(&mut ui, "Continue", "mcp-paste");
+    shot_dialog(&mut ui, "Review server…", "mcp-paste");
     ui.click("mcp-paste-continue");
     wait_gone(&mut ui, "mcp-paste");
     ui.wait_until("Add server, filled in", |window, _, _| {
@@ -627,6 +628,12 @@ fn a_server_menu_tests_it_as_saved() {
             .expect("window is open")
     };
     let before = notifications(&mut ui);
+    ui.click("mcp-edit-docs");
+    ui.wait_until("the saved command", |window, _, _| {
+        is_visible(window, "mcp-command")
+    });
+    ui.click("mcp-cancel");
+    wait_gone(&mut ui, "mcp-form");
     let test_docs = |ui: &mut Harness| {
         reveal(ui, "mcp-menu-docs");
         ui.click("mcp-menu-docs");

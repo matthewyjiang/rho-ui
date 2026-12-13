@@ -145,6 +145,8 @@ gpui_kit::actions!(
         NewSession,
         /// Stop the running turn in the focused session.
         StopTurn,
+        /// Cycle output streaming without saving.
+        CycleStreaming,
         /// Find text in the focused session's transcript.
         FindInTranscript,
         /// Find the saved sessions whose conversation holds some text.
@@ -509,7 +511,13 @@ fn init(cx: &mut App, db: &StateDb) {
     right_panel::bind_pull_request_keys(cx);
     themes::install(cx);
     window_chrome::install(cx);
-    #[cfg(not(target_family = "wasm"))]
+    // Linux UI tests share one font database across all their windows.
+    #[cfg(all(test, target_os = "linux"))]
+    {
+        static SYMBOLS: std::sync::Once = std::sync::Once::new();
+        SYMBOLS.call_once(|| right_panel::add_symbols_font(cx));
+    }
+    #[cfg(not(any(target_family = "wasm", all(test, target_os = "linux"))))]
     right_panel::add_symbols_font(cx);
     // Notifications name the app (on Linux, `notify-rust`'s app name).
     // Not on Windows, where this sets the AppUserModelID, which would part
@@ -543,6 +551,9 @@ fn init(cx: &mut App, db: &StateDb) {
     ]);
     cx.bind_keys([
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
+        // Option+S types ß on macOS, including in a browser.
+        #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+        KeyBinding::new("alt-s", CycleStreaming, Some("SessionView")),
         // The terminal takes these keys for the program in it: Tab moves the
         // keyboard elsewhere, and off macOS, where the app's shortcuts take
         // Ctrl, those are the shell's (Ctrl+B, Ctrl+F and Ctrl+N move the

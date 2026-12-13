@@ -1,6 +1,6 @@
 //! Paste config…: a dialog that reads the JSON a server's README gives,
 //! or a `[mcp.servers]` table ([`rho_ui_core::paste_mcp_config`]), says
-//! what it found as the user pastes, and on Continue opens Add server…
+//! what it found as the user pastes, and on Review server… opens Add server…
 //! filled in with it. Nothing is written until that dialog saves.
 
 use std::cell::Cell;
@@ -143,7 +143,7 @@ impl Render for PasteConfig {
                     .id("mcp-paste-found")
                     .test_support()
                     .gap(space::PART)
-                    .text_xs()
+                    .text_sm()
                     .text_color(color)
                     .child(Icon::new(icon).xsmall())
                     .child(said)
@@ -161,7 +161,7 @@ impl Render for PasteConfig {
                     .child(
                         Button::new("mcp-paste-continue")
                             .primary()
-                            .label("Continue")
+                            .label("Review server…")
                             .disabled(read.is_err())
                             .on_click(move |_, window, cx| {
                                 let _ = view.update(cx, |this, cx| this.proceed(window, cx));

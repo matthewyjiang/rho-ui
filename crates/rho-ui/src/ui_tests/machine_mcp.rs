@@ -14,7 +14,7 @@ use rho_ui_core::{
 };
 
 use super::devices::TOKEN;
-use super::machine_graph::{geometry, WIDE};
+use super::machine_graph::{assert_clear, WIDE};
 use super::machine_links::{chip, linking, node, open_machines, two_hours_ago};
 use super::*;
 use crate::settings_view::{graph_element_id, GraphItem};
@@ -230,23 +230,29 @@ fn a_machine_serving_mcp_shows_its_server_and_clients() {
 }
 
 /// Selecting Grok Bot lights it, workstation, mac, lab-gpu-1 and both
-/// links, and fades vps, the phone and Claude Desktop, without moving a
+/// links, and fades vps, the phone and Claude Desktop, without obscuring a
 /// card; the inspector lists the machines its token reaches.
 #[test]
 fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     let (mut ui, _kept) = open_workstation("machine-mcp-client", ago(5 * 3600));
     let ids = ["local", "mac", "vps", "lab-gpu-1"];
-    let mut unselected = None;
-    ui.act(|window, _| unselected = Some(geometry(window, &ids)));
-    let unselected = unselected.expect("measured");
+    let graph = ui.bounds_of("machine-graph");
+    let start = graph.origin + point(px(24.), px(60.));
+    let down = graph.bottom() - ui.bounds_of(client("grok")).bottom() - px(20.);
+    ui.act(|window, cx| window.drag(start, start + point(px(0.), down), cx));
+    ui.settle();
     ui.act(|window, cx| window.click(client("grok"), cx));
     ui.wait_until("Grok Bot in the inspector", |window, _, _| {
         is_visible(window, "mcp-client-about-local=grok")
     });
     ui.settle();
     ui.act(|window, _| {
+        assert!(
+            window.find(client("grok")).bounds().bottom()
+                <= window.find("machine-graph").bounds().bottom()
+        );
         assert_eq!(window.find(client("grok")).selected(), Some(true));
-        assert_eq!(geometry(window, &ids), unselected, "the graph as it was");
+        assert_clear(window, &ids);
         let described = |id: ElementId| window.find(id).description().map(str::to_owned);
         let lit = Some("On Grok Bot's path".to_owned());
         for id in [
@@ -276,9 +282,9 @@ fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     ui.shot("client-details");
 }
 
-/// Twelve clients' names, each the client of a token `t{index}`, used a
+/// Client names, each the client of a token `t{index}`, used a
 /// minute apart, the first most recently.
-fn twelve_clients() -> McpServe {
+fn clients(count: usize) -> McpServe {
     let names = [
         "Claude Desktop",
         "Grok Bot",
@@ -293,7 +299,7 @@ fn twelve_clients() -> McpServe {
         "OpenHands",
         "Copilot",
     ];
-    let tokens = (0..names.len())
+    let tokens = (0..count)
         .map(|index| {
             let used = McpServeTokenUse::new(
                 ago(60 * (u64::try_from(index).expect("small") + 1)),
@@ -372,10 +378,10 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
     ] {
         // The daemons the page talks to, kept until it is done.
         let (mut ui, kept): (Harness, Box<dyn std::any::Any>) = if alone {
-            let (ui, kept) = open_alone(name, twelve_clients(), window);
+            let (ui, kept) = open_alone(name, clients(12), window);
             (ui, Box::new(kept))
         } else {
-            let (ui, kept) = open_serving(name, twelve_clients(), window);
+            let (ui, kept) = open_serving(name, clients(12), window);
             (ui, Box::new(kept))
         };
         let more = graph_element_id(GraphItem::MoreClients(MachineId::local()));
@@ -460,4 +466,54 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
         });
         drop(kept);
     }
+}
+
+#[test]
+fn a_panned_column_keeps_its_last_client_visible() {
+    let (mut ui, _kept) = open_alone("machine-client-column", clients(6), WIDE);
+    ui.wait_until("the last client", |window, _, _| {
+        is_visible(window, client("t5"))
+    });
+    ui.settle();
+    let start = ui.bounds_of("machine-graph").origin + point(px(24.), px(60.));
+    ui.act(|window, cx| window.drag(start, start + point(px(0.), px(90.)), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(client("t5"), cx));
+    ui.settle();
+    ui.act(|window, _| {
+        let last = window.find(client("t5"));
+        assert_eq!(last.selected(), Some(true));
+        assert!(last.bounds().bottom() <= window.find("machine-graph").bounds().bottom());
+    });
+}
+
+/// Pair device acts on the client inspector's host, not this machine.
+#[test]
+fn pair_on_the_selected_clients_machine() {
+    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(linking());
+    let _bridge = FakeBridge::set_up(&remote, TOKEN);
+    remote.report_mcp_serve(serving(ago(3600)));
+    let mut ui = open_machines(
+        "machine-client-pair",
+        &local,
+        &[("box", Some(&remote))],
+        WIDE,
+        StateDb::in_memory(),
+    );
+    let client = graph_element_id(GraphItem::MoreClients(MachineId::from("box")));
+    ui.wait_until("the remote client", |window, _, _| {
+        is_visible(window, client.clone())
+    });
+    ui.act(|window, cx| window.click(client, cx));
+    ui.wait_until("the remote inspector", |window, _, _| {
+        window
+            .try_find("settings-scope")
+            .is_some_and(|scope| scope.label() == Some("box"))
+    });
+    ui.click("machines-pair");
+    ui.wait_until("pairing on box", |window, _, _| {
+        assert!(window.try_find("machine-head-state-local").is_none());
+        window.try_find("pairing-string-box").is_some()
+    });
 }

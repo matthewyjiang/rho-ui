@@ -155,7 +155,7 @@ impl SettingsView {
             unread => return head.unlisted(unread, "agents"),
         };
         let shown = head.shown();
-        let new_agent = self.new_agent_item(&head.spot, shown.home);
+        let new_agent = self.new_agent_item(&head.spot, shown.home, listed.agents.len());
         let groups = Rows {
             view: self,
             configured: head.configured,
@@ -171,7 +171,7 @@ impl SettingsView {
 
     /// New agent…, which starts a session in the project shown, else in
     /// the machine's home, that asks what the agent is for.
-    fn new_agent_item(&self, spot: &Spot, home: Option<&Path>) -> SettingItem {
+    fn new_agent_item(&self, spot: &Spot, home: Option<&Path>, count: usize) -> SettingItem {
         let place = spot
             .workspace
             .clone()
@@ -184,7 +184,7 @@ impl SettingsView {
                 .primary()
                 .with_size(options.size())
                 .icon(Lucide::Plus)
-                .label("New agent…")
+                .label("New agent in session…")
                 .disabled(place.is_none())
                 .on_click(move |_, window, cx| {
                     if let Some(place) = place.clone() {
@@ -193,7 +193,15 @@ impl SettingsView {
                     }
                 })
         });
-        SettingItem::new("Create an agent", field)
+        SettingItem::new(
+            if count == 1 {
+                "1 agent".to_owned()
+            } else {
+                format!("{count} agents")
+            },
+            field,
+        )
+        .keywords(["Create an agent", "New agent", "Create in a new session"])
     }
 }
 
@@ -408,9 +416,10 @@ fn unset_model(agent: &AgentInfo) -> &'static str {
 /// default" for the model its definition names.
 fn model_line(agent: &AgentInfo, previews: Previews) -> Option<String> {
     let model = match (&agent.model_override, agent.access) {
-        (None, AgentAccess::ModelOnly) => declared(&agent.model),
-        // The picker shows it.
-        (_, AgentAccess::Internal | AgentAccess::ModelOnly) => None,
+        (Some(_), AgentAccess::Internal | AgentAccess::ModelOnly) => {
+            Some("Model override".to_owned())
+        }
+        (None, AgentAccess::Internal) => None,
         (Some(_), _) => Some(format!("{} (override)", model_text(agent))),
         (None, _) => declared(&agent.model),
     };

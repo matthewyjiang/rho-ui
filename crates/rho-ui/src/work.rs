@@ -31,7 +31,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    presentation, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, Step, ToolBody, ToolCall,
+    presentation, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, ToolBody, ToolCall,
     ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
 };
 
@@ -45,7 +45,9 @@ use crate::{
     sidebar,
     transcript::{
         find::{Field, Find, Marks},
-        message_style, small_text, Linked, Phase, IMAGE_HEIGHT,
+        message_style, small_text,
+        streaming::Release,
+        Linked, Phase, IMAGE_HEIGHT,
     },
 };
 
@@ -269,7 +271,7 @@ enum Details<'a> {
 /// by it.
 fn details(step: Step<'_>) -> Option<Details<'_>> {
     match step {
-        Step::Thought(thought) => Some(Details::Thought(thought.text())),
+        Step::Thought(thought) => Some(Details::Thought(thought)),
         Step::Tool(tool) => match tool.card().map(rho_ui_core::ToolCard::body)? {
             ToolBody::Markdown(text) => Some(Details::Markdown(text)),
             ToolBody::Code { language, text } => Some(Details::Code { language, text }),
@@ -432,8 +434,41 @@ pub(crate) enum BrowserCalls {
     Wait,
 }
 
+/// A work step with only the reasoning released for display.
+#[derive(Clone, Copy)]
+pub(crate) enum Step<'a> {
+    Thought(&'a str),
+    Tool(&'a ToolCall),
+}
+
+impl<'a> Step<'a> {
+    pub(crate) fn shown(entry: &'a Entry, ix: usize, release: Option<&Release>) -> Option<Self> {
+        Some(match entry.as_step()? {
+            rho_ui_core::Step::Thought(message) => {
+                Self::Thought(Release::shown(release, ix, message.text()))
+            }
+            rho_ui_core::Step::Tool(tool) => Self::Tool(tool),
+        })
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Thought(text) => {
+                let line = rho_ui_core::thought_line(text);
+                if line.is_empty() {
+                    "Thinking".into()
+                } else {
+                    line
+                }
+            }
+            Self::Tool(tool) => presentation::step_label(rho_ui_core::Step::Tool(tool)),
+        }
+    }
+}
+
 /// Everything a work row needs to draw.
 pub(crate) struct WorkRow<'a> {
+    pub(crate) release: Option<&'a Release>,
     pub(crate) entries: &'a [Entry],
     /// The first entry's index in the session.
     pub(crate) start: usize,
@@ -461,6 +496,7 @@ pub(crate) struct WorkRow<'a> {
 
 pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
     let WorkRow {
+        release,
         entries,
         start,
         steps: listed,
@@ -499,7 +535,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     browsing,
                     fetches,
                 };
-                Some(step(entry.as_step()?, state, &on_fold, cx))
+                Some(step(Step::shown(entry, ix, release)?, state, &on_fold, cx))
             })
     };
     if entries.len() == 1 {
@@ -507,14 +543,14 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
     }
 
     let summary = rho_ui_core::summary(entries);
-    let (icon, label) = match entries.last().and_then(Entry::as_step) {
+    let last = |entry| Step::shown(entry, start + entries.len() - 1, release);
+    let (icon, label) = match entries.last().and_then(last) {
         // Folded, the line shows what runs now; listed, that step is right
         // below, so the line sums up the row instead.
         Some(newest) if live && !listed.is_open() => (
             Spinner::new().xsmall().into_any_element(),
-            waiting_label(newest, browsing.calls, cx).unwrap_or_else(|| {
-                ShimmerText::new(presentation::step_label(newest)).into_any_element()
-            }),
+            waiting_label(newest, browsing.calls, cx)
+                .unwrap_or_else(|| ShimmerText::new(newest.label()).into_any_element()),
         ),
         _ if live => (
             Spinner::new().xsmall().into_any_element(),
@@ -611,7 +647,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
     let (icon, has_details) = match step {
         Step::Thought(thought) => (
             lead_icon(Lead::Tool(ToolKind::Think), cx),
-            !thought.text().trim().is_empty(),
+            !thought.trim().is_empty(),
         ),
         Step::Tool(tool) => (
             status_icon(tool, cx),
@@ -635,7 +671,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
     // An open thought's text is right below, so its line just says so.
     let label: SharedString = match step {
         Step::Thought(_) if details.is_open() => "Thought".into(),
-        _ => presentation::step_label(step).into(),
+        _ => step.label().into(),
     };
     let marks = state.find.marks(ix, Field::Line, cx);
     let label = if let Some(waiting) = waiting_label(step, state.browsing.calls, cx) {
@@ -1271,7 +1307,7 @@ pub(crate) fn searched(step: Step<'_>) -> Vec<(Field, Cow<'_, str>)> {
         Step::Thought(_) => return Vec::new(),
         Step::Tool(tool) => tool,
     };
-    let mut texts = vec![(Field::Line, Cow::Owned(presentation::step_label(step)))];
+    let mut texts = vec![(Field::Line, Cow::Owned(step.label()))];
     let command = presentation::full_title(tool).map(shown_tail);
     texts.extend(command.map(|title| (Field::Command, Cow::Borrowed(title))));
     let notes = note_texts(tool).enumerate();

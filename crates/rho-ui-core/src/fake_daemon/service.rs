@@ -329,6 +329,7 @@ pub(super) fn start_prompt(
         "/handoff" => Some(FakeSession::restart),
         "long" => Some(FakeSession::long),
         "flaky" => Some(FakeSession::flaky),
+        "stream" => Some(start_stream),
         "figures" => Some(FakeSession::figures),
         _ => None,
     };
@@ -375,6 +376,76 @@ pub(super) fn start_prompt(
         .unwrap_or_else(|| (ls_approval(&session.cwd), None));
     session.ask(params, (turn, prompter), ask, timeout, holders);
     Ok(SessionPromptResponse { turn: turn_id })
+}
+
+fn start_stream(session: &mut FakeSession, turn: Turn, echo: SessionEvent) {
+    session.turn = Some(turn);
+    session.state(JobState::Running);
+    session.publish(echo);
+    session.publish(SessionEvent::ProviderRequest);
+}
+
+impl super::FakeDaemon {
+    /// Advance the prompt "stream" by one event, leaving time to draw it.
+    ///
+    /// # Panics
+    /// If `id` has no turn running.
+    pub fn stream(&self, id: &super::UiSessionId, event: StreamPart<'_>) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id.as_str()).expect("a test session");
+        let turn = &session.turn.as_ref().expect("a streaming turn").id;
+        match event {
+            StreamPart::Thought(text) => session.publish(SessionEvent::ThoughtChunk {
+                message: MessageId::new(format!("th-{turn}")),
+                text: text.to_owned(),
+            }),
+            StreamPart::Reply(text) => session.say(&format!("m-{turn}"), text),
+            StreamPart::Tool => session.move_file(&format!("move-{turn}")),
+            StreamPart::Read => session.tool(
+                &super::ToolCallId::new(format!("read-{turn}")),
+                ("read_file(src/lib.rs)", ToolKind::Read),
+                ToolStatus::InProgress,
+                Vec::new(),
+                super::card(
+                    ToolStatus::InProgress,
+                    super::ToolFamily::FileCommand,
+                    super::ToolHeader::call("read_file", Some("src/lib.rs".into())),
+                ),
+            ),
+            StreamPart::CancelRead => {
+                session.cancelled(&super::ToolCallId::new(format!("read-{turn}")));
+            }
+            StreamPart::Done(text) => session.answered(text, rho_protocol::AnswerStop::EndTurn),
+            StreamPart::Failed => session.end_turn(
+                TurnOutcome::Failed {
+                    error: rho_protocol::TurnError {
+                        kind: rho_protocol::TurnErrorKind::Other,
+                        message: "Interrupted".into(),
+                    },
+                },
+                JobState::Failed,
+            ),
+        }
+    }
+}
+
+/// The event to send in the prompt "stream".
+#[derive(Clone, Copy, Debug)]
+pub enum StreamPart<'a> {
+    /// Append to this turn's reasoning.
+    Thought(&'a str),
+    /// Append to this turn's answer.
+    Reply(&'a str),
+    /// Begin a file read.
+    Read,
+    /// Update the earlier read in place.
+    CancelRead,
+    /// Hand off to a file edit.
+    Tool,
+    /// End with the complete answer.
+    Done(&'a str),
+    /// End without an answer.
+    Failed,
 }
 
 /// The refusal of a prompt the fake daemon never runs: "fail", refused

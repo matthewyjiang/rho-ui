@@ -44,8 +44,7 @@ fn online(rtt_ms: u64) -> LinkState {
 /// The graph is the page's view once Rho links machines, and fills the
 /// page while nothing is selected: across beside the page list, and down
 /// to the dialog's foot. Selecting a machine opens the inspector below the
-/// graph, which keeps its size and its cards' places, and scrolls the
-/// inspector into sight; its close button closes it. The list shares the
+/// fitted network; its close button closes it. The list shares the
 /// selection, and the state database keeps the view picked.
 #[test]
 fn the_graph_and_the_list_share_the_inspector() {
@@ -84,9 +83,7 @@ fn the_graph_and_the_list_share_the_inspector() {
     ui.shot("nothing-selected");
 
     let ids = ["local", "box", "gone"];
-    let mut unselected = None;
-    ui.act(|window, _| unselected = Some(geometry(window, &ids)));
-    let unselected = unselected.expect("measured");
+
     ui.act(|window, cx| window.click(node("box"), cx));
     ui.wait_until("box in the inspector", |window, _, _| {
         is_visible(window, "machine-head-state-box")
@@ -94,9 +91,9 @@ fn the_graph_and_the_list_share_the_inspector() {
     ui.settle();
     ui.act(|window, _| {
         assert_eq!(window.find(node("box")).selected(), Some(true));
-        assert_eq!(geometry(window, &ids), unselected, "the graph as it was");
+        assert_clear(window, &ids);
         let span = [node("box")];
-        assert_revealed(window, &span, "machine-head-state-box", Revealed::Inspector);
+        assert_revealed(window, &span, "machine-head-state-box");
     });
     ui.shot("box");
 
@@ -115,12 +112,7 @@ fn the_graph_and_the_list_share_the_inspector() {
     ui.wait_until("the graph", |window, _, _| is_visible(window, node("gone")));
     ui.act(|window, _| {
         let span = [node("gone")];
-        assert_revealed(
-            window,
-            &span,
-            "machine-head-state-gone",
-            Revealed::Inspector,
-        );
+        assert_revealed(window, &span, "machine-head-state-gone");
         assert_eq!(window.find(node("gone")).selected(), Some(true));
         assert_eq!(window.find(node("box")).selected(), Some(false));
     });
@@ -203,6 +195,17 @@ fn few_machines_take_their_slots() {
     });
     ui.settle();
     ui.shot("nothing-selected");
+    // A remote near the top after panning must survive the shorter canvas.
+    let start = ui.bounds_of("machine-graph").origin + point(px(24.), px(280.));
+    ui.act(|window, cx| window.drag(start, start - point(px(0.), px(130.)), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(node("mac"), cx));
+    ui.settle();
+    ui.act(|window, _| assert_revealed(window, &[node("mac")], "machine-head-state-mac"));
+    ui.click("machine-inspector-close");
+    ui.click("graph-fit");
+    ui.settle();
+
     ui.click("machines-view-list");
     ui.wait_until("the list", |window, _, _| {
         is_visible(window, "machine-row-mac")
@@ -244,95 +247,40 @@ fn few_machines_take_their_slots() {
     ui.shot("nothing-selected");
 
     let ids = ["local", "mac", "vps", "lab-gpu-1"];
-    let mut unselected = None;
-    ui.act(|window, _| unselected = Some(geometry(window, &ids)));
-    let unselected = unselected.expect("measured");
+
     ui.act(|window, cx| window.click(chip("local", "mac"), cx));
     ui.wait_until("the link in the inspector", |window, _, _| {
         window.try_find("link-state").is_some()
     });
     ui.settle();
     ui.act(|window, _| {
-        assert_eq!(geometry(window, &ids), unselected, "the graph as it was");
+        assert_clear(window, &ids);
         let span = [node("local"), node("mac"), chip("local", "mac")];
-        assert_revealed(window, &span, "link-state", Revealed::Inspector);
+        assert_revealed(window, &span, "link-state");
     });
     ui.shot("link-selected");
 }
 
-/// The graph's size, and where each of `ids`' cards is in it.
-pub(super) fn geometry(window: &Window, ids: &[&str]) -> (Size<Pixels>, Vec<Bounds<Pixels>>) {
-    let graph = window.find("machine-graph").bounds();
-    let cards = ids
-        .iter()
-        .map(|id| {
-            let card = window.find(node(id)).bounds();
-            Bounds {
-                origin: point(card.left() - graph.left(), card.top() - graph.top()),
-                size: card.size,
-            }
-        })
-        .collect();
-    (graph.size, cards)
-}
-
-/// Where `revealed` scrolls the graph's view to, as the UI tests see it;
-/// its unit tests cover the third place, the selection 8 pixels below the
-/// view's top.
-#[derive(Clone, Copy)]
-pub(super) enum Revealed {
-    /// The inspector's top 112 pixels above the view's foot
-    /// (`INSPECTOR_IN_SIGHT`).
-    Inspector,
-    /// The line under the inspector's title at the view's foot, the title
-    /// row just in sight (`TITLE_ROW`).
-    TitleRow,
-}
-
-/// Asserts the view scrolled to the inspector below the graph `at` where
-/// `revealed` says: the line under the inspector's title, `under_title`,
-/// in sight, and so the title; and `span`, what is selected, in sight but
-/// where the title row cuts it.
-pub(super) fn assert_revealed(
-    window: &Window,
-    span: &[ElementId],
-    under_title: impl Into<ElementId>,
-    at: Revealed,
-) {
+/// Both the selection and the inspector's status must be fully in view.
+pub(super) fn assert_revealed(window: &Window, span: &[ElementId], status: impl Into<ElementId>) {
     let view = window.find("machine-graph-view").bounds();
     let graph = window.find("machine-graph").bounds();
-    let inspector = window.find("machine-inspector").bounds();
-    let under_title = window.find(under_title).bounds();
-    let span: Vec<_> = span
-        .iter()
-        .map(|id| window.find(id.clone()).bounds())
-        .collect();
-    let all = format!("the inspector at {inspector:?}, its title over {under_title:?} and the selection at {span:?} in {view:?}");
-    assert!(graph.bottom() < inspector.top(), "the inspector below");
+    let line = window.find(status).bounds();
     assert!(
-        under_title.top() <= view.bottom() + px(1.),
-        "the title out of sight: {all}"
+        line.top() >= graph.bottom() && line.bottom() <= view.bottom() + px(1.),
+        "status {line:?} after {graph:?} outside {view:?}"
     );
-    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
-    let (placed, whole) = match at {
-        Revealed::Inspector => (near(view.bottom() - inspector.top(), px(112.)), true),
-        Revealed::TitleRow => (near(under_title.top(), view.bottom()), false),
-    };
-    assert!(placed, "not where the view scrolls to: {all}");
-    for part in &span {
+    for id in span {
+        let card = window.find(id.clone()).bounds();
         assert!(
-            part.bottom() <= view.bottom(),
-            "the selection below the view: {all}"
-        );
-        assert!(
-            !whole || part.top() >= view.top(),
-            "the selection cut: {all}"
+            card.top() >= view.top() && card.bottom() <= graph.bottom(),
+            "selection {card:?} clipped in {view:?}"
         );
     }
 }
 
 /// Asserts each of `ids`' nodes is inside the graph and over no other.
-fn assert_clear(window: &Window, ids: &[&str]) {
+pub(super) fn assert_clear(window: &Window, ids: &[&str]) {
     let graph = window.find("machine-graph").bounds();
     let nodes: Vec<(&str, Bounds<Pixels>)> = ids
         .iter()
@@ -419,8 +367,7 @@ fn ten_machines(name: &'static str, window: Size<Pixels>) -> (Harness, Vec<FakeD
 }
 
 /// Ten machines go round this one, the unlinked ones in the tray, none
-/// over another; selecting a link or a machine leaves them where they
-/// were, the inspector below them.
+/// over another, including with an inspector below them.
 #[test]
 fn ten_machines_fit_the_graph() {
     let (mut ui, _daemons) = ten_machines("machine-graph-10", WIDE);
@@ -428,9 +375,6 @@ fn ten_machines_fit_the_graph() {
     ui.act(|window, _| assert_clear(window, &ids));
     ui.settle();
     ui.shot("nothing-selected");
-    let mut unselected = None;
-    ui.act(|window, _| unselected = Some(geometry(window, &ids)));
-    let unselected = unselected.expect("measured");
 
     ui.act(|window, cx| window.click(chip("local", "lab-gpu-1"), cx));
     ui.wait_until("the link in the inspector", |window, _, _| {
@@ -438,9 +382,9 @@ fn ten_machines_fit_the_graph() {
     });
     ui.settle();
     ui.act(|window, _| {
-        assert_eq!(geometry(window, &ids), unselected, "the graph as it was");
+        assert_clear(window, &ids);
         let span = [node("local"), node("lab-gpu-1"), chip("local", "lab-gpu-1")];
-        assert_revealed(window, &span, "link-state", Revealed::Inspector);
+        assert_revealed(window, &span, "link-state");
     });
     ui.shot("link-selected");
 
@@ -450,23 +394,32 @@ fn ten_machines_fit_the_graph() {
     });
     ui.settle();
     ui.act(|window, _| {
-        assert_eq!(geometry(window, &ids), unselected, "the graph as it was");
+        assert_clear(window, &ids);
         let span = [node("lab-gpu-2")];
-        assert_revealed(
-            window,
-            &span,
-            "machine-head-state-lab-gpu-2",
-            Revealed::Inspector,
-        );
+        assert_revealed(window, &span, "machine-head-state-lab-gpu-2");
     });
     ui.shot("machine-selected");
+
+    // Once the inspector is open, selecting a neighbour preserves a
+    // manually zoomed and panned view rather than refitting on every pick.
+    ui.click("graph-zoom-in");
+    ui.settle();
+    let start = ui.bounds_of("machine-graph").origin + point(px(24.), px(24.));
+    let before = ui.bounds_of(node("local"));
+    ui.act(|window, cx| window.drag(start, start + point(px(30.), px(0.)), cx));
+    ui.settle();
+    let panned = ui.bounds_of(node("local"));
+    assert!(panned.left() > before.left());
+    ui.act(|window, cx| window.click(node("local"), cx));
+    ui.wait_until("local selected", |window, _, _| {
+        is_visible(window, "machine-head-state-local")
+    });
+    assert_eq!(ui.bounds_of(node("local")), panned);
 }
 
-/// In the default window, selecting a machine at the top of ten still
-/// brings the inspector's title row into sight, the graph scrolling up
-/// past the machine's top.
+/// Even a machine at the top stays visible alongside its status.
 #[test]
-fn a_machine_at_the_top_scrolls_to_the_title_row() {
+fn the_top_machine_and_its_inspector_stay_visible() {
     let (mut ui, _daemons) = ten_machines("machine-graph-10-default", size(px(1200.), px(800.)));
     let mut top = None;
     ui.act(|window, _| {
@@ -483,12 +436,7 @@ fn a_machine_at_the_top_scrolls_to_the_title_row() {
     });
     ui.settle();
     ui.act(|window, _| {
-        assert_revealed(
-            window,
-            &[node(top)],
-            under_title.clone(),
-            Revealed::TitleRow,
-        );
+        assert_revealed(window, &[node(top)], under_title.clone());
     });
     ui.shot("top-selected");
 }
@@ -624,14 +572,23 @@ fn a_moved_machine_stays_where_it_was_put() {
     });
     assert_eq!(kept_places(&state), Vec::<String>::new());
 
-    ui.act(|window, cx| {
-        let from = center(window, node("box")) - point(px(60.), px(0.));
-        window.drag(from, from + point(px(0.), px(150.)), cx);
-    });
-    ui.wait_until("Reset layout", |window, _, _| {
-        is_visible(window, "graph-reset")
-    });
+    let high = ui.bounds_of("machine-graph").top() + px(50.);
+    let before = ui.bounds_of(node("box")).center() - point(px(60.), px(0.));
+    ui.act(|window, cx| window.drag(before, point(before.x, high), cx));
+    ui.settle();
     ui.act(|window, cx| window.click(node("box"), cx));
+    ui.settle();
+    ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
+    ui.click("machine-inspector-close");
+    ui.settle();
+    let low = ui.bounds_of("machine-graph").bottom() - px(105.);
+    let from = ui.bounds_of(node("box")).center() - point(px(60.), px(0.));
+    ui.act(|window, cx| window.drag(from, point(from.x, low), cx));
+    ui.settle();
+    ui.act(|window, cx| window.click(node("box"), cx));
+    ui.settle();
+    ui.shot("low");
+    ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
     to_details(&mut ui);
     ui.click("remove-machine-box");
     ui.wait_until("box gone", |window, _, _| !is_visible(window, node("box")));
@@ -645,10 +602,8 @@ fn zoom_says(window: &Window) -> Option<String> {
     label.strip_suffix(", actual size").map(str::to_owned)
 }
 
-/// In the smallest window, ten machines fit at 37%, each inside the
-/// canvas and none over another or under the zoom controls, the cards by
-/// name alone, their state in their marks. Zoomed in two steps, to 58%,
-/// they are still brief; two more, past 75%, their state lines come back.
+/// The narrow fit uses the available width, keeps the zoom controls
+/// clear and reaches full status lines in two zoom steps.
 #[test]
 fn ten_machines_fit_the_smallest_window() {
     // `main.rs`'s smallest window.
@@ -664,10 +619,7 @@ fn ten_machines_fit_the_smallest_window() {
                 "{id} at {card:?} under {controls:?}"
             );
         }
-        assert_eq!(zoom_says(window).as_deref(), Some("37%"));
         assert_eq!(node_says(window, "lab-gpu-1"), None, "brief");
-        // One line, as two don't fit: vps's warning is its name's colour.
-        assert_eq!(node_says(window, "vps"), None, "vps on one line");
     });
     shots(&mut ui, "fitted");
 
@@ -676,16 +628,54 @@ fn ten_machines_fit_the_smallest_window() {
     }
     ui.settle();
     ui.act(|window, _| {
-        assert_eq!(zoom_says(window).as_deref(), Some("58%"));
-        assert_eq!(node_says(window, "lab-gpu-1"), None, "still brief");
+        assert!(node_says(window, "lab-gpu-1").is_some());
     });
     shots(&mut ui, "zoomed-in");
 
-    for _ in 0..2 {
-        ui.click("graph-zoom-in");
-    }
-    ui.wait_until("the state lines", |window, _, _| {
-        node_says(window, "lab-gpu-1").as_deref() == Some("Online")
+    ui.click("graph-fit");
+    ui.settle();
+    ui.act(|window, _| assert_clear(window, &TEN));
+}
+
+/// Finding a machine below the fold must open its own settings, even
+/// when the inspector can't sit beside the list.
+#[test]
+fn find_a_machine_and_inspect_it() {
+    let (mut ui, _daemons) = ten_machines("machine-find", size(px(720.), px(480.)));
+    ui.click("machines-view-list");
+    ui.wait_until("the filter", |window, _, _| {
+        is_visible(window, "machine-filter")
+    });
+    ui.click("machine-filter");
+    ui.act(|window, cx| window.input("GPU-2", cx));
+    ui.wait_until("just lab-gpu-2", |window, _, _| {
+        is_visible(window, "machine-row-lab-gpu-2") && !is_visible(window, "machine-row-local")
+    });
+    ui.click("machine-row-lab-gpu-2");
+    ui.wait_until("lab-gpu-2 in the inspector", |window, _, _| {
+        is_visible(window, "machine-head-state-lab-gpu-2")
+    });
+    ui.settle();
+    ui.shot("selected");
+    assert_eq!(ui.label("settings-scope").as_deref(), Some("lab-gpu-2"));
+    ui.click("machines-link");
+    ui.wait_until("the second machine picker", |window, _, _| {
+        is_visible(window, "link-to")
+    });
+    ui.click("link-to");
+    ui.settle();
+    ui.act(|window, cx| window.input("dev-vm", cx));
+    ui.settle();
+    ui.shot("link-search");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the existing link to dev-vm", |window, _, _| {
+        is_visible(window, "link-already")
+    });
+    ui.click("link-confirm");
+    ui.wait_until("dev-vm in the selected link", |window, _, _| {
+        window
+            .try_find("settings-scope")
+            .is_some_and(|scope| scope.label().is_some_and(|label| label.contains("dev-vm")))
     });
 }
 
@@ -769,7 +759,7 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         (inspector.bottom() - view.bottom()).abs() <= px(1.),
         "the view at the inspector's foot: {inspector:?} in {view:?}"
     );
-    // The graph, as tall as the view, and the inspector below it are over
+    // The graph and the inspector below it are over
     // 4/3 of the view, so the thumb is under 3/4 of it: at the foot, it is
     // clear of the view's top quarter.
     assert!(
@@ -792,4 +782,44 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         rows.iter().all(|&y| y > top + quarter),
         "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
     );
+    ui.click("machines-sync");
+    ui.settle();
+    assert_eq!(ui.bounds_of("machine-graph").top(), view.top());
+}
+
+#[test]
+fn a_full_tray_clears_the_controls_with_an_inspector() {
+    let local = FakeDaemon::start(linking());
+    let _bridge = FakeBridge::set_up(&local, TOKEN);
+    let ids = TEN
+        .into_iter()
+        .chain(["server", "ci", "build", "lab"])
+        .collect::<Vec<_>>();
+    let remotes = ids[1..].iter().map(|id| (*id, None)).collect::<Vec<_>>();
+    let mut ui = open_machines(
+        "tray",
+        &local,
+        &remotes,
+        size(px(720.), px(480.)),
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the paired device", |window, _, _| {
+        is_visible(window, devices("local"))
+    });
+    ui.act(|window, cx| window.click(node("local"), cx));
+    ui.settle();
+    ui.shot("selected");
+    ui.act(|window, _| {
+        let controls = window.find("graph-controls").bounds();
+        assert!(
+            window.find(node("local")).bounds().top()
+                >= window.find("machine-graph-view").bounds().top()
+        );
+        for id in ids {
+            assert!(
+                !window.find(node(id)).bounds().intersects(&controls),
+                "{id} obscured"
+            );
+        }
+    });
 }

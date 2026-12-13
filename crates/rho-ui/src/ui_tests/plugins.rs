@@ -71,14 +71,15 @@ fn open_plugins(ui: &mut Harness, project: Option<&str>) {
         is_visible(window, "plugins-add")
     });
     if let Some(project) = project {
-        pick_project(ui, "None", project);
+        pick_project(ui, project);
     }
 }
 
-/// Picks `project` in place of `shown` in the page's project picker.
-fn pick_project(ui: &mut Harness, shown: &str, project: &str) {
-    click_label(ui, &format!("Project: {shown}"));
-    click_label(ui, project);
+/// Picks `project` in the page's project picker.
+fn pick_project(ui: &mut Harness, project: &str) {
+    ui.click("configured-project");
+    ui.act(|window, cx| window.input(project, cx));
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the project's plugins", |window, _, _| {
         is_visible(window, "plugin-project-fmt")
     });
@@ -120,7 +121,7 @@ fn plugins_list_by_scope_with_their_status() {
     ui.shot("shadowed");
     scroll_page(&mut ui, End::Top);
 
-    pick_project(&mut ui, TRUSTED_PLUGINS_WORKSPACE, "/w/a");
+    pick_project(&mut ui, "/w/a");
     ui.wait_for_label("plugin-project-fmt", "fmt: Untrusted");
     ui.shot("untrusted");
 }
@@ -206,17 +207,8 @@ fn a_plugin_change_reaches_mcp_and_hooks() {
     ui.shot("mcp-empty");
 }
 
-/// A row's details stay a few lines tall however much its plugin brings:
-/// `pstack`'s three lines, each far wider than its row, stay a line each
-/// with Show all under them, as tall as `notes`' three lines and a Show all
-/// button. Only a row that cuts a line offers Show all, whose dialog lists
-/// every skill.
-///
-/// `notes` stands for a row that fits whatever font the machine draws the
-/// UI font with: its widest line is 229 px in `Noto Sans` and 252 px in
-/// `DejaVu Sans`, the fallback where `Noto Sans` isn't installed (as on CI),
-/// in the 385 px its lines get here (measured). `review`'s source line,
-/// 356 px and 393 px, fits in one and not the other.
+/// A long plugin record takes no more space than a short one. Details
+/// still show every skill the plugin supplies.
 #[test]
 fn a_long_plugin_row_is_capped_and_shows_all_in_a_dialog() {
     let mut ui = Harness::start("plugins-long", Script::default());
@@ -229,22 +221,25 @@ fn a_long_plugin_row_is_capped_and_shows_all_in_a_dialog() {
     ui.shot("capped");
     ui.act(|window, _| {
         let height = |id: &'static str| window.find(id).bounds().size.height;
-        let (pstack, notes, button) = (
+        let (pstack, notes) = (
             height("plugin-details-user-pstack"),
             height("plugin-details-user-notes"),
-            height(all),
         );
-        let off = (f32::from(pstack) - f32::from(notes + button)).abs();
+        let off = (f32::from(pstack) - f32::from(notes)).abs();
+        assert!(off < 1., "pstack's summary: {pstack:?}, notes' {notes:?}");
         assert!(
-            off < 1.,
-            "pstack's row is its three lines and Show all: {pstack:?}, notes' {notes:?}"
-        );
-        assert!(
-            window.try_find("plugin-details-user-notes-all").is_none(),
-            "notes' lines fit, so it has no Show all"
+            window.try_find("plugin-details-user-notes-all").is_some(),
+            "short records also offer details"
         );
     });
 
+    let pstack = listed(&ui, None, PluginScope::User, "pstack").expect("pstack is installed");
+    let skill = pstack.skills.last().expect("pstack provides skills");
+    ui.act(|window, cx| window.input(skill, cx));
+    ui.wait_until("matching plugin by skill", |window, _, _| {
+        is_visible(window, all) && window.try_find("plugin-details-user-notes").is_none()
+    });
+    ui.shot("filtered");
     ui.click(all);
     let skills = "plugin-full-user-pstack-Skills";
     ui.wait_until("the details dialog", |window, _, _| {
@@ -252,7 +247,6 @@ fn a_long_plugin_row_is_capped_and_shows_all_in_a_dialog() {
     });
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("all");
-    let pstack = listed(&ui, None, PluginScope::User, "pstack").expect("pstack is installed");
     assert_eq!(
         ui.label(skills),
         Some(format!("Skills: {}", pstack.skills.join(", "))),
