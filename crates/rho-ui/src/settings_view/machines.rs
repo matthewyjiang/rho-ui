@@ -454,7 +454,7 @@ impl SettingsView {
         .keywords(KEYWORDS);
         SettingPage::new("Machines")
             .icon(Lucide::Server)
-            .header_style(&super::page_header())
+            .header_style(&super::page_header().pb_3())
             .group(
                 // Unboxed: the view and the inspector draw their own.
                 SettingGroup::new()

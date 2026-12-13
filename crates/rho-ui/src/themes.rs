@@ -354,17 +354,25 @@ pub(crate) fn preview(theme: Rc<ThemeConfig>, cx: &mut App) {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Look {
     pub(crate) background: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) sidebar: Hsla,
     pub(crate) border: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) foreground: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) muted: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) secondary: Hsla,
     pub(crate) primary: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) green: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) red: Hsla,
     pub(crate) keyword: Hsla,
     pub(crate) string: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) function: Hsla,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) comment: Hsla,
 }
 
@@ -383,17 +391,25 @@ impl Look {
         };
         Self {
             background: resolved.background,
+            #[cfg(not(target_family = "wasm"))]
             sidebar: resolved.sidebar,
             border: resolved.border,
+            #[cfg(not(target_family = "wasm"))]
             foreground: resolved.foreground,
+            #[cfg(not(target_family = "wasm"))]
             muted: resolved.muted_foreground,
+            #[cfg(not(target_family = "wasm"))]
             secondary: resolved.secondary,
             primary: resolved.primary,
+            #[cfg(not(target_family = "wasm"))]
             green: resolved.green,
+            #[cfg(not(target_family = "wasm"))]
             red: resolved.red,
             keyword: token("keyword"),
             string: token("string"),
+            #[cfg(not(target_family = "wasm"))]
             function: token("function"),
+            #[cfg(not(target_family = "wasm"))]
             comment: token("comment"),
         }
     }

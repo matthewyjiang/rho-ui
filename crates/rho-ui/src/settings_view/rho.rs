@@ -14,12 +14,13 @@
 //! picker heads the page; this machine shows first. One that can't be
 //! reached says so instead of showing settings.
 
+use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     input::{Input, InputEvent, InputState, NumberInput},
     select::Select,
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem},
     switch::Switch,
     v_flex, ActiveTheme as _, Sizable as _,
 };
@@ -36,7 +37,7 @@ use rho_ui_core::{
 };
 
 use super::model_picker::ModelPickers;
-use super::{machine_picker, page_header, PickedMachine, SettingsView, CONTROL_REMS};
+use super::{machine_picker, PickedMachine, SettingsView, CONTROL_REMS};
 use crate::{
     machines::{unreachable_note, MachineId, Machines},
     rho_settings::{Loaded, RhoSettings},
@@ -281,7 +282,7 @@ impl SettingsView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> SettingPage {
+    ) -> Destination {
         let machine = self.rho_machine(cx);
         // The controls follow the machine picked since the last draw.
         if self.rho.controls_for.as_ref() != Some(&machine) {
@@ -290,9 +291,7 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let picker = machines
-            .several()
-            .then(|| machine_picker(machines, &machine, view, Self::pick_machine));
+        let page = rho_page().tools(machine_picker(machines, &machine, view, Self::pick_machine));
         let unreachable = unreachable_note(machines, &machine);
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = rho_settings
@@ -314,7 +313,7 @@ impl SettingsView {
             Ok(settings) => settings,
             Err(why) => {
                 notes.push(Note::Status(why));
-                return rho_page().groups(header_group(picker, notes));
+                return page.groups(header_group(notes));
             }
         };
 
@@ -336,13 +335,14 @@ impl SettingsView {
                 "Couldn't list the models Rho runs: {why}"
             )));
         }
+        if categories.is_empty() && notes.is_empty() {
+            notes.push(Note::Status(format!("No supported settings on {label}.")));
+        }
         let groups = categories
             .into_iter()
             .map(|(category, shown)| self.category_group(category, shown, settings, &machine))
             .collect::<Vec<_>>();
-        rho_page()
-            .groups(header_group(picker, notes))
-            .groups(groups)
+        page.groups(header_group(notes)).groups(groups)
     }
 
     /// The group of `category`'s settings `shown`: those outside a section
@@ -354,7 +354,7 @@ impl SettingsView {
         shown: Vec<&SettingSpec>,
         settings: &AgentSettings,
         machine: &MachineId,
-    ) -> SettingGroup {
+    ) -> Section {
         let mut sections: Vec<(Option<&str>, Vec<&SettingSpec>)> = vec![(None, Vec::new())];
         for spec in shown {
             let section = spec.section.as_deref();
@@ -363,7 +363,7 @@ impl SettingsView {
                 None => sections.push((section, vec![spec])),
             }
         }
-        let mut group = SettingGroup::new().title(category.label.clone());
+        let mut group = Section::named(category.label.clone());
         for (section, specs) in sections {
             if let Some(title) = section {
                 group = group.item(section_heading(title, &specs));
@@ -531,11 +531,8 @@ fn file_notes(
 }
 
 /// The rho settings page, before its groups.
-fn rho_page() -> SettingPage {
-    SettingPage::new("Rho")
-        .icon(Lucide::Bot)
-        .default_open(true)
-        .header_style(&page_header())
+fn rho_page() -> Destination {
+    Destination::new("Rho", Lucide::Bot)
 }
 
 /// The heading of section `title` within its category's group. It shows
@@ -568,39 +565,30 @@ fn has_control(kind: &SettingKind) -> bool {
     )
 }
 
-/// What heads the rho page: the machine picker, and what to say about
-/// the machine's settings. Nothing when there is neither.
-fn header_group(picker: Option<SettingItem>, notes: Vec<Note>) -> Option<SettingGroup> {
-    if picker.is_none() && notes.is_empty() {
+/// Notices above the machine’s settings, when present.
+fn header_group(notes: Vec<Note>) -> Option<Section> {
+    if notes.is_empty() {
         return None;
     }
-    let mut group = SettingGroup::new();
-    if let Some(picker) = picker {
-        group = group.item(picker);
-    }
-    if !notes.is_empty() {
-        let notes = std::rc::Rc::new(notes);
-        group = group.item(SettingItem::render(move |_, _, cx| {
-            let theme = cx.theme();
-            v_flex()
-                .id("rho-settings-notes")
-                .test_support()
-                .w_full()
-                .gap_1()
-                .text_sm()
-                .children(notes.iter().map(|note| {
-                    let (text, color) = match note {
-                        Note::Status(text) => {
-                            (SharedString::from(text.clone()), theme.muted_foreground)
-                        }
-                        Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
-                        Note::Problem(text) => (text.clone(), theme.danger),
-                    };
-                    div().text_color(color).child(text)
-                }))
-        }));
-    }
-    Some(group)
+    Some(Section::new().item(SettingItem::render(move |_, _, cx| {
+        let theme = cx.theme();
+        v_flex()
+            .id("rho-settings-notes")
+            .test_support()
+            .w_full()
+            .gap_1()
+            .text_sm()
+            .children(notes.iter().map(|note| {
+                let (text, color) = match note {
+                    Note::Status(text) => {
+                        (SharedString::from(text.clone()), theme.muted_foreground)
+                    }
+                    Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
+                    Note::Problem(text) => (text.clone(), theme.danger),
+                };
+                div().text_color(color).child(text)
+            }))
+    })))
 }
 
 /// Why the file's value of `spec` isn't used, if it isn't.

@@ -2,6 +2,7 @@
 //! its text pasted, shows the theme it holds or why it doesn't read, in
 //! plain words, and adds it to the custom themes folder as a new file.
 
+mod thumbnail;
 mod view;
 
 use std::{path::PathBuf, rc::Rc};

@@ -135,7 +135,7 @@ fn machine_row(
     busy: Option<&Busy>,
 ) -> AnyElement {
     let sync = sync.clone();
-    let dropdown = MachineDropdown::new(title, machines, shown, move |machine, cx| {
+    let dropdown = MachineDropdown::new(title, machines, shown, move |machine, _, cx| {
         sync.update(cx, |sync, cx| pick(sync, machine, cx));
     });
     let options = RenderOptions::new().with_disabled(busy.is_some());

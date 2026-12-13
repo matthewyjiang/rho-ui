@@ -3276,6 +3276,9 @@ fn settings_open_apply_and_close() {
         );
     });
 
+    check_settings_search(&mut ui);
+    open_settings_page(&mut ui, "Appearance");
+
     ui.cx.update(|cx| {
         let mut settings = cx.global::<Settings>().clone();
         settings.ui_scale = UiScale::from_percent(125).expect("125% is on offer");
@@ -3296,6 +3299,8 @@ fn settings_open_apply_and_close() {
         settings.appearance = Appearance::Light;
         settings.apply(cx);
     });
+    ui.frame();
+    ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("light");
 
     open_settings_page(&mut ui, "About");
@@ -3308,7 +3313,85 @@ fn settings_open_apply_and_close() {
     // Past the dialog's exit transition.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("settings closed", |window, _, _| {
-        !is_visible(window, "setting-ui-font")
+        !is_visible(window, "settings-view")
+    });
+}
+
+fn check_settings_search(ui: &mut Harness) {
+    ui.act(|window, cx| window.input("shell timeout", cx));
+    ui.wait_until("dynamic Rho setting with its target", |window, _, _| {
+        window.try_find_by_label("Shell timeout").is_some()
+    });
+    assert_eq!(ui.label("settings-scope").as_deref(), Some("local"));
+    ui.shot("filtered");
+    // At minimum height Tools is below the fold once the filter clears.
+    let original = ui
+        .cx
+        .update_window(ui.window, |_, window, cx| {
+            let original = window.viewport_size();
+            window.resize(size(original.width, px(480.)));
+            window.bounds_changed(cx);
+            original
+        })
+        .expect("open window");
+    click_label(ui, "Jump to section");
+    click_menu_item(ui, "Tools");
+    ui.wait_until(
+        "jump reveals the Shell editor beside the filtered setting",
+        |window, _, _| {
+            window.try_find_by_label("Shell").is_some_and(|input| {
+                window
+                    .find("settings-view")
+                    .bounds()
+                    .contains(&input.bounds().center())
+            })
+        },
+    );
+    ui.shot("jumped");
+    click_label(ui, "Shell");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| {
+        window.resize(original);
+        window.bounds_changed(cx);
+    });
+    ui.act(|window, cx| window.input("motion", cx));
+    ui.wait_until("only scrolling matches", |window, _, _| {
+        is_visible(window, "scroll-off") && !is_visible(window, "setting-ui-font")
+    });
+    ui.click("scroll-off");
+    ui.cx.update(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().smooth_scroll,
+            crate::settings::SmoothScroll::Off
+        );
+    });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("Escape cleared the search", |window, _, _| {
+        is_visible(window, "setting-ui-font")
+    });
+    ui.act(|window, cx| window.input("not-a-setting", cx));
+    ui.wait_until(
+        "no stale settings for an unmatched search",
+        |window, _, _| !is_visible(window, "scroll-off") && is_visible(window, "settings-view"),
+    );
+    ui.shot("no-match");
+    ui.act(|window, cx| window.press("escape", cx));
+    open_settings_page(ui, "Notifications");
+    ui.shot("notifications");
+    click_label(ui, "Desktop notifications: Needs you only");
+    ui.cx.update(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().notifications,
+            crate::settings::Notifications::NeedsYou
+        );
+    });
+    ui.click("reset");
+    ui.cx.update(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().notifications,
+            crate::settings::Notifications::default()
+        );
     });
 }
 
