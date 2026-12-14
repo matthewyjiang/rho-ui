@@ -909,7 +909,7 @@ mod tests {
         let set = SessionPullRequests::new(None, vec![linked("repo", 1, PullRequestState::Merged)]);
         let prs = |key: &SessionKey| (key.id.as_str() == "worker").then_some(&set);
         let orch = stream(&list);
-        assert_eq!(orch.workers, [] as [usize; 0]);
+        assert_eq!(orch.workers, Vec::<usize>::new());
         assert_eq!(
             list.stream_pr_sessions(&orch).cloned().collect::<Vec<_>>(),
             [id("orch"), id("worker")]
