@@ -147,6 +147,13 @@ fn a_leads_agents_rows_share_one_height() {
     fake.start_session("new-2", "w2", LONG_TITLE, Started::Working);
     fake.start_session("new-2", "w3", "Ship the parser", Started::Idle);
     fake.start_session("w1", "w4", "Write the lexer", Started::Working);
+    let lexer = linked_pr(
+        "github.com",
+        13,
+        "Write the lexer",
+        PullRequestLinkOrigin::Agent,
+    );
+    fake.edit_pull_requests(&SessionKey::local("w4").id, |set| set.linked.push(lexer));
     fake.run_on_claude("w2");
     let mut link = linked_pr(
         "github.com",
