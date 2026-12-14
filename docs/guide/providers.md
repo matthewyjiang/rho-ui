@@ -11,7 +11,15 @@ Sign-ins belong to each machine's Rho, and reach its sessions at once.
 - **In first-run setup, a server you run**, such as Ollama, is set up by its address, and its API key if it takes one. Rho UI writes the address to that machine's `config.toml` (`[providers.ollama]`) before it asks the server for its models, so it stays there even if the server didn't answer.
 - **A provider that takes neither a sign-in nor an address** isn't offered in first-run setup. Choose its model in Rho's terminal UI.
 
+## CLIProxyAPI
+
+The address is relative to the selected machine: `127.0.0.1` means that machine. Use the full API base, including any prefix and `/v1`. A blank key keeps the key for that address or uses none. Signing out removes the saved key, not the profile. Existing custom providers keep their own sign-in.
+
+Rho saves the profile before discovering models. A failed discovery or skipped quota setup doesn’t undo the save.
+
 ## CLIProxyAPI quota
+
+Monitoring requires a separate management key and a trusted v8 service with quota plugins. Set it up on the machine running Rho, using the dashboard URL or `/v8/management` root. The test checks advertised coverage, not remaining quota. Monitoring includes future eligible accounts.
 
 Quota comes from the selected machine's monitor, not your sign-in. A machine can share it with a paired device that can use the matching CLIProxyAPI models, even without an API key. Only **Refresh quota** asks the monitor for a reading. It doesn't fetch models or change the one you're using.
 

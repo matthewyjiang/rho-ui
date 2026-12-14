@@ -89,11 +89,11 @@ pub use daemon::{
     McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
     McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
     McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, ProxyQuota, PullRequestError, PushError, Report,
-    ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere,
-    RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing, SessionMark,
-    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
-    VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    PendingUpgrade, PluginError, PromptKey, ProxyQuota, ProxySetupError, PullRequestError,
+    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
+    RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing,
+    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
+    VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -176,9 +176,11 @@ pub use rho_protocol::{
 /// The auth profiles, logins and credential store [`Daemon`]'s sign-in
 /// methods speak of, as rho-protocol has them.
 pub use rho_protocol::{
-    AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, LoginId,
-    LoginOutcome, LoginPrompt, ProviderEntry, SignInMethod, StoreSelectedBy, UncheckedKey,
-    UncheckedReason,
+    AuthKind, AuthStatus, AuthSummary, CliProxyApiEndpoint, CliProxyApiKeyState,
+    CliProxyApiPreview, CliProxyApiSetResponse, CliProxyApiWire, CredentialStoreKind,
+    CredentialStoreStatus, LoginId, LoginOutcome, LoginPrompt, MonitorFailure, MonitorGetResponse,
+    MonitorPreview, MonitorState, MonitorValidateResponse, ProviderEntry, SignInMethod,
+    StoreSelectedBy, UncheckedKey, UncheckedReason,
 };
 /// Which daemon a machine runs ([`DaemonInfo::identity`]), how a session
 /// anywhere in the machines a person linked is named, a session another
