@@ -190,7 +190,12 @@ impl SessionList {
     /// intact. Never add a row for it or override a listed row's parent.
     pub(super) fn index_unlisted_workers(&mut self) {
         self.unlisted_workers.clear();
-        let listed: HashSet<_> = self.rows.iter().map(|row| &row.id).collect();
+        let listed: HashSet<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.saved || row.parent.is_some())
+            .map(|row| &row.id)
+            .collect();
         for (id, child) in &self.children {
             let Some(starter) = &child.starter else {
                 continue;
@@ -374,8 +379,10 @@ impl SessionList {
     /// Rolls up one independent PR per session. Use [`Self::linked_rollup`]
     /// when link identities are available.
     pub fn rollup(&self, stream: &Stream, pr: impl Fn(&SessionKey) -> Option<PrState>) -> Rollup {
-        let prs: Vec<_> = self.stream_pr_sessions(stream).filter_map(pr).collect();
-        self.stream_rollup(stream, &prs)
+        let mut sessions = self.stream_pr_sessions(stream).map(pr);
+        let own = sessions.next().flatten();
+        let prs: Vec<_> = own.into_iter().chain(sessions.flatten()).collect();
+        self.stream_rollup(stream, &prs, usize::from(own.is_some()))
     }
 
     /// Rolls up all distinct pull requests linked to a stream or its workers.
@@ -384,15 +391,18 @@ impl SessionList {
         stream: &Stream,
         prs: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
     ) -> Rollup {
-        let states = linked_states(self.stream_pr_sessions(stream).filter_map(prs));
-        self.stream_rollup(stream, &states)
+        let mut sessions = self.stream_pr_sessions(stream).map(prs);
+        let own = sessions.next().flatten();
+        let states = linked_states(own.into_iter().chain(sessions.flatten()));
+        self.stream_rollup(stream, &states, own.map_or(0, |set| set.linked.len()))
     }
 
-    fn stream_rollup(&self, stream: &Stream, prs: &[PrState]) -> Rollup {
+    fn stream_rollup(&self, stream: &Stream, prs: &[PrState], own: usize) -> Rollup {
         let head = &self.rows[stream.row];
         let workers: Vec<&Row> = stream.workers.iter().map(|&ix| &self.rows[ix]).collect();
         let has_workers = !workers.is_empty() || self.unlisted_workers.contains_key(&head.id);
-        let kind = if has_workers {
+        // An unlisted child only affects a solo worker if it adds a PR.
+        let kind = if prs.len() > own {
             StreamKind::Orchestrator
         } else {
             stream.kind
@@ -581,7 +591,7 @@ mod tests {
 
     use super::*;
     use crate::session_list::{
-        tests::{ended, here, id, job, mark, rebuild, saved, shown},
+        tests::{ended, here, id, job, live, mark, rebuild, saved, shown},
         Item, JobSession, SavedSession,
     };
 
@@ -957,6 +967,10 @@ mod tests {
             list.stream_pr_sessions(&orch).cloned().collect::<Vec<_>>(),
             [id("orch"), id("worker")]
         );
+        list.set_live(live("worker", None, Activity::Idle), 0, None, 11);
+        rebuild(&mut list, 11);
+        let orch = stream(&list);
+        assert_eq!(orch.workers, Vec::<usize>::new());
         assert_eq!(
             list.linked_rollup(&orch, prs),
             Rollup {
@@ -971,6 +985,28 @@ mod tests {
             Some(Progress::NoWorkers)
         );
         assert_eq!(list.linked_lead_summary(lead_index(&list), prs).total, 0);
+    }
+
+    /// An unlinked job-only child shouldn't turn its starter's draft into
+    /// an idle orchestration.
+    #[test]
+    fn a_solo_stream_keeps_its_own_pr_when_a_missing_child_has_no_links() {
+        let mut list = list_of(vec![lead(), under("solo", "lead", None)], &[], &[]);
+        let mut child = crate::Child::started(None);
+        child.starter = Some(id("solo").id);
+        list.set_children(&here(), HashMap::from([(id("worker"), child)]));
+        rebuild(&mut list, 10);
+        let mut draft = linked("repo", 7, PullRequestState::Draft);
+        draft.summary.as_mut().expect("read link").rollup = PullRequestRollup::None;
+        let set = SessionPullRequests::new(None, vec![draft]);
+        let rollup = list.linked_rollup(&stream(&list), |key| (*key == id("solo")).then_some(&set));
+        assert_eq!(
+            rollup,
+            Rollup {
+                progress: Some(Progress::Pr(7)),
+                phase: Phase::Draft
+            }
+        );
     }
 
     /// Folded, the leads' header counts the leads that wait on the person

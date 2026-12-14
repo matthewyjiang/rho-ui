@@ -1763,7 +1763,7 @@ mod tests {
         }
     }
 
-    fn live(text: &str, title: Option<&str>, activity: Activity) -> LiveSession {
+    pub(super) fn live(text: &str, title: Option<&str>, activity: Activity) -> LiveSession {
         LiveSession {
             id: id(text),
             cwd: PathBuf::from("/w"),

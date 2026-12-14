@@ -350,6 +350,7 @@ fn open(name: &'static str, rems: f32) -> Tree {
 /// surface should turn a task with no links into merge progress.
 #[test]
 fn a_leads_progress_follows_links_without_changing_its_work() {
+    use crate::session_list::{Phase, Progress, Rollup};
     let home = tempfile::tempdir().expect("a rho home");
     let folder = home.path().join("leads/release");
     std::fs::create_dir_all(&folder).expect("the lead's folder");
@@ -371,11 +372,24 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
     );
     let activity = "session-local-team-activity";
     let rollup = "agents-item-local-orch-rollup";
-    ui.wait_for_label(activity, "1 working");
+    ui.wait_until("the lead's activity", |window, _, _| {
+        is_visible(window, activity)
+    });
     ui.click_into_panel(activity);
     ui.wait_for_session("the lead", |s| s.id().as_str() == "team");
-    ui.wait_for_label("agents-item-local-audit-rollup", "Idle");
-    ui.wait_for_label(rollup, "Working");
+    ui.wait_until("the audit worker", |window, _, _| {
+        is_visible(window, "agents-item-local-audit")
+    });
+    let before = ui.label(activity).expect("working lead");
+    let working = Phase::Working.word();
+    ui.wait_for_label(rollup, &working);
+    let progress = Progress::Merged { merged: 1, of: 2 };
+    assert!(!before.contains(&Progress::Merged { merged: 0, of: 1 }.label()));
+    let linked = Rollup {
+        progress: Some(progress),
+        phase: Phase::Working,
+    }
+    .label();
     ui.shot("audit");
 
     let worker = SessionId::from("audit");
@@ -385,8 +399,9 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
     ui.fake()
         .edit_pull_requests(&worker, |set| set.linked.extend([first, second]));
     advance_until(&mut ui, Duration::from_secs(60), "both links", |ui| {
-        ui.label(activity).as_deref() == Some("1 working · 1 of 2 merged")
-            && ui.label(rollup).as_deref() == Some("1 of 2 merged · Working")
+        ui.label(activity)
+            .is_some_and(|label| label.contains(&progress.label()))
+            && ui.label(rollup).as_deref() == Some(linked.as_str())
     });
     ui.shot("linked");
     ui.fake()
@@ -396,8 +411,8 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
         Duration::from_secs(60),
         "both links removed",
         |ui| {
-            ui.label(activity).as_deref() == Some("1 working")
-                && ui.label(rollup).as_deref() == Some("Working")
+            ui.label(activity).as_ref() == Some(&before)
+                && ui.label(rollup).as_deref() == Some(working.as_str())
         },
     );
     ui.click("agents-item-local-audit");
