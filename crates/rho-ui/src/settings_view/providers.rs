@@ -356,7 +356,7 @@ impl SettingsView {
         // A store or a choice this version doesn't know is shown, not
         // changed.
         let known = STORES.iter().find(|(kind, _, _)| *kind == store.store);
-        let changeable = !self.providers.auths.read(cx).store_busy(machine)
+        let changeable = !self.providers.auths.read(cx).changing_profile(machine)
             && matches!(
                 store.selected_by,
                 StoreSelectedBy::Default | StoreSelectedBy::Config

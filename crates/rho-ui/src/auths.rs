@@ -242,6 +242,12 @@ enum Request {
     Logout,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreWrite {
+    Selection,
+    Profile,
+}
+
 /// One connected machine's sign-ins.
 struct MachineAuths {
     id: MachineId,
@@ -256,7 +262,7 @@ struct MachineAuths {
     notes: BTreeMap<String, Note>,
     /// Why the last change of credential store didn't land.
     store_problem: Option<SharedString>,
-    store_busy: bool,
+    store_write: Option<StoreWrite>,
 }
 
 /// Every connected machine's sign-ins. A machine that isn't connected has
@@ -360,7 +366,7 @@ impl Auths {
             busy: Vec::new(),
             notes: BTreeMap::new(),
             store_problem: None,
-            store_busy: false,
+            store_write: None,
         });
         self.refresh(machine, cx);
         self.read_providers(machine, cx);
@@ -410,7 +416,15 @@ impl Auths {
     /// Logout uses the effective store when processed. Keep the selector
     /// fixed while a provider write or a store change is in flight.
     pub(crate) fn store_busy(&self, machine: &MachineId) -> bool {
-        self.entry(machine).is_some_and(|entry| entry.store_busy)
+        self.entry(machine)
+            .is_some_and(|entry| entry.store_write.is_some())
+    }
+
+    /// Keep the selector mounted during its own request so it retains
+    /// keyboard focus. A profile write must instead freeze the destination.
+    pub(crate) fn changing_profile(&self, machine: &MachineId) -> bool {
+        self.entry(machine)
+            .is_some_and(|entry| entry.store_write == Some(StoreWrite::Profile))
     }
 
     /// Once sent, saving or signing out may finish after Settings closes.
@@ -423,16 +437,19 @@ impl Auths {
         cx: &mut Context<'_, Self>,
     ) -> futures::channel::oneshot::Receiver<T> {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let Some(entry) = self.entry_on(&machine, &daemon).filter(|e| !e.store_busy) else {
+        let Some(entry) = self
+            .entry_on(&machine, &daemon)
+            .filter(|e| e.store_write.is_none())
+        else {
             return rx;
         };
-        entry.store_busy = true;
+        entry.store_write = Some(StoreWrite::Profile);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let answer = write.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.entry_on(&machine, &daemon) {
-                    entry.store_busy = false;
+                    entry.store_write = None;
                     this.refresh(&machine, cx);
                     this.read_providers(&machine, cx);
                 }
@@ -789,10 +806,10 @@ impl Auths {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
-        if entry.store_busy {
+        if entry.store_write.is_some() {
             return;
         }
-        entry.store_busy = true;
+        entry.store_write = Some(StoreWrite::Selection);
         entry.store_problem = None;
         let daemon = entry.daemon.clone();
         let id = machine.clone();
@@ -802,7 +819,7 @@ impl Auths {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
-                entry.store_busy = false;
+                entry.store_write = None;
                 match chosen {
                     Ok(status) => entry.store = Some(status),
                     Err(error) => entry.store_problem = Some(error.to_string().into()),
