@@ -57,11 +57,11 @@ impl Diagnosis {
     }
 }
 
-struct Discard(Option<Dispatch>);
+struct Discard(Option<Rc<Session>>);
 impl Drop for Discard {
     fn drop(&mut self) {
         if let Some(send) = self.0.take() {
-            send(Intent::Discard);
+            send.discard();
         }
     }
 }

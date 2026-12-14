@@ -14,8 +14,7 @@
 
 mod limits;
 mod models;
-// Only headless tests can supply setup decisions until the typed API ships.
-#[cfg(test)]
+
 pub(crate) mod wizard;
 
 use std::collections::BTreeMap;
@@ -65,8 +64,9 @@ pub(super) struct ProvidersFields {
     /// The refreshes of each machine's model lists made here.
     model_refreshes: BTreeMap<MachineId, ModelRefresh>,
     quota: Option<limits::Quota>,
-    #[cfg(test)]
+
     wizard: Option<wizard::Wizard>,
+    load: Option<wizard::Load>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -135,8 +135,9 @@ impl ProvidersFields {
             adding_on: None,
             model_refreshes: BTreeMap::new(),
             quota: None,
-            #[cfg(test)]
+
             wizard: None,
+            load: None,
             _subscriptions: subscriptions,
         }
     }
@@ -232,7 +233,7 @@ impl SettingsView {
     ) -> Destination {
         let machine = self.providers_machine(cx);
         self.sync_quota(&machine, cx);
-        #[cfg(test)]
+
         self.sync_wizard(&machine, cx);
         self.sync_adding(&machine, cx);
         let view = cx.entity().downgrade();
@@ -267,60 +268,58 @@ impl SettingsView {
                     .groups(quota);
             }
         };
-        #[cfg(test)]
+
+        if let Some(load) = &self.providers.load {
+            if load.reading() {
+                return page
+                    .group(status(format!("Reading the sign-ins on {label}…")))
+                    .groups(quota);
+            }
+            if let Some(problem) = load.problem {
+                page = page.group(status(format!("CLIProxyAPI: {problem}")));
+            }
+        }
         let wizard = self.providers.wizard.as_ref();
-        #[cfg(test)]
-        let profiles: Vec<_> = profiles
+
+        let profiles = profiles
             .iter()
-            .filter(|profile| wizard.is_none() || profile.provider != "cliproxyapi")
-            .cloned()
-            .collect();
+            .filter(|profile| wizard.is_none() || profile.provider != "cliproxyapi");
         let adding = &self.providers.adding;
         let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
         let offered: Vec<AuthSummary> = profiles
-            .iter()
+            .clone()
             .filter(|profile| profile.status != AuthStatus::SignedIn && !is_adding(profile))
             .filter(|profile| matches!(profile.kind, AuthKind::ApiKey | AuthKind::Login))
             .cloned()
             .collect();
         let mut setup = Vec::new();
-        setup.extend(add_item(
-            &machine,
-            offered,
-            view.clone(),
-            #[cfg(test)]
-            wizard,
-        ));
+        setup.extend(add_item(&machine, offered, view.clone(), wizard));
         // Newest first, directly below the picker that focused its input.
         setup.extend(adding.iter().rev().filter_map(|adding| {
             let profile = profiles
-                .iter()
+                .clone()
                 .find(|profile| profile.auth == adding.auth)?;
             Some(self.profile_item(&machine, profile, &view, cx))
         }));
-        #[cfg(test)]
+
         let editor = wizard.and_then(|w| w.section(&view));
-        let connected: Vec<_> = profiles
-            .iter()
-            .filter(|profile| profile.status == AuthStatus::SignedIn)
-            .map(|profile| self.profile_item(&machine, profile, &view, cx))
-            .collect();
-        #[cfg(test)]
         let connected: Vec<_> = wizard
             .and_then(|w| w.connected(&view))
             .into_iter()
-            .chain(connected)
+            .chain(
+                profiles
+                    .filter(|profile| profile.status == AuthStatus::SignedIn)
+                    .map(|profile| self.profile_item(&machine, profile, &view, cx)),
+            )
             .collect();
-        if setup.is_empty() && connected.is_empty() {
+        if setup.is_empty() && connected.is_empty() && editor.is_none() {
             page = page.group(status(format!("Rho on {label} has no providers.")));
         }
         if !setup.is_empty() {
             page = page.group(Section::new().items(setup));
         }
-        #[cfg(test)]
-        {
-            page = page.groups(editor);
-        }
+
+        page = page.groups(editor);
         if !connected.is_empty() {
             page = page.group(Section::named("Connected").items(connected));
         }
@@ -382,7 +381,7 @@ impl SettingsView {
                 }
                 let auths = self.providers.auths.clone();
                 let target = machine.clone();
-                #[cfg(test)]
+
                 let view = cx.entity().downgrade();
                 choices::field(
                     "providers-store".into(),
@@ -397,7 +396,7 @@ impl SettingsView {
                         else {
                             return;
                         };
-                        #[cfg(test)]
+
                         let _ = view.update(cx, |this, _| {
                             if let Some(wizard) = &mut this.providers.wizard {
                                 wizard.review_store();
@@ -537,7 +536,7 @@ fn add_item(
     machine: &MachineId,
     mut offered: Vec<AuthSummary>,
     view: WeakEntity<SettingsView>,
-    #[cfg(test)] wizard: Option<&wizard::Wizard>,
+    wizard: Option<&wizard::Wizard>,
 ) -> Option<SettingItem> {
     let keywords: Vec<_> = offered
         .iter()
@@ -556,7 +555,7 @@ fn add_item(
             value: profile.auth.into(),
         })
         .collect();
-    #[cfg(test)]
+
     let (items, keywords, open) = wizard::offer(wizard, items, keywords, &view);
     if items.is_empty() {
         return None;
@@ -570,7 +569,6 @@ fn add_item(
         None,
         move |auth, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                #[cfg(test)]
                 if let Some(open) = &open {
                     if open.pick(auth, this, window, cx) {
                         return;

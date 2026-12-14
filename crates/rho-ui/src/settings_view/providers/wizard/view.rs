@@ -58,6 +58,7 @@ impl Wizard {
                             .ghost()
                             .with_size(o.size())
                             .label("Sign out")
+                            .tooltip("Remove the saved key for this address, not the profile")
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
                                 logout.start(Start::SignOut(auth.clone()), window, cx);
@@ -346,7 +347,7 @@ impl Form {
             ),
             KeyPrompt::ChooseStore(blank) => note(
                 "cp-key-status",
-                match blank{ Blank::Keep=>"Keep the saved API key",Blank::NoKey=>"No API key"},
+                match blank { Blank::Keep => "Keep the saved API key", Blank::NoKey => "No API key" },
                 "To enter a different key, choose a credential store below, then review the address.",
             ),
             _ => self.editor("API key (optional)", ""),

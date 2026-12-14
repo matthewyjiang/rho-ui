@@ -2,12 +2,14 @@
 //! choices; only the selected connection can supply the next confirmation.
 
 mod monitoring;
+mod session;
 mod view;
+use session::Session;
 
 use std::rc::Rc;
 
 use futures::channel::oneshot::{channel, Sender};
-use gpui_kit::{AppContext as _, AsyncWindowContext, Global, Task};
+use gpui_kit::{AppContext as _, AsyncWindowContext, Task};
 use rho_ui_core::Daemon;
 
 use super::*;
@@ -56,7 +58,7 @@ pub(crate) enum KeyPrompt {
 
 pub(crate) struct Discovery {
     pub profile: Profile,
-    pub models: Option<usize>,
+    pub models: Option<u32>,
     pub unchecked: bool,
 }
 
@@ -65,18 +67,22 @@ pub(crate) struct Discovery {
 pub(crate) enum Intent {
     Preview(Address, Sender<Result<(Address, KeyPrompt), &'static str>>),
     Save(Option<String>, Sender<Result<Discovery, &'static str>>),
-    Discover(Sender<Option<usize>>),
+    Discover(Sender<Option<u32>>),
     Reload(Sender<Option<Profile>>),
     SignOut(String, Sender<Result<Profile, &'static str>>),
     Inspect(Sender<Availability>),
     Destination(String, Sender<Result<(Inspection, String), Diagnosis>>),
     Test(String, Sender<Result<Coverage, Diagnosis>>),
     Enable(Sender<Result<bool, &'static str>>),
+    #[cfg(test)]
     Discard,
 }
 
+#[cfg(test)]
 pub(crate) type Dispatch = Rc<dyn Fn(Intent)>;
+#[cfg(test)]
 type OpenVisit = dyn Fn(&MachineId) -> Option<(Profile, Dispatch)>;
+#[cfg(test)]
 pub(crate) struct Mount(pub Rc<OpenVisit>);
 
 enum After {
@@ -90,64 +96,122 @@ enum Start {
     Monitor,
 }
 
-impl Global for Mount {}
+#[cfg(test)]
+impl gpui_kit::Global for Mount {}
 
 pub(super) struct Wizard {
     machine: MachineId,
-    daemon: Daemon,
     profile: Profile,
     stale: bool,
     saved: Option<String>,
     store: Option<CredentialStoreStatus>,
     store_version: Rc<()>,
-    send: Dispatch,
+    send: Rc<Session>,
     form: Option<Form>,
     running: Option<Task<()>>,
 }
 
-impl SettingsView {
-    pub(super) fn sync_wizard(&mut self, machine: &MachineId, cx: &App) {
-        let Some(mount) = cx.try_global::<Mount>() else {
-            return;
-        };
-        let Some(daemon) = self.providers_daemon(machine, cx) else {
-            self.providers.wizard = None;
-            return;
-        };
-        if let Some(w) = self
-            .providers
-            .wizard
-            .as_mut()
-            .filter(|w| w.machine == *machine && w.daemon.is_same_connection(&daemon))
-        {
-            let store = self.providers.auths.read(cx).store(machine);
-            if store != w.store.as_ref() {
-                w.store = store.cloned();
-                w.review_store();
-            }
-            return;
-        }
-        self.providers.wizard = (mount.0)(machine).map(|(profile, send)| Wizard {
-            machine: machine.clone(),
-            daemon,
-            profile,
-            stale: false,
-            saved: None,
-            store: self.providers.auths.read(cx).store(machine).cloned(),
-            store_version: Rc::default(),
-            send,
-            form: None,
-            running: None,
-        });
+pub(super) struct Load {
+    machine: MachineId,
+    daemon: Daemon,
+    task: Option<Task<()>>,
+    pub(super) problem: Option<&'static str>,
+}
+
+impl Load {
+    pub(super) fn reading(&self) -> bool {
+        self.task.is_some()
     }
 }
 
+impl SettingsView {
+    pub(super) fn sync_wizard(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(daemon) = self.providers_daemon(machine, cx) else {
+            self.providers.load = None;
+            self.providers.wizard = None;
+            return;
+        };
+        if self
+            .providers
+            .load
+            .as_ref()
+            .is_some_and(|load| load.machine == *machine && load.daemon.is_same_connection(&daemon))
+        {
+            if let Some(w) = &mut self.providers.wizard {
+                let store = self.providers.auths.read(cx).store(machine);
+                if store != w.store.as_ref() {
+                    w.store = store.cloned();
+                    w.review_store();
+                }
+            }
+            return;
+        }
+        self.providers.wizard = None;
+        #[cfg(test)]
+        let id = machine.clone();
+        let connection = daemon.clone();
+        let task = cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            let fixture = cx.update(|cx| cx.try_global::<Mount>().and_then(|mount| (mount.0)(&id)));
+            #[cfg(test)]
+            if let Some((profile, send)) = fixture {
+                let _ = this.update(cx, |this, cx| {
+                    this.loaded(
+                        Ok(Some(profile)),
+                        Session::fixture(connection, send, cx),
+                        cx,
+                    );
+                });
+                return;
+            }
+            let result = session::read(&connection).await;
+            let _ = this.update(cx, |this, cx| {
+                this.loaded(result, Session::new(connection, cx), cx);
+            });
+        });
+        self.providers.load = Some(Load {
+            machine: machine.clone(),
+            daemon,
+            task: Some(task),
+            problem: None,
+        });
+    }
+
+    fn loaded(
+        &mut self,
+        result: Result<Option<Profile>, &'static str>,
+        session: Session,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(load) = &mut self.providers.load else {
+            return;
+        };
+        load.task = None;
+        match result {
+            Ok(Some(profile)) => {
+                self.providers.wizard = Some(Wizard {
+                    machine: load.machine.clone(),
+                    profile,
+                    stale: false,
+                    saved: None,
+                    store: self.providers.auths.read(cx).store(&load.machine).cloned(),
+                    store_version: Rc::default(),
+                    send: Rc::new(session),
+                    form: None,
+                    running: None,
+                });
+            }
+            Err(problem) => load.problem = Some(problem),
+            Ok(None) => {}
+        }
+        cx.notify();
+    }
+}
 #[derive(Clone)]
 struct Visit {
     view: WeakEntity<SettingsView>,
     machine: MachineId,
-    daemon: Daemon,
-    send: Dispatch,
+    send: Rc<Session>,
 }
 
 impl Wizard {
@@ -164,16 +228,18 @@ impl Wizard {
         Visit {
             view: view.clone(),
             machine: self.machine.clone(),
-            daemon: self.daemon.clone(),
             send: Rc::clone(&self.send),
         }
     }
 }
 
 impl Visit {
+    fn local(&self) -> bool {
+        self.machine.is_local() && self.send.daemon.can_setup_monitor()
+    }
     fn current<'a>(&self, this: &'a mut SettingsView, cx: &App) -> Option<&'a mut Wizard> {
         let daemon = this.providers_daemon(&self.machine, cx)?;
-        if !daemon.is_same_connection(&self.daemon) {
+        if !daemon.is_same_connection(&self.send.daemon) {
             return None;
         }
         this.providers
@@ -207,12 +273,13 @@ impl Visit {
                     visit.inference(address, cx).await;
                 }
                 Start::Monitor => {
-                    if let Some(summary) = saved.filter(|_| visit.machine.is_local()) {
+                    if let Some(summary) = saved.filter(|_| visit.local()) {
                         visit.monitor(address.base, summary, cx).await;
                     }
                 }
             }
             visit.update(cx, |w, _, _| {
+                w.send.clear();
                 w.form = None;
                 w.running = None;
             });
@@ -248,11 +315,23 @@ impl Visit {
         request: impl FnOnce(Sender<T>) -> Intent,
     ) -> Option<T> {
         let (tx, rx) = channel();
-        self.update(cx, |w, _, _| {
+        let profile = self.update(cx, |w, _, _| {
             w.form = Some(Form::busy(label));
-            (self.send)(request(tx));
+            w.profile.clone()
         })?;
+        let intent = request(tx);
+        let changed = matches!(intent, Intent::Save(..) | Intent::SignOut(..));
+        self.send.run(profile, intent).await;
         let result = rx.await.unwrap_or(lost);
+        if changed {
+            let _ = self.view.update(cx, |this, cx| {
+                if self.current(this, cx).is_some() {
+                    this.providers
+                        .auths
+                        .update(cx, |a, cx| a.refresh(&self.machine, cx));
+                }
+            });
+        }
         self.update(cx, |_, _, _| {})?;
         Some(result)
     }
@@ -371,7 +450,7 @@ impl Visit {
         let base = saved.profile.address().base.clone();
         self.update(cx, |w, _, _| {
             w.profile = saved.profile;
-            if self.machine.is_local() {
+            if self.local() {
                 w.saved = Some(
                     if saved.unchecked {
                         "Provider saved · Discovery failed · API key not verified"
@@ -397,7 +476,7 @@ impl Visit {
         if saved.unchecked {
             summary.push_str(" · API key not verified");
         }
-        if self.machine.is_local() {
+        if self.local() {
             self.update(cx, |w, _, _| w.saved = Some(summary.clone()))?;
             self.monitor(base, summary, cx).await
         } else {

@@ -1,4 +1,4 @@
-//! The future setup adapter is a controlled UI boundary, not a simulated protocol.
+//! Controlled replies exercise the wizard through real Settings interactions.
 use super::*;
 use crate::settings_view::wizard::*;
 use std::collections::VecDeque;
