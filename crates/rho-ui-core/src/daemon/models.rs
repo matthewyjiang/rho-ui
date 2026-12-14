@@ -59,6 +59,32 @@ impl Daemon {
         failed.map_or(Ok(()), |why| Err(DaemonError::Refused(why)))
     }
 
+    /// Retry just the installed provider's chat discovery. Use the real
+    /// credential method or keyless method returned by the provider list.
+    ///
+    /// # Errors
+    /// Fails as [`Self::refresh_models`] does. A failed discovery has no count.
+    pub async fn discover_cliproxyapi(&self, auth: String) -> Result<Option<u32>, DaemonError> {
+        let target = ModelRefreshTarget {
+            provider: "cliproxyapi".into(),
+            auth,
+        };
+        let result = self.refresh(Some(target)).await?;
+        Ok(Self::cliproxyapi_count(&result.lists))
+    }
+
+    /// The count from this discovery, not from a cached list after failure.
+    pub fn cliproxyapi_count(lists: &[rho_protocol::ModelListRefresh]) -> Option<u32> {
+        lists.iter().find_map(|list| match list.outcome {
+            ModelRefreshOutcome::Refreshed { models }
+                if list.provider == "cliproxyapi" && list.list == ModelListKind::Chat =>
+            {
+                Some(models)
+            }
+            _ => None,
+        })
+    }
+
     async fn refresh(
         &self,
         only: Option<ModelRefreshTarget>,

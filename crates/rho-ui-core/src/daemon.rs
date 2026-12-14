@@ -86,6 +86,7 @@ use crate::{
 mod agents;
 mod auth;
 mod browser;
+mod cliproxyapi;
 mod commands;
 mod config_files;
 mod configured;
@@ -120,6 +121,7 @@ mod worktrees;
 pub use agents::AgentError;
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
+pub use cliproxyapi::ProxySetupError;
 pub use config_files::{HooksFileRead, TableRead};
 pub use devices::{DeviceError, PairedDevice};
 pub use history::HistoryError;
