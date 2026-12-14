@@ -92,7 +92,7 @@ fn keyless_setup() {
     let Intent::Discover(tx) = inbox.take(&mut ui) else {
         panic!("retry discovery only")
     };
-    tx.send(Some(2)).unwrap();
+    tx.send(Ok(Some(2))).unwrap();
     let Intent::Inspect(tx) = inbox.take(&mut ui) else {
         panic!()
     };
@@ -448,9 +448,23 @@ fn store_and_cancel() {
     scale_window(&mut ui, 100, (1200., 1200.));
     ui.click("providers-store-os");
     ui.wait_for_daemon("store changed", FakeDaemon::os_store_chosen);
+    let Intent::Reload(tx) = inbox.take(&mut ui) else {
+        panic!("new store needs a fresh method")
+    };
+    assert!(tx
+        .send(Some(Profile::Installed(model(), Some("current".into()))))
+        .is_ok());
     ui.wait_for_label("cp-next", "Continue");
     ui.click("cp-cancel");
-    ui.wait_until("canceled", |w, _, _| is_usable(w, "cp-edit"));
+    ui.wait_until("key available", |w, _, _| is_usable(w, "cp-sign-out"));
+    ui.click("providers-store-file");
+    let Intent::Reload(tx) = inbox.take(&mut ui) else {
+        panic!("check the file store")
+    };
+    assert!(tx.send(Some(Profile::Installed(model(), None))).is_ok());
+    ui.wait_until("no stored key", |w, _, _| {
+        !is_visible(w, "cp-sign-out") && is_usable(w, "cp-edit")
+    });
     ui.click("cp-edit");
     ui.wait_for_label("cp-next", "Continue");
     enter(&mut ui);
@@ -660,5 +674,120 @@ fn change_during_preview() {
     assert!(matches!(inbox.take(&mut ui), Intent::Discard));
     ui.act(|w, _| {
         assert!(!is_usable(w, "cp-edit") && !is_visible(w, "cp-monitor"));
+    });
+}
+
+/// A confirmed write can finish after the Settings visit. Its shared
+/// sign-in result must still arrive without opening Providers again.
+#[test]
+fn leaving_during_save() {
+    let fake = FakeDaemon::start(Script {
+        failed_provider_lists: 1,
+        ..Script::default()
+    });
+    fake.set_api_key(KEY_AUTH, None);
+    let mut ui = Harness::open(
+        "proxy-close",
+        fake.target(),
+        Some(fake),
+        Projects::default(),
+    );
+    let inbox = mount(&mut ui, Profile::New(address()));
+    let id = MachineId::local();
+    ui.wait_until("initial provider read failed", |_, cx, app| {
+        matches!(
+            app.auths().read(cx).providers(&id),
+            Some(crate::auths::Providers::Failed(_))
+        )
+    });
+    add(&mut ui);
+    ui.click("cp-next");
+    let Intent::Preview(a, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx.send(Ok((a, KeyPrompt::Optional))).is_ok());
+    ui.wait_for_label("cp-next", "Save and discover models");
+    ui.click("cp-next");
+    let Intent::Save(_, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    open_settings_page(&mut ui, "Appearance");
+    ui.wait_until("left providers", |w, _, _| !is_visible(w, "providers-add"));
+    ui.fake().set_api_key(KEY_AUTH, Some("fixture"));
+    assert!(
+        tx.send(Ok(Discovery {
+            profile: Profile::Installed(address(), None),
+            models: Some(1),
+            unchecked: false
+        }))
+        .is_ok(),
+        "navigation abandoned a submitted save"
+    );
+    ui.wait_until("both shared lists refreshed", |_, cx, app| {
+        let auths = app.auths().read(cx);
+        matches!(
+            auths.providers(&id),
+            Some(crate::auths::Providers::Ready(_))
+        ) && auths
+            .profile(&id, KEY_AUTH)
+            .is_some_and(|p| p.status == rho_ui_core::AuthStatus::SignedIn)
+    });
+    assert!(inbox.0.borrow().is_empty());
+}
+
+/// A profile changed elsewhere isn't a temporary failure to fetch models.
+#[test]
+fn discovery_conflict() {
+    let (mut ui, inbox) = start("proxy-conflict", Profile::Installed(model(), None));
+    ui.click("cp-edit");
+    ui.wait_for_label("cp-next", "Continue");
+    ui.click("cp-next");
+    inbox.preview(&mut ui, KeyPrompt::Optional);
+    ui.click("cp-next");
+    let Intent::Save(_, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Ok(Discovery {
+            profile: Profile::Installed(model(), None),
+            models: None,
+            unchecked: false
+        }))
+        .is_ok());
+    ui.wait_for_label("cp-next", "Retry discovery");
+    ui.click("cp-next");
+    let Intent::Discover(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    tx.send(Err("Provider changed")).unwrap();
+    let Intent::Reload(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx.send(Some(Profile::New(address()))).is_ok());
+    ui.wait_for_label("cp-next", "Done");
+    assert!(ui
+        .label("cp-summary")
+        .is_some_and(|s| s.contains("Provider changed")));
+    ui.click("cp-next");
+    add(&mut ui);
+    assert!(inbox.0.borrow().is_empty());
+}
+
+/// A separate provider setup read must not filter away an already loaded
+/// credential-store row while navigating to it from a global search.
+#[test]
+fn search_while_opening_providers() {
+    let fake = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open("proxy-find", fake.target(), Some(fake), Projects::default());
+    open_settings(&mut ui);
+    ui.wait_until("credential store loaded", |_, cx, app| {
+        app.auths().read(cx).store(&MachineId::local()).is_some()
+    });
+    ui.act(|w, cx| w.press("secondary-f", cx));
+    ui.act(|w, cx| w.input("file", cx));
+    ui.settle();
+    open_settings_page(&mut ui, "Providers");
+    ui.wait_until("store stays selected", |w, _, _| {
+        is_visible(w, "providers-store-os")
     });
 }

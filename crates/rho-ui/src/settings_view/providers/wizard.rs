@@ -67,7 +67,7 @@ pub(crate) struct Discovery {
 pub(crate) enum Intent {
     Preview(Address, Sender<Result<(Address, KeyPrompt), &'static str>>),
     Save(Option<String>, Sender<Result<Discovery, &'static str>>),
-    Discover(Sender<Option<u32>>),
+    Discover(Sender<Result<Option<u32>, &'static str>>),
     Reload(Sender<Option<Profile>>),
     SignOut(String, Sender<Result<Profile, &'static str>>),
     Inspect(Sender<Availability>),
@@ -106,6 +106,7 @@ pub(super) struct Wizard {
     saved: Option<String>,
     store: Option<CredentialStoreStatus>,
     store_version: Rc<()>,
+    checking_store: Option<Task<()>>,
     send: Rc<Session>,
     form: Option<Form>,
     running: Option<Task<()>>,
@@ -138,10 +139,13 @@ impl SettingsView {
             .is_some_and(|load| load.machine == *machine && load.daemon.is_same_connection(&daemon))
         {
             if let Some(w) = &mut self.providers.wizard {
-                let store = self.providers.auths.read(cx).store(machine);
-                if store != w.store.as_ref() {
-                    w.store = store.cloned();
-                    w.review_store();
+                let store = self.providers.auths.read(cx).store(machine).cloned();
+                if store != w.store {
+                    if w.store.is_some() {
+                        w.review_store();
+                        w.refresh_method(cx);
+                    }
+                    w.store = store;
                 }
             }
             return;
@@ -196,6 +200,7 @@ impl SettingsView {
                     saved: None,
                     store: self.providers.auths.read(cx).store(&load.machine).cloned(),
                     store_version: Rc::default(),
+                    checking_store: None,
                     send: Rc::new(session),
                     form: None,
                     running: None,
@@ -222,6 +227,35 @@ impl Wizard {
                 form.back();
             }
         }
+    }
+
+    fn refresh_method(&mut self, cx: &mut Context<'_, SettingsView>) {
+        let Profile::Installed(address, auth) = &mut self.profile else {
+            return;
+        };
+        *auth = None;
+        let expected = address.clone();
+        let visit = self.visit(&cx.entity().downgrade());
+        self.checking_store = Some(cx.spawn(async move |this, cx| {
+            let current = visit.send.reload().await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(w) = visit.current(this, cx) else {
+                    return;
+                };
+                w.checking_store = None;
+                if w.profile.address() == &expected {
+                    if let Some(Profile::Installed(actual, method)) =
+                        current.filter(|p| p.address() == &expected)
+                    {
+                        w.profile = Profile::Installed(actual, method);
+                    } else {
+                        w.stale = true;
+                        w.saved = None;
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn visit(&self, view: &WeakEntity<SettingsView>) -> Visit {
@@ -307,7 +341,7 @@ impl Visit {
 
     // Navigation cancels the visit. An unanswered request on the current
     // connection instead supplies the step's explicit failure outcome.
-    async fn request<T>(
+    async fn request<T: 'static>(
         &self,
         cx: &mut AsyncWindowContext,
         label: &'static str,
@@ -321,17 +355,29 @@ impl Visit {
         })?;
         let intent = request(tx);
         let changed = matches!(intent, Intent::Save(..) | Intent::SignOut(..));
-        self.send.run(profile, intent).await;
-        let result = rx.await.unwrap_or(lost);
-        if changed {
-            let _ = self.view.update(cx, |this, cx| {
-                if self.current(this, cx).is_some() {
-                    this.providers
-                        .auths
-                        .update(cx, |a, cx| a.refresh(&self.machine, cx));
-                }
-            });
-        }
+        let session = Rc::clone(&self.send);
+        let run = async move {
+            session.run(profile, intent).await;
+            rx.await.unwrap_or(lost)
+        };
+        let result = if changed {
+            let pending = self
+                .view
+                .update(cx, |this, cx| {
+                    this.providers.auths.update(cx, |auths, cx| {
+                        auths.profile_change(
+                            self.machine.clone(),
+                            self.send.daemon.clone(),
+                            run,
+                            cx,
+                        )
+                    })
+                })
+                .ok()?;
+            pending.await.ok()?
+        } else {
+            run.await
+        };
         self.update(cx, |_, _, _| {})?;
         Some(result)
     }
@@ -365,6 +411,7 @@ impl Visit {
                 if matches!(after, After::Write) || profile != w.profile {
                     w.saved = None;
                 }
+                w.checking_store = None;
                 w.profile = profile;
             } else {
                 w.saved = None;
@@ -385,6 +432,7 @@ impl Visit {
             .await?
         {
             Ok(profile) => self.update(cx, |w, _, _| {
+                w.checking_store = None;
                 w.profile = profile;
                 w.saved = None;
             }),
@@ -449,6 +497,7 @@ impl Visit {
     async fn saved(&self, saved: Discovery, cx: &mut AsyncWindowContext) -> Option<()> {
         let base = saved.profile.address().base.clone();
         self.update(cx, |w, _, _| {
+            w.checking_store = None;
             w.profile = saved.profile;
             if self.local() {
                 w.saved = Some(
@@ -465,9 +514,16 @@ impl Visit {
         while count.is_none() {
             self.ask(cx, Prompt::RetryDiscovery(saved.unchecked))
                 .await?;
-            count = self
-                .request(cx, "Discovering models…", None, Intent::Discover)
-                .await?;
+            count = match self
+                .request(cx, "Discovering models…", Ok(None), Intent::Discover)
+                .await?
+            {
+                Ok(count) => count,
+                Err(problem) => {
+                    self.recheck(problem, After::Preview, cx).await;
+                    return None;
+                }
+            };
         }
         let mut summary = match count? {
             1 => String::from("Provider saved · 1 model found"),

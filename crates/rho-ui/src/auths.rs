@@ -405,6 +405,33 @@ impl Auths {
         cx.notify();
     }
 
+    /// Once sent, saving or signing out may finish after Settings closes.
+    /// Refresh both consumers, but only on the connection that made the change.
+    pub(crate) fn profile_change<T: 'static>(
+        &mut self,
+        machine: MachineId,
+        daemon: Daemon,
+        write: impl std::future::Future<Output = T> + 'static,
+        cx: &mut Context<'_, Self>,
+    ) -> futures::channel::oneshot::Receiver<T> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        if self.entry_on(&machine, &daemon).is_none() {
+            return rx;
+        }
+        cx.spawn(async move |this, cx| {
+            let answer = write.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.entry_on(&machine, &daemon).is_some() {
+                    this.refresh(&machine, cx);
+                    this.read_providers(&machine, cx);
+                }
+            });
+            let _ = tx.send(answer);
+        })
+        .detach();
+        rx
+    }
+
     /// Reads `machine`'s profiles and credential store afresh. What is
     /// shown stays until they arrive.
     pub(crate) fn refresh(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {

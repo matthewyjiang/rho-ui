@@ -146,6 +146,16 @@ impl Session {
             .detach();
     }
 
+    pub(super) async fn reload(&self) -> Option<Profile> {
+        #[cfg(test)]
+        if let Some(send) = &self.fixture {
+            let (tx, rx) = channel();
+            send(Intent::Reload(tx));
+            return rx.await.ok().flatten();
+        }
+        read(&self.daemon).await.ok().flatten()
+    }
+
     pub(super) fn clear(&self) {
         self.confirmation.set(None);
     }
@@ -166,7 +176,7 @@ impl Session {
                 }
             }
             Intent::Reload(tx) => {
-                let _ = tx.send(read(&self.daemon).await.ok().flatten());
+                let _ = tx.send(self.reload().await);
             }
             Intent::Discover(tx) => {
                 let _ = tx.send(self.discover(&profile).await);
@@ -262,21 +272,24 @@ impl Session {
         read(&self.daemon).await?.ok_or(CHANGED)
     }
 
-    async fn discover(&self, profile: &Profile) -> Option<u32> {
-        let preview = self.daemon.cliproxyapi_preview(None).await.ok()??;
-        if Address::read(preview.current.as_ref()?)
-            .ok()?
-            .ne(profile.address())
-        {
-            return None;
+    async fn discover(&self, profile: &Profile) -> Result<Option<u32>, &'static str> {
+        let preview = self
+            .daemon
+            .cliproxyapi_preview(None)
+            .await
+            .map_err(guidance)?
+            .ok_or(CHANGED)?;
+        if &Address::read(preview.current.as_ref().ok_or(CHANGED)?)? != profile.address() {
+            return Err(CHANGED);
         }
         let kind = match preview.key_state {
             Key::Keyless => AuthKind::Keyless,
             Key::Stored | Key::Environment => AuthKind::ApiKey,
-            _ => return None,
+            Key::StoreUnavailable => return Err(guidance(Error::Store)),
+            _ => return Err(UPDATE),
         };
-        let auth = method(&self.daemon, kind).await?;
-        self.daemon.discover_cliproxyapi(auth).await.ok()?
+        let auth = method(&self.daemon, kind).await.ok_or(CHANGED)?;
+        Ok(self.daemon.discover_cliproxyapi(auth).await.ok().flatten())
     }
 
     async fn inspect(&self) -> Availability {

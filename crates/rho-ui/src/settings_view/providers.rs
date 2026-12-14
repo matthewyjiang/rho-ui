@@ -270,20 +270,20 @@ impl SettingsView {
         };
 
         if let Some(load) = &self.providers.load {
-            if load.reading() {
-                return page
-                    .group(status(format!("Reading the sign-ins on {label}…")))
-                    .groups(quota);
-            }
             if let Some(problem) = load.problem {
                 page = page.group(status(format!("CLIProxyAPI: {problem}")));
             }
         }
         let wizard = self.providers.wizard.as_ref();
 
+        let loading = self
+            .providers
+            .load
+            .as_ref()
+            .is_some_and(wizard::Load::reading);
         let profiles = profiles
             .iter()
-            .filter(|profile| wizard.is_none() || profile.provider != "cliproxyapi");
+            .filter(|profile| (!loading && wizard.is_none()) || profile.provider != "cliproxyapi");
         let adding = &self.providers.adding;
         let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
         let offered: Vec<AuthSummary> = profiles
