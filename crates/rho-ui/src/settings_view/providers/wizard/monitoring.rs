@@ -81,7 +81,7 @@ impl Visit {
                 return None;
             };
             url = input;
-            let mut discard = Discard(Some(Rc::clone(&self.send)));
+            let discard = Discard(Some(Rc::clone(&self.send)));
             let result = self
                 .request(cx, "Checking destination…", Err(Diagnosis::Lost), |tx| {
                     Intent::Destination(url.clone(), tx)
@@ -95,7 +95,7 @@ impl Visit {
                 }
             };
             if current.0 != base {
-                self.profile_changed(cx).await;
+                self.profile_changed("Monitoring not changed.", cx).await;
                 return None;
             }
             if initial.1 != current.1 {
@@ -141,42 +141,63 @@ impl Visit {
             ) {
                 continue;
             }
-            let enabled = self
-                .request(
-                    cx,
-                    "Enabling monitoring…",
-                    Err("The reply was lost."),
-                    Intent::Enable,
-                )
-                .await?;
-            discard.0 = None;
-            match enabled {
-                Ok(cleanup) => {
-                    self.enabled(cleanup.then_some("Monitoring enabled. Check the credential store for incomplete cleanup."), cx).await;
-                    return Some(());
+            initial = self.enable(&base, discard, cx).await?;
+        }
+    }
+
+    /// Only a user-requested retry continues the loop, with a fresh inspection.
+    async fn enable(
+        &self,
+        base: &str,
+        mut discard: Discard,
+        cx: &mut AsyncWindowContext,
+    ) -> Option<Inspection> {
+        let enabled = self
+            .request(
+                cx,
+                "Enabling monitoring…",
+                Err("The reply was lost."),
+                Intent::Enable,
+            )
+            .await?;
+        discard.0 = None;
+        self.refresh_snapshot(cx);
+        match enabled {
+            Ok(cleanup) => {
+                self.update(cx, |w, _, _| w.saved = None)?;
+                if cleanup {
+                    self.message(
+                        cx,
+                        "Monitoring enabled. Check the credential store for incomplete cleanup.",
+                    )
+                    .await;
                 }
-                Err(problem) => {
-                    initial = self.inspect(&base, problem, cx).await?;
-                    let status = match initial.1 {
+                None
+            }
+            Err(problem) => {
+                let uncertain = format!(
+                    "Enable not confirmed. {problem} The active key and address are unknown."
+                );
+                let initial = self.inspect(base, &uncertain, cx).await?;
+                let status = match initial.1 {
                         Association::ThisProfile => "Monitoring is associated with this profile. The active key and address can’t be confirmed.",
                         Association::Other => "A different monitor is active.",
                         Association::Off => "Monitoring is off.",
                     };
-                    self.ask(cx, Prompt::Recovery(format!("{problem} {status}")))
-                        .await?;
-                }
+                self.ask(cx, Prompt::Recovery(format!("{problem} {status}")))
+                    .await?;
+                Some(initial)
             }
         }
     }
-
-    async fn profile_changed(&self, cx: &mut AsyncWindowContext) {
+    async fn profile_changed(&self, context: &str, cx: &mut AsyncWindowContext) {
         self.update(cx, |w, _, _| {
             w.saved = None;
             w.stale = true;
         });
         self.message(
             cx,
-            "Provider changed. Reopen Providers before setting up quotas.",
+            &format!("{context} Provider changed. Reopen Providers before setting up quotas."),
         )
         .await;
     }
@@ -198,7 +219,7 @@ impl Visit {
         let reason = match inspected {
             Availability::Available(current) if current.0 == base => return Some(current),
             Availability::Available(_) => {
-                self.profile_changed(cx).await;
+                self.profile_changed(context, cx).await;
                 return None;
             }
             Availability::Inapplicable => "Monitoring requires a current local inference profile.",
@@ -219,16 +240,12 @@ impl Visit {
         None
     }
 
-    async fn enabled(&self, warning: Option<&str>, cx: &mut AsyncWindowContext) {
+    fn refresh_snapshot(&self, cx: &mut AsyncWindowContext) {
         let _ = self.view.update_in(cx, |this, _, cx| {
-            if let Some(wizard) = self.current(this, cx) {
-                wizard.saved = None;
+            if self.current(this, cx).is_some() {
                 this.providers.quota = None;
                 this.sync_quota(&self.machine, cx);
             }
         });
-        if let Some(warning) = warning {
-            self.message(cx, warning).await;
-        }
     }
 }

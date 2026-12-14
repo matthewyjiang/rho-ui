@@ -418,19 +418,26 @@ fn stale_and_remote() {
 fn store_and_cancel() {
     let (mut ui, inbox) = start("proxy-store", Profile::Installed(model(), None));
     ui.click("cp-edit");
-    for hint in [KeyPrompt::ChooseStore, KeyPrompt::Unavailable] {
+    for hint in [
+        KeyPrompt::ChooseStore(Blank::NoKey),
+        KeyPrompt::ChooseStore(Blank::Keep),
+        KeyPrompt::Unavailable,
+    ] {
         ui.wait_for_label("cp-next", "Continue");
         enter(&mut ui);
         let Intent::Preview(a, tx) = inbox.take(&mut ui) else {
             panic!()
         };
         let unavailable = matches!(hint, KeyPrompt::Unavailable);
+        let keep = matches!(hint, KeyPrompt::ChooseStore(Blank::Keep));
         assert!(tx.send(Ok((a, hint))).is_ok());
         if unavailable {
             ui.wait_for_label("cp-next", "Check address");
             ui.click("cp-next");
         } else {
             ui.wait_for_label("cp-next", "Save and discover models");
+            let message = ui.label("cp-key-status").expect("blank meaning");
+            assert!(message.contains(if keep { "Keep the saved" } else { "No API key" }));
             ui.click("cp-change");
         }
     }
@@ -487,7 +494,15 @@ fn uncertain_enable() {
     let Intent::Enable(tx) = inbox.take(&mut ui) else {
         panic!()
     };
+    let before = ui.fake().limits_reads().len();
     drop(tx);
+    ui.wait_for_daemon("passive reread", |f| f.limits_reads().len() > before);
+    assert_eq!(
+        ui.fake().limits_reads().last(),
+        Some(&rho_ui_core::fake_daemon::LimitsReadParams::snapshot(
+            rho_ui_core::fake_daemon::LimitsScope::Stored
+        ))
+    );
     ui.settle();
     assert!(
         matches!(inbox.0.borrow().front(), Some(Intent::Inspect(_))),
@@ -535,7 +550,7 @@ fn uncertain_enable() {
     ui.wait_for_label("cp-next", "Done");
     assert!(ui
         .label("cp-summary")
-        .is_some_and(|s| s.contains("Provider changed")));
+        .is_some_and(|s| s.contains("Provider changed") && s.contains("Enable not confirmed")));
     assert!(inbox.0.borrow().is_empty());
 }
 
@@ -560,6 +575,23 @@ fn resume_monitor_only() {
         .is_ok());
     ui.wait_for_label("cp-next", "Retry discovery");
     ui.click("cp-cancel");
+    ui.wait_until("resume or edit", |w, _, _| is_usable(w, "cp-monitor"));
+    ui.click("cp-edit");
+    ui.wait_for_label("cp-next", "Continue");
+    replace(&mut ui, "invalid");
+    enter(&mut ui);
+    let Intent::Preview(_, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx.send(Err("Invalid address")).is_ok());
+    let Intent::Reload(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Some(Profile::Installed(model(), Some("current".into()))))
+        .is_ok());
+    ui.wait_for_label("cp-next", "Done");
+    ui.click("cp-next");
     for (result, hint) in [
         (Availability::Unavailable, "connection"),
         (Availability::UpdateRequired, "Update Rho"),

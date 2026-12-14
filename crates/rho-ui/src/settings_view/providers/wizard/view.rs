@@ -291,7 +291,7 @@ impl Form {
                 fields.push(summary(destination, &association.binding(base)));
                 fields.push(self.editor(
                     "Management key",
-                    "Use a separate key, not your model API key. Only test a trusted service. The test reads its account inventory without saving.",
+                    "Not the model API key. This key may grant admin access. Trust the service and its plugins before testing. The test reads inventory without saving.",
                 ));
                 "Test connection"
             }
@@ -344,10 +344,10 @@ impl Form {
                 "Credential store unavailable",
                 "Choose a working store below, then check the address again.",
             ),
-            KeyPrompt::ChooseStore => note(
+            KeyPrompt::ChooseStore(blank) => note(
                 "cp-key-status",
-                "No API key",
-                "To add a key, choose a credential store below, then review the address.",
+                match blank{ Blank::Keep=>"Keep the saved API key",Blank::NoKey=>"No API key"},
+                "To enter a different key, choose a credential store below, then review the address.",
             ),
             _ => self.editor("API key (optional)", ""),
         });
@@ -396,7 +396,7 @@ impl Form {
                 KeyPrompt::Optional
                     | KeyPrompt::Keep
                     | KeyPrompt::Environment
-                    | KeyPrompt::ChooseStore
+                    | KeyPrompt::ChooseStore(_)
             ) | Prompt::Management { .. }
                 | Prompt::Ready(..)
         );

@@ -27,7 +27,7 @@ pub(crate) struct Address {
     pub api: Api,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Profile {
     New(Address),
     Installed(Address, Option<String>),
@@ -41,11 +41,16 @@ impl Profile {
     }
 }
 
+pub(crate) enum Blank {
+    Keep,
+    NoKey,
+}
+
 pub(crate) enum KeyPrompt {
     Optional,
     Keep,
     Environment,
-    ChooseStore,
+    ChooseStore(Blank),
     Unavailable,
 }
 
@@ -73,6 +78,11 @@ pub(crate) enum Intent {
 pub(crate) type Dispatch = Rc<dyn Fn(Intent)>;
 type OpenVisit = dyn Fn(&MachineId) -> Option<(Profile, Dispatch)>;
 pub(crate) struct Mount(pub Rc<OpenVisit>);
+
+enum After {
+    Preview,
+    Write,
+}
 
 enum Start {
     Edit,
@@ -267,15 +277,18 @@ impl Visit {
         self.ask(cx, Prompt::message(text)).await;
     }
 
-    async fn recheck(&self, problem: &str, cx: &mut AsyncWindowContext) {
+    async fn recheck(&self, problem: &str, after: After, cx: &mut AsyncWindowContext) {
         let refreshed = self
             .request(cx, "Checking current provider…", None, Intent::Reload)
             .await;
         self.update(cx, |w, _, _| {
-            w.saved = None;
             if let Some(Some(profile)) = refreshed {
+                if matches!(after, After::Write) || profile != w.profile {
+                    w.saved = None;
+                }
                 w.profile = profile;
             } else {
+                w.saved = None;
                 w.stale = true;
             }
         });
@@ -297,7 +310,7 @@ impl Visit {
                 w.saved = None;
             }),
             Err(why) => {
-                self.recheck(why, cx).await;
+                self.recheck(why, After::Write, cx).await;
                 None
             }
         }
@@ -321,7 +334,7 @@ impl Visit {
             let (destination, key) = match preview {
                 Ok(preview) => preview,
                 Err(problem) => {
-                    self.recheck(problem, cx).await;
+                    self.recheck(problem, After::Preview, cx).await;
                     return None;
                 }
             };
@@ -347,7 +360,7 @@ impl Visit {
             match saved {
                 Ok(saved) => return self.saved(saved, cx).await,
                 Err(problem) => {
-                    self.recheck(problem, cx).await;
+                    self.recheck(problem, After::Write, cx).await;
                     return None;
                 }
             }
