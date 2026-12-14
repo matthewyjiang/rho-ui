@@ -29,7 +29,7 @@ pub(super) struct Quota {
 }
 
 impl SettingsView {
-    fn quota_daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
+    pub(super) fn providers_daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
         if self.panel.read(cx).selected_index().page_ix != PROVIDERS_PAGE
             || self.providers_machine(cx) != *machine
         {
@@ -39,7 +39,7 @@ impl SettingsView {
     }
 
     pub(super) fn sync_quota(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let Some(daemon) = self.quota_daemon(machine, cx) else {
+        let Some(daemon) = self.providers_daemon(machine, cx) else {
             self.providers.quota = None;
             return;
         };
@@ -67,7 +67,7 @@ impl SettingsView {
         };
         if quota.task.is_some()
             || !self
-                .quota_daemon(&quota.machine, cx)
+                .providers_daemon(&quota.machine, cx)
                 .is_some_and(|daemon| daemon.is_same_connection(&quota.daemon))
         {
             return;

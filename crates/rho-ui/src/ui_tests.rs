@@ -124,6 +124,7 @@ mod plugins;
 mod pr_scroll;
 mod project_icons;
 mod provider_mark;
+mod proxy_setup;
 mod quota;
 mod reasoning_bar;
 mod reasoning_change;

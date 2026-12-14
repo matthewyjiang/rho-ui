@@ -14,6 +14,9 @@
 
 mod limits;
 mod models;
+// Only headless tests can supply setup decisions until the typed API ships.
+#[cfg(test)]
+pub(crate) mod wizard;
 
 use std::collections::BTreeMap;
 
@@ -62,6 +65,8 @@ pub(super) struct ProvidersFields {
     /// The refreshes of each machine's model lists made here.
     model_refreshes: BTreeMap<MachineId, ModelRefresh>,
     quota: Option<limits::Quota>,
+    #[cfg(test)]
+    wizard: Option<wizard::Wizard>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -130,6 +135,8 @@ impl ProvidersFields {
             adding_on: None,
             model_refreshes: BTreeMap::new(),
             quota: None,
+            #[cfg(test)]
+            wizard: None,
             _subscriptions: subscriptions,
         }
     }
@@ -225,6 +232,8 @@ impl SettingsView {
     ) -> Destination {
         let machine = self.providers_machine(cx);
         self.sync_quota(&machine, cx);
+        #[cfg(test)]
+        self.sync_wizard(&machine, cx);
         self.sync_adding(&machine, cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
@@ -258,6 +267,14 @@ impl SettingsView {
                     .groups(quota);
             }
         };
+        #[cfg(test)]
+        let wizard = self.providers.wizard.as_ref();
+        #[cfg(test)]
+        let profiles: Vec<_> = profiles
+            .iter()
+            .filter(|profile| wizard.is_none() || profile.provider != "cliproxyapi")
+            .cloned()
+            .collect();
         let adding = &self.providers.adding;
         let is_adding = |profile: &AuthSummary| adding.iter().any(|a| a.auth == profile.auth);
         let offered: Vec<AuthSummary> = profiles
@@ -267,9 +284,13 @@ impl SettingsView {
             .cloned()
             .collect();
         let mut setup = Vec::new();
-        if !offered.is_empty() {
-            setup.push(add_item(&machine, offered, view.clone()));
-        }
+        setup.extend(add_item(
+            &machine,
+            offered,
+            view.clone(),
+            #[cfg(test)]
+            wizard,
+        ));
         // Newest first, directly below the picker that focused its input.
         setup.extend(adding.iter().rev().filter_map(|adding| {
             let profile = profiles
@@ -277,16 +298,28 @@ impl SettingsView {
                 .find(|profile| profile.auth == adding.auth)?;
             Some(self.profile_item(&machine, profile, &view, cx))
         }));
+        #[cfg(test)]
+        let editor = wizard.and_then(|w| w.section(&view));
         let connected: Vec<_> = profiles
             .iter()
             .filter(|profile| profile.status == AuthStatus::SignedIn)
             .map(|profile| self.profile_item(&machine, profile, &view, cx))
+            .collect();
+        #[cfg(test)]
+        let connected: Vec<_> = wizard
+            .and_then(|w| w.connected(&view))
+            .into_iter()
+            .chain(connected)
             .collect();
         if setup.is_empty() && connected.is_empty() {
             page = page.group(status(format!("Rho on {label} has no providers.")));
         }
         if !setup.is_empty() {
             page = page.group(Section::new().items(setup));
+        }
+        #[cfg(test)]
+        {
+            page = page.groups(editor);
         }
         if !connected.is_empty() {
             page = page.group(Section::named("Connected").items(connected));
@@ -496,14 +529,15 @@ fn add_item(
     machine: &MachineId,
     mut offered: Vec<AuthSummary>,
     view: WeakEntity<SettingsView>,
-) -> SettingItem {
+    #[cfg(test)] wizard: Option<&wizard::Wizard>,
+) -> Option<SettingItem> {
     let keywords: Vec<_> = offered
         .iter()
         .flat_map(|profile| [profile_keyword(profile), profile.label.clone().into()])
         .collect();
 
     offered.sort_by_key(|profile| profile.kind != AuthKind::Login);
-    let items = offered
+    let items: Vec<_> = offered
         .into_iter()
         .map(|profile| Choice {
             label: if names_method(&profile) {
@@ -514,6 +548,11 @@ fn add_item(
             value: profile.auth.into(),
         })
         .collect();
+    #[cfg(test)]
+    let (items, keywords, open) = wizard::offer(wizard, items, keywords, &view);
+    if items.is_empty() {
+        return None;
+    }
     let target = machine.clone();
     let field = choices::field(
         "providers-add".into(),
@@ -523,6 +562,12 @@ fn add_item(
         None,
         move |auth, window, cx| {
             let _ = view.update(cx, |this, cx| {
+                #[cfg(test)]
+                if let Some(open) = &open {
+                    if open.pick(auth, this, window, cx) {
+                        return;
+                    }
+                }
                 let profile = this
                     .providers
                     .auths
@@ -537,10 +582,12 @@ fn add_item(
             });
         },
     );
-    SettingItem::new("Sign in", field).keywords(
-        keywords
-            .into_iter()
-            .chain(["add provider".into(), "available providers".into()]),
+    Some(
+        SettingItem::new("Sign in", field).keywords(
+            keywords
+                .into_iter()
+                .chain(["add provider".into(), "available providers".into()]),
+        ),
     )
 }
 
