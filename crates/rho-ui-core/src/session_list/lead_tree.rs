@@ -320,10 +320,9 @@ impl SessionList {
         ix: usize,
         prs: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
     ) -> LeadSummary {
-        self.summarize_lead(
-            ix,
-            linked_states(self.active_pr_sessions(ix).filter_map(prs)),
-        )
+        let mut links = Links::default();
+        links.extend(self.active_pr_sessions(ix).filter_map(prs));
+        self.summarize_lead(ix, links.states())
     }
 
     fn active_pr_sessions(&self, ix: usize) -> impl Iterator<Item = &SessionKey> {
@@ -392,9 +391,11 @@ impl SessionList {
         prs: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
     ) -> Rollup {
         let mut sessions = self.stream_pr_sessions(stream).map(prs);
-        let own = sessions.next().flatten();
-        let states = linked_states(own.into_iter().chain(sessions.flatten()));
-        self.stream_rollup(stream, &states, own.map_or(0, |set| set.linked.len()))
+        let mut links = Links::default();
+        links.extend(sessions.next().flatten().into_iter());
+        let own = links.distinct.len();
+        links.extend(sessions.flatten());
+        self.stream_rollup(stream, &links.states().collect::<Vec<_>>(), own)
     }
 
     fn stream_rollup(&self, stream: &Stream, prs: &[PrState], own: usize) -> Rollup {
@@ -438,12 +439,14 @@ fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
         Open,
         Passing,
         Draft,
+        PassingDraft,
         Pending,
         Failing,
     }
     let urgency = match (pr.state, pr.rollup) {
         (Open | Draft, Failing) => Urgency::Failing,
         (Open | Draft, Pending) => Urgency::Pending,
+        (Draft, Passing) => Urgency::PassingDraft,
         (Draft, _) => Urgency::Draft,
         (Open, Passing) => Urgency::Passing,
         (Open, _) => Urgency::Open,
@@ -453,28 +456,34 @@ fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
     (pr.state == Merged, &pr.updated_at, urgency)
 }
 
-/// Keep unread links in the total without crediting a merge.
-fn linked_states<'a>(sets: impl Iterator<Item = &'a SessionPullRequests>) -> Vec<PrState> {
-    let mut distinct = HashMap::new();
-    for link in sets.flat_map(|set| &set.linked) {
-        let mut id = link.id.clone();
-        id.host.make_ascii_lowercase();
-        id.owner.make_ascii_lowercase();
-        id.name.make_ascii_lowercase();
-        let summary = distinct.entry(id).or_insert(None);
-        let Some(read) = &link.summary else { continue };
-        if summary.is_none_or(|prev| read_priority(read) > read_priority(prev)) {
-            *summary = Some(read);
+/// Distinct links, including those without a read yet.
+#[derive(Default)]
+struct Links<'a> {
+    distinct: HashMap<crate::PullRequestId, Option<&'a crate::PullRequestSummary>>,
+}
+
+impl<'a> Links<'a> {
+    fn extend(&mut self, sets: impl Iterator<Item = &'a SessionPullRequests>) {
+        for link in sets.flat_map(|set| &set.linked) {
+            let mut id = link.id.clone();
+            id.host.make_ascii_lowercase();
+            id.owner.make_ascii_lowercase();
+            id.name.make_ascii_lowercase();
+            let summary = self.distinct.entry(id).or_insert(None);
+            let Some(read) = &link.summary else { continue };
+            if summary.is_none_or(|prev| read_priority(read) > read_priority(prev)) {
+                *summary = Some(read);
+            }
         }
     }
-    distinct
-        .into_iter()
-        .map(|(id, summary)| PrState {
+
+    fn states(self) -> impl Iterator<Item = PrState> + 'a {
+        self.distinct.into_iter().map(|(id, summary)| PrState {
             number: id.number,
             state: summary.map_or(PullRequestState::Unknown, |pr| pr.state),
             checks: summary.map_or(PullRequestRollup::None, |pr| pr.rollup),
         })
-        .collect()
+    }
 }
 
 /// What a workstream of `kind` is doing, led by `head`, with `workers` and
@@ -1007,6 +1016,46 @@ mod tests {
                 phase: Phase::Draft
             }
         );
+
+        let merged = |repo, number| linked(repo, number, PullRequestState::Merged);
+        let own = SessionPullRequests::new(None, vec![merged("Repo", 7), merged("repo", 7)]);
+        let worker = SessionPullRequests::new(None, vec![merged("repo", 8)]);
+        let linked = list.linked_rollup(&stream(&list), |key| match key.id.as_str() {
+            "solo" => Some(&own),
+            "worker" => Some(&worker),
+            _ => None,
+        });
+        assert_eq!(linked.phase, Phase::Idle);
+    }
+
+    /// Two sessions can see different check results at the same forge timestamp.
+    #[test]
+    fn passing_draft_checks_survive_worker_reordering() {
+        let draft = |checks| {
+            let mut link = linked("repo", 1, PullRequestState::Draft);
+            link.summary.as_mut().expect("read link").rollup = checks;
+            SessionPullRequests::new(None, vec![link])
+        };
+        let passing = draft(PullRequestRollup::Passing);
+        let unread = draft(PullRequestRollup::None);
+        for [first, second] in [["a", "b"], ["b", "a"]] {
+            let list = list_of(
+                vec![
+                    lead(),
+                    under("orch", "lead", Some(ORCHESTRATOR)),
+                    under(first, "orch", None),
+                    under(second, "orch", None),
+                ],
+                &[],
+                &[],
+            );
+            let rollup = list.linked_rollup(&stream(&list), |key| match key.id.as_str() {
+                "a" => Some(&unread),
+                "b" => Some(&passing),
+                _ => None,
+            });
+            assert_eq!(rollup.phase, Phase::CiPassed);
+        }
     }
 
     /// Folded, the leads' header counts the leads that wait on the person
