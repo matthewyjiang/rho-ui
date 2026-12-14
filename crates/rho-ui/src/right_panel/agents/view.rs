@@ -243,7 +243,7 @@ impl AgentsSurface {
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let head = list.row_at(stream.row);
-        let rollup = list.rollup(stream, |id| sidebar::pr_state(prs, id));
+        let rollup = list.linked_rollup(stream, |id| prs.of(id));
         let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
         let head_row = Self::tree_row(head, glyph, rollup, cx);
         let workers = stream.workers.iter().map(|&ix| {

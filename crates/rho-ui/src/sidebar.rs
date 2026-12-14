@@ -36,7 +36,13 @@
 //! The data lives in [`SessionList`] and [`Workspaces`], built when it
 //! changes, never per frame.
 
-use std::{collections::HashMap, iter, ops::Range, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use web_time::{Instant, SystemTime};
 
@@ -954,31 +960,39 @@ impl SidebarView {
         self.list.rebuild(time::now_unix(), &watching, named);
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
+        let active = self.list.on_active_shelf(named);
+        let shown = self
+            .list
+            .on_screen()
+            .filter(|id| self.list.row(id).is_some_and(|row| row.kind == Kind::Lead))
+            .and_then(|id| self.list.lead_tree(id));
         let drawn = self.list.items().iter().flat_map(|&item| {
             let (ix, streams) = match item {
                 Item::Session(ix) => (Some(ix), &[][..]),
                 Item::Lead(ix) => (Some(ix), self.list.lead_streams(ix)),
                 _ => (None, &[][..]),
             };
-            ix.into_iter()
-                .chain(streams.iter().flat_map(|stream| {
-                    iter::once(stream.row).chain(stream.workers.iter().copied())
-                }))
-                .map(|row| self.list.row_at(row).id.clone())
+            ix.into_iter().map(|row| &self.list.row_at(row).id).chain(
+                streams
+                    .iter()
+                    .flat_map(|stream| self.list.stream_pr_sessions(stream)),
+            )
         });
-        let active = self.list.on_active_shelf(named);
-        let leads = self.list.leads().map(|row| row.id.clone());
-        let mut listed: Vec<SessionKey> = Vec::new();
-        for id in active
-            .into_iter()
+        let panel = shown
+            .iter()
+            .flat_map(|tree| tree.active.iter().chain(&tree.done))
+            .flat_map(|stream| self.list.stream_pr_sessions(stream));
+        let leads = self.list.leads().map(|row| &row.id);
+        let mut seen = HashSet::new();
+        let listed = active
+            .iter()
             .chain(leads)
             .chain(drawn)
-            .chain(self.list.on_screen().cloned())
-        {
-            if !listed.contains(&id) {
-                listed.push(id);
-            }
-        }
+            .chain(panel)
+            .chain(self.list.on_screen())
+            .filter(|&id| seen.insert(id))
+            .cloned()
+            .collect();
         self.prs.update(cx, |prs, cx| prs.set_listed(listed, cx));
         cx.notify();
     }

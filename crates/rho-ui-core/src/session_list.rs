@@ -647,6 +647,8 @@ pub struct SessionList {
     agents: HashMap<SessionKey, Agents>,
     /// The whole tree behind each visible [`Item::Lead`], by row index.
     lead_trees: HashMap<usize, LeadTree>,
+    /// Started jobs missing from the session catalog, by their starter.
+    unlisted_workers: HashMap<SessionKey, Vec<SessionKey>>,
     /// The machine of each daemon rho-ui reaches, by the id its hello
     /// named ([`Self::set_daemon`]).
     daemons: HashMap<DaemonId, MachineId>,
@@ -1206,6 +1208,7 @@ impl SessionList {
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) {
         self.merge_remote();
+        self.index_unlisted_workers();
         let families = Families::of(&self.rows);
         self.shelve(&families, now, watching);
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
@@ -1760,7 +1763,7 @@ mod tests {
         }
     }
 
-    fn live(text: &str, title: Option<&str>, activity: Activity) -> LiveSession {
+    pub(super) fn live(text: &str, title: Option<&str>, activity: Activity) -> LiveSession {
         LiveSession {
             id: id(text),
             cwd: PathBuf::from("/w"),

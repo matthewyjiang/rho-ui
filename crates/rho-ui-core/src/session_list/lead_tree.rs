@@ -2,9 +2,14 @@
 //! the lead started itself: an orchestrator with workers or a solo worker.
 //! Only unfinished workstreams contribute progress to the lead's row.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
-use crate::{Kind, PullRequestRollup, PullRequestState, QueuePlace, SessionKey};
+use crate::{
+    Kind, PullRequestRollup, PullRequestState, QueuePlace, SessionKey, SessionPullRequests,
+};
 
 use super::{family::Families, shelf, Activity, Attention, Row, SessionList, Status};
 
@@ -25,10 +30,10 @@ pub struct Stream {
 /// What leads a workstream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
-    /// An orchestrator, which starts a worker per pull request; or any
+    /// An orchestrator, which can start workers; or any
     /// session the lead started that started others.
     Orchestrator,
-    /// A worker the lead started itself, for one pull request.
+    /// A worker the lead started itself.
     Worker,
 }
 
@@ -58,9 +63,9 @@ pub struct LeadSummary {
     pub lost: usize,
     /// The session to open when only one is waiting, however many questions it asks.
     pub only_request: Option<SessionKey>,
-    /// Workers whose pull requests have merged.
+    /// Merged pull requests.
     pub merged: usize,
-    /// All orchestrated workers, plus solo workers with a pull request.
+    /// Pull requests in active workstreams.
     pub total: usize,
     /// Open or draft pull requests with failing checks, even during a turn.
     pub failing: usize,
@@ -68,6 +73,7 @@ pub struct LeadSummary {
 
 impl LeadSummary {
     fn count_pr(&mut self, pr: PrState) {
+        self.total += 1;
         self.merged += usize::from(pr.state == PullRequestState::Merged);
         self.failing += usize::from(pr.checks() == Some(PullRequestRollup::Failing));
     }
@@ -97,11 +103,11 @@ pub struct PrState {
 /// How far a workstream got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// An orchestrator's workers whose pull requests merged, of all.
+    /// Merged pull requests out of all those linked.
     Merged {
         /// How many merged.
         merged: usize,
-        /// How many workers it started.
+        /// How many pull requests.
         of: usize,
     },
     /// An orchestrator that started no worker yet.
@@ -149,7 +155,7 @@ pub enum Phase {
 /// only its phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rollup {
-    /// How far it got, when it has a pull request or is an orchestrator.
+    /// How far it got, if there is progress to report.
     pub progress: Option<Progress>,
     /// What it does.
     pub phase: Phase,
@@ -180,6 +186,46 @@ impl Row {
 }
 
 impl SessionList {
+    /// A removed worktree can leave a started session's job and links
+    /// intact. Never add a row for it or override a listed row's parent.
+    pub(super) fn index_unlisted_workers(&mut self) {
+        self.unlisted_workers.clear();
+        let listed: HashSet<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.saved || row.parent.is_some())
+            .map(|row| &row.id)
+            .collect();
+        for (id, child) in &self.children {
+            let Some(starter) = &child.starter else {
+                continue;
+            };
+            if listed.contains(id) {
+                continue;
+            }
+            let parent = SessionKey::new(id.machine.clone(), starter.clone());
+            self.unlisted_workers
+                .entry(parent)
+                .or_default()
+                .push(id.clone());
+        }
+        for workers in self.unlisted_workers.values_mut() {
+            workers.sort_unstable();
+        }
+    }
+
+    /// Sessions whose linked pull requests count for `stream`, even if
+    /// only the job listing still has a worker.
+    pub fn stream_pr_sessions<'a>(
+        &'a self,
+        stream: &'a Stream,
+    ) -> impl Iterator<Item = &'a SessionKey> {
+        let head = &self.rows[stream.row].id;
+        std::iter::once(head)
+            .chain(stream.workers.iter().map(|&ix| &self.rows[ix].id))
+            .chain(self.unlisted_workers.get(head).into_iter().flatten())
+    }
+
     pub(super) fn tree_of(&self, families: &Families, top: usize) -> LeadTree {
         let mut children: HashMap<&SessionKey, Vec<usize>> = HashMap::new();
         let mut asks = Vec::new();
@@ -251,7 +297,8 @@ impl SessionList {
         &self.lead_trees[&ix].active
     }
 
-    /// Summarizes a lead row using the latest pull request states.
+    /// Summarizes a lead with one independent PR per session. Use
+    /// [`Self::linked_lead_summary`] when link identities are available.
     ///
     /// # Panics
     /// If `ix` isn't from a current [`super::Item::Lead`].
@@ -260,6 +307,32 @@ impl SessionList {
         ix: usize,
         pr: impl Fn(&SessionKey) -> Option<PrState>,
     ) -> LeadSummary {
+        self.summarize_lead(ix, self.active_pr_sessions(ix).filter_map(pr))
+    }
+
+    /// Counts a linked PR once across all active streams, including links
+    /// without a summary. Only a confirmed merge counts as merged.
+    ///
+    /// # Panics
+    /// If `ix` isn't from a current [`super::Item::Lead`].
+    pub fn linked_lead_summary<'a>(
+        &self,
+        ix: usize,
+        prs: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
+    ) -> LeadSummary {
+        let mut links = Links::default();
+        links.extend(self.active_pr_sessions(ix).filter_map(prs));
+        self.summarize_lead(ix, links.states())
+    }
+
+    fn active_pr_sessions(&self, ix: usize) -> impl Iterator<Item = &SessionKey> {
+        self.lead_trees[&ix]
+            .active
+            .iter()
+            .flat_map(|stream| self.stream_pr_sessions(stream))
+    }
+
+    fn summarize_lead(&self, ix: usize, prs: impl IntoIterator<Item = PrState>) -> LeadSummary {
         let tree = &self.lead_trees[&ix];
         let mut summary = LeadSummary {
             waiting: tree.waiting.len(),
@@ -283,22 +356,9 @@ impl SessionList {
             }) {
                 summary.working += 1;
             }
-            match stream.kind {
-                StreamKind::Orchestrator => {
-                    summary.total += stream.workers.len();
-                    for &worker in &stream.workers {
-                        if let Some(state) = pr(&self.rows[worker].id) {
-                            summary.count_pr(state);
-                        }
-                    }
-                }
-                StreamKind::Worker => {
-                    if let Some(state) = pr(&self.rows[stream.row].id) {
-                        summary.total += 1;
-                        summary.count_pr(state);
-                    }
-                }
-            }
+        }
+        for pr in prs {
+            summary.count_pr(pr);
         }
         summary
     }
@@ -315,30 +375,114 @@ impl SessionList {
             .fold(under_lead(stream.row), Ord::min)
     }
 
-    /// What `stream` comes to, by each session's pull request as `pr`
-    /// says: an orchestrator's by its workers', a worker's by its own.
+    /// Rolls up one independent PR per session. Use [`Self::linked_rollup`]
+    /// when link identities are available.
     pub fn rollup(&self, stream: &Stream, pr: impl Fn(&SessionKey) -> Option<PrState>) -> Rollup {
+        let mut sessions = self.stream_pr_sessions(stream).map(pr);
+        let own = sessions.next().flatten();
+        let prs: Vec<_> = own.into_iter().chain(sessions.flatten()).collect();
+        self.stream_rollup(stream, &prs, usize::from(own.is_some()))
+    }
+
+    /// Rolls up all distinct pull requests linked to a stream or its workers.
+    pub fn linked_rollup<'a>(
+        &self,
+        stream: &Stream,
+        prs: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
+    ) -> Rollup {
+        let mut sessions = self.stream_pr_sessions(stream).map(prs);
+        let mut links = Links::default();
+        links.extend(sessions.next().flatten().into_iter());
+        let own = links.distinct.len();
+        links.extend(sessions.flatten());
+        self.stream_rollup(stream, &links.states().collect::<Vec<_>>(), own)
+    }
+
+    fn stream_rollup(&self, stream: &Stream, prs: &[PrState], own: usize) -> Rollup {
         let head = &self.rows[stream.row];
         let workers: Vec<&Row> = stream.workers.iter().map(|&ix| &self.rows[ix]).collect();
-        match stream.kind {
-            StreamKind::Worker => head.rollup(pr(&head.id)),
-            StreamKind::Orchestrator => {
-                let prs: Vec<PrState> = workers.iter().filter_map(|row| pr(&row.id)).collect();
-                let merged = prs.iter().filter(|pr| pr.state == PullRequestState::Merged);
-                let progress = if workers.is_empty() {
-                    Progress::NoWorkers
-                } else {
-                    Progress::Merged {
-                        merged: merged.count(),
-                        of: workers.len(),
-                    }
-                };
-                Rollup {
-                    progress: Some(progress),
-                    phase: phase(head, &workers, &prs, stream.kind),
-                }
+        let has_workers = !workers.is_empty() || self.unlisted_workers.contains_key(&head.id);
+        // An unlisted child only affects a solo worker if it adds a PR.
+        let kind = if prs.len() > own {
+            StreamKind::Orchestrator
+        } else {
+            stream.kind
+        };
+        let progress = match (kind, prs) {
+            (StreamKind::Orchestrator, []) if !has_workers => Some(Progress::NoWorkers),
+            (_, []) => None,
+            (StreamKind::Worker, [pr]) => Some(Progress::Pr(pr.number)),
+            _ => Some(Progress::Merged {
+                merged: prs
+                    .iter()
+                    .filter(|pr| pr.state == PullRequestState::Merged)
+                    .count(),
+                of: prs.len(),
+            }),
+        };
+        Rollup {
+            progress,
+            phase: phase(head, &workers, prs, kind),
+        }
+    }
+}
+
+/// A merge is final. Checks can change without moving the PR timestamp,
+/// so prefer the more urgent live check on a tie, regardless of row order.
+fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
+    use PullRequestRollup::{Failing, Passing, Pending};
+    use PullRequestState::{Closed, Draft, Merged, Open};
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Urgency {
+        Unknown,
+        Closed,
+        Open,
+        Passing,
+        Draft,
+        PassingDraft,
+        Pending,
+        Failing,
+    }
+    let urgency = match (pr.state, pr.rollup) {
+        (Open | Draft, Failing) => Urgency::Failing,
+        (Open | Draft, Pending) => Urgency::Pending,
+        (Draft, Passing) => Urgency::PassingDraft,
+        (Draft, _) => Urgency::Draft,
+        (Open, Passing) => Urgency::Passing,
+        (Open, _) => Urgency::Open,
+        (Closed, _) => Urgency::Closed,
+        _ => Urgency::Unknown,
+    };
+    (pr.state == Merged, &pr.updated_at, urgency)
+}
+
+/// Distinct links, including those without a read yet.
+#[derive(Default)]
+struct Links<'a> {
+    distinct: HashMap<crate::PullRequestId, Option<&'a crate::PullRequestSummary>>,
+}
+
+impl<'a> Links<'a> {
+    fn extend(&mut self, sets: impl Iterator<Item = &'a SessionPullRequests>) {
+        for link in sets.flat_map(|set| &set.linked) {
+            let mut id = link.id.clone();
+            id.host.make_ascii_lowercase();
+            id.owner.make_ascii_lowercase();
+            id.name.make_ascii_lowercase();
+            let summary = self.distinct.entry(id).or_insert(None);
+            let Some(read) = &link.summary else { continue };
+            if summary.is_none_or(|prev| read_priority(read) > read_priority(prev)) {
+                *summary = Some(read);
             }
         }
+    }
+
+    fn states(self) -> impl Iterator<Item = PrState> + 'a {
+        self.distinct.into_iter().map(|(id, summary)| PrState {
+            number: id.number,
+            state: summary.map_or(PullRequestState::Unknown, |pr| pr.state),
+            checks: summary.map_or(PullRequestRollup::None, |pr| pr.rollup),
+        })
     }
 }
 
@@ -370,7 +514,15 @@ fn phase(head: &Row, workers: &[&Row], prs: &[PrState], kind: StreamKind) -> Pha
         Phase::CiFailing
     } else if checks(PullRequestRollup::Pending) {
         Phase::CiRunning
-    } else if kind == StreamKind::Worker && state(PullRequestState::Closed) {
+    } else if kind == StreamKind::Worker
+        && state(PullRequestState::Closed)
+        && prs.iter().all(|pr| {
+            matches!(
+                pr.state,
+                PullRequestState::Closed | PullRequestState::Merged
+            )
+        })
+    {
         Phase::Closed
     } else if kind == StreamKind::Worker && state(PullRequestState::Draft) {
         Phase::Draft
@@ -448,7 +600,7 @@ mod tests {
 
     use super::*;
     use crate::session_list::{
-        tests::{ended, here, id, job, mark, rebuild, saved, shown},
+        tests::{ended, here, id, job, live, mark, rebuild, saved, shown},
         Item, JobSession, SavedSession,
     };
 
@@ -658,8 +810,7 @@ mod tests {
         }
     }
 
-    /// Progress counts every worker in an active stream, but only solo
-    /// sessions with a PR. Concurrent work doesn't hide failing checks.
+    /// Progress skips unlinked workers. Concurrent work doesn't hide failing checks.
     #[test]
     fn a_lead_summarizes_active_streams_even_when_search_hides_them() {
         use JobActivity::{Asking, Queued, Working};
@@ -693,7 +844,7 @@ mod tests {
         let want = LeadSummary {
             working: 3,
             merged: 2,
-            total: 4,
+            total: 3,
             failing: 1,
             ..LeadSummary::default()
         };
@@ -706,6 +857,204 @@ mod tests {
             rebuild(&mut list, 10);
             assert_eq!(shown(&list), [session]);
             assert_eq!(list.lead_tree(&id("lead")).as_deref(), Some(&tree));
+        }
+    }
+
+    fn linked(name: &str, number: u32, state: PullRequestState) -> crate::LinkedPullRequest {
+        use crate::{LinkedPullRequest, PullRequestId, PullRequestLinkOrigin, PullRequestSummary};
+        let id = PullRequestId::new("github.com", "owner", name, number);
+        let mut link = LinkedPullRequest::new(id.clone(), "", PullRequestLinkOrigin::Agent, 1);
+        link.summary = Some(PullRequestSummary::new(
+            id,
+            "",
+            "",
+            state,
+            PullRequestRollup::Failing,
+            "",
+            "",
+        ));
+        link
+    }
+
+    /// Two streams can share a PR. An unread link counts, but a checkout
+    /// by itself does not, and a historical stream can't add a failure.
+    #[test]
+    fn linked_progress_is_distinct_per_repository_and_number() {
+        use crate::{BranchLookup, BranchPullRequest};
+        use PullRequestState::{Closed, Merged, Open};
+        let list = list_of(
+            vec![
+                lead(),
+                under("orch", "lead", Some(ORCHESTRATOR)),
+                under("worker", "orch", None),
+                under("solo", "lead", None),
+                under("old", "lead", None),
+            ],
+            &[],
+            &["worker", "old"],
+        );
+        let branch = BranchPullRequest::new(
+            None,
+            BranchLookup::Found {
+                pull_request: Box::new(linked("other", 8, Merged).summary.expect("read link")),
+            },
+            None,
+        );
+        let mut unread = linked("repo", 9, Merged);
+        unread.summary = None;
+        let mut passing = linked("other", 7, Open);
+        passing.summary.as_mut().expect("read link").rollup = PullRequestRollup::Passing;
+        let sets = HashMap::from([
+            (
+                id("orch"),
+                SessionPullRequests::new(
+                    None,
+                    vec![linked("Repo", 7, Open), unread, passing.clone()],
+                ),
+            ),
+            (
+                id("worker"),
+                SessionPullRequests::new(
+                    Some(branch),
+                    vec![linked("repo", 7, Merged), linked("other", 7, Open)],
+                ),
+            ),
+            (
+                id("solo"),
+                SessionPullRequests::new(None, vec![passing, linked("repo", 8, Closed)]),
+            ),
+            (
+                id("old"),
+                SessionPullRequests::new(None, vec![linked("old", 1, Open)]),
+            ),
+        ]);
+        let ix = lead_index(&list);
+        let summary = list.linked_lead_summary(ix, |key| sets.get(key));
+        let orch = list
+            .lead_streams(ix)
+            .iter()
+            .find(|s| s.kind == StreamKind::Orchestrator)
+            .expect("the orchestrator");
+        let solo = list
+            .lead_streams(ix)
+            .iter()
+            .find(|s| s.kind == StreamKind::Worker)
+            .expect("solo worker");
+        let rollup = |s| list.linked_rollup(s, |key| sets.get(key));
+        assert_eq!(
+            (rollup(orch).phase, rollup(solo).phase),
+            (Phase::CiFailing, Phase::CiPassed)
+        );
+        assert_eq!((summary.merged, summary.total, summary.failing), (1, 4, 1));
+        assert_eq!(
+            rollup(orch).progress,
+            Some(Progress::Merged { merged: 1, of: 3 })
+        );
+    }
+
+    /// A worker without a catalog row counts only while its machine still
+    /// reports the relationship. Cached PRs alone cannot keep it around.
+    #[test]
+    fn an_unlisted_worker_contributes_links_but_no_row_or_activity() {
+        let mut list = list_of(
+            vec![lead(), under("orch", "lead", Some(ORCHESTRATOR))],
+            &[],
+            &[],
+        );
+        let mut child = crate::Child::started(None);
+        child.starter = Some(id("orch").id);
+        let remote = crate::MachineId::remote("other");
+        let there = SessionKey::new(remote.clone(), id("worker").id);
+        list.set_children(&remote, HashMap::from([(there, child.clone())]));
+        list.set_children(&here(), HashMap::from([(id("worker"), child)]));
+        rebuild(&mut list, 10);
+        let set = SessionPullRequests::new(None, vec![linked("repo", 1, PullRequestState::Merged)]);
+        let prs = |key: &SessionKey| (key.id.as_str() == "worker").then_some(&set);
+        let orch = stream(&list);
+        assert_eq!(orch.workers, Vec::<usize>::new());
+        assert_eq!(
+            list.stream_pr_sessions(&orch).cloned().collect::<Vec<_>>(),
+            [id("orch"), id("worker")]
+        );
+        list.set_live(live("worker", None, Activity::Idle), 0, None, 11);
+        rebuild(&mut list, 11);
+        let orch = stream(&list);
+        assert_eq!(orch.workers, Vec::<usize>::new());
+        assert_eq!(
+            list.linked_rollup(&orch, prs),
+            Rollup {
+                progress: Some(Progress::Merged { merged: 1, of: 1 }),
+                phase: Phase::Idle
+            }
+        );
+        list.set_children(&here(), HashMap::new());
+        rebuild(&mut list, 10);
+        assert_eq!(
+            list.linked_rollup(&stream(&list), prs).progress,
+            Some(Progress::NoWorkers)
+        );
+        assert_eq!(list.linked_lead_summary(lead_index(&list), prs).total, 0);
+    }
+
+    /// An unlinked job-only child shouldn't turn its starter's draft into
+    /// an idle orchestration.
+    #[test]
+    fn a_solo_stream_keeps_its_own_pr_when_a_missing_child_has_no_links() {
+        let mut list = list_of(vec![lead(), under("solo", "lead", None)], &[], &[]);
+        let mut child = crate::Child::started(None);
+        child.starter = Some(id("solo").id);
+        list.set_children(&here(), HashMap::from([(id("worker"), child)]));
+        rebuild(&mut list, 10);
+        let mut draft = linked("repo", 7, PullRequestState::Draft);
+        draft.summary.as_mut().expect("read link").rollup = PullRequestRollup::None;
+        let set = SessionPullRequests::new(None, vec![draft]);
+        let rollup = list.linked_rollup(&stream(&list), |key| (*key == id("solo")).then_some(&set));
+        assert_eq!(
+            rollup,
+            Rollup {
+                progress: Some(Progress::Pr(7)),
+                phase: Phase::Draft
+            }
+        );
+
+        let merged = |repo, number| linked(repo, number, PullRequestState::Merged);
+        let own = SessionPullRequests::new(None, vec![merged("Repo", 7), merged("repo", 7)]);
+        let worker = SessionPullRequests::new(None, vec![merged("repo", 8)]);
+        let linked = list.linked_rollup(&stream(&list), |key| match key.id.as_str() {
+            "solo" => Some(&own),
+            "worker" => Some(&worker),
+            _ => None,
+        });
+        assert_eq!(linked.phase, Phase::Idle);
+    }
+
+    /// Two sessions can see different check results at the same forge timestamp.
+    #[test]
+    fn passing_draft_checks_survive_worker_reordering() {
+        let draft = |checks| {
+            let mut link = linked("repo", 1, PullRequestState::Draft);
+            link.summary.as_mut().expect("read link").rollup = checks;
+            SessionPullRequests::new(None, vec![link])
+        };
+        let passing = draft(PullRequestRollup::Passing);
+        let unread = draft(PullRequestRollup::None);
+        for [first, second] in [["a", "b"], ["b", "a"]] {
+            let list = list_of(
+                vec![
+                    lead(),
+                    under("orch", "lead", Some(ORCHESTRATOR)),
+                    under(first, "orch", None),
+                    under(second, "orch", None),
+                ],
+                &[],
+                &[],
+            );
+            let rollup = list.linked_rollup(&stream(&list), |key| match key.id.as_str() {
+                "a" => Some(&unread),
+                "b" => Some(&passing),
+                _ => None,
+            });
+            assert_eq!(rollup.phase, Phase::CiPassed);
         }
     }
 
