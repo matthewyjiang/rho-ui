@@ -144,6 +144,10 @@ pub(super) struct Form {
 }
 
 impl Form {
+    pub(super) fn confirming_key(&self) -> bool {
+        matches!(self.prompt, Prompt::Key(..))
+    }
+
     pub(super) fn busy(label: &'static str) -> Self {
         Self {
             prompt: Prompt::Busy(label),
@@ -198,6 +202,10 @@ impl Form {
             .map_or_else(String::new, |s| s.read(cx).value().trim().to_owned())
     }
 
+    pub(super) fn back(&self) {
+        self.finish(Some(ChoiceMade::Back));
+    }
+
     fn finish(&self, answer: Option<ChoiceMade>) {
         if let (Some(tx), Some(value)) = (self.answer.borrow_mut().take(), answer) {
             let _ = tx.send(value);
@@ -239,59 +247,115 @@ impl Form {
             visit: visit.clone(),
             answer: Rc::downgrade(&self.answer),
         };
-        let (section, action) = match &self.prompt {
+        let mut fields = Vec::new();
+        let action = match &self.prompt {
             Prompt::Busy(label) => return section.item(summary(label, "")),
-            Prompt::Message(text) => (section.item(summary(text, "")), "Done"),
+            Prompt::Message(text) => {
+                fields.push(summary(text, ""));
+                "Done"
+            }
             Prompt::Address(_) => {
-                let api = self.api_choice(visit, submit.clone());
-                (section.item(self.editor("Base URL", "")).item(api), "Continue")
+                fields.push(self.editor("Base URL", ""));
+                fields.push(self.api_choice(visit, submit.clone()));
+                "Continue"
             }
-            Prompt::Key(address, key) => {
-                let section = section.item(summary(&address.base, address.api.label()));
-                let save = "Save and discover models";
-                match key {
-                    KeyPrompt::Environment => (section.item(note("cp-key-status",
-                        "Using the environment key", "Remove the override to replace it.",
-                    )), save),
-                    KeyPrompt::Unavailable => (section.item(note("cp-key-status",
-                        "Credential store unavailable", "Choose a working store below, then check the address again.",
-                    )), "Check address"),
-                    KeyPrompt::ChooseStore => (section.item(note("cp-key-status",
-                        "No API key", "To add a key, choose a credential store below, then select Change to review the address.",
-                    )), save),
-                    _ => (section.item(self.editor("API key (optional)", "")), save),
-                }
-            }
+            Prompt::Key(address, key) => self.key_fields(address, key, &mut fields),
             Prompt::RetryDiscovery(unchecked) => {
-                let warning = if *unchecked { "API key not verified" } else { "" };
-                (section.item(summary("Provider saved · Discovery failed", warning)), "Retry discovery")
+                let warning = if *unchecked {
+                    "API key not verified"
+                } else {
+                    ""
+                };
+                fields.push(summary("Provider saved · Discovery failed", warning));
+                "Retry discovery"
             }
             Prompt::Offer(text, association) => {
-                let start = if matches!(association, Association::Off) { "Set up quotas" } else { "Change monitoring" };
-                (section.item(summary(text, SCOPE)), start)
+                fields.push(summary(text, SCOPE));
+                if matches!(association, Association::Off) {
+                    "Set up quotas"
+                } else {
+                    "Change monitoring"
+                }
             }
-            Prompt::Url(_) => (section.item(self.editor(
-                "Management URL",
-                "Use the dashboard URL or the /v8/management root. HTTP requires a literal loopback address.",
-            )), "Continue"),
-            Prompt::Management { destination, base, association } => {
-                let section = section.item(summary(destination, &association.binding(base)));
-                let key = self.editor(
+            Prompt::Url(_) => {
+                fields.push(self.editor("Management URL",
+                    "Use the dashboard URL or the /v8/management root. HTTP requires a literal loopback address.",
+                ));
+                "Continue"
+            }
+            Prompt::Management {
+                destination,
+                base,
+                association,
+            } => {
+                fields.push(summary(destination, &association.binding(base)));
+                fields.push(self.editor(
                     "Management key",
                     "Use a separate key, not your model API key. Only test a trusted service. The test reads its account inventory without saving.",
-                );
-                (section.item(key), "Test connection")
+                ));
+                "Test connection"
             }
             Prompt::Ready(destination, coverage, association) => {
-                let status = format!("{} eligible · {} skipped", coverage.eligible, coverage.skipped);
-                let enable = if matches!(association, Association::Off) { "Enable monitoring" } else { "Replace monitoring" };
-                let scope = if coverage.skipped == 0 { "Advertised plugin coverage" } else { "Partial plugin coverage" };
-                (section.item(summary(destination, &status)).item(note("cp-coverage", scope, SCOPE)), enable)
+                let status = format!(
+                    "{} eligible · {} skipped",
+                    coverage.eligible, coverage.skipped
+                );
+                let scope = if coverage.skipped == 0 {
+                    "Advertised plugin coverage"
+                } else {
+                    "Partial plugin coverage"
+                };
+                fields.push(summary(destination, &status));
+                fields.push(note("cp-coverage", scope, SCOPE));
+                if matches!(association, Association::Off) {
+                    "Enable monitoring"
+                } else {
+                    "Replace monitoring"
+                }
             }
-            Prompt::Recovery(text) => (section.item(summary("Enable not confirmed", text)), "Retry"),
-            Prompt::Problem(text) => (section.item(summary("Monitoring not changed", text)), "Retry"),
+            Prompt::Recovery(text) => {
+                fields.push(summary("Enable not confirmed", text));
+                "Retry"
+            }
+            Prompt::Problem(text) => {
+                fields.push(summary("Monitoring not changed", text));
+                "Retry"
+            }
         };
-        self.actions(section, submit, action)
+        fields.push(self.actions(submit, action));
+        section.items(together(fields))
+    }
+
+    fn key_fields(
+        &self,
+        address: &Address,
+        key: &KeyPrompt,
+        fields: &mut Vec<SettingItem>,
+    ) -> &'static str {
+        fields.push(summary(&address.base, address.api.label()));
+        fields.push(match key {
+            KeyPrompt::Environment => note(
+                "cp-key-status",
+                "Using the environment key",
+                "Remove the override to replace it.",
+            ),
+            KeyPrompt::Unavailable => note(
+                "cp-key-status",
+                "Credential store unavailable",
+                "Choose a working store below, then check the address again.",
+            ),
+            KeyPrompt::ChooseStore => note(
+                "cp-key-status",
+                "No API key",
+                "To add a key, choose a credential store below, then review the address.",
+            ),
+            _ => self.editor("API key (optional)", ""),
+        });
+        if matches!(key, KeyPrompt::Unavailable) {
+            "Check address"
+        } else {
+            "Save and discover models"
+        }
     }
 
     fn api_choice(&self, visit: &Visit, pick: Submit) -> SettingItem {
@@ -318,7 +382,7 @@ impl Form {
         SettingItem::new("API", api).layout(Axis::Vertical)
     }
 
-    fn actions(&self, section: Section, submit: Submit, action: &'static str) -> Section {
+    fn actions(&self, submit: Submit, action: &'static str) -> SettingItem {
         let cancel = match self.prompt {
             Prompt::Message(_) => None,
             Prompt::Address(_) | Prompt::Key(..) => Some("Cancel"),
@@ -341,48 +405,46 @@ impl Form {
             Prompt::Address(_) | Prompt::Management { .. } | Prompt::Url(_)
         );
         let input = self.input.clone();
-        section.item(
-            SettingItem::render(move |o, _, cx| {
-                let skip = submit.clone();
-                let edit = submit.clone();
-                let next = submit.clone();
-                let empty = required
-                    && input
-                        .as_ref()
-                        .is_some_and(|s| s.read(cx).value().trim().is_empty());
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
-                    .children(cancel.map(|label| {
-                        Button::new("cp-cancel")
-                            .ghost()
+        SettingItem::render(move |o, _, cx| {
+            let skip = submit.clone();
+            let edit = submit.clone();
+            let next = submit.clone();
+            let empty = required
+                && input
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).value().trim().is_empty());
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .children(cancel.map(|label| {
+                    Button::new("cp-cancel")
+                        .ghost()
+                        .with_size(o.size())
+                        .label(label)
+                        .on_click(move |_, _, cx| skip.update(cx, |form, _| form.finish(None)))
+                }))
+                .when(back, |row| {
+                    row.child(
+                        Button::new("cp-change")
+                            .outline()
                             .with_size(o.size())
-                            .label(label)
-                            .on_click(move |_, _, cx| skip.update(cx, |form, _| form.finish(None)))
-                    }))
-                    .when(back, |row| {
-                        row.child(
-                            Button::new("cp-change")
-                                .outline()
-                                .with_size(o.size())
-                                .label("Change")
-                                .on_click(move |_, _, cx| {
-                                    edit.update(cx, |form, _| form.finish(Some(ChoiceMade::Back)));
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("cp-next")
-                            .primary()
-                            .with_size(o.size())
-                            .label(action)
-                            .disabled(empty)
-                            .on_click(move |_, _, cx| next.update(cx, Form::submit)),
+                            .label("Change")
+                            .on_click(move |_, _, cx| {
+                                edit.update(cx, |form, _| form.back());
+                            }),
                     )
-            })
-            .keywords(["CLIProxyAPI"]),
-        )
+                })
+                .child(
+                    Button::new("cp-next")
+                        .primary()
+                        .with_size(o.size())
+                        .label(action)
+                        .disabled(empty)
+                        .on_click(move |_, _, cx| next.update(cx, Form::submit)),
+                )
+        })
+        .keywords(["CLIProxyAPI"])
     }
 
     fn editor(&self, title: &'static str, hint: &'static str) -> SettingItem {
@@ -409,6 +471,27 @@ impl Form {
             item.description(hint)
         }
     }
+}
+
+// Kit filters individual setting rows. A key must never match a search
+// without its destination, disclosure and controls matching alongside it.
+fn together(fields: Vec<SettingItem>) -> impl Iterator<Item = SettingItem> {
+    use gpui_kit::component::text::Text;
+    let mut terms = vec![SharedString::from("CLIProxyAPI")];
+    for field in &fields {
+        if let SettingItem::Item {
+            title, description, ..
+        } = field
+        {
+            terms.push(title.clone());
+            if let Some(Text::String(text)) = description {
+                terms.push(text.clone());
+            }
+        }
+    }
+    fields
+        .into_iter()
+        .map(move |item| item.keywords(terms.clone()))
 }
 
 fn summary(title: &str, hint: &str) -> SettingItem {

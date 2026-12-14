@@ -86,6 +86,12 @@ fn keyless_setup() {
     let Intent::Discover(tx) = inbox.take(&mut ui) else {
         panic!()
     };
+    drop(tx);
+    ui.wait_for_label("cp-next", "Retry discovery");
+    ui.click("cp-next");
+    let Intent::Discover(tx) = inbox.take(&mut ui) else {
+        panic!("retry discovery only")
+    };
     tx.send(Some(2)).unwrap();
     let Intent::Inspect(tx) = inbox.take(&mut ui) else {
         panic!()
@@ -289,6 +295,7 @@ fn recover_monitoring() {
     accept_edit(&mut ui, &inbox);
     inbox.monitor(&mut ui, Association::ThisProfile);
     for (problem, hint) in [
+        (Diagnosis::Lost, "reply"),
         (Diagnosis::Trust, "Certificate"),
         (Diagnosis::Network, "reach"),
         (Diagnosis::Refused, "Access denied"),
@@ -314,7 +321,11 @@ fn recover_monitoring() {
             panic!("test only")
         };
         assert!(matches!(key.as_str(), "management-fixture"));
-        assert!(tx.send(Err(problem)).is_ok());
+        if matches!(problem, Diagnosis::Lost) {
+            drop(tx);
+        } else {
+            assert!(tx.send(Err(problem)).is_ok());
+        }
         ui.wait_for_label("cp-next", "Retry");
         assert!(ui
             .label("cp-summary")
@@ -427,6 +438,10 @@ fn store_and_cancel() {
     enter(&mut ui);
     inbox.preview(&mut ui, KeyPrompt::Keep);
     ui.act(|w, cx| w.input("discard-me", cx));
+    scale_window(&mut ui, 100, (1200., 1200.));
+    ui.click("providers-store-os");
+    ui.wait_for_daemon("store changed", FakeDaemon::os_store_chosen);
+    ui.wait_for_label("cp-next", "Continue");
     ui.click("cp-cancel");
     ui.wait_until("canceled", |w, _, _| is_usable(w, "cp-edit"));
     ui.click("cp-edit");
@@ -574,4 +589,44 @@ fn resume_monitor_only() {
     assert!(ui
         .label("cp-summary")
         .is_some_and(|text| text.contains("local inference profile")));
+}
+
+/// Settings search must never leave a key input without its destination.
+#[test]
+fn search_confirmation() {
+    let (mut ui, inbox) = start("proxy-search", Profile::Installed(model(), None));
+    accept_edit(&mut ui, &inbox);
+    inbox.monitor(&mut ui, Association::Off);
+    inbox.destination(&mut ui, ROOT, Association::Off);
+    ui.act(|w, cx| w.press("secondary-f", cx));
+    ui.act(|w, cx| w.input("management key", cx));
+    ui.settle();
+    ui.shot("filtered");
+    ui.act(|w, _| {
+        assert!(
+            is_visible(w, "cp-input") && is_visible(w, "cp-summary") && is_visible(w, "cp-cancel")
+        );
+    });
+}
+
+/// A management URL preview cannot authorize administration after a profile switch.
+#[test]
+fn change_during_preview() {
+    let (mut ui, inbox) = start("proxy-change", Profile::Installed(model(), None));
+    accept_edit(&mut ui, &inbox);
+    inbox.monitor(&mut ui, Association::Off);
+    replace(&mut ui, ROOT);
+    enter(&mut ui);
+    let Intent::Destination(_, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Ok(((BASE.into(), Association::Off), ROOT.into())))
+        .is_ok());
+    ui.wait_for_label("cp-next", "Done");
+    ui.click("cp-next");
+    assert!(matches!(inbox.take(&mut ui), Intent::Discard));
+    ui.act(|w, _| {
+        assert!(!is_usable(w, "cp-edit") && !is_visible(w, "cp-monitor"));
+    });
 }

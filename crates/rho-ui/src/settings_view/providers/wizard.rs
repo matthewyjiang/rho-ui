@@ -88,6 +88,8 @@ pub(super) struct Wizard {
     profile: Profile,
     stale: bool,
     saved: Option<String>,
+    store: Option<CredentialStoreStatus>,
+    store_version: Rc<()>,
     send: Dispatch,
     form: Option<Form>,
     running: Option<Task<()>>,
@@ -102,12 +104,17 @@ impl SettingsView {
             self.providers.wizard = None;
             return;
         };
-        if self
+        if let Some(w) = self
             .providers
             .wizard
-            .as_ref()
-            .is_some_and(|w| w.machine == *machine && w.daemon.is_same_connection(&daemon))
+            .as_mut()
+            .filter(|w| w.machine == *machine && w.daemon.is_same_connection(&daemon))
         {
+            let store = self.providers.auths.read(cx).store(machine);
+            if store != w.store.as_ref() {
+                w.store = store.cloned();
+                w.review_store();
+            }
             return;
         }
         self.providers.wizard = (mount.0)(machine).map(|(profile, send)| Wizard {
@@ -116,6 +123,8 @@ impl SettingsView {
             profile,
             stale: false,
             saved: None,
+            store: self.providers.auths.read(cx).store(machine).cloned(),
+            store_version: Rc::default(),
             send,
             form: None,
             running: None,
@@ -132,6 +141,15 @@ struct Visit {
 }
 
 impl Wizard {
+    pub(super) fn review_store(&mut self) {
+        self.store_version = Rc::default();
+        if let Some(form) = &self.form {
+            if form.confirming_key() {
+                form.back();
+            }
+        }
+    }
+
     fn visit(&self, view: &WeakEntity<SettingsView>) -> Visit {
         Visit {
             view: view.clone(),
@@ -194,26 +212,29 @@ impl Visit {
         cx.notify();
     }
 
-    fn update(
+    fn update<T>(
         &self,
         cx: &mut AsyncWindowContext,
-        f: impl FnOnce(&mut Wizard, &mut Window, &mut Context<'_, SettingsView>),
-    ) -> Option<()> {
+        f: impl FnOnce(&mut Wizard, &mut Window, &mut Context<'_, SettingsView>) -> T,
+    ) -> Option<T> {
         self.view
             .update_in(cx, |this, window, cx| {
                 let w = self.current(this, cx)?;
-                f(w, window, cx);
+                let answer = f(w, window, cx);
                 cx.notify();
-                Some(())
+                Some(answer)
             })
             .ok()
             .flatten()
     }
 
+    // Navigation cancels the visit. An unanswered request on the current
+    // connection instead supplies the step's explicit failure outcome.
     async fn request<T>(
         &self,
         cx: &mut AsyncWindowContext,
         label: &'static str,
+        lost: T,
         request: impl FnOnce(Sender<T>) -> Intent,
     ) -> Option<T> {
         let (tx, rx) = channel();
@@ -221,14 +242,24 @@ impl Visit {
             w.form = Some(Form::busy(label));
             (self.send)(request(tx));
         })?;
-        rx.await.ok()
+        let result = rx.await.unwrap_or(lost);
+        self.update(cx, |_, _, _| {})?;
+        Some(result)
     }
 
     async fn ask(&self, cx: &mut AsyncWindowContext, prompt: Prompt) -> Option<ChoiceMade> {
         let (tx, rx) = channel();
-        self.update(cx, |w, window, cx| {
-            w.form = Some(Form::new(prompt, tx, window, cx));
-        })?;
+        self.view
+            .update_in(cx, |this, window, cx| {
+                let panel = this.panel.clone();
+                let w = self.current(this, cx)?;
+                panel.update(cx, |panel, cx| panel.set_query("", window, cx));
+                w.form = Some(Form::new(prompt, tx, window, cx));
+                cx.notify();
+                Some(())
+            })
+            .ok()
+            .flatten()?;
         rx.await.ok()
     }
 
@@ -238,7 +269,7 @@ impl Visit {
 
     async fn recheck(&self, problem: &str, cx: &mut AsyncWindowContext) {
         let refreshed = self
-            .request(cx, "Checking current provider…", Intent::Reload)
+            .request(cx, "Checking current provider…", None, Intent::Reload)
             .await;
         self.update(cx, |w, _, _| {
             w.saved = None;
@@ -253,9 +284,13 @@ impl Visit {
 
     async fn sign_out(&self, auth: String, cx: &mut AsyncWindowContext) -> Option<()> {
         match self
-            .request(cx, "Signing out…", |tx| Intent::SignOut(auth, tx))
-            .await
-            .unwrap_or(Err("Sign-out not confirmed. Check the current provider."))
+            .request(
+                cx,
+                "Signing out…",
+                Err("Sign-out not confirmed. Check the current provider."),
+                |tx| Intent::SignOut(auth, tx),
+            )
+            .await?
         {
             Ok(profile) => self.update(cx, |w, _, _| {
                 w.profile = profile;
@@ -274,10 +309,14 @@ impl Visit {
             else {
                 return None;
             };
+            let version = self.update(cx, |w, _, _| Rc::clone(&w.store_version))?;
             let preview = self
-                .request(cx, "Checking address…", |tx| {
-                    Intent::Preview(candidate, tx)
-                })
+                .request(
+                    cx,
+                    "Checking address…",
+                    Err("Couldn’t check the address. Review the provider and try again."),
+                    |tx| Intent::Preview(candidate, tx),
+                )
                 .await?;
             let (destination, key) = match preview {
                 Ok(preview) => preview,
@@ -287,16 +326,24 @@ impl Visit {
                 }
             };
             address = destination.clone();
+            if !self.update(cx, |w, _, _| Rc::ptr_eq(&version, &w.store_version))? {
+                continue;
+            }
             let ChoiceMade::Save(replacement) = self.ask(cx, Prompt::Key(destination, key)).await?
             else {
                 continue;
             };
+            if !self.update(cx, |w, _, _| Rc::ptr_eq(&version, &w.store_version))? {
+                continue;
+            }
             let saved = self
-                .request(cx, "Saving and discovering models…", |tx| {
-                    Intent::Save(replacement, tx)
-                })
-                .await
-                .unwrap_or(Err("Save not confirmed. Check the current provider."));
+                .request(
+                    cx,
+                    "Saving and discovering models…",
+                    Err("Save not confirmed. Check the current provider."),
+                    |tx| Intent::Save(replacement, tx),
+                )
+                .await?;
             match saved {
                 Ok(saved) => return self.saved(saved, cx).await,
                 Err(problem) => {
@@ -327,7 +374,7 @@ impl Visit {
             self.ask(cx, Prompt::RetryDiscovery(saved.unchecked))
                 .await?;
             count = self
-                .request(cx, "Discovering models…", Intent::Discover)
+                .request(cx, "Discovering models…", None, Intent::Discover)
                 .await?;
         }
         let mut summary = match count? {

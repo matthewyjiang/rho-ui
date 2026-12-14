@@ -338,7 +338,7 @@ impl SettingsView {
         machine: &MachineId,
         store: &CredentialStoreStatus,
         window: &Window,
-        cx: &App,
+        cx: &Context<'_, Self>,
     ) -> SettingItem {
         let problems = [
             (store.selected_by == StoreSelectedBy::Environment)
@@ -382,6 +382,8 @@ impl SettingsView {
                 }
                 let auths = self.providers.auths.clone();
                 let target = machine.clone();
+                #[cfg(test)]
+                let view = cx.entity().downgrade();
                 choices::field(
                     "providers-store".into(),
                     "Credential store".into(),
@@ -395,6 +397,12 @@ impl SettingsView {
                         else {
                             return;
                         };
+                        #[cfg(test)]
+                        let _ = view.update(cx, |this, _| {
+                            if let Some(wizard) = &mut this.providers.wizard {
+                                wizard.review_store();
+                            }
+                        });
                         auths.update(cx, |auths, cx| auths.choose_store(&target, kind, cx));
                     },
                 )

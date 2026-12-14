@@ -36,6 +36,7 @@ pub(crate) enum Diagnosis {
         observed: usize,
     },
     Inventory,
+    Lost,
 }
 
 impl Diagnosis {
@@ -50,6 +51,7 @@ impl Diagnosis {
             Self::Throttled => "Too many requests. Try again later.",
             Self::Timeout(seconds) => return format!("Test timed out after {seconds} seconds. Check the service and network."),
             Self::Budget { name, limit, observed } => return format!("{name}: received {observed} bytes, limit {limit} bytes. Check the server’s inventory."),
+            Self::Lost=>"No reply. Check the connection before trying again.",
             Self::Inventory => "Couldn’t verify coverage. Check the service and credential inventory.",
         }.into()
     }
@@ -81,7 +83,7 @@ impl Visit {
             url = input;
             let mut discard = Discard(Some(Rc::clone(&self.send)));
             let result = self
-                .request(cx, "Checking destination…", |tx| {
+                .request(cx, "Checking destination…", Err(Diagnosis::Lost), |tx| {
                     Intent::Destination(url.clone(), tx)
                 })
                 .await?;
@@ -92,10 +94,14 @@ impl Visit {
                     continue;
                 }
             };
-            if initial != current {
+            if current.0 != base {
+                self.profile_changed(cx).await;
+                return None;
+            }
+            if initial.1 != current.1 {
                 self.message(
                     cx,
-                    "Provider or monitoring changed. Reopen Providers and check the current setup.",
+                    "Monitoring changed. Check the current setup before replacing it.",
                 )
                 .await;
                 return None;
@@ -114,9 +120,12 @@ impl Visit {
                 continue;
             };
             let tested = self
-                .request(cx, "Checking the credential inventory…", |tx| {
-                    Intent::Test(key, tx)
-                })
+                .request(
+                    cx,
+                    "Checking the credential inventory…",
+                    Err(Diagnosis::Lost),
+                    |tx| Intent::Test(key, tx),
+                )
                 .await?;
             let coverage = match tested {
                 Ok(coverage) => coverage,
@@ -133,18 +142,22 @@ impl Visit {
                 continue;
             }
             let enabled = self
-                .request(cx, "Enabling monitoring…", Intent::Enable)
-                .await
-                .unwrap_or(Err("The reply was lost."));
+                .request(
+                    cx,
+                    "Enabling monitoring…",
+                    Err("The reply was lost."),
+                    Intent::Enable,
+                )
+                .await?;
             discard.0 = None;
             match enabled {
                 Ok(cleanup) => {
-                    self.enabled(cleanup.then_some("Monitoring enabled. Check the credential store for incomplete cleanup."),cx).await;
+                    self.enabled(cleanup.then_some("Monitoring enabled. Check the credential store for incomplete cleanup."), cx).await;
                     return Some(());
                 }
                 Err(problem) => {
                     initial = self.inspect(&base, problem, cx).await?;
-                    let status=match initial.1 {
+                    let status = match initial.1 {
                         Association::ThisProfile => "Monitoring is associated with this profile. The active key and address can’t be confirmed.",
                         Association::Other => "A different monitor is active.",
                         Association::Off => "Monitoring is off.",
@@ -156,6 +169,18 @@ impl Visit {
         }
     }
 
+    async fn profile_changed(&self, cx: &mut AsyncWindowContext) {
+        self.update(cx, |w, _, _| {
+            w.saved = None;
+            w.stale = true;
+        });
+        self.message(
+            cx,
+            "Provider changed. Reopen Providers before setting up quotas.",
+        )
+        .await;
+    }
+
     async fn inspect(
         &self,
         base: &str,
@@ -163,13 +188,18 @@ impl Visit {
         cx: &mut AsyncWindowContext,
     ) -> Option<Inspection> {
         let inspected = self
-            .request(cx, "Checking current monitoring…", Intent::Inspect)
-            .await
-            .unwrap_or(Availability::Unavailable);
+            .request(
+                cx,
+                "Checking current monitoring…",
+                Availability::Unavailable,
+                Intent::Inspect,
+            )
+            .await?;
         let reason = match inspected {
             Availability::Available(current) if current.0 == base => return Some(current),
             Availability::Available(_) => {
-                "Provider changed. Reopen Providers before setting up quotas."
+                self.profile_changed(cx).await;
+                return None;
             }
             Availability::Inapplicable => "Monitoring requires a current local inference profile.",
             Availability::UpdateRequired => "Update Rho on this machine to set up quotas.",
@@ -181,10 +211,7 @@ impl Visit {
             if !matches!(inspected, Availability::Unavailable) {
                 w.saved = None;
             }
-            if matches!(
-                inspected,
-                Availability::Available(_) | Availability::Inapplicable
-            ) {
+            if matches!(inspected, Availability::Inapplicable) {
                 w.stale = true;
             }
         })?;
