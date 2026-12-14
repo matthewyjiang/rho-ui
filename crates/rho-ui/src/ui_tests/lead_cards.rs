@@ -331,7 +331,7 @@ fn open(name: &'static str, rems: f32) -> Tree {
     let mut ui = Harness::open_on(name, daemon.target(), Some(daemon), machines, state);
     // The jobs and PRs come in separately. Wait for both before taking a shot.
     advance_until(&mut ui, Duration::from_secs(1), "the tree", |ui| {
-        ui.label("session-local-lead-ui-activity").as_deref() == Some("3 need you · 3 of 9 merged")
+        ui.label("session-local-lead-ui-activity").as_deref() == Some("3 need you · 3 of 7 merged")
             && ui
                 .label("session-local-lead-rho-activity")
                 .is_some_and(|label| label.starts_with("1 needs you"))
@@ -344,6 +344,66 @@ fn open(name: &'static str, rems: f32) -> Tree {
         _home: home,
         _projects: projects,
     }
+}
+
+/// Links can appear and disappear while the lead stays open. Neither
+/// surface should turn a task with no links into merge progress.
+#[test]
+fn a_leads_progress_follows_links_without_changing_its_work() {
+    let home = tempfile::tempdir().expect("a rho home");
+    let folder = home.path().join("leads/release");
+    std::fs::create_dir_all(&folder).expect("the lead's folder");
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_lead("team", &folder, "Coordinate the release", &[]);
+    daemon.start_session("team", "orch", "Release", Started::Working);
+    daemon.set_agent("orch", "orchestrator");
+    daemon.start_session("orch", "audit", "Audit the release", Started::Idle);
+    let machines = Machines {
+        rho_home: Some(home.path().to_owned()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_on(
+        "lead-progress",
+        daemon.target(),
+        Some(daemon),
+        machines,
+        StateDb::in_memory(),
+    );
+    let activity = "session-local-team-activity";
+    let rollup = "agents-item-local-orch-rollup";
+    ui.wait_for_label(activity, "1 working");
+    ui.click_into_panel(activity);
+    ui.wait_for_session("the lead", |s| s.id().as_str() == "team");
+    ui.wait_for_label("agents-item-local-audit-rollup", "Idle");
+    ui.wait_for_label(rollup, "Working");
+    ui.shot("audit");
+
+    let worker = SessionId::from("audit");
+    let mut first = linked_pr("github.com", 51, "Docs", PullRequestLinkOrigin::Agent);
+    first.summary.as_mut().expect("a read link").state = Pr::Merged;
+    let second = linked_pr("github.com", 52, "Code", PullRequestLinkOrigin::User);
+    ui.fake()
+        .edit_pull_requests(&worker, |set| set.linked.extend([first, second]));
+    advance_until(&mut ui, Duration::from_secs(60), "both links", |ui| {
+        ui.label(activity).as_deref() == Some("1 working · 1 of 2 merged")
+            && ui.label(rollup).as_deref() == Some("1 of 2 merged · Working")
+    });
+    ui.shot("linked");
+    ui.fake()
+        .edit_pull_requests(&worker, |set| set.linked.clear());
+    advance_until(
+        &mut ui,
+        Duration::from_secs(60),
+        "both links removed",
+        |ui| {
+            ui.label(activity).as_deref() == Some("1 working")
+                && ui.label(rollup).as_deref() == Some("Working")
+        },
+    );
+    ui.click("agents-item-local-audit");
+    ui.wait_for_session("the worker", |s| {
+        s.id() == &worker && s.state() == &RunState::Idle
+    });
 }
 
 /// One request opens the worker directly. Once a question held by a
@@ -495,7 +555,7 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
             .all(|id| is_visible(window, id))
     });
     let rollup = ui.label("agents-item-local-o-sidebar-rollup");
-    assert_eq!(rollup.as_deref(), Some("1 of 4 merged · Needs you"));
+    assert_eq!(rollup.as_deref(), Some("1 of 2 merged · Needs you"));
     ui.act(|window, _| {
         let top = |id: &str| window.find(id.to_owned()).bounds().top();
         let left = |id: &str| window.find(format!("{id}-title")).bounds().left();

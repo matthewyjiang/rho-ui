@@ -55,15 +55,10 @@ impl Jobs {
     /// that gives the model its result yet: a listing between the two can
     /// show the session at rest until the next one shows that turn.
     pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
-        let children = jobs
-            .iter()
-            .filter_map(|job| match Listed::of(job)? {
-                Listed::Child(child) => Some((SessionId::from(job.session.clone()?), child)),
-                Listed::Session => None,
-            })
-            .collect();
+        let mut children = HashMap::new();
+        let active = Job::from_list(&jobs, &awaiting(background), &mut children);
         Self {
-            active: Job::from_list(&jobs, &awaiting(background)),
+            active,
             children,
             seen: seen_of(&jobs),
             runs: Runs::from_list(jobs),
@@ -279,7 +274,11 @@ impl Job {
     /// The sessions with work under way among `jobs`, a whole listing.
     /// `awaiting` holds the sessions whose background list says work they
     /// wait on runs.
-    fn from_list(jobs: &[JobSummary], awaiting: &HashSet<&WireSessionId>) -> Vec<Self> {
+    fn from_list(
+        jobs: &[JobSummary],
+        awaiting: &HashSet<&WireSessionId>,
+        children: &mut HashMap<SessionId, Child>,
+    ) -> Vec<Self> {
         // The jobs with background work: a subagent or workflow run names
         // the job that started it, and the background list names a session
         // that waits on work still running.
@@ -295,22 +294,29 @@ impl Job {
             .collect();
         let by_id: HashMap<&JobId, &JobSummary> = jobs.iter().map(|job| (&job.id, job)).collect();
         jobs.iter()
-            .filter_map(|job| Self::from_wire(job, &started, &by_id))
+            .filter_map(|job| Self::from_wire(job, &started, &by_id, children))
             .collect()
     }
 
     /// The job as the sidebar needs it, or `None` for one that is neither
     /// a session with work under way nor a subagent. `started` holds the
-    /// jobs whose background work runs; `by_id` is the whole listing, for
-    /// the job's parents.
+    /// jobs whose background work runs; `children` also records sessions
+    /// at rest, which may no longer appear in the saved list.
     fn from_wire(
         job: &JobSummary,
         started: &HashSet<&JobId>,
         by_id: &HashMap<&JobId, &JobSummary>,
+        children: &mut HashMap<SessionId, Child>,
     ) -> Option<Self> {
         let listed = Listed::of(job)?;
         let delegated = listed.is_delegated();
         let parent = starter(job, &listed, by_id);
+        if let Listed::Child(mut child) = listed {
+            if !delegated {
+                child.starter.clone_from(&parent);
+            }
+            children.insert(job.session.clone()?.into(), child);
+        }
         // A subagent shows only under its parent: one whose parent the
         // listing lacks is left out, as the daemon keeps ended runs long
         // after their sessions go.
@@ -601,7 +607,9 @@ mod tests {
     }
 
     fn job(kind: &str, state: &str, live: &serde_json::Value) -> Option<Job> {
-        Job::from_list(&[summary("j1", kind, state, None, live)], &HashSet::new()).pop()
+        Jobs::from_list(vec![summary("j1", kind, state, None, live)], &[])
+            .active
+            .pop()
     }
 
     fn live(elapsed_ms: u64, inputs: &serde_json::Value) -> serde_json::Value {
@@ -682,7 +690,8 @@ mod tests {
                 summary("j1", "session", "completed", None, &live(5, &json!([]))),
                 summary("j2", kind, state, Some("j1"), &serde_json::Value::Null),
             ];
-            let activities: Vec<_> = Job::from_list(&jobs, &HashSet::new())
+            let activities: Vec<_> = Jobs::from_list(jobs, &[])
+                .active
                 .iter()
                 .map(Job::activity)
                 .collect();
@@ -735,7 +744,7 @@ mod tests {
                 summary("j1", "session", "completed", None, &json!(null)),
                 job,
             ];
-            let listed = Job::from_list(&jobs, &HashSet::new());
+            let listed = Jobs::from_list(jobs, &[]).active;
             let found = listed.iter().find(|job| job.session().as_str() == "s-j2");
             assert_eq!(found.map(Job::activity), want, "a {state} {kind}");
             if let Some(found) = found {
@@ -756,8 +765,9 @@ mod tests {
             &[],
         );
         assert!(resting.active.is_empty());
-        let told = resting.children.get(&SessionId::from("s-j2"));
-        assert_eq!(told, Some(&Child::started(Some("lead"))), "{told:?}");
+        let told = &resting.children[&SessionId::from("s-j2")];
+        assert_eq!(told.label(None), Some("lead"));
+        assert_eq!(told.starter.as_ref(), Some(&parent));
 
         let mut ended = summary("j2", "subagent", "completed", Some("j1"), &json!(null));
         ended.child = serde_json::from_value(
@@ -768,13 +778,13 @@ mod tests {
             summary("j1", "session", "completed", None, &json!(null)),
             ended,
         ];
-        let listed = Job::from_list(&jobs, &HashSet::new());
+        let listed = Jobs::from_list(jobs, &[]).active;
         let ended = listed.iter().find(|job| job.session().as_str() == "s-j2");
         assert_eq!(ended.and_then(Job::title), Some("Map the lexer"));
 
         let mut orphan = summary("j2", "subagent", "completed", Some("gone"), &json!(null));
         orphan.child = serde_json::from_value(child("delegated")).expect("a valid child");
-        assert!(Job::from_list(&[orphan], &HashSet::new()).is_empty());
+        assert!(Jobs::from_list(vec![orphan], &[]).active.is_empty());
 
         let mut subagent = summary("j2", "subagent", "running", Some("j1"), &json!(null));
         subagent.child = serde_json::from_value(child("delegated")).expect("a valid child");
@@ -785,7 +795,7 @@ mod tests {
             subagent,
             started,
         ];
-        let listed = Job::from_list(&jobs, &HashSet::new());
+        let listed = Jobs::from_list(jobs, &[]).active;
         let started = listed.iter().find(|job| job.session().as_str() == "s-j3");
         assert_eq!(
             started.and_then(Job::parent).map(SessionId::as_str),
@@ -844,7 +854,8 @@ mod tests {
             summary("orphan", "session", "running", Some("gone"), &running()),
             summary("looped", "session", "running", Some("x"), &running()),
         ];
-        let parents: Vec<_> = Job::from_list(&jobs, &HashSet::new())
+        let parents: Vec<_> = Jobs::from_list(jobs, &[])
+            .active
             .iter()
             .map(|job| (job.session().as_str().to_owned(), job.parent().cloned()))
             .collect();

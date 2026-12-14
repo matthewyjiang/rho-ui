@@ -84,7 +84,7 @@ impl SidebarView {
         self.lead_summaries.clear();
         for item in self.list.items() {
             if let super::Item::Lead(ix) = *item {
-                let summary = self.list.lead_summary(ix, |id| pr_state(prs, id));
+                let summary = self.list.linked_lead_summary(ix, |id| prs.of(id));
                 if summary.waiting + summary.lost + summary.working + summary.total > 0 {
                     self.lead_summaries.insert(ix, summary);
                 }

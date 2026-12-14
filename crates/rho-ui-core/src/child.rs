@@ -27,6 +27,9 @@ pub enum ChildRole {
 pub struct Child {
     role: ChildRole,
     agent: Option<String>,
+    /// Local starter of a session-control job, even when its workspace
+    /// is gone and the session catalog no longer lists it.
+    pub(crate) starter: Option<crate::SessionId>,
 }
 
 /// What a job in the daemon's listing is to the sidebar, the one place
@@ -49,6 +52,7 @@ impl Listed {
             Role::Child(role) => Self::Child(Child {
                 role,
                 agent: job.child.as_ref().and_then(|child| child.agent.clone()),
+                starter: None,
             }),
         })
     }
@@ -94,6 +98,7 @@ impl Child {
         Self {
             role: ChildRole::Started,
             agent: agent.map(str::to_owned),
+            starter: None,
         }
     }
 
@@ -102,6 +107,7 @@ impl Child {
         Self {
             role: ChildRole::Delegated,
             agent: Some(agent.to_owned()),
+            starter: None,
         }
     }
 
@@ -180,6 +186,7 @@ mod tests {
             let child = Child {
                 role,
                 agent: agent.map(str::to_owned),
+                starter: None,
             };
             assert_eq!(
                 child.label(runtime),
