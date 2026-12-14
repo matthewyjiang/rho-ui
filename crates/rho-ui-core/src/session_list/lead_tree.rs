@@ -416,8 +416,34 @@ impl SessionList {
     }
 }
 
-/// Sessions can report the same PR at different times. A merge is final;
-/// otherwise use the most recent read, keeping unread links in the total.
+/// A merge is final. Checks can change without moving the PR timestamp,
+/// so prefer the more urgent live check on a tie, regardless of row order.
+fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
+    use PullRequestRollup::{Failing, Passing, Pending};
+    use PullRequestState::{Closed, Draft, Merged, Open};
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Urgency {
+        Unknown,
+        Closed,
+        Open,
+        Passing,
+        Draft,
+        Pending,
+        Failing,
+    }
+    let urgency = match (pr.state, pr.rollup) {
+        (Open | Draft, Failing) => Urgency::Failing,
+        (Open | Draft, Pending) => Urgency::Pending,
+        (Draft, _) => Urgency::Draft,
+        (Open, Passing) => Urgency::Passing,
+        (Open, _) => Urgency::Open,
+        (Closed, _) => Urgency::Closed,
+        _ => Urgency::Unknown,
+    };
+    (pr.state == Merged, &pr.updated_at, urgency)
+}
+
+/// Keep unread links in the total without crediting a merge.
 fn linked_states<'a>(sets: impl Iterator<Item = &'a SessionPullRequests>) -> Vec<PrState> {
     let mut distinct = HashMap::new();
     for link in sets.flat_map(|set| &set.linked) {
@@ -427,10 +453,7 @@ fn linked_states<'a>(sets: impl Iterator<Item = &'a SessionPullRequests>) -> Vec
         id.name.make_ascii_lowercase();
         let summary = distinct.entry(id).or_insert(None);
         let Some(read) = &link.summary else { continue };
-        if summary.is_none_or(|prev: &crate::PullRequestSummary| {
-            prev.state != PullRequestState::Merged
-                && (read.state == PullRequestState::Merged || read.updated_at > prev.updated_at)
-        }) {
+        if summary.is_none_or(|prev| read_priority(read) > read_priority(prev)) {
             *summary = Some(read);
         }
     }
@@ -472,7 +495,15 @@ fn phase(head: &Row, workers: &[&Row], prs: &[PrState], kind: StreamKind) -> Pha
         Phase::CiFailing
     } else if checks(PullRequestRollup::Pending) {
         Phase::CiRunning
-    } else if kind == StreamKind::Worker && state(PullRequestState::Closed) {
+    } else if kind == StreamKind::Worker
+        && state(PullRequestState::Closed)
+        && prs.iter().all(|pr| {
+            matches!(
+                pr.state,
+                PullRequestState::Closed | PullRequestState::Merged
+            )
+        })
+    {
         Phase::Closed
     } else if kind == StreamKind::Worker && state(PullRequestState::Draft) {
         Phase::Draft
@@ -852,10 +883,15 @@ mod tests {
         );
         let mut unread = linked("repo", 9, Merged);
         unread.summary = None;
+        let mut passing = linked("other", 7, Open);
+        passing.summary.as_mut().expect("read link").rollup = PullRequestRollup::Passing;
         let sets = HashMap::from([
             (
                 id("orch"),
-                SessionPullRequests::new(None, vec![linked("Repo", 7, Open), unread]),
+                SessionPullRequests::new(
+                    None,
+                    vec![linked("Repo", 7, Open), unread, passing.clone()],
+                ),
             ),
             (
                 id("worker"),
@@ -866,10 +902,7 @@ mod tests {
             ),
             (
                 id("solo"),
-                SessionPullRequests::new(
-                    None,
-                    vec![linked("other", 7, Open), linked("repo", 8, Closed)],
-                ),
+                SessionPullRequests::new(None, vec![passing, linked("repo", 8, Closed)]),
             ),
             (
                 id("old"),
@@ -878,15 +911,25 @@ mod tests {
         ]);
         let ix = lead_index(&list);
         let summary = list.linked_lead_summary(ix, |key| sets.get(key));
-        assert_eq!((summary.merged, summary.total, summary.failing), (1, 4, 1));
         let orch = list
             .lead_streams(ix)
             .iter()
             .find(|s| s.kind == StreamKind::Orchestrator)
             .expect("the orchestrator");
+        let solo = list
+            .lead_streams(ix)
+            .iter()
+            .find(|s| s.kind == StreamKind::Worker)
+            .expect("solo worker");
+        let rollup = |s| list.linked_rollup(s, |key| sets.get(key));
         assert_eq!(
-            list.linked_rollup(orch, |key| sets.get(key)).label(),
-            "1 of 3 merged · CI failing"
+            (rollup(orch).phase, rollup(solo).phase),
+            (Phase::CiFailing, Phase::CiPassed)
+        );
+        assert_eq!((summary.merged, summary.total, summary.failing), (1, 4, 1));
+        assert_eq!(
+            rollup(orch).progress,
+            Some(Progress::Merged { merged: 1, of: 3 })
         );
     }
 
@@ -915,8 +958,11 @@ mod tests {
             [id("orch"), id("worker")]
         );
         assert_eq!(
-            list.linked_rollup(&orch, prs).label(),
-            "1 of 1 merged · Idle"
+            list.linked_rollup(&orch, prs),
+            Rollup {
+                progress: Some(Progress::Merged { merged: 1, of: 1 }),
+                phase: Phase::Idle
+            }
         );
         list.set_children(&here(), HashMap::new());
         rebuild(&mut list, 10);
