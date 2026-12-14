@@ -243,15 +243,25 @@ impl Wizard {
                     return;
                 };
                 w.checking_store = None;
-                if w.profile.address() == &expected {
-                    if let Some(Profile::Installed(actual, method)) =
-                        current.filter(|p| p.address() == &expected)
-                    {
+                if w.profile.address() != &expected || w.stale {
+                    return;
+                }
+                let problem = match current {
+                    Some(Profile::Installed(actual, method)) if actual == expected => {
                         w.profile = Profile::Installed(actual, method);
-                    } else {
+                        None
+                    }
+                    Some(_) => {
                         w.stale = true;
                         w.saved = None;
+                        Some("The profile changed. Reopen Providers to review it.")
                     }
+                    None => {
+                        Some("Couldn’t confirm the saved key. Reopen Providers to check again.")
+                    }
+                };
+                if let Some(load) = &mut this.providers.load {
+                    load.problem = problem;
                 }
                 cx.notify();
             });

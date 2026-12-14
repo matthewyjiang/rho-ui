@@ -19,13 +19,14 @@ impl Wizard {
     pub(in super::super) fn connected(
         &self,
         view: &WeakEntity<SettingsView>,
+        auths: &Auths,
     ) -> Option<SettingItem> {
         let Profile::Installed(address, auth) = &self.profile else {
             return None;
         };
         let visit = self.visit(view);
         let auth = auth.clone();
-        let busy = self.running.is_some() || self.stale;
+        let busy = auths.store_busy(&self.machine) || self.running.is_some() || self.stale;
         let resume = self.saved.is_some() && !busy;
         let field = SettingField::render(move |o, _, _| {
             let edit = visit.clone();

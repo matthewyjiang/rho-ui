@@ -260,6 +260,13 @@ fn independent_confirmations() {
         panic!("forget just the key")
     };
     assert_eq!(auth, "fixture");
+    scale_window(&mut ui, 100, (1200., 1200.));
+    ui.act(|w, _| {
+        assert!(
+            !is_usable(w, "providers-store-os"),
+            "store switch allowed before logout acknowledgement"
+        );
+    });
     assert!(tx.send(Ok(Profile::Installed(model(), None))).is_ok());
     ui.wait_until("still editable", |w, _, _| {
         is_usable(w, "cp-edit") && !is_visible(w, "cp-sign-out")
@@ -457,6 +464,26 @@ fn store_and_cancel() {
     ui.wait_for_label("cp-next", "Continue");
     ui.click("cp-cancel");
     ui.wait_until("key available", |w, _, _| is_usable(w, "cp-sign-out"));
+    ui.click("providers-store-file");
+    let Intent::Reload(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx.send(None).is_ok());
+    ui.settle();
+    ui.click("providers-store-os");
+    let Intent::Reload(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Some(Profile::Installed(model(), Some("current".into()))))
+        .is_ok());
+    ui.settle();
+    ui.act(|w, _| {
+        assert!(
+            is_usable(w, "cp-sign-out"),
+            "matching store read did not recover sign-out"
+        );
+    });
     ui.click("providers-store-file");
     let Intent::Reload(tx) = inbox.take(&mut ui) else {
         panic!("check the file store")

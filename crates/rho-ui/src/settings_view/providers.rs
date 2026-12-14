@@ -304,7 +304,7 @@ impl SettingsView {
 
         let editor = wizard.and_then(|w| w.section(&view));
         let connected: Vec<_> = wizard
-            .and_then(|w| w.connected(&view))
+            .and_then(|w| w.connected(&view, auths))
             .into_iter()
             .chain(
                 profiles
@@ -356,10 +356,11 @@ impl SettingsView {
         // A store or a choice this version doesn't know is shown, not
         // changed.
         let known = STORES.iter().find(|(kind, _, _)| *kind == store.store);
-        let changeable = matches!(
-            store.selected_by,
-            StoreSelectedBy::Default | StoreSelectedBy::Config
-        );
+        let changeable = !self.providers.auths.read(cx).store_busy(machine)
+            && matches!(
+                store.selected_by,
+                StoreSelectedBy::Default | StoreSelectedBy::Config
+            );
         let mut axis = Axis::Horizontal;
         let field = match known {
             Some(&(_, current, name)) if changeable => {
