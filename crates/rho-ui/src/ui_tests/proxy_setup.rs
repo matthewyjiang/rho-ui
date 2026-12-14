@@ -90,7 +90,9 @@ fn keyless_setup() {
     let Intent::Inspect(tx) = inbox.take(&mut ui) else {
         panic!()
     };
-    assert!(tx.send(Some((BASE.into(), Association::Off))).is_ok());
+    assert!(tx
+        .send(Availability::Available((BASE.into(), Association::Off)))
+        .is_ok());
     ui.wait_for_label("cp-next", "Set up quotas");
     ui.click("cp-cancel");
     ui.wait_until("editable", |w, _, _| is_usable(w, "cp-edit"));
@@ -146,7 +148,8 @@ impl Inbox {
             panic!("inspect before offering")
         };
         assert!(
-            tx.send(Some((MODEL_BASE.into(), association))).is_ok(),
+            tx.send(Availability::Available((MODEL_BASE.into(), association)))
+                .is_ok(),
             "active profile"
         );
         ui.wait_for_label(
@@ -469,16 +472,106 @@ fn uncertain_enable() {
     let Intent::Enable(tx) = inbox.take(&mut ui) else {
         panic!()
     };
+    drop(tx);
+    ui.settle();
+    assert!(
+        matches!(inbox.0.borrow().front(), Some(Intent::Inspect(_))),
+        "lost enable needs reinspection"
+    );
+    let Intent::Inspect(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Availability::Available((
+            MODEL_BASE.into(),
+            Association::Off
+        )))
+        .is_ok());
+    ui.wait_for_label("cp-next", "Retry");
+    ui.click("cp-next");
+    ui.wait_for_label("cp-next", "Continue");
+    inbox.destination(&mut ui, ROOT, Association::Off);
+    ui.act(|w, cx| w.input("new-test", cx));
+    enter(&mut ui);
+    let Intent::Test(_, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Ok(Coverage {
+            eligible: 1,
+            skipped: 0
+        }))
+        .is_ok());
+    ui.wait_for_label("cp-next", "Enable monitoring");
+    ui.click("cp-next");
+    let Intent::Enable(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
     assert!(tx.send(Err("No confirmation received.")).is_ok());
     let Intent::Inspect(tx) = inbox.take(&mut ui) else {
         panic!()
     };
     assert!(tx
-        .send(Some((MODEL_BASE.into(), Association::ThisProfile)))
+        .send(Availability::Available((
+            BASE.into(),
+            Association::ThisProfile
+        )))
         .is_ok());
     ui.wait_for_label("cp-next", "Done");
     assert!(ui
         .label("cp-summary")
-        .is_some_and(|s| s.contains("can’t be confirmed")));
+        .is_some_and(|s| s.contains("Provider changed")));
     assert!(inbox.0.borrow().is_empty());
+}
+
+/// Declining discovery retry keeps setup available without a second save.
+#[test]
+fn resume_monitor_only() {
+    let (mut ui, inbox) = start("proxy-resume", Profile::Installed(model(), None));
+    ui.click("cp-edit");
+    ui.wait_for_label("cp-next", "Continue");
+    enter(&mut ui);
+    inbox.preview(&mut ui, KeyPrompt::Keep);
+    enter(&mut ui);
+    let Intent::Save(_, tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx
+        .send(Ok(Discovery {
+            profile: Profile::Installed(model(), Some("current".into())),
+            models: None,
+            unchecked: false
+        }))
+        .is_ok());
+    ui.wait_for_label("cp-next", "Retry discovery");
+    ui.click("cp-cancel");
+    for (result, hint) in [
+        (Availability::Unavailable, "connection"),
+        (Availability::UpdateRequired, "Update Rho"),
+    ] {
+        ui.wait_until("quota setup", |w, _, _| is_usable(w, "cp-monitor"));
+        shots(&mut ui, "monitor");
+        ui.click("cp-monitor");
+        let Intent::Inspect(tx) = inbox.take(&mut ui) else {
+            panic!()
+        };
+        assert!(tx.send(result).is_ok());
+        ui.wait_for_label("cp-next", "Done");
+        assert!(ui
+            .label("cp-summary")
+            .is_some_and(|text| text.contains(hint)));
+        ui.click("cp-next");
+    }
+    ui.wait_until("edit only", |w, _, _| {
+        is_usable(w, "cp-edit") && !is_visible(w, "cp-monitor")
+    });
+    accept_edit(&mut ui, &inbox);
+    let Intent::Inspect(tx) = inbox.take(&mut ui) else {
+        panic!()
+    };
+    assert!(tx.send(Availability::Inapplicable).is_ok());
+    ui.wait_for_label("cp-next", "Done");
+    assert!(ui
+        .label("cp-summary")
+        .is_some_and(|text| text.contains("local inference profile")));
 }

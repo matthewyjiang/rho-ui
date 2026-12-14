@@ -12,7 +12,7 @@ use rho_ui_core::Daemon;
 
 use super::*;
 
-pub(crate) use monitoring::{Association, Coverage, Diagnosis, Inspection};
+pub(crate) use monitoring::{Association, Availability, Coverage, Diagnosis, Inspection};
 use view::{Form, Prompt};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,7 +63,7 @@ pub(crate) enum Intent {
     Discover(Sender<Option<usize>>),
     Reload(Sender<Option<Profile>>),
     SignOut(String, Sender<Result<Profile, &'static str>>),
-    Inspect(Sender<Option<Inspection>>),
+    Inspect(Sender<Availability>),
     Destination(String, Sender<Result<(Inspection, String), Diagnosis>>),
     Test(String, Sender<Result<Coverage, Diagnosis>>),
     Enable(Sender<Result<bool, &'static str>>),
@@ -77,6 +77,7 @@ pub(crate) struct Mount(pub Rc<OpenVisit>);
 enum Start {
     Edit,
     SignOut(String),
+    Monitor,
 }
 
 impl Global for Mount {}
@@ -86,6 +87,7 @@ pub(super) struct Wizard {
     daemon: Daemon,
     profile: Profile,
     stale: bool,
+    saved: Option<String>,
     send: Dispatch,
     form: Option<Form>,
     running: Option<Task<()>>,
@@ -113,6 +115,7 @@ impl SettingsView {
             daemon,
             profile,
             stale: false,
+            saved: None,
             send,
             form: None,
             running: None,
@@ -165,12 +168,21 @@ impl Visit {
             return;
         }
         let address = wizard.profile.address().clone();
+        let saved = wizard.saved.clone();
         let visit = self.clone();
         wizard.running = Some(cx.spawn_in(window, async move |_, cx| {
-            if let Start::SignOut(auth) = start {
-                visit.sign_out(auth, cx).await;
-            } else {
-                visit.inference(address, cx).await;
+            match start {
+                Start::SignOut(auth) => {
+                    visit.sign_out(auth, cx).await;
+                }
+                Start::Edit => {
+                    visit.inference(address, cx).await;
+                }
+                Start::Monitor => {
+                    if let Some(summary) = saved.filter(|_| visit.machine.is_local()) {
+                        visit.monitor(address.base, summary, cx).await;
+                    }
+                }
             }
             visit.update(cx, |w, _, _| {
                 w.form = None;
@@ -229,6 +241,7 @@ impl Visit {
             .request(cx, "Checking current provider…", Intent::Reload)
             .await;
         self.update(cx, |w, _, _| {
+            w.saved = None;
             if let Some(Some(profile)) = refreshed {
                 w.profile = profile;
             } else {
@@ -241,9 +254,13 @@ impl Visit {
     async fn sign_out(&self, auth: String, cx: &mut AsyncWindowContext) -> Option<()> {
         match self
             .request(cx, "Signing out…", |tx| Intent::SignOut(auth, tx))
-            .await?
+            .await
+            .unwrap_or(Err("Sign-out not confirmed. Check the current provider."))
         {
-            Ok(profile) => self.update(cx, |w, _, _| w.profile = profile),
+            Ok(profile) => self.update(cx, |w, _, _| {
+                w.profile = profile;
+                w.saved = None;
+            }),
             Err(why) => {
                 self.recheck(why, cx).await;
                 None
@@ -278,7 +295,8 @@ impl Visit {
                 .request(cx, "Saving and discovering models…", |tx| {
                     Intent::Save(replacement, tx)
                 })
-                .await?;
+                .await
+                .unwrap_or(Err("Save not confirmed. Check the current provider."));
             match saved {
                 Ok(saved) => return self.saved(saved, cx).await,
                 Err(problem) => {
@@ -291,7 +309,19 @@ impl Visit {
 
     async fn saved(&self, saved: Discovery, cx: &mut AsyncWindowContext) -> Option<()> {
         let base = saved.profile.address().base.clone();
-        self.update(cx, |w, _, _| w.profile = saved.profile)?;
+        self.update(cx, |w, _, _| {
+            w.profile = saved.profile;
+            if self.machine.is_local() {
+                w.saved = Some(
+                    if saved.unchecked {
+                        "Provider saved · Discovery failed · API key not verified"
+                    } else {
+                        "Provider saved · Discovery failed"
+                    }
+                    .into(),
+                );
+            }
+        })?;
         let mut count = saved.models;
         while count.is_none() {
             self.ask(cx, Prompt::RetryDiscovery(saved.unchecked))
@@ -308,6 +338,7 @@ impl Visit {
             summary.push_str(" · API key not verified");
         }
         if self.machine.is_local() {
+            self.update(cx, |w, _, _| w.saved = Some(summary.clone()))?;
             self.monitor(base, summary, cx).await
         } else {
             self.message(cx, &summary).await;

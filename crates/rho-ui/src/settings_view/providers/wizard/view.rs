@@ -26,8 +26,10 @@ impl Wizard {
         let visit = self.visit(view);
         let auth = auth.clone();
         let busy = self.running.is_some() || self.stale;
+        let resume = self.saved.is_some() && !busy;
         let field = SettingField::render(move |o, _, _| {
             let edit = visit.clone();
+            let monitor = visit.clone();
             let logout = visit.clone();
             h_flex()
                 .gap_2()
@@ -39,6 +41,17 @@ impl Wizard {
                         .disabled(busy)
                         .on_click(move |_, window, cx| edit.start(Start::Edit, window, cx)),
                 )
+                .when(resume, |row| {
+                    row.child(
+                        Button::new("cp-monitor")
+                            .outline()
+                            .with_size(o.size())
+                            .label("Set up quotas")
+                            .on_click(move |_, window, cx| {
+                                monitor.start(Start::Monitor, window, cx);
+                            }),
+                    )
+                })
                 .when_some(auth.clone(), |row, auth| {
                     row.child(
                         Button::new("cp-sign-out")
@@ -52,11 +65,16 @@ impl Wizard {
                     )
                 })
         });
-        Some(SettingItem::new("CLIProxyAPI", field).description(format!(
+        let item = SettingItem::new("CLIProxyAPI", field).description(format!(
             "{} · {}",
             address.base,
             address.api.label()
-        )))
+        ));
+        Some(if resume {
+            item.layout(Axis::Vertical)
+        } else {
+            item
+        })
     }
 
     pub(in super::super) fn section(&self, view: &WeakEntity<SettingsView>) -> Option<Section> {
@@ -86,6 +104,7 @@ pub(super) enum Prompt {
         association: Association,
     },
     Ready(String, Coverage, Association),
+    Recovery(String),
     Problem(String),
     Message(String),
     Busy(&'static str),
@@ -211,6 +230,7 @@ impl Form {
             | Prompt::Url(_)
             | Prompt::Management { .. }
             | Prompt::Ready(..)
+            | Prompt::Recovery(_)
             | Prompt::Problem(_) => "CLIProxyAPI · Quota monitoring",
             _ => "CLIProxyAPI",
         };
@@ -268,6 +288,7 @@ impl Form {
                 let scope = if coverage.skipped == 0 { "Advertised plugin coverage" } else { "Partial plugin coverage" };
                 (section.item(summary(destination, &status)).item(note("cp-coverage", scope, SCOPE)), enable)
             }
+            Prompt::Recovery(text) => (section.item(summary("Enable not confirmed", text)), "Retry"),
             Prompt::Problem(text) => (section.item(summary("Monitoring not changed", text)), "Retry"),
         };
         self.actions(section, submit, action)

@@ -9,6 +9,13 @@ pub(crate) enum Association {
 }
 
 pub(crate) type Inspection = (String, Association);
+
+pub(crate) enum Availability {
+    Available(Inspection),
+    Inapplicable,
+    UpdateRequired,
+    Unavailable,
+}
 pub(crate) struct Coverage {
     pub eligible: usize,
     pub skipped: usize,
@@ -64,21 +71,7 @@ impl Visit {
         summary: String,
         cx: &mut AsyncWindowContext,
     ) -> Option<()> {
-        let Some(initial) = self
-            .request(cx, "Checking quota setup…", Intent::Inspect)
-            .await?
-        else {
-            self.message(cx, &summary).await;
-            return None;
-        };
-        if initial.0 != base {
-            self.message(
-                cx,
-                "Provider changed. Reopen Providers before setting up quotas.",
-            )
-            .await;
-            return None;
-        }
+        let mut initial = self.inspect(&base, &summary, cx).await?;
         self.ask(cx, Prompt::Offer(summary, initial.1)).await?;
         let mut url = String::new();
         loop {
@@ -86,7 +79,7 @@ impl Visit {
                 return None;
             };
             url = input;
-            let discard = Discard(Some(Rc::clone(&self.send)));
+            let mut discard = Discard(Some(Rc::clone(&self.send)));
             let result = self
                 .request(cx, "Checking destination…", |tx| {
                     Intent::Destination(url.clone(), tx)
@@ -139,44 +132,76 @@ impl Visit {
             ) {
                 continue;
             }
-            return self.enable(discard, cx).await;
+            let enabled = self
+                .request(cx, "Enabling monitoring…", Intent::Enable)
+                .await
+                .unwrap_or(Err("The reply was lost."));
+            discard.0 = None;
+            match enabled {
+                Ok(cleanup) => {
+                    self.enabled(cleanup.then_some("Monitoring enabled. Check the credential store for incomplete cleanup."),cx).await;
+                    return Some(());
+                }
+                Err(problem) => {
+                    initial = self.inspect(&base, problem, cx).await?;
+                    let status=match initial.1 {
+                        Association::ThisProfile => "Monitoring is associated with this profile. The active key and address can’t be confirmed.",
+                        Association::Other => "A different monitor is active.",
+                        Association::Off => "Monitoring is off.",
+                    };
+                    self.ask(cx, Prompt::Recovery(format!("{problem} {status}")))
+                        .await?;
+                }
+            }
         }
     }
 
-    async fn enable(&self, mut discard: Discard, cx: &mut AsyncWindowContext) -> Option<()> {
-        let enabled = self
-            .request(cx, "Enabling monitoring…", Intent::Enable)
-            .await?;
-        discard.0 = None;
-        match enabled {
-            Ok(cleanup) => {
-                let _ = self.view.update_in(cx, |this, _, cx| {
-                    if self.current(this, cx).is_some() {
-                        this.providers.quota = None;
-                        this.sync_quota(&self.machine, cx);
-                    }
-                });
-                if cleanup {
-                    self.message(
-                        cx,
-                        "Monitoring enabled. Check the credential store for incomplete cleanup.",
-                    )
-                    .await;
-                }
+    async fn inspect(
+        &self,
+        base: &str,
+        context: &str,
+        cx: &mut AsyncWindowContext,
+    ) -> Option<Inspection> {
+        let inspected = self
+            .request(cx, "Checking current monitoring…", Intent::Inspect)
+            .await
+            .unwrap_or(Availability::Unavailable);
+        let reason = match inspected {
+            Availability::Available(current) if current.0 == base => return Some(current),
+            Availability::Available(_) => {
+                "Provider changed. Reopen Providers before setting up quotas."
             }
-            Err(problem) => {
-                let state = self
-                    .request(cx, "Checking current monitoring…", Intent::Inspect)
-                    .await?;
-                let status=match state {
-                    Some((_,Association::ThisProfile)) => "Monitoring is associated with this profile. The active key and address can’t be confirmed.",
-                    Some((_,Association::Other)) => "A different monitor is active.",
-                    Some((_,Association::Off)) => "Monitoring is off.",
-                    None => "Check the current monitor before trying again.",
-                };
-                self.message(cx, &format!("{problem} {status}")).await;
+            Availability::Inapplicable => "Monitoring requires a current local inference profile.",
+            Availability::UpdateRequired => "Update Rho on this machine to set up quotas.",
+            Availability::Unavailable => {
+                "Can’t check monitoring. Check the connection and try again."
             }
+        };
+        self.update(cx, |w, _, _| {
+            if !matches!(inspected, Availability::Unavailable) {
+                w.saved = None;
+            }
+            if matches!(
+                inspected,
+                Availability::Available(_) | Availability::Inapplicable
+            ) {
+                w.stale = true;
+            }
+        })?;
+        self.message(cx, &format!("{context} · {reason}")).await;
+        None
+    }
+
+    async fn enabled(&self, warning: Option<&str>, cx: &mut AsyncWindowContext) {
+        let _ = self.view.update_in(cx, |this, _, cx| {
+            if let Some(wizard) = self.current(this, cx) {
+                wizard.saved = None;
+                this.providers.quota = None;
+                this.sync_quota(&self.machine, cx);
+            }
+        });
+        if let Some(warning) = warning {
+            self.message(cx, warning).await;
         }
-        Some(())
     }
 }
