@@ -31,30 +31,27 @@ fn anonymous() -> LimitsSection {
     let sample = proxy.sample.as_mut().unwrap();
     sample.partial = true;
     sample.windows[0].label = "Account 1 / Window 1".into();
+    proxy.refreshable = false;
     proxy
 }
 
-/// A slow machine doesn't block another. Matching labels and IDs must not
-/// route Refresh to the wrong machine, even after filtering the list.
-#[test]
-fn compare_without_combining() {
+fn two_machines() -> (Harness, FakeDaemon, LimitsSection) {
     let local = FakeDaemon::start(Script::default());
     local.save_session("guide", Path::new("/tmp"), "Review the changelog");
     let remote = FakeDaemon::start(Script::default());
     let DaemonTarget::Socket(socket) = remote.target() else {
         unreachable!()
     };
-    let mut codex = section("codex", "Codex", Some(64.));
+    let codex = section("codex", "Codex", Some(64.));
     let mut claude = section("claude", "Claude Code", Some(0.));
     claude.refreshable = false;
     claude.sample.as_mut().unwrap().origin = LimitsOrigin::Observed;
     local.answer_limits(vec![codex.clone(), claude]);
-    let proxy = anonymous();
-    remote.answer_limits(vec![codex.clone(), proxy]);
+    remote.answer_limits(vec![codex.clone(), anonymous()]);
     remote.hold(Answers::Limits);
     let mut settings = Settings::default();
     settings.machines = vec![RemoteMachine::new("workstation")];
-    let mut ui = Harness::open_with(
+    let ui = Harness::open_with(
         "limits",
         local.target(),
         Some(local),
@@ -64,6 +61,14 @@ fn compare_without_combining() {
             ..Machines::default()
         },
     );
+    (ui, remote, codex)
+}
+
+/// Collapsed meters must not collapse the underlying refreshes. A slow
+/// reply can split a match but never change the filter or authorize a sibling.
+#[test]
+fn compare_and_refresh_selection() {
+    let (mut ui, remote, mut codex) = two_machines();
     ui.wait_until("saved session", |w, _, _| {
         is_visible(w, "session-local-guide")
     });
@@ -83,7 +88,18 @@ fn compare_without_combining() {
     ui.shot("loading");
     remote.release(Answers::Limits);
     ui.wait_for_label("limits-workstation-1-0", "Account 1 / Window 1: Unknown");
+    ui.wait_until("shared meters", |w, _, _| {
+        is_usable(w, "limits-local-0-match")
+    });
+    assert_eq!(ui.label("limits-workstation-0-0"), None);
     ui.shot("all");
+    ui.click("limits-local-0-match");
+    ui.wait_until("both sources", |w, _, _| {
+        is_visible(w, "source-limits-workstation-0")
+    });
+    assert_eq!(ui.label("limits-workstation-0-0"), None);
+    ui.shot("expanded");
+    ui.click("limits-local-0-match");
     scale_window(&mut ui, 100, (720., 640.));
     ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
     ui.settle();
@@ -91,33 +107,49 @@ fn compare_without_combining() {
     ui.click("toggle-sidebar");
     ui.settle();
     ui.shot("narrow");
-    ui.click("limits-filter");
-    click_menu_item(&mut ui, "workstation");
-    ui.wait_until("only workstation", |w, _, _| {
-        !is_visible(w, "limits-local-0-refresh") && is_usable(w, "limits-workstation-0-refresh")
-    });
-    ui.shot("filtered");
+    let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
+    let refresh = LimitsReadParams::refresh(LimitsScope::Stored, codex.id.clone());
+    assert_eq!(ui.fake().limits_reads(), std::slice::from_ref(&snapshot));
+    assert_eq!(remote.limits_reads(), std::slice::from_ref(&snapshot));
+    ui.fake().answer_limits(vec![codex.clone()]);
     codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(0.2);
     remote.answer_limits(vec![codex.clone()]);
-    ui.click("limits-workstation-0-refresh");
+    remote.hold(Answers::Limits);
+    ui.click("limits-refresh");
+    ui.wait_until("remote pending", |_, _, _| {
+        remote.waiting(Answers::Limits) == 1
+    });
+    ui.click("limits-filter");
+    click_menu_item(&mut ui, "workstation");
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
+    ui.act(|w, _| {
+        assert!(!is_visible(w, "limits-local-0-0"));
+        assert!(!is_usable(w, "limits-refresh"));
+    });
+    ui.shot("filtered");
+    remote.release(Answers::Limits);
     ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
-    ui.act(|w, _| assert!(is_visible(w, "limits-workstation-1-0")));
+    codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(64.);
+    codex.failure = Some(rho_ui_core::LimitsFailure::Unavailable);
+    remote.answer_limits(vec![codex]);
+    ui.click("limits-refresh");
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
     ui.click("limits-filter");
     click_menu_item(&mut ui, "All machines");
     ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
+    assert_eq!(ui.label("limits-local-0-match"), None);
+    ui.shot("split");
+    ui.act(|w, _| assert!(is_visible(w, "limits-workstation-1-0")));
     assert_eq!(
         ui.label("limits-local-1-0").as_deref(),
         Some("Weekly: 0% left")
     );
-    let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
-    assert_eq!(ui.fake().limits_reads(), std::slice::from_ref(&snapshot));
     assert_eq!(
-        remote.limits_reads(),
-        [
-            snapshot,
-            LimitsReadParams::refresh(LimitsScope::Stored, codex.id)
-        ]
+        ui.fake().limits_reads(),
+        [snapshot.clone(), refresh.clone()]
     );
+    assert_eq!(remote.limits_reads(), [snapshot, refresh.clone(), refresh]);
     remote.answer_limits(Vec::new());
     remote.restart();
     ui.wait_until("machine empty after restart", |w, _, _| {
@@ -189,7 +221,7 @@ fn sign_out_on_the_same_connection() {
     ui.click("open-limits");
     ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
     ui.fake().hold(Answers::Limits);
-    ui.click("limits-local-0-refresh");
+    ui.click("limits-refresh");
     ui.wait_for_daemon("pending refresh", |f| f.waiting(Answers::Limits) == 1);
     ui.fake().set_api_key(KEY_AUTH, None);
     ui.fake().answer_limits(Vec::new());
@@ -220,9 +252,9 @@ fn late_refresh_after_leaving() {
     ui.click("open-limits");
     ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
     ui.fake().hold(Answers::Limits);
-    ui.click("limits-local-0-refresh");
+    ui.click("limits-refresh");
     ui.wait_for_daemon("refresh sent", |f| f.waiting(Answers::Limits) == 1);
-    ui.act(|w, _| assert!(!is_usable(w, "limits-local-0-refresh")));
+    ui.act(|w, _| assert!(!is_usable(w, "limits-refresh")));
     ui.click("limits-back");
     ui.fake().answer_limits(Vec::new());
     ui.click("open-limits");
@@ -231,5 +263,5 @@ fn late_refresh_after_leaving() {
     ui.wait_until("no visible sources", |w, _, _| {
         is_visible(w, "limits-local-empty")
     });
-    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-refresh")));
+    ui.act(|w, _| assert!(!is_usable(w, "limits-refresh")));
 }
