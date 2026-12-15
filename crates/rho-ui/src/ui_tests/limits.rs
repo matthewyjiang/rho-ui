@@ -95,7 +95,7 @@ fn compare_and_refresh_selection() {
     ui.shot("all");
     ui.click("limits-local-0-match");
     ui.wait_until("both sources", |w, _, _| {
-        is_visible(w, "limits-workstation-0")
+        is_visible(w, "source-limits-workstation-0")
     });
     assert_eq!(ui.label("limits-workstation-0-0"), None);
     ui.shot("expanded");

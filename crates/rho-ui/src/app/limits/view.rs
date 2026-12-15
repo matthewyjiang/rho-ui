@@ -413,7 +413,7 @@ impl Member<'_> {
                 detail(status.clone(), cx)
                     .min_w_0()
                     .flex_1()
-                    .id(SharedString::from(self.id()))
+                    .id(SharedString::from(format!("source-{}", self.id())))
                     .test_support()
                     .aria_label(format!("{}: {status}", self.label)),
             )

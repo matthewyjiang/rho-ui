@@ -10,4 +10,4 @@ Percentages are what’s **left** in each window. Reset times and reading times 
 
 In **All machines**, identical complete readings for a provider share one set of bars. Expand the group to compare when each machine took its reading. A match doesn’t tell you whether the machines share an account or allowance. Don’t add their readings together.
 
-A paired device can see only the [anonymous monitor readings](./providers#cliproxyapi-quota) that machine shares with it. Account and window numbers apply only within one reading.
+A paired device can see only the [anonymous monitor readings](./providers#cliproxyapi-quota) that machine shares with it. Anonymous account and window numbers apply only within one reading, so those readings stay separate.
