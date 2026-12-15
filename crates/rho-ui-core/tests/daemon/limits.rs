@@ -19,10 +19,16 @@ fn provider_limits_follow_the_returned_source() {
     zero.resets_at_unix = Some(90);
     zero.note = Some("critical".into());
     let mut unknown = LimitsWindow::new("Daily".into());
-    unknown.note = Some("private diagnostic".into());
+    unknown.note = Some("1 skipped: private diagnostic".into());
     let mut notice = LimitsWindow::new("Monitor".into());
     notice.note = Some("management request failed; check the service".into());
-    let mut observed = LimitsSample::new(LimitsOrigin::Observed, 25, vec![zero, unknown, notice]);
+    let mut skipped = LimitsWindow::new("Monitor".into());
+    skipped.note = Some("4 skipped: no usable quota plugin".into());
+    let mut observed = LimitsSample::new(
+        LimitsOrigin::Observed,
+        25,
+        vec![zero, unknown, notice, skipped],
+    );
     observed.partial = true;
     first.sample = Some(observed.clone());
     let id = LimitsSectionId::new("a:opaque / 2".into());

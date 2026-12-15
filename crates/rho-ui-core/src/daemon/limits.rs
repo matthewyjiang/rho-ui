@@ -242,6 +242,14 @@ impl Daemon {
 }
 
 fn display_status(note: String) -> Option<String> {
+    if let Some((count, reason)) = note.split_once(" skipped: ") {
+        let recognized = ordinal(count)
+            && matches!(
+                reason,
+                "no usable quota plugin" | "ambiguous index" | "invalid index or eligibility"
+            );
+        return recognized.then_some(note);
+    }
     match note.as_str() {
         "warning"
         | "critical"
@@ -288,12 +296,13 @@ fn monitor_status(note: &str) -> bool {
     )
 }
 
+fn ordinal(value: &str) -> bool {
+    !value.starts_with(['0', '+']) && value.parse::<u32>().is_ok()
+}
+
 // The bridge authenticates devices. Even a relay returning socket rows
 // must not surface local monitors, named accounts or other providers.
 fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
-    fn ordinal(value: &str) -> bool {
-        !value.starts_with(['0', '+']) && value.parse::<u32>().is_ok()
-    }
     let [row] = sections else {
         return sections.is_empty();
     };
