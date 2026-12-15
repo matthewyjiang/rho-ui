@@ -37,6 +37,7 @@ use rho_ui_core::{
 use crate::machines::MachineId;
 
 /// What is known of a list one machine's daemon gives.
+#[derive(PartialEq, Eq)]
 pub(crate) enum Read<T> {
     /// Being read.
     Reading,
@@ -253,6 +254,7 @@ struct MachineAuths {
     id: MachineId,
     daemon: Daemon,
     profiles: Profiles,
+    credential_revision: u64,
     /// Read as the machine connects, and again on [`Auths::read_providers`].
     providers: Providers,
     store: Option<CredentialStoreStatus>,
@@ -360,6 +362,7 @@ impl Auths {
             id: machine.clone(),
             daemon,
             profiles: Profiles::Reading,
+            credential_revision: 0,
             providers: Providers::Reading,
             store: None,
             login: None,
@@ -411,6 +414,18 @@ impl Auths {
             );
         }
         cx.notify();
+    }
+
+    /// A reread may discover an external sign-out with no new connection.
+    pub(crate) fn credential_revision(&self, machine: &MachineId) -> Option<u64> {
+        self.entry(machine).map(|entry| entry.credential_revision)
+    }
+
+    /// A passive read of saved credentials could race a change still in flight.
+    pub(crate) fn changing_credentials(&self, machine: &MachineId) -> bool {
+        self.entry(machine).is_some_and(|entry| {
+            entry.store_write.is_some() || !entry.busy.is_empty() || entry.login.is_some()
+        })
     }
 
     /// Logout uses the effective store when processed. Keep the selector
@@ -475,7 +490,16 @@ impl Auths {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
-                entry.profiles = Profiles::of(profiles);
+                let profiles = Profiles::of(profiles);
+                if !matches!(entry.profiles, Profiles::Reading)
+                    && (entry.profiles != profiles
+                        || store
+                            .as_ref()
+                            .is_ok_and(|s| Some(s) != entry.store.as_ref()))
+                {
+                    entry.credential_revision += 1;
+                }
+                entry.profiles = profiles;
                 if let Ok(store) = store {
                     entry.store = Some(store);
                 }

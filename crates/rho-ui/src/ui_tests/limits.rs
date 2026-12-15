@@ -1,0 +1,235 @@
+//! The footer opens one temporary view across connected machines.
+
+use gpui_kit::component::{Theme, ThemeMode};
+use rho_ui_core::{
+    fake_daemon::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId},
+    LimitsOrigin, LimitsSample, LimitsWindow,
+};
+
+use super::*;
+
+fn section(id: &str, label: &str, left: Option<f64>) -> LimitsSection {
+    let mut section = LimitsSection::new(LimitsSectionId::new(id.into()), label.into());
+    section.refreshable = true;
+    let mut window = LimitsWindow::new("Weekly".into());
+    window.remaining_percent = left;
+    window.resets_at_unix = Some(1_797_197_400);
+    section.sample = Some(LimitsSample::new(
+        LimitsOrigin::Cached,
+        1_797_190_920,
+        vec![window],
+    ));
+    section
+}
+
+fn anonymous() -> LimitsSection {
+    let mut proxy = section(
+        &format!("cliproxyapi:{}", "a".repeat(64)),
+        "CLIProxyAPI (daemon)",
+        None,
+    );
+    let sample = proxy.sample.as_mut().unwrap();
+    sample.partial = true;
+    sample.windows[0].label = "Account 1 / Window 1".into();
+    proxy
+}
+
+/// A slow machine doesn't block another. Matching labels and IDs must not
+/// route Refresh to the wrong machine, even after filtering the list.
+#[test]
+fn compare_without_combining() {
+    let local = FakeDaemon::start(Script::default());
+    local.save_session("guide", Path::new("/tmp"), "Review the changelog");
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        unreachable!()
+    };
+    let mut codex = section("codex", "Codex", Some(64.));
+    let mut claude = section("claude", "Claude Code", Some(0.));
+    claude.refreshable = false;
+    claude.sample.as_mut().unwrap().origin = LimitsOrigin::Observed;
+    local.answer_limits(vec![codex.clone(), claude]);
+    let proxy = anonymous();
+    remote.answer_limits(vec![codex.clone(), proxy]);
+    remote.hold(Answers::Limits);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("workstation")];
+    let mut ui = Harness::open_with(
+        "limits",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("workstation".into(), socket)],
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("saved session", |w, _, _| {
+        is_visible(w, "session-local-guide")
+    });
+    ui.click("session-local-guide");
+    ui.wait_for_session("session", |s| s.id().as_str() == "guide");
+    let draft = "Update the setup guide and show me the diff.";
+    ui.type_in(draft);
+    ui.act(|w, cx| Theme::change(ThemeMode::Light, Some(w), cx));
+    ui.search_sidebar("guide");
+    ui.shot("entry");
+    assert_eq!(ui.fake().limits_reads(), []);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    ui.wait_until("remote snapshot", |_, _, _| {
+        remote.waiting(Answers::Limits) == 1
+    });
+    ui.shot("loading");
+    remote.release(Answers::Limits);
+    ui.wait_for_label("limits-workstation-1-0", "Account 1 / Window 1: Unknown");
+    ui.shot("all");
+    scale_window(&mut ui, 100, (720., 640.));
+    ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
+    ui.settle();
+    ui.shot("rail");
+    ui.click("toggle-sidebar");
+    ui.settle();
+    ui.shot("narrow");
+    ui.click("limits-filter");
+    click_menu_item(&mut ui, "workstation");
+    ui.wait_until("only workstation", |w, _, _| {
+        !is_visible(w, "limits-local-0-refresh") && is_usable(w, "limits-workstation-0-refresh")
+    });
+    ui.shot("filtered");
+    codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(0.2);
+    remote.answer_limits(vec![codex.clone()]);
+    ui.click("limits-workstation-0-refresh");
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
+    ui.act(|w, _| assert!(is_visible(w, "limits-workstation-1-0")));
+    ui.click("limits-filter");
+    click_menu_item(&mut ui, "All machines");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    assert_eq!(
+        ui.label("limits-local-1-0").as_deref(),
+        Some("Weekly: 0% left")
+    );
+    let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
+    assert_eq!(ui.fake().limits_reads(), std::slice::from_ref(&snapshot));
+    assert_eq!(
+        remote.limits_reads(),
+        [
+            snapshot,
+            LimitsReadParams::refresh(LimitsScope::Stored, codex.id)
+        ]
+    );
+    remote.answer_limits(Vec::new());
+    remote.restart();
+    ui.wait_until("machine empty after restart", |w, _, _| {
+        is_visible(w, "limits-workstation-empty")
+    });
+    assert_eq!(
+        ui.label("limits-local-0-0").as_deref(),
+        Some("Weekly: 64% left")
+    );
+    assert_eq!(ui.label("limits-workstation-0-0"), None);
+    ui.click("limits-back");
+    ui.wait_until("return", |w, _, _| is_visible(w, "session-title"));
+    assert_eq!(ui.session().id().as_str(), "guide");
+    assert_eq!(ui.composer_text(), draft);
+    ui.wait_until("focus restored to search", |window, cx, app| {
+        app.sidebar_search(cx).is_focused(window)
+    });
+    ui.shot("return");
+}
+
+/// Completing a launch replaces the draft behind Limits, not the page the
+/// user switched to while the checkout was opening.
+#[test]
+fn background_launch_while_comparing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, _) = crate::repo::fake_worktree(dir.path());
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "limits-launch",
+        daemon.target(),
+        Some(daemon),
+        Projects::of([main.clone()]),
+    );
+    ui.click("new-session");
+    ui.click(format!("project-local:{}", main.display()).leak());
+    ui.wait_until("draft", in_checkout(&main, Checkout::Local));
+    ui.click("project-checkout");
+    click_label(&mut ui, "New worktree");
+    ui.wait_until("new checkout", in_checkout(&main, Checkout::NewWorktree));
+    ui.fake().hold(Answers::Attaches);
+    ui.send("report");
+    ui.wait_for_daemon("launch", |f| f.waiting(Answers::Attaches) > 0);
+    ui.click("open-limits");
+    ui.wait_until("comparing", |w, _, _| is_usable(w, "limits-back"));
+    ui.fake().release(Answers::Attaches);
+    ui.wait_for_session("started", |s| {
+        matches!(s.entries().last(), Some(Entry::Agent(_)))
+    });
+    let started = ui.session().id().clone();
+    ui.click("limits-back");
+    ui.wait_until("started session", |w, _, _| is_visible(w, "session-title"));
+    assert_eq!(ui.session().id(), &started);
+}
+
+/// A turn can discover an external sign-out while its conversation is
+/// behind Limits. A pending reading from before that change must go too.
+#[test]
+fn sign_out_on_the_same_connection() {
+    let mut ui = Harness::start("limits-sign-out", Script::default());
+    let local = MachineId::local();
+    ui.wait_until("signed in", |_, cx, app| {
+        app.auths()
+            .read(cx)
+            .profile(&local, KEY_AUTH)
+            .is_some_and(|p| p.status == rho_ui_core::AuthStatus::SignedIn)
+    });
+    ui.fake()
+        .answer_limits(vec![section("codex", "Codex", Some(80.))]);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
+    ui.fake().hold(Answers::Limits);
+    ui.click("limits-local-0-refresh");
+    ui.wait_for_daemon("pending refresh", |f| f.waiting(Answers::Limits) == 1);
+    ui.fake().set_api_key(KEY_AUTH, None);
+    ui.fake().answer_limits(Vec::new());
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        let auths = app.read(cx).auths().clone();
+        auths.update(cx, |auths, cx| auths.refresh(&local, cx));
+    });
+    ui.wait_until("signed out", |_, cx, app| {
+        app.auths()
+            .read(cx)
+            .profile(&local, KEY_AUTH)
+            .is_some_and(|p| p.status != rho_ui_core::AuthStatus::SignedIn)
+    });
+    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
+    ui.fake().release(Answers::Limits);
+    ui.wait_until("no previous readings", |w, _, _| {
+        is_visible(w, "limits-local-empty")
+    });
+}
+
+/// A refresh sent in one visit cannot restore revoked readings on the next.
+#[test]
+fn late_refresh_after_leaving() {
+    let mut ui = Harness::start("limits-return", Script::default());
+    let row = section("codex", "Codex", Some(80.));
+    ui.fake().answer_limits(vec![row]);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
+    ui.fake().hold(Answers::Limits);
+    ui.click("limits-local-0-refresh");
+    ui.wait_for_daemon("refresh sent", |f| f.waiting(Answers::Limits) == 1);
+    ui.act(|w, _| assert!(!is_usable(w, "limits-local-0-refresh")));
+    ui.click("limits-back");
+    ui.fake().answer_limits(Vec::new());
+    ui.click("open-limits");
+    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
+    ui.fake().release(Answers::Limits);
+    ui.wait_until("no visible sources", |w, _, _| {
+        is_visible(w, "limits-local-empty")
+    });
+    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-refresh")));
+}

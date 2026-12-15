@@ -144,6 +144,8 @@
 /rho-ui/guide/secrets.html
 /rho-ui/guide/adding-linked-machines
 /rho-ui/guide/adding-linked-machines.html
+/rho-ui/guide/limits
+/rho-ui/guide/limits.html
 /rho-ui/guide/linked-machines
 /rho-ui/guide/linked-machines.html
 /rho-ui/guide/machine-access

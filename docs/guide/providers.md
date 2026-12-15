@@ -21,7 +21,7 @@ Rho saves the profile before discovering models. A failed discovery or skipped q
 
 Monitoring requires a separate management key and a trusted v8 service with quota plugins. Set it up on the machine running Rho, using the dashboard URL or `/v8/management` root. The test checks advertised coverage, not remaining quota. Monitoring includes future eligible accounts.
 
-Quota comes from the selected machine's monitor, not your sign-in. A machine can share it with a paired device that can use the matching CLIProxyAPI models, even without an API key. Only **Refresh quota** asks the monitor for a reading. It doesn't fetch models or change the one you're using.
+Quota comes from the selected machine's monitor, not your sign-in. A machine can share it with a paired device that can use the matching CLIProxyAPI models, even without an API key. Use **Refresh quota** here or **Refresh** in [Limits](./limits). Neither fetches models or changes your selection.
 
 Account numbers distinguish accounts within one reading. The same number can refer to a different account next time. A partial reading can omit accounts, and an unknown amount doesn't mean the quota is exhausted.
 

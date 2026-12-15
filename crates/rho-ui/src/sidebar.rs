@@ -285,6 +285,7 @@ impl ShelfAction {
 
 /// What the sidebar asks of the app.
 pub(crate) enum SidebarEvent {
+    OpenLimits,
     /// Open a session. `title` is the saved one, if any.
     Open {
         id: SessionKey,
@@ -433,6 +434,7 @@ pub(crate) struct SidebarView {
     focus: Focus,
     /// The listed draft on screen.
     active_draft: Option<EntityId>,
+    limits_open: bool,
     hover: Option<Hover>,
     /// The draft row under the mouse, which offers Discard.
     draft_hover: Option<EntityId>,
@@ -557,6 +559,7 @@ impl SidebarView {
             leads_fold: state.leads,
             focus: Focus::Focused,
             active_draft: None,
+            limits_open: false,
             hover: None,
             draft_hover: None,
             renaming: None,
@@ -797,8 +800,18 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    pub(crate) fn show_limits(&mut self, cx: &mut Context<'_, Self>) {
+        self.set_active(None, cx);
+        self.limits_open = true;
+        cx.notify();
+    }
+
     /// Records which session the pane is showing.
     pub(crate) fn set_active(&mut self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
+        if self.limits_open {
+            self.limits_open = false;
+            cx.notify();
+        }
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
             // Opening a session is seeing it, focus or not.
@@ -1396,7 +1409,7 @@ impl SidebarView {
         // The draft's view, whose ID the app gave the row.
         let id = EntityId::from(draft.id);
         let state = RowState {
-            active: self.active_draft == Some(id),
+            active: !self.limits_open && self.active_draft == Some(id),
             hovered: self.draft_hover == Some(id),
         };
         let right = if state.hovered {
@@ -1867,7 +1880,11 @@ impl SidebarView {
             .iter()
             .filter_map(|machine| {
                 let offer = installs.offer(&machine.id, cx)?;
-                if machine.id.is_local() && self.list.on_screen().is_none() && offer.installs() {
+                if !self.limits_open
+                    && machine.id.is_local()
+                    && self.list.on_screen().is_none()
+                    && offer.installs()
+                {
                     return None;
                 }
                 let label = machines.tag(&machine.id).map(|tag| tag.label);
@@ -2077,7 +2094,23 @@ impl SidebarView {
 
     /// What isn't right with each machine, then why any remote machine's
     /// repositories couldn't be read, then what each rho needs, then
-    /// Settings and the local rho's version.
+    fn limits_button(&self, layout: Layout, cx: &Context<'_, Self>) -> Button {
+        use gpui_kit::component::Selectable as _;
+
+        let button = Button::new("open-limits")
+            .ghost()
+            .with_size(CHROME)
+            .icon(Lucide::Gauge)
+            .accessibility_label("Limits")
+            .selected(self.limits_open)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenLimits)));
+        match layout {
+            Layout::Open => button.label("Limits"),
+            Layout::Rail => button.tooltip("Limits"),
+        }
+    }
+
+    /// Settings, Limits and the local Rho's version.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
@@ -2139,6 +2172,8 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
+                    .child(self.limits_button(Layout::Open, cx))
+                    .child(div().flex_1())
                     .children(version.map(|version| {
                         div()
                             .min_w_0()

@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
 };
 
 use super::{new_session_button, settings_button, SidebarEvent, SidebarView};
@@ -221,7 +221,14 @@ impl SidebarView {
                             .children(busy_buttons(self.list.busy(), cx)),
                     ),
             )
-            .child(div().flex_shrink_0().py_2().child(settings_button(cx)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .py_2()
+                    .child(self.limits_button(Layout::Rail, cx))
+                    .child(settings_button(cx)),
+            )
     }
 }
 

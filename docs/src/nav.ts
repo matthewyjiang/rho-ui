@@ -107,6 +107,7 @@ export const sidebar = [
       { label: 'Appearance', slug: 'guide/appearance' },
       { label: 'Custom themes', slug: 'guide/custom-themes' },
       { label: 'Providers and sign-in', slug: 'guide/providers' },
+      { label: 'Usage limits', slug: 'guide/limits' },
       { label: 'GitHub and gh', slug: 'guide/github' },
       { label: 'The daemon', slug: 'guide/daemon' },
     ],
