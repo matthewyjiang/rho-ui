@@ -28,6 +28,7 @@ struct Binding {
     machine: MachineId,
     daemon: Daemon,
     epoch: u64,
+    credentials: Option<u64>,
 }
 
 enum State {
@@ -147,6 +148,7 @@ impl RhoApp {
                 machine: id.clone(),
                 daemon,
                 epoch,
+                credentials: self.auths.read(cx).credential_revision(id),
             });
             let request = Rc::clone(&binding);
             let task = cx.spawn(async move |this, cx| {
@@ -177,7 +179,10 @@ impl RhoApp {
     fn current_binding(&self, binding: &Binding, cx: &App) -> bool {
         self.limits_connection(&binding.machine, cx)
             .is_some_and(|(daemon, epoch)| {
-                epoch == binding.epoch && daemon.is_same_connection(&binding.daemon)
+                epoch == binding.epoch
+                    && daemon.is_same_connection(&binding.daemon)
+                    && self.auths.read(cx).credential_revision(&binding.machine)
+                        == binding.credentials
             })
     }
 

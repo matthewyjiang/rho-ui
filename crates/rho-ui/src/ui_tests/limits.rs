@@ -172,6 +172,45 @@ fn background_launch_while_comparing() {
     assert_eq!(ui.session().id(), &started);
 }
 
+/// A turn can discover an external sign-out while its conversation is
+/// behind Limits. A pending reading from before that change must go too.
+#[test]
+fn sign_out_on_the_same_connection() {
+    let mut ui = Harness::start("limits-sign-out", Script::default());
+    let local = MachineId::local();
+    ui.wait_until("signed in", |_, cx, app| {
+        app.auths()
+            .read(cx)
+            .profile(&local, KEY_AUTH)
+            .is_some_and(|p| p.status == rho_ui_core::AuthStatus::SignedIn)
+    });
+    ui.fake()
+        .answer_limits(vec![section("codex", "Codex", Some(80.))]);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
+    ui.fake().hold(Answers::Limits);
+    ui.click("limits-local-0-refresh");
+    ui.wait_for_daemon("pending refresh", |f| f.waiting(Answers::Limits) == 1);
+    ui.fake().set_api_key(KEY_AUTH, None);
+    ui.fake().answer_limits(Vec::new());
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        let auths = app.read(cx).auths().clone();
+        auths.update(cx, |auths, cx| auths.refresh(&local, cx));
+    });
+    ui.wait_until("signed out", |_, cx, app| {
+        app.auths()
+            .read(cx)
+            .profile(&local, KEY_AUTH)
+            .is_some_and(|p| p.status != rho_ui_core::AuthStatus::SignedIn)
+    });
+    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
+    ui.fake().release(Answers::Limits);
+    ui.wait_until("no previous readings", |w, _, _| {
+        is_visible(w, "limits-local-empty")
+    });
+}
+
 /// A refresh sent in one visit cannot restore revoked readings on the next.
 #[test]
 fn late_refresh_after_leaving() {
