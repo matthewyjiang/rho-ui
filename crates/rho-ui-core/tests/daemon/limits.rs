@@ -20,7 +20,9 @@ fn provider_limits_follow_the_returned_source() {
     zero.note = Some("critical".into());
     let mut unknown = LimitsWindow::new("Daily".into());
     unknown.note = Some("private diagnostic".into());
-    let mut observed = LimitsSample::new(LimitsOrigin::Observed, 25, vec![zero, unknown]);
+    let mut notice = LimitsWindow::new("Monitor".into());
+    notice.note = Some("management request failed; check the service".into());
+    let mut observed = LimitsSample::new(LimitsOrigin::Observed, 25, vec![zero, unknown, notice]);
     observed.partial = true;
     first.sample = Some(observed.clone());
     let id = LimitsSectionId::new("a:opaque / 2".into());
@@ -35,6 +37,7 @@ fn provider_limits_follow_the_returned_source() {
         };
         assert!(!a.same_source(b));
         observed.windows[1].note = None;
+        observed.windows[2].note = Some("unavailable".into());
         assert_eq!(a.sample(), Some(&observed));
         assert!(!a.can_refresh());
         assert!(a.refresh().await.is_err());
@@ -81,7 +84,11 @@ fn provider_limits_only_remove_on_an_empty_reply() {
         let row = daemon.provider_limits().await.expect("snapshot").remove(0);
         let mut other = one.clone();
         other.id = LimitsSectionId::new("other".into());
-        for answer in [vec![one, other.clone()], vec![other]] {
+        for answer in [
+            vec![one.clone(), other.clone()],
+            vec![other.clone(), one],
+            vec![other],
+        ] {
             fake.answer_limits(answer);
             assert_eq!(row.refresh().await.unwrap_err(), LimitsError::Unavailable);
         }

@@ -65,13 +65,7 @@ impl ProviderLimit {
                     window.remaining_percent = None;
                     sample.partial = true;
                 }
-                if window
-                    .note
-                    .as_deref()
-                    .is_some_and(|note| !known_status(note))
-                {
-                    window.note = None;
-                }
+                window.note = window.note.take().and_then(display_status);
             }
         }
         Self {
@@ -247,18 +241,26 @@ impl Daemon {
     }
 }
 
-fn known_status(note: &str) -> bool {
-    matches!(
-        note,
+fn display_status(note: String) -> Option<String> {
+    match note.as_str() {
         "warning"
-            | "critical"
-            | "limited"
-            | "using overage"
-            | "warning, using overage"
-            | "critical, using overage"
-            | "limited, using overage"
-            | "rate-limited"
-    ) || monitor_status(note)
+        | "critical"
+        | "limited"
+        | "using overage"
+        | "warning, using overage"
+        | "critical, using overage"
+        | "limited, using overage"
+        | "rate-limited" => Some(note),
+        // A partial sample can report the failed read only in this notice.
+        "access denied; check the management key and access rules"
+        | "could not read the saved monitoring credential"
+        | "certificate not trusted; check the hostname and daemon trust store"
+        | "connection failed; check the address and TLS trust"
+        | "redirect refused; use the final management address"
+        | "management request failed; check the service"
+        | "quota request failed; check the plugin" => Some("unavailable".into()),
+        _ => monitor_status(&note).then_some(note),
+    }
 }
 
 fn monitor_status(note: &str) -> bool {
