@@ -101,6 +101,7 @@ fn compare_without_combining() {
     remote.answer_limits(vec![codex.clone()]);
     ui.click("limits-workstation-0-refresh");
     ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
+    ui.act(|w, _| assert!(is_visible(w, "limits-workstation-1-0")));
     ui.click("limits-filter");
     click_menu_item(&mut ui, "All machines");
     ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
