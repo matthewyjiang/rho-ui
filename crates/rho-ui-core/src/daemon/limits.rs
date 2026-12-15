@@ -173,10 +173,10 @@ impl Daemon {
         &self,
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Vec<ProviderLimit>, LimitsError> {
-        let sections = self.read_limits(refresh).await?;
-        if !self.admits_limits(&sections) {
-            return Err(LimitsError::Denied);
-        }
+        let sections = self
+            .read_limits(refresh)
+            .await?
+            .ok_or(LimitsError::Denied)?;
         let mut seen = HashSet::new();
         for section in &sections {
             if section.id.as_str().trim().is_empty() || !seen.insert(&section.id) {
@@ -202,10 +202,9 @@ impl Daemon {
         &self,
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Option<ProxyQuota>, DaemonError> {
-        let sections = self.read_limits(refresh).await?;
-        if !self.admits_limits(&sections) {
+        let Some(sections) = self.read_limits(refresh).await? else {
             return Ok(None);
-        }
+        };
         let mut monitors = sections.into_iter().filter(is_monitor);
         let Some(row) = monitors.next() else {
             return Ok(None);
@@ -221,23 +220,21 @@ impl Daemon {
         }))
     }
 
+    // None means an inadmissible bridge reply, not an empty source list.
     async fn read_limits(
         &self,
         refresh: Option<&LimitsSectionId>,
-    ) -> Result<Vec<LimitsSection>, ClientError> {
+    ) -> Result<Option<Vec<LimitsSection>>, ClientError> {
         let params = match refresh {
             None => LimitsReadParams::snapshot(LimitsScope::Stored),
             Some(id) => LimitsReadParams::refresh(LimitsScope::Stored, id.clone()),
         };
-        Ok(self.client.request::<LimitsRead>(&params).await?.sections)
-    }
-
-    fn admits_limits(&self, sections: &[LimitsSection]) -> bool {
+        let sections = self.client.request::<LimitsRead>(&params).await?.sections;
         #[cfg(not(target_family = "wasm"))]
-        let bridge = self.wire.is_some();
-        #[cfg(target_family = "wasm")]
-        let bridge = false;
-        !bridge || anonymous_monitor(sections)
+        if self.wire.is_some() && !anonymous_monitor(&sections) {
+            return Ok(None);
+        }
+        Ok(Some(sections))
     }
 }
 
@@ -302,6 +299,7 @@ fn ordinal(value: &str) -> bool {
 
 // The bridge authenticates devices. Even a relay returning socket rows
 // must not surface local monitors, named accounts or other providers.
+#[cfg(not(target_family = "wasm"))]
 fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
     let [row] = sections else {
         return sections.is_empty();
