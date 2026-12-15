@@ -32,6 +32,8 @@ use rho_ui_core::{
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
 
+#[path = "daemon/limits.rs"]
+mod limits;
 mod support;
 #[path = "daemon/uploads.rs"]
 mod uploads;

@@ -84,16 +84,16 @@ pub use daemon::{
     BrowserWatch, BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
     DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
     ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
-    HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, LinkAllOutcome, LinkError,
-    LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin,
-    McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
+    HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, LimitsError, LinkAllOutcome,
+    LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError,
+    McpLogin, McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
     McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
     McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, ProxyQuota, ProxySetupError, PullRequestError,
-    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
-    RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing,
-    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
-    VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    PendingUpgrade, PluginError, PromptKey, ProviderLimit, ProxyQuota, ProxySetupError,
+    PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
+    RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
+    SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
+    Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -259,7 +259,7 @@ pub use rho_protocol::{
     HookConfigEntry, HooksConfigGetResponse, HooksConfigScope, McpConfigGetResponse,
     McpProbeOutcome, McpServerEntry,
 };
-/// The readings in a [`ProxyQuota`].
+/// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
 pub use rho_protocol::{LimitsFailure, LimitsOrigin, LimitsSample, LimitsWindow};
 /// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
 /// [`Daemon::reload_mcp_servers`] reloads them, and

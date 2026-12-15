@@ -28,6 +28,74 @@ const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
 #[cfg(feature = "keychain")]
 const ACCOUNT: &str = "bridge-token/devbox";
 
+/// Even a bridge forwarding a machine socket's full reply must not expose
+/// local sources or account detail to a paired client.
+#[test]
+fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
+    use rho_ui_core::{
+        fake_daemon::{LimitsSection, LimitsSectionId},
+        LimitsError, LimitsOrigin, LimitsSample, LimitsWindow,
+    };
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::set_up(&fake, TOKEN);
+    let target = || {
+        DaemonTarget::Bridge(BridgeTarget::with_token(
+            bridge.address(),
+            TOKEN.parse().expect("token"),
+        ))
+    };
+    block_on(async {
+        let (device, _events) = Daemon::connect(target()).await.expect("device");
+        assert_eq!(
+            device.provider_limits().await.unwrap_err(),
+            LimitsError::Denied
+        );
+        // Drop the stamp to simulate a server sending unfiltered answers.
+        bridge.as_before_3_12();
+        let (relay, _relay_events) = Daemon::connect(target()).await.expect("relay");
+        let mut proxy = LimitsSection::new(
+            LimitsSectionId::new(format!("cliproxyapi:{}", "a".repeat(64))),
+            "CLIProxyAPI (daemon)".into(),
+        );
+        proxy.refreshable = true;
+        let mut local = proxy.clone();
+        local.id = LimitsSectionId::new("claude-code".into());
+        fake.answer_limits(vec![local, proxy.clone()]);
+        assert_eq!(
+            relay.provider_limits().await.unwrap_err(),
+            LimitsError::Denied
+        );
+        fake.answer_limits(vec![proxy.clone()]);
+        let row = relay
+            .provider_limits()
+            .await
+            .expect("anonymous monitor")
+            .remove(0);
+        for (label, note, allowed) in [
+            ("Account 1 / Window 1", None, true),
+            ("Codex 1 / Weekly", None, false),
+            ("Account 1", Some("private diagnostic"), false),
+        ] {
+            let mut window = LimitsWindow::new(label.into());
+            window.note = note.map(str::to_owned);
+            proxy.sample = Some(LimitsSample::new(LimitsOrigin::Live, 10, vec![window]));
+            fake.answer_limits(vec![proxy.clone()]);
+            let answer = row.refresh().await;
+            if allowed {
+                assert!(answer
+                    .expect("anonymous")
+                    .expect("monitor")
+                    .sample()
+                    .is_some());
+            } else {
+                assert_eq!(answer.unwrap_err(), LimitsError::Denied);
+            }
+        }
+        fake.answer_limits(vec![]);
+        assert!(row.refresh().await.expect("access lost").is_none());
+    });
+}
+
 /// The id every redeem here sends, as a client makes once.
 fn client() -> DeviceClientId {
     DeviceClientId::new("rho-ui-test").expect("a client id")
