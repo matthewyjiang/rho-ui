@@ -1,11 +1,121 @@
-//! A monitor belongs to a daemon activation, not a provider sign-in.
+//! Machine quota. Neither a snapshot nor a refresh supplies an environment
+//! or depends on whether a model picker has opened on this connection.
+
+use std::collections::HashSet;
 
 use rho_protocol::{
-    methods::LimitsRead, LimitsFailure, LimitsReadParams, LimitsSample, LimitsScope, LimitsSection,
-    LimitsSectionId,
+    methods::LimitsRead, ClientError, ErrorCode, LimitsFailure, LimitsReadParams, LimitsSample,
+    LimitsScope, LimitsSection, LimitsSectionId,
 };
 
 use super::{Daemon, DaemonError};
+
+/// Failure of the request itself, not a provider update failure. Discard
+/// previous readings: the connection or its access may have changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LimitsError {
+    /// The daemon predates limits.
+    #[error("The daemon does not support limits.")]
+    Unsupported,
+    /// This connection cannot read limits.
+    #[error("Access to limits was denied.")]
+    Denied,
+    /// No usable answer for this request.
+    #[error("Limits are unavailable.")]
+    Unavailable,
+}
+
+impl From<ClientError> for LimitsError {
+    fn from(error: ClientError) -> Self {
+        match error.error_code() {
+            Some(ErrorCode::MethodNotFound) => Self::Unsupported,
+            Some(
+                ErrorCode::CapabilityRequired
+                | ErrorCode::LocalOnly
+                | ErrorCode::NotForLinkedMachines,
+            ) => Self::Denied,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// One source in the daemon's display order, bound to its connection.
+pub struct ProviderLimit {
+    daemon: Daemon,
+    section: LimitsSection,
+}
+
+impl std::fmt::Debug for ProviderLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderLimit")
+            .field("refreshable", &self.can_refresh())
+            .field("failure", &self.failure())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProviderLimit {
+    fn from_section(daemon: &Daemon, mut section: LimitsSection) -> Self {
+        if let Some(sample) = &mut section.sample {
+            for window in &mut sample.windows {
+                if window
+                    .remaining_percent
+                    .is_some_and(|p| !(0.0..=100.0).contains(&p))
+                {
+                    window.remaining_percent = None;
+                    sample.partial = true;
+                }
+                window.note = window.note.take().and_then(display_status);
+            }
+        }
+        Self {
+            daemon: daemon.clone(),
+            section,
+        }
+    }
+
+    /// Display text only. Different sources may have the same label.
+    pub fn label(&self) -> &str {
+        &self.section.label
+    }
+
+    /// Last useful reading, possibly partial or empty, even on update failure.
+    pub fn sample(&self) -> Option<&LimitsSample> {
+        self.section.sample.as_ref()
+    }
+
+    /// Why the last update failed, not a measure of quota left.
+    pub fn failure(&self) -> Option<LimitsFailure> {
+        self.section.failure
+    }
+
+    /// Whether these rows name the same section on the same connection.
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.daemon.is_same_connection(&other.daemon) && self.section.id == other.section.id
+    }
+
+    /// Whether to offer a refresh action for this source.
+    pub fn can_refresh(&self) -> bool {
+        self.section.refreshable
+    }
+
+    /// Only on explicit user action: the daemon may contact a provider or
+    /// run its installed CLI. Replace just this row, removing it on `None`.
+    ///
+    /// # Errors
+    /// Fails if refreshing is unavailable or the answer doesn't match.
+    pub async fn refresh(&self) -> Result<Option<Self>, LimitsError> {
+        if !self.can_refresh() {
+            return Err(LimitsError::Unavailable);
+        }
+        let mut rows = self.daemon.limit_rows(Some(&self.section.id)).await?;
+        match rows.pop() {
+            None => Ok(None),
+            Some(row) if rows.is_empty() && self.same_source(&row) => Ok(Some(row)),
+            Some(_) => Err(LimitsError::Unavailable),
+        }
+    }
+}
 
 /// A `CLIProxyAPI` quota reading and, when available, the right to request
 /// a new reading on the connection that supplied it. The daemon checks
@@ -49,6 +159,36 @@ impl ProxyQuota {
 }
 
 impl Daemon {
+    /// All visible quota sources for the machine's saved credentials in
+    /// display order. Never probes providers. On a paired bridge only the
+    /// authorized, anonymous proxy monitor can appear.
+    ///
+    /// # Errors
+    /// Fails if the request failed or the response is ambiguous.
+    pub async fn provider_limits(&self) -> Result<Vec<ProviderLimit>, LimitsError> {
+        self.limit_rows(None).await
+    }
+
+    async fn limit_rows(
+        &self,
+        refresh: Option<&LimitsSectionId>,
+    ) -> Result<Vec<ProviderLimit>, LimitsError> {
+        let sections = self
+            .read_limits(refresh)
+            .await?
+            .ok_or(LimitsError::Denied)?;
+        let mut seen = HashSet::new();
+        for section in &sections {
+            if section.id.as_str().trim().is_empty() || !seen.insert(&section.id) {
+                return Err(LimitsError::Unavailable);
+            }
+        }
+        Ok(sections
+            .into_iter()
+            .map(|section| ProviderLimit::from_section(self, section))
+            .collect())
+    }
+
     /// The `CLIProxyAPI` monitor visible to this client, without probing any
     /// provider. Doesn't depend on a model list or pass an environment.
     ///
@@ -62,12 +202,10 @@ impl Daemon {
         &self,
         refresh: Option<&LimitsSectionId>,
     ) -> Result<Option<ProxyQuota>, DaemonError> {
-        let params = match refresh {
-            None => LimitsReadParams::snapshot(LimitsScope::Stored),
-            Some(id) => LimitsReadParams::refresh(LimitsScope::Stored, id.clone()),
+        let Some(sections) = self.read_limits(refresh).await? else {
+            return Ok(None);
         };
-        let answer = self.client.request::<LimitsRead>(&params).await?;
-        let mut monitors = answer.sections.into_iter().filter(is_monitor);
+        let mut monitors = sections.into_iter().filter(is_monitor);
         let Some(row) = monitors.next() else {
             return Ok(None);
         };
@@ -81,6 +219,116 @@ impl Daemon {
             failure: row.failure,
         }))
     }
+
+    // None means an inadmissible bridge reply, not an empty source list.
+    async fn read_limits(
+        &self,
+        refresh: Option<&LimitsSectionId>,
+    ) -> Result<Option<Vec<LimitsSection>>, ClientError> {
+        let params = match refresh {
+            None => LimitsReadParams::snapshot(LimitsScope::Stored),
+            Some(id) => LimitsReadParams::refresh(LimitsScope::Stored, id.clone()),
+        };
+        let sections = self.client.request::<LimitsRead>(&params).await?.sections;
+        #[cfg(not(target_family = "wasm"))]
+        if self.wire.is_some() && !anonymous_monitor(&sections) {
+            return Ok(None);
+        }
+        Ok(Some(sections))
+    }
+}
+
+fn display_status(note: String) -> Option<String> {
+    if let Some((count, reason)) = note.split_once(" skipped: ") {
+        let recognized = ordinal(count)
+            && matches!(
+                reason,
+                "no usable quota plugin" | "ambiguous index" | "invalid index or eligibility"
+            );
+        return recognized.then_some(note);
+    }
+    match note.as_str() {
+        "warning"
+        | "critical"
+        | "limited"
+        | "using overage"
+        | "warning, using overage"
+        | "critical, using overage"
+        | "limited, using overage"
+        | "rate-limited" => Some(note),
+        // A partial sample can report the failed read only in this notice.
+        "access denied; check the management key and access rules"
+        | "could not read the saved monitoring credential"
+        | "certificate not trusted; check the hostname and daemon trust store"
+        | "connection failed; check the address and TLS trust"
+        | "redirect refused; use the final management address"
+        | "management request failed; check the service"
+        | "quota request failed; check the plugin" => Some("unavailable".into()),
+        _ => monitor_status(&note).then_some(note),
+    }
+}
+
+fn monitor_status(note: &str) -> bool {
+    fn decimal(text: &str) -> bool {
+        text.parse::<u64>().is_ok_and(|n| n.to_string() == text)
+    }
+    if let Some((budget, counts)) = note.split_once(": ") {
+        return matches!(
+            budget,
+            "inventory" | "inventory index" | "quota" | "windows"
+        ) && counts
+            .strip_suffix(" B")
+            .and_then(|s| s.split_once(" B > "))
+            .is_some_and(|(used, limit)| decimal(used) && decimal(limit));
+    }
+    matches!(
+        note,
+        "rate limited"
+            | "refresh exceeded 30 s"
+            | "unknown"
+            | "unavailable"
+            | "no windows reported"
+            | "unsupported or ambiguous accounts"
+            | "incomplete account list"
+            | "v8 plugin quota unsupported"
+    )
+}
+
+fn ordinal(value: &str) -> bool {
+    !value.starts_with(['0', '+']) && value.parse::<u32>().is_ok()
+}
+
+// The bridge authenticates devices. Even a relay returning socket rows
+// must not surface local monitors, named accounts or other providers.
+#[cfg(not(target_family = "wasm"))]
+fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
+    let [row] = sections else {
+        return sections.is_empty();
+    };
+    row.label == "CLIProxyAPI (daemon)"
+        && is_monitor(row)
+        && row.id.as_str() != "monitor-unavailable"
+        && row.sample.as_ref().is_none_or(|sample| {
+            sample.windows.iter().all(|window| {
+                if window
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| !monitor_status(note))
+                {
+                    return false;
+                }
+                if window.label == "Monitor" {
+                    return true;
+                }
+                let Some(rest) = window.label.strip_prefix("Account ") else {
+                    return false;
+                };
+                match rest.split_once(" / Window ") {
+                    Some((account, meter)) => ordinal(account) && ordinal(meter),
+                    None => ordinal(rest),
+                }
+            })
+        })
 }
 
 // Rho 3.22's monitor section ID is the prefix and a SHA-256 digest.

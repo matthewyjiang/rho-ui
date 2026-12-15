@@ -129,7 +129,7 @@ pub use hooks_config::HookEditError;
 use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
-pub use limits::ProxyQuota;
+pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_login::{McpLogin, McpLoginError};
