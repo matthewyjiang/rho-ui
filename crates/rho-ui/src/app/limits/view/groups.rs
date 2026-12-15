@@ -9,7 +9,7 @@ use super::{MachineId, Source};
 
 pub(super) struct Provider<'a> {
     pub name: &'a str,
-    pub blocks: Vec<Block<'a>>,
+    rows: Vec<Member<'a>>,
 }
 
 pub(super) struct Member<'a> {
@@ -22,38 +22,69 @@ pub(super) struct Member<'a> {
 pub(super) struct Block<'a> {
     pub first: Member<'a>,
     others: Vec<Member<'a>>,
-    windows: Option<Vec<&'a LimitsWindow>>,
 }
 
 impl<'a> Provider<'a> {
     pub(super) fn add(providers: &mut Vec<Self>, member: Member<'a>) {
-        let row = &member.source.row;
-        let name = row.label();
-        let windows = row
-            .sample()
-            .filter(|_| row.failure().is_none() && !name.trim().is_empty())
-            .and_then(complete);
-        let block = Block {
-            first: member,
-            others: Vec::new(),
-            windows,
-        };
+        let name = member.source.row.label();
         if let Some(provider) = providers.iter_mut().find(|p| p.name == name) {
-            if let Some(found) = provider
-                .blocks
-                .iter_mut()
-                .find(|b| b.windows.is_some() && b.windows == block.windows)
-            {
-                found.others.push(block.first);
-            } else {
-                provider.blocks.push(block);
-            }
+            provider.rows.push(member);
         } else {
             providers.push(Self {
                 name,
-                blocks: vec![block],
+                rows: vec![member],
             });
         }
+    }
+
+    pub(super) fn blocks(self) -> Vec<Block<'a>> {
+        if self.name.trim().is_empty()
+            || !self
+                .rows
+                .windows(2)
+                .any(|pair| pair[0].machine != pair[1].machine)
+        {
+            return self
+                .rows
+                .into_iter()
+                .map(|first| Block {
+                    first,
+                    others: Vec::new(),
+                })
+                .collect();
+        }
+        let mut remaining: Vec<_> = self
+            .rows
+            .into_iter()
+            .map(|member| {
+                let row = &member.source.row;
+                let windows = row
+                    .sample()
+                    .filter(|_| row.failure().is_none())
+                    .and_then(complete);
+                (member, windows)
+            })
+            .collect();
+        let mut blocks = Vec::new();
+        // Only extract a match when a different machine participates. Otherwise
+        // interleaved equal sources on one machine must stay in daemon order.
+        while !remaining.is_empty() {
+            let (first, windows) = remaining.remove(0);
+            let shared = windows.is_some()
+                && remaining
+                    .iter()
+                    .any(|(other, w)| first.machine != other.machine && *w == windows);
+            let others = if shared {
+                remaining
+                    .extract_if(.., |(_, w)| *w == windows)
+                    .map(|(member, _)| member)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            blocks.push(Block { first, others });
+        }
+        blocks
     }
 }
 

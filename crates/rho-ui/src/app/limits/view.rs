@@ -209,7 +209,7 @@ impl RhoApp {
                     .gap_1()
                     .when(!compact, gpui_kit::Styled::gap_1p5)
                     .child(heading(provider.name));
-                for block in provider.blocks {
+                for block in provider.blocks() {
                     group = group.child(block.render(layout, window, cx));
                 }
                 v_flex()
@@ -352,13 +352,12 @@ fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
 
 impl groups::Block<'_> {
     fn render(self, layout: Layout, window: &mut Window, cx: &mut App) -> Div {
-        let mut group = v_flex().gap_1();
+        let group = v_flex().gap_1();
         let count = self.machine_count();
         if count < 2 {
-            for member in self.members() {
-                group = member.add_meters(group.child(member.header(layout, cx)), layout, cx);
-            }
-            return group;
+            return self
+                .first
+                .add_meters(group.child(self.first.header(layout, cx)), layout, cx);
         }
         let instances: Vec<_> = self.members().map(|m| m.source.instance).collect();
         let key = SharedString::from(format!("limits-match-{instances:?}"));

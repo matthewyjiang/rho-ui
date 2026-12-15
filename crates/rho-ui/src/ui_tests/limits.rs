@@ -129,16 +129,16 @@ fn compare_and_refresh_selection() {
     ui.shot("filtered");
     remote.release(Answers::Limits);
     ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
+    codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(64.);
     codex.failure = Some(rho_ui_core::LimitsFailure::Unavailable);
     remote.answer_limits(vec![codex]);
     ui.click("limits-refresh");
-    ui.wait_until("failed update", |w, _, _| {
-        label_of(w, "limits-workstation-0").is_some_and(|s| s.contains("Refresh failed"))
-    });
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
     ui.click("limits-filter");
     click_menu_item(&mut ui, "All machines");
     ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
-    ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: 64% left");
+    assert_eq!(ui.label("limits-local-0-match"), None);
     ui.shot("split");
     ui.act(|w, _| assert!(is_visible(w, "limits-workstation-1-0")));
     assert_eq!(
