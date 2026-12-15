@@ -119,7 +119,9 @@ fn compare_without_combining() {
     );
     remote.answer_limits(Vec::new());
     remote.restart();
-    ui.wait_for_label("limits-workstation-status", "No limits to show");
+    ui.wait_until("machine empty after restart", |w, _, _| {
+        is_visible(w, "limits-workstation-empty")
+    });
     assert_eq!(
         ui.label("limits-local-0-0").as_deref(),
         Some("Weekly: 64% left")
@@ -158,17 +160,15 @@ fn background_launch_while_comparing() {
     ui.send("report");
     ui.wait_for_daemon("launch", |f| f.waiting(Answers::Attaches) > 0);
     ui.click("open-limits");
-    ui.wait_for_label("limits-back", "Back to draft");
+    ui.wait_until("comparing", |w, _, _| is_usable(w, "limits-back"));
     ui.fake().release(Answers::Attaches);
     ui.wait_for_session("started", |s| {
         matches!(s.entries().last(), Some(Entry::Agent(_)))
     });
-    assert_eq!(
-        ui.label("limits-back").as_deref(),
-        Some("Back to conversation")
-    );
+    let started = ui.session().id().clone();
     ui.click("limits-back");
     ui.wait_until("started session", |w, _, _| is_visible(w, "session-title"));
+    assert_eq!(ui.session().id(), &started);
 }
 
 /// A refresh sent in one visit cannot restore revoked readings on the next.
@@ -188,6 +188,8 @@ fn late_refresh_after_leaving() {
     ui.click("open-limits");
     ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
     ui.fake().release(Answers::Limits);
-    ui.wait_for_label("limits-local-status", "No limits to show");
+    ui.wait_until("no visible sources", |w, _, _| {
+        is_visible(w, "limits-local-empty")
+    });
     ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-refresh")));
 }

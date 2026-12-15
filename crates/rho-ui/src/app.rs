@@ -3308,7 +3308,9 @@ impl RhoApp {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        if !cx.global::<Settings>().machines.is_empty() {
+        // If setup becomes necessary after opening Limits, present it on
+        // Back instead of hiding an active visit behind onboarding.
+        if self.limits.is_some() || !cx.global::<Settings>().machines.is_empty() {
             return None;
         }
         let onboarding = onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)?;

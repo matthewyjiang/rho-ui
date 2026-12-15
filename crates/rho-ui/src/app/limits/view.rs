@@ -119,16 +119,21 @@ impl RhoApp {
                 .readings
                 .get(id)
                 .filter(|r| self.current_binding(&r.binding, cx));
-            let status = match reading.map(|r| (&r.binding, &r.state)) {
-                None if self.auths.read(cx).changing_credentials(id) => "Updating credentials…",
-                None => "Offline",
-                Some((_, State::Loading { .. })) => "Loading limits…",
-                Some((_, State::Failed(error))) => match error {
-                    rho_ui_core::LimitsError::Denied => "Access denied",
-                    rho_ui_core::LimitsError::Unsupported => "Limits not supported",
-                    rho_ui_core::LimitsError::Unavailable => "Limits unavailable",
-                },
-                Some((_, State::Ready(rows))) if rows.is_empty() => "No limits to show",
+            let (kind, status) = match reading.map(|r| (&r.binding, &r.state)) {
+                None if self.auths.read(cx).changing_credentials(id) => {
+                    ("status", "Updating credentials…")
+                }
+                None => ("status", "Offline"),
+                Some((_, State::Loading { .. })) => ("status", "Loading limits…"),
+                Some((_, State::Failed(error))) => (
+                    "status",
+                    match error {
+                        rho_ui_core::LimitsError::Denied => "Access denied",
+                        rho_ui_core::LimitsError::Unsupported => "Limits not supported",
+                        rho_ui_core::LimitsError::Unavailable => "Limits unavailable",
+                    },
+                ),
+                Some((_, State::Ready(rows))) if rows.is_empty() => ("empty", "No limits to show"),
                 Some((binding, State::Ready(rows))) => {
                     for (index, source) in rows.iter().enumerate() {
                         let name = source.row.label();
@@ -159,7 +164,7 @@ impl RhoApp {
                     .child(label.clone())
                     .child(
                         detail(status, cx)
-                            .id(SharedString::from(format!("limits-{id}-status")))
+                            .id(SharedString::from(format!("limits-{id}-{kind}")))
                             .test_support()
                             .aria_label(status),
                     ),
@@ -239,13 +244,15 @@ impl Limits {
     }
 }
 
+const SOURCE_SUFFIX: &str = " · Source ";
+
 // IDs can be addresses. If names collide, number *all* choices before
 // filtering: an unnumbered label could otherwise mimic a numbered one.
 fn machine_names(machines: &Machines) -> Vec<(MachineId, SharedString)> {
     let mut labels = HashSet::from(["All machines"]);
-    let number = machines
-        .iter()
-        .any(|machine| !labels.insert(machine.label.as_ref()));
+    let number = machines.iter().any(|machine| {
+        machine.label.contains(SOURCE_SUFFIX) || !labels.insert(machine.label.as_ref())
+    });
     machines
         .iter()
         .enumerate()
@@ -268,7 +275,7 @@ fn source_label(label: &SharedString, rows: &[Source], index: usize) -> SharedSt
         .filter(|(_, r)| r.row.label() == name);
     if matches.clone().nth(1).is_some() {
         if let Some(number) = matches.position(|(i, _)| i == index) {
-            return format!("{label} · Source {}", number + 1).into();
+            return format!("{label}{SOURCE_SUFFIX}{}", number + 1).into();
         }
     }
     label.clone()
