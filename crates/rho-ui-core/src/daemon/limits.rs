@@ -269,6 +269,9 @@ fn display_status(note: String) -> Option<String> {
 }
 
 fn monitor_status(note: &str) -> bool {
+    fn decimal(text: &str) -> bool {
+        text.parse::<u64>().is_ok_and(|n| n.to_string() == text)
+    }
     if let Some((budget, counts)) = note.split_once(": ") {
         return matches!(
             budget,
@@ -276,9 +279,7 @@ fn monitor_status(note: &str) -> bool {
         ) && counts
             .strip_suffix(" B")
             .and_then(|s| s.split_once(" B > "))
-            .is_some_and(|(used, limit)| {
-                used.parse::<u64>().is_ok() && limit.parse::<u64>().is_ok()
-            });
+            .is_some_and(|(used, limit)| decimal(used) && decimal(limit));
     }
     matches!(
         note,

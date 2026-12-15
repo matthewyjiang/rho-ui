@@ -38,21 +38,19 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
     };
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&fake, TOKEN);
-    let target = || {
-        DaemonTarget::Bridge(BridgeTarget::with_token(
-            bridge.address(),
-            TOKEN.parse().expect("token"),
-        ))
-    };
     block_on(async {
-        let (device, _events) = Daemon::connect(target()).await.expect("device");
+        let (device, _events) = Daemon::connect(target(bridge.address()))
+            .await
+            .expect("device");
         assert_eq!(
             device.provider_limits().await.unwrap_err(),
             LimitsError::Denied
         );
         // Drop the stamp to simulate a server sending unfiltered answers.
         bridge.as_before_3_12();
-        let (relay, _relay_events) = Daemon::connect(target()).await.expect("relay");
+        let (relay, _relay_events) = Daemon::connect(target(bridge.address()))
+            .await
+            .expect("relay");
         let mut proxy = LimitsSection::new(
             LimitsSectionId::new(format!("cliproxyapi:{}", "a".repeat(64))),
             "CLIProxyAPI (daemon)".into(),
@@ -73,6 +71,8 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
             .remove(0);
         for (label, note, allowed) in [
             ("Account 1 / Window 1", None, true),
+            ("Monitor", Some("quota: 1024 B > 512 B"), true),
+            ("Monitor", Some("quota: +001 B > 02 B"), false),
             ("Codex 1 / Weekly", None, false),
             ("Account 1", Some("private diagnostic"), false),
         ] {
