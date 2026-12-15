@@ -1,0 +1,434 @@
+//! A provider heading is just a visual grouping. A refresh always belongs
+//! to one machine and one original section underneath it.
+
+use chrono::{DateTime, Local};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    progress::Progress,
+    scroll::ScrollableElement as _,
+    separator::Separator,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, rems, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
+};
+use rho_ui_core::{LimitsFailure, LimitsOrigin, LimitsWindow, Mark, ProviderLimit};
+use std::rc::Rc;
+
+use super::{Binding, Limits, Pane, RhoApp, Source, State};
+use crate::{
+    design::CONTENT_WIDTH,
+    logos,
+    machines::Machines,
+    title_bar::TOP_ROW_REMS,
+    window_chrome::{self, DragArea, MovesWindow as _},
+};
+
+impl RhoApp {
+    pub(in crate::app) fn render_limits(
+        &self,
+        limits: &Limits,
+        width: f32,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let back = match self.pane {
+            Pane::Session(_) => "Back to conversation",
+            Pane::Draft(_) => "Back to draft",
+            Pane::Empty => "Back",
+        };
+        let bar = h_flex()
+            .px_2()
+            .h(rems(TOP_ROW_REMS))
+            .flex_shrink_0()
+            .child(
+                Button::new("limits-back")
+                    .ghost()
+                    .icon(Lucide::ArrowLeft)
+                    .label(back)
+                    .on_click(cx.listener(|this, _, window, cx| this.close_limits(window, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .moves_window(DragArea::TopStrip, window, cx),
+            )
+            .children(window_chrome::caption_room(window, cx));
+        let machines = self.machines.read(cx);
+        let title = h_flex()
+            .w_full()
+            .max_w(CONTENT_WIDTH)
+            .justify_between()
+            .gap_2()
+            .flex_wrap()
+            .pb_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_xl()
+                    .child("Limits"),
+            )
+            .child(limits.picker(machines, cx));
+        // At 35 rem the pane fits a 10 rem window name, reset, meter,
+        // percentage and gutters side by side. Below it, stack the reset.
+        let layout = if width < 35. {
+            Layout::Compact
+        } else {
+            Layout::Wide
+        };
+        let list = self.limit_groups(limits, layout, cx);
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(bar)
+            .child(v_flex().items_center().px_4().flex_shrink_0().child(title))
+            .child(
+                v_flex()
+                    .id("limits-list")
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .px_4()
+                    .overflow_y_scrollbar()
+                    .child(list),
+            )
+            .into_any_element()
+    }
+    fn limit_groups(&self, limits: &Limits, layout: Layout, cx: &Context<'_, Self>) -> Div {
+        let compact = layout == Layout::Compact;
+        let machines = self.machines.read(cx);
+        let mut groups: Vec<(&str, Div)> = Vec::new();
+        let mut notices = h_flex().flex_wrap().gap_4().w_full();
+        let mut has_notices = false;
+        for machine in machines.iter().filter(|m| limits.includes(&m.id)) {
+            let reading = limits
+                .readings
+                .get(&machine.id)
+                .filter(|r| self.current_binding(&r.binding, cx));
+            let status = match reading.map(|r| (&r.binding, &r.state)) {
+                None if self.auths.read(cx).changing_credentials(&machine.id) => {
+                    "Updating credentials…"
+                }
+                None => "Offline",
+                Some((_, State::Loading { .. })) => "Loading limits…",
+                Some((_, State::Failed(error))) => match error {
+                    rho_ui_core::LimitsError::Denied => "Access denied",
+                    rho_ui_core::LimitsError::Unsupported => "Limits not supported",
+                    rho_ui_core::LimitsError::Unavailable => "Limits unavailable",
+                },
+                Some((_, State::Ready(rows))) if rows.is_empty() => "No limits to show",
+                Some((binding, State::Ready(rows))) => {
+                    for (index, source) in rows.iter().enumerate() {
+                        let name = source.row.label();
+                        let section = source.render(binding, index, &machine.label, layout, cx);
+                        if let Some((_, group)) =
+                            groups.iter_mut().find(|(label, _)| *label == name)
+                        {
+                            group.extend([section.into_any_element()]);
+                        } else {
+                            let group = v_flex()
+                                .gap_1()
+                                .when(!compact, gpui_kit::Styled::gap_1p5)
+                                .child(heading(name))
+                                .child(section);
+                            groups.push((name, group));
+                        }
+                    }
+                    continue;
+                }
+            };
+            has_notices = true;
+            notices = notices.child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(machine_icon(&machine.id, cx))
+                    .child(machine.label.clone())
+                    .child(
+                        detail(status, cx)
+                            .id(SharedString::from(format!("limits-{}-status", machine.id)))
+                            .test_support()
+                            .aria_label(status),
+                    ),
+            );
+        }
+        v_flex()
+            .w_full()
+            .max_w(CONTENT_WIDTH)
+            .gap_2()
+            .pb_4()
+            .when(!compact, gpui_kit::Styled::gap_3)
+            .children(groups.into_iter().map(|(_, group)| {
+                v_flex()
+                    .gap_2()
+                    .when(!compact, gpui_kit::Styled::gap_3)
+                    .child(Separator::horizontal())
+                    .child(group)
+            }))
+            .when(has_notices, |list| {
+                list.child(Separator::horizontal()).child(notices)
+            })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Compact,
+    Wide,
+}
+
+impl Limits {
+    fn picker(&self, machines: &Machines, cx: &Context<'_, RhoApp>) -> impl gpui_kit::IntoElement {
+        let all = SharedString::from("All machines");
+        let chosen = self.filter.clone();
+        let label = chosen
+            .as_ref()
+            .map_or_else(|| all.clone(), |id| machines.label(id));
+        let options = std::iter::once((None, all))
+            .chain(
+                machines
+                    .iter()
+                    .map(|m| (Some(m.id.clone()), m.label.clone())),
+            )
+            .collect::<Vec<_>>();
+        let app = cx.entity().downgrade();
+        Button::new("limits-filter")
+            .outline()
+            .icon(Lucide::Monitor)
+            .min_w_0()
+            .accessibility_label(format!("Machine: {label}"))
+            .child(div().min_w_0().truncate().child(label))
+            .child(Icon::new(IconName::ChevronDown).small())
+            .dropdown_menu(move |menu, _, _| {
+                options
+                    .iter()
+                    .fold(menu.scrollable(true), |menu, (id, name)| {
+                        let (app, id) = (app.clone(), id.clone());
+                        menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(id == chosen)
+                                .on_click(move |_, _, cx| {
+                                    let _ = app.update(cx, |app, cx| {
+                                        if let Some(visit) = &mut app.limits {
+                                            visit.filter.clone_from(&id);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        )
+                    })
+            })
+    }
+}
+
+fn heading(name: &str) -> Div {
+    let mark = match name {
+        "Codex" => Some(Mark::Codex),
+        "Antigravity" => Some(Mark::Antigravity),
+        "Claude Code" => Some(Mark::Claude),
+        "Kimi Code" => Some(Mark::Kimi),
+        "OpenCode Go" => Some(Mark::OpenCode),
+        "SpaceXSI" => Some(Mark::Xai),
+        _ => None,
+    };
+    h_flex()
+        .gap_2()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(logos::provider_icon(mark))
+        .child(div().min_w_0().child(name.to_owned()))
+}
+
+fn machine_icon(machine: &super::MachineId, cx: &App) -> Icon {
+    Icon::new(if machine.is_local() {
+        Lucide::Laptop
+    } else {
+        Lucide::Server
+    })
+    .small()
+    .text_color(cx.theme().muted_foreground)
+}
+
+fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+impl Source {
+    fn render(
+        &self,
+        binding: &Rc<Binding>,
+        index: usize,
+        label: &SharedString,
+        layout: Layout,
+        cx: &Context<'_, RhoApp>,
+    ) -> Div {
+        let id = format!("limits-{}-{index}", binding.machine);
+        let status = status(&self.row, layout);
+        let header = h_flex()
+            .w_full()
+            .gap_2()
+            .text_sm()
+            .child(machine_icon(&binding.machine, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label.clone()),
+            )
+            .child(detail(status, cx).min_w_0().flex_1())
+            .when(self.row.can_refresh(), |line| {
+                let (binding, row) = (Rc::clone(binding), Rc::clone(&self.row));
+                let busy = self.refresh.is_some();
+                line.child(
+                    Button::new(SharedString::from(format!("{id}-refresh")))
+                        .outline()
+                        .small()
+                        .label(if busy { "Refreshing…" } else { "Refresh" })
+                        .loading(busy)
+                        .disabled(busy)
+                        .accessibility_label(format!("Refresh {} on {label}", row.label()))
+                        .on_click(
+                            cx.listener(move |app, _, _, cx| app.refresh_limit(&binding, &row, cx)),
+                        ),
+                )
+            });
+        v_flex()
+            .gap_1()
+            .child(header)
+            .when_some(self.row.sample(), |group, sample| {
+                group.children(
+                    sample
+                        .windows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, window)| meter(format!("{id}-{i}"), window, layout, cx)),
+                )
+            })
+    }
+}
+
+fn date(at: i64) -> Option<String> {
+    Some(
+        DateTime::from_timestamp(at, 0)?
+            .with_timezone(&Local)
+            .format("%b %-d, %-I:%M %p")
+            .to_string(),
+    )
+}
+
+fn status(row: &ProviderLimit, layout: Layout) -> String {
+    let failure = row.failure().map(|e| match e {
+        LimitsFailure::RateLimited => "Refresh rate limited",
+        _ => "Refresh failed",
+    });
+    let Some(sample) = row.sample() else {
+        return failure.unwrap_or("Not checked yet").to_owned();
+    };
+    let origin = match sample.origin {
+        LimitsOrigin::Live => "Live",
+        LimitsOrigin::Cached => "Cached",
+        LimitsOrigin::Observed => "Observed",
+        _ => "Reading",
+    };
+    let mut parts = vec![origin.to_owned()];
+    parts.extend(date(sample.at_unix));
+    if sample.partial {
+        parts.push("Partial".to_owned());
+    }
+    if sample.windows.is_empty() {
+        parts.push("No windows reported".to_owned());
+    }
+    let mut status = parts.join(" · ");
+    if let Some(failure) = failure {
+        let separator = if layout == Layout::Compact {
+            "\n"
+        } else {
+            " · "
+        };
+        status = format!("{failure}{separator}{status}");
+    }
+    status
+}
+
+fn meter(
+    id: String,
+    window: &LimitsWindow,
+    layout: Layout,
+    cx: &App,
+) -> impl gpui_kit::IntoElement {
+    let compact = layout == Layout::Compact;
+    let mut notes = Vec::new();
+    if let Some(at) = window.observed_at_unix.and_then(date) {
+        notes.push(format!("Observed {at}"));
+    }
+    if let Some(at) = window.resets_at_unix.and_then(date) {
+        notes.push(format!("Resets {at}"));
+    }
+    let amount = match window.remaining_percent {
+        Some(left) => {
+            notes.extend(window.note.clone());
+            if left > 0. && left < 1. {
+                "<1% left".to_owned()
+            } else {
+                format!("{left:.0}% left")
+            }
+        }
+        None => match window.note.as_deref() {
+            None | Some("unknown") => "Unknown".to_owned(),
+            Some("unavailable") => "Unavailable".to_owned(),
+            Some(note) => note.to_owned(),
+        },
+    };
+    let notes = notes.join(" · ");
+    let name = SharedString::from(window.label.clone());
+    let meter_id = gpui_kit::hash(&(&id, &name, &amount));
+    h_flex()
+        .id(SharedString::from(id))
+        .test_support()
+        .aria_label(format!("{name}: {amount}"))
+        .w_full()
+        .gap_2()
+        .text_sm()
+        .pl_5()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(name.clone())
+                .when(compact && !notes.is_empty(), |v| {
+                    v.child(detail(notes.clone(), cx))
+                }),
+        )
+        .when(!compact, |r| r.child(detail(notes, cx).w(rems(11.))))
+        .child(div().w(rems(if compact { 4. } else { 6. })).when_some(
+            window.remaining_percent,
+            |slot, left| {
+                #[expect(clippy::cast_possible_truncation,clippy::as_conversions,reason="Kit uses f32 for the bar; core bounds percentages to 0..=100 and the label retains the original value")]
+                let progress=left as f32;
+                slot.child(
+                    Progress::new(("limits-remaining", meter_id))
+                        .xsmall()
+                        .value(progress)
+                        .accessibility_label(format!("{name} remaining")),
+                )
+            },
+        ))
+        .child(
+            div()
+                .w(rems(5.5))
+                .text_right()
+                .font_weight(FontWeight::MEDIUM)
+                .child(amount),
+        )
+}

@@ -1,0 +1,148 @@
+//! The footer opens one temporary view across connected machines.
+
+use gpui_kit::component::{Theme, ThemeMode};
+use rho_ui_core::{
+    fake_daemon::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId},
+    LimitsOrigin, LimitsSample, LimitsWindow,
+};
+
+use super::*;
+
+fn section(id: &str, label: &str, left: Option<f64>) -> LimitsSection {
+    let mut section = LimitsSection::new(LimitsSectionId::new(id.into()), label.into());
+    section.refreshable = true;
+    let mut window = LimitsWindow::new("Weekly".into());
+    window.remaining_percent = left;
+    window.resets_at_unix = Some(1_797_197_400);
+    section.sample = Some(LimitsSample::new(
+        LimitsOrigin::Cached,
+        1_797_190_920,
+        vec![window],
+    ));
+    section
+}
+
+/// A slow machine doesn't block another. Matching labels and IDs must not
+/// route Refresh to the wrong machine, even after filtering the list.
+#[test]
+fn compare_without_combining() {
+    let local = FakeDaemon::start(Script::default());
+    local.save_session("guide", Path::new("/tmp"), "Review the changelog");
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        unreachable!()
+    };
+    let mut codex = section("codex", "Codex", Some(64.));
+    let mut claude = section("claude", "Claude Code", Some(0.));
+    claude.refreshable = false;
+    claude.sample.as_mut().unwrap().origin = LimitsOrigin::Observed;
+    local.answer_limits(vec![codex.clone(), claude]);
+    let mut proxy = section(
+        &format!("cliproxyapi:{}", "a".repeat(64)),
+        "CLIProxyAPI (daemon)",
+        None,
+    );
+    let sample = proxy.sample.as_mut().unwrap();
+    sample.partial = true;
+    sample.windows[0].label = "Account 1 / Window 1".into();
+    remote.answer_limits(vec![codex.clone(), proxy]);
+    remote.hold(Answers::Limits);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("workstation")];
+    let mut ui = Harness::open_with(
+        "limits",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("workstation".into(), socket)],
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("saved session", |w, _, _| {
+        is_visible(w, "session-local-guide")
+    });
+    ui.click("session-local-guide");
+    ui.wait_for_session("session", |s| s.id().as_str() == "guide");
+    let draft = "Update the setup guide and show me the diff.";
+    ui.type_in(draft);
+    ui.act(|w, cx| Theme::change(ThemeMode::Light, Some(w), cx));
+    ui.shot("entry");
+    assert_eq!(ui.fake().limits_reads(), []);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    ui.wait_until("remote snapshot", |_, _, _| {
+        remote.waiting(Answers::Limits) == 1
+    });
+    ui.shot("loading");
+    remote.release(Answers::Limits);
+    ui.wait_for_label("limits-workstation-1-0", "Account 1 / Window 1: Unknown");
+    ui.shot("all");
+    scale_window(&mut ui, 100, (720., 640.));
+    ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
+    ui.settle();
+    ui.shot("rail");
+    ui.click("toggle-sidebar");
+    ui.settle();
+    ui.shot("narrow");
+    ui.click("limits-filter");
+    click_menu_item(&mut ui, "workstation");
+    ui.wait_until("only workstation", |w, _, _| {
+        !is_visible(w, "limits-local-0-refresh") && is_usable(w, "limits-workstation-0-refresh")
+    });
+    ui.shot("filtered");
+    codex.sample.as_mut().unwrap().windows[0].remaining_percent = Some(0.2);
+    remote.answer_limits(vec![codex.clone()]);
+    ui.click("limits-workstation-0-refresh");
+    ui.wait_for_label("limits-workstation-0-0", "Weekly: <1% left");
+    ui.click("limits-filter");
+    click_menu_item(&mut ui, "All machines");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    assert_eq!(
+        ui.label("limits-local-1-0").as_deref(),
+        Some("Weekly: 0% left")
+    );
+    let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
+    assert_eq!(ui.fake().limits_reads(), std::slice::from_ref(&snapshot));
+    assert_eq!(
+        remote.limits_reads(),
+        [
+            snapshot,
+            LimitsReadParams::refresh(LimitsScope::Stored, codex.id)
+        ]
+    );
+    remote.answer_limits(Vec::new());
+    remote.restart();
+    ui.wait_for_label("limits-workstation-status", "No limits to show");
+    assert_eq!(
+        ui.label("limits-local-0-0").as_deref(),
+        Some("Weekly: 64% left")
+    );
+    assert_eq!(ui.label("limits-workstation-0-0"), None);
+    ui.click("limits-back");
+    ui.wait_until("return", |w, _, _| is_visible(w, "session-title"));
+    assert_eq!(ui.session().id().as_str(), "guide");
+    assert_eq!(ui.composer_text(), draft);
+    ui.shot("return");
+}
+
+/// A refresh sent in one visit cannot restore revoked readings on the next.
+#[test]
+fn late_refresh_after_leaving() {
+    let mut ui = Harness::start("limits-return", Script::default());
+    let row = section("codex", "Codex", Some(80.));
+    ui.fake().answer_limits(vec![row]);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-local-0-0", "Weekly: 80% left");
+    ui.fake().hold(Answers::Limits);
+    ui.click("limits-local-0-refresh");
+    ui.wait_for_daemon("refresh sent", |f| f.waiting(Answers::Limits) == 1);
+    ui.act(|w, _| assert!(!is_usable(w, "limits-local-0-refresh")));
+    ui.click("limits-back");
+    ui.fake().answer_limits(Vec::new());
+    ui.click("open-limits");
+    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-0")));
+    ui.fake().release(Answers::Limits);
+    ui.wait_for_label("limits-local-status", "No limits to show");
+    ui.act(|w, _| assert!(!is_visible(w, "limits-local-0-refresh")));
+}

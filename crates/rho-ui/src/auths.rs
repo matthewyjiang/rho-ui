@@ -413,6 +413,13 @@ impl Auths {
         cx.notify();
     }
 
+    /// A passive read of saved credentials could race a change still in flight.
+    pub(crate) fn changing_credentials(&self, machine: &MachineId) -> bool {
+        self.entry(machine).is_some_and(|entry| {
+            entry.store_write.is_some() || !entry.busy.is_empty() || entry.login.is_some()
+        })
+    }
+
     /// Logout uses the effective store when processed. Keep the selector
     /// fixed while a provider write or a store change is in flight.
     pub(crate) fn store_busy(&self, machine: &MachineId) -> bool {

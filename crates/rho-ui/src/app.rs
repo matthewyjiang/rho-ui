@@ -57,6 +57,7 @@ use rho_ui_core::{
 mod attention;
 mod daemon_control;
 mod jobs;
+mod limits;
 mod link;
 mod links;
 #[cfg(test)]
@@ -516,6 +517,7 @@ pub(crate) struct RhoApp {
     /// one left last at the end. An empty draft goes once it is left.
     drafts: Vec<OpenDraft>,
     pane: Pane,
+    limits: Option<limits::Limits>,
     /// A Restart or Stop waits for the daemon's status before it asks;
     /// another click meanwhile is ignored, so it never asks twice.
     asking: bool,
@@ -642,6 +644,7 @@ impl RhoApp {
             sessions: Vec::new(),
             drafts: Vec::new(),
             pane: Pane::Empty,
+            limits: None,
             asking: false,
             kinetic: Rc::default(),
             attention: Attention::new(notifier),
@@ -1324,6 +1327,7 @@ impl RhoApp {
                 }
             }
             DaemonEvent::AgentSettingsChanged(changed) => {
+                self.invalidate_limits(machine, cx);
                 SettingsSync::settings_changed(machine, &changed, cx);
                 self.rho_settings
                     .update(cx, |settings, cx| settings.changed(machine, changed, cx));
@@ -1380,6 +1384,7 @@ impl RhoApp {
             }
             SidebarEvent::Mark { marks } => self.mark_sessions(marks.clone(), window, cx),
             SidebarEvent::Seen(id) => self.see_session(id, cx),
+            SidebarEvent::OpenLimits => self.open_limits(window, cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
             SidebarEvent::ToggleCollapsed => self.toggle_sidebar(window, cx),
@@ -1401,7 +1406,8 @@ impl RhoApp {
 
     /// Opens Settings over the window, with rho's own settings on each
     /// machine.
-    fn open_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close_limits(window, cx);
         let app = settings_view::AppState {
             machines: self.machines.clone(),
             rho_settings: self.rho_settings.clone(),
@@ -2221,7 +2227,7 @@ impl RhoApp {
     /// its own find bar): the open session's find bar, or with none open,
     /// the sidebar's search, which finds sessions.
     fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Pane::Session(view) = &self.pane {
+        if let (None, Pane::Session(view)) = (&self.limits, &self.pane) {
             view.update(cx, |view, cx| view.open_find(window, cx));
             return;
         }
@@ -2813,7 +2819,8 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let ran = PanelLayout::get(cx)
+        let ran = self.limits.is_none()
+            && PanelLayout::get(cx)
             && self.panel.update(cx, |panel, cx| {
                 panel.terminal_shortcut(shortcut, window, cx)
             });
@@ -2832,6 +2839,7 @@ impl RhoApp {
         };
         // A subagent's session marks the row of the session it is nested in.
         let active = session.as_ref().map(|view| view.read(cx).root_id(cx));
+        self.limits = None;
         let left = std::mem::replace(&mut self.pane, pane);
         if let Pane::Draft(left) = left {
             if !matches!(&self.pane, Pane::Draft(view) if *view == left) {
@@ -2857,6 +2865,9 @@ impl RhoApp {
     /// gives the keyboard to the pane's composer first, while the frame on
     /// screen still says what had it.
     fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.limits.is_some() {
+            return;
+        }
         if PanelLayout::get(cx) && self.panel.read(cx).has_keyboard(window, cx) {
             self.focus_pane(window, cx);
         }
@@ -2880,6 +2891,10 @@ impl RhoApp {
         if window.has_active_dialog(cx) {
             return;
         }
+        if self.limits.is_some() {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
         let handle = match &self.pane {
             Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
             Pane::Session(view) => view.read(cx).focus_target(cx),
@@ -2893,6 +2908,10 @@ impl RhoApp {
     /// unless a dialog is open.
     fn focus_pane_view(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) {
+            return;
+        }
+        if self.limits.is_some() {
+            window.focus(&self.focus_handle, cx);
             return;
         }
         let handle = match &self.pane {
@@ -3584,7 +3603,12 @@ impl Render for RhoApp {
         let rem = f32::from(window.rem_size());
         let row = f32::from(window.viewport_size().width) / rem;
         self.fit_sides(row, window, cx);
-        let main = self.render_main(pane_style(), window, cx);
+        let main = match &self.limits {
+            Some(limits) => {
+                self.render_limits(limits, row - self.sidebar.read(cx).width(cx).0, window, cx)
+            }
+            None => self.render_main(pane_style(), window, cx),
+        };
         // The sidebar opens and shuts between its rail and its open width;
         // the right panel stays drawn until it is shut.
         let ((open, rail), (openness, heading)) = {
@@ -3601,7 +3625,7 @@ impl Render for RhoApp {
         let (openness, heading) = PanelLayout::openness(cx);
         let width = PanelLayout::width(row, sidebar_drawn.0, cx);
         let shown = openness.sample(heading, (rems(0.), width), window, cx);
-        let panel = shown.is_drawn().then(|| {
+        let panel = (self.limits.is_none() && shown.is_drawn()).then(|| {
             let edge = cx.theme().border;
             let panel = self.panel.clone().into();
             motion::column(panel, (rems(0.), width), shown, Anchor::End, edge)

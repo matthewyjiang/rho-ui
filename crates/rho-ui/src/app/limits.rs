@@ -1,0 +1,223 @@
+//! One visit to Limits. The session or draft remains alive behind it, but is
+//! not on screen for marking messages seen. The visit owns all reads.
+
+mod view;
+
+use std::{collections::HashMap, rc::Rc};
+
+use gpui_kit::{App, Context, Subscription, Task, Window};
+use rho_ui_core::{Daemon, LimitsError, ProviderLimit};
+
+use super::{MachineId, Pane, RhoApp};
+
+pub(super) struct Limits {
+    filter: Option<MachineId>,
+    readings: HashMap<MachineId, Reading>,
+    _subscriptions: [Subscription; 2],
+}
+
+struct Reading {
+    binding: Rc<Binding>,
+    state: State,
+}
+
+// A new snapshot gets a fresh binding even when revisiting the same connection.
+struct Binding {
+    machine: MachineId,
+    daemon: Daemon,
+    epoch: u64,
+}
+
+enum State {
+    Loading { _task: Task<()> },
+    Failed(LimitsError),
+    Ready(Vec<Source>),
+}
+
+struct Source {
+    row: Rc<ProviderLimit>,
+    refresh: Option<Task<()>>,
+}
+
+impl Source {
+    fn new(row: ProviderLimit) -> Self {
+        Self {
+            row: Rc::new(row),
+            refresh: None,
+        }
+    }
+}
+
+impl Limits {
+    fn includes(&self, machine: &MachineId) -> bool {
+        self.filter.as_ref().is_none_or(|id| id == machine)
+    }
+}
+
+impl RhoApp {
+    pub(super) fn open_limits(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.limits.is_some() {
+            return;
+        }
+        self.limits = Some(Limits {
+            filter: None,
+            readings: HashMap::new(),
+            _subscriptions: [
+                cx.observe(&self.machines, |this, _, cx| this.sync_limits(cx)),
+                cx.observe(&self.auths, |this, _, cx| this.sync_limits(cx)),
+            ],
+        });
+        self.sidebar.update(cx, super::SidebarView::show_limits);
+        window.focus(&self.focus_handle, cx);
+        self.sync_limits(cx);
+    }
+
+    pub(super) fn close_limits(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.limits.take().is_none() {
+            return;
+        }
+        let active = match &self.pane {
+            Pane::Session(view) => Some(view.read(cx).root_id(cx)),
+            Pane::Empty | Pane::Draft(_) => None,
+        };
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_active(active.as_ref(), cx);
+        });
+        self.focus_pane(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn invalidate_limits(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if let Some(limits) = &mut self.limits {
+            limits.readings.remove(machine);
+            self.sync_limits(cx);
+        }
+    }
+
+    fn limits_connection(&self, machine: &MachineId, cx: &App) -> Option<(Daemon, u64)> {
+        if self.machines.read(cx).outage(machine).is_some()
+            || self.auths.read(cx).changing_credentials(machine)
+        {
+            return None;
+        }
+        self.ready(machine)
+    }
+
+    fn sync_limits(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(mut limits) = self.limits.take() else {
+            return;
+        };
+        let machines = self.machines.read(cx);
+        if limits
+            .filter
+            .as_ref()
+            .is_some_and(|id| machines.get(id).is_none())
+        {
+            limits.filter = None;
+        }
+        limits
+            .readings
+            .retain(|_, reading| self.current_binding(&reading.binding, cx));
+        for connection in &self.connections {
+            let id = &connection.machine;
+            if limits.readings.contains_key(id) {
+                continue;
+            }
+            let Some((daemon, epoch)) = self.limits_connection(id, cx) else {
+                continue;
+            };
+            let binding = Rc::new(Binding {
+                machine: id.clone(),
+                daemon,
+                epoch,
+            });
+            let request = Rc::clone(&binding);
+            let task = cx.spawn(async move |this, cx| {
+                let result = request.daemon.provider_limits().await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(state) = this.current_reading(&request, cx) else {
+                        return;
+                    };
+                    *state = match result {
+                        Ok(rows) => State::Ready(rows.into_iter().map(Source::new).collect()),
+                        Err(error) => State::Failed(error),
+                    };
+                    cx.notify();
+                });
+            });
+            limits.readings.insert(
+                id.clone(),
+                Reading {
+                    binding,
+                    state: State::Loading { _task: task },
+                },
+            );
+        }
+        self.limits = Some(limits);
+        cx.notify();
+    }
+
+    fn current_binding(&self, binding: &Binding, cx: &App) -> bool {
+        self.limits_connection(&binding.machine, cx)
+            .is_some_and(|(daemon, epoch)| {
+                epoch == binding.epoch && daemon.is_same_connection(&binding.daemon)
+            })
+    }
+
+    fn current_reading(&mut self, binding: &Rc<Binding>, cx: &App) -> Option<&mut State> {
+        if !self.current_binding(binding, cx) {
+            return None;
+        }
+        let reading = self.limits.as_mut()?.readings.get_mut(&binding.machine)?;
+        Rc::ptr_eq(binding, &reading.binding).then_some(&mut reading.state)
+    }
+
+    fn refresh_limit(
+        &mut self,
+        binding: &Rc<Binding>,
+        row: &Rc<ProviderLimit>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !row.can_refresh()
+            || !self
+                .limits
+                .as_ref()
+                .is_some_and(|visit| visit.includes(&binding.machine))
+        {
+            return;
+        }
+        let Some(State::Ready(sources)) = self.current_reading(binding, cx) else {
+            return;
+        };
+        let Some(source) = sources
+            .iter_mut()
+            .find(|s| Rc::ptr_eq(&s.row, row) && s.refresh.is_none())
+        else {
+            return;
+        };
+        let (binding, row) = (Rc::clone(binding), Rc::clone(row));
+        source.refresh = Some(cx.spawn(async move |this, cx| {
+            let answer = row.refresh().await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(state) = this.current_reading(&binding, cx) else {
+                    return;
+                };
+                let State::Ready(sources) = state else {
+                    return;
+                };
+                let Some(index) = sources.iter().position(|s| Rc::ptr_eq(&s.row, &row)) else {
+                    return;
+                };
+                match answer {
+                    Ok(Some(next)) => sources[index] = Source::new(next),
+                    Ok(None) => {
+                        sources.remove(index);
+                    }
+                    Err(error) => *state = State::Failed(error),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
