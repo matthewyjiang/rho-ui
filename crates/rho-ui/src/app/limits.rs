@@ -194,31 +194,56 @@ impl RhoApp {
         Rc::ptr_eq(binding, &reading.binding).then_some(&mut reading.state)
     }
 
-    fn refresh_limit(
-        &mut self,
-        binding: &Rc<Binding>,
-        row: &Rc<ProviderLimit>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if !row.can_refresh()
-            || !self
-                .limits
-                .as_ref()
-                .is_some_and(|visit| visit.includes(&binding.machine))
-        {
+    // None while any machine is busy, even one outside the current filter.
+    fn refresh_targets(&self, visit: &Limits, cx: &App) -> Option<Vec<u64>> {
+        let mut targets = Vec::new();
+        for machine in self.machines.read(cx).iter() {
+            let Some(reading) = visit.readings.get(&machine.id) else {
+                continue;
+            };
+            let State::Ready(sources) = &reading.state else {
+                continue;
+            };
+            if sources.iter().any(|s| s.refresh.is_some()) {
+                return None;
+            }
+            if visit.includes(&machine.id) && self.current_binding(&reading.binding, cx) {
+                targets.extend(
+                    sources
+                        .iter()
+                        .filter(|s| s.row.can_refresh())
+                        .map(|s| s.instance),
+                );
+            }
+        }
+        Some(targets)
+    }
+
+    fn refresh_limits(&mut self, pressed: &[u64], cx: &mut Context<'_, Self>) {
+        let Some(visit) = &self.limits else { return };
+        if pressed.is_empty() || self.refresh_targets(visit, cx).as_deref() != Some(pressed) {
             return;
         }
-        let Some(State::Ready(sources)) = self.current_reading(binding, cx) else {
+        let Some(visit) = &mut self.limits else {
             return;
         };
-        let Some(source) = sources
-            .iter_mut()
-            .find(|s| Rc::ptr_eq(&s.row, row) && s.refresh.is_none())
-        else {
-            return;
-        };
-        let (binding, row) = (Rc::clone(binding), Rc::clone(row));
-        source.refresh = Some(cx.spawn(async move |this, cx| {
+        for reading in visit.readings.values_mut() {
+            let State::Ready(sources) = &mut reading.state else {
+                continue;
+            };
+            for source in sources.iter_mut().filter(|s| pressed.contains(&s.instance)) {
+                source.start_refresh(&reading.binding, cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Source {
+    fn start_refresh(&mut self, binding: &Rc<Binding>, cx: &mut Context<'_, RhoApp>) {
+        let binding = Rc::clone(binding);
+        let row = Rc::clone(&self.row);
+        self.refresh = Some(cx.spawn(async move |this, cx| {
             let answer = row.refresh().await;
             let _ = this.update(cx, |this, cx| {
                 let Some(state) = this.current_reading(&binding, cx) else {
@@ -240,6 +265,5 @@ impl RhoApp {
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 }

@@ -1,6 +1,8 @@
 //! A provider heading is just a visual grouping. A refresh always belongs
 //! to one machine and one original section underneath it.
 
+mod groups;
+
 use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -19,10 +21,11 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
+use groups::{Member, Provider};
 use rho_ui_core::{LimitsFailure, LimitsOrigin, LimitsWindow, Mark, ProviderLimit};
-use std::{collections::HashSet, rc::Rc};
+use std::collections::HashSet;
 
-use super::{Binding, Limits, MachineId, Pane, RhoApp, Source, State};
+use super::{Limits, MachineId, Pane, RhoApp, Source, State};
 use crate::{
     design::CONTENT_WIDTH,
     logos,
@@ -36,8 +39,8 @@ impl RhoApp {
         &self,
         limits: &Limits,
         width: f32,
-        window: &Window,
-        cx: &Context<'_, Self>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let back = match self.pane {
             Pane::Session(_) => "Back to conversation",
@@ -76,7 +79,13 @@ impl RhoApp {
                     .text_xl()
                     .child("Limits"),
             )
-            .child(limits.picker(&machines, cx));
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(limits.picker(&machines, cx))
+                    .child(self.refresh_button(limits, cx)),
+            );
         // At 35 rem the pane fits a 10 rem window name, reset, meter,
         // percentage and gutters side by side. Below it, stack the reset.
         let layout = if width < 35. {
@@ -84,7 +93,7 @@ impl RhoApp {
         } else {
             Layout::Wide
         };
-        let list = self.limit_groups(limits, &machines, layout, cx);
+        let list = self.limit_groups(limits, &machines, layout, window, cx);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -103,15 +112,40 @@ impl RhoApp {
             )
             .into_any_element()
     }
+
+    fn refresh_button(
+        &self,
+        limits: &Limits,
+        cx: &Context<'_, Self>,
+    ) -> impl gpui_kit::IntoElement {
+        let targets = self.refresh_targets(limits, cx);
+        let busy = targets.is_none();
+        let targets = targets.unwrap_or_default();
+        // A held press belongs to the original selection, never newly arrived rows.
+        div()
+            .flex_shrink_0()
+            .id(SharedString::from(format!("limits-batch-{targets:?}")))
+            .child(
+                Button::new("limits-refresh")
+                    .outline()
+                    .icon(Lucide::RefreshCw)
+                    .label("Refresh")
+                    .loading(busy)
+                    .disabled(targets.is_empty())
+                    .on_click(cx.listener(move |app, _, _, cx| app.refresh_limits(&targets, cx))),
+            )
+    }
+
     fn limit_groups(
         &self,
         limits: &Limits,
         machines: &[(MachineId, SharedString)],
         layout: Layout,
-        cx: &Context<'_, Self>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
     ) -> Div {
         let compact = layout == Layout::Compact;
-        let mut groups: Vec<(&str, Div)> = Vec::new();
+        let mut providers = Vec::new();
         let mut notices = h_flex().flex_wrap().gap_4().w_full();
         let mut has_notices = false;
         for (id, label) in machines.iter().filter(|(id, _)| limits.includes(id)) {
@@ -119,13 +153,13 @@ impl RhoApp {
                 .readings
                 .get(id)
                 .filter(|r| self.current_binding(&r.binding, cx));
-            let (kind, status) = match reading.map(|r| (&r.binding, &r.state)) {
+            let (kind, status) = match reading.map(|r| &r.state) {
                 None if self.auths.read(cx).changing_credentials(id) => {
                     ("status", "Updating credentials…")
                 }
                 None => ("status", "Offline"),
-                Some((_, State::Loading { .. })) => ("status", "Loading limits…"),
-                Some((_, State::Failed(error))) => (
+                Some(State::Loading { .. }) => ("status", "Loading limits…"),
+                Some(State::Failed(error)) => (
                     "status",
                     match error {
                         rho_ui_core::LimitsError::Denied => "Access denied",
@@ -133,24 +167,18 @@ impl RhoApp {
                         rho_ui_core::LimitsError::Unavailable => "Limits unavailable",
                     },
                 ),
-                Some((_, State::Ready(rows))) if rows.is_empty() => ("empty", "No limits to show"),
-                Some((binding, State::Ready(rows))) => {
+                Some(State::Ready(rows)) if rows.is_empty() => ("empty", "No limits to show"),
+                Some(State::Ready(rows)) => {
                     for (index, source) in rows.iter().enumerate() {
-                        let name = source.row.label();
-                        let label = source_label(label, rows, index);
-                        let section = source.render(binding, index, &label, layout, cx);
-                        if let Some((_, group)) =
-                            groups.iter_mut().find(|(label, _)| *label == name)
-                        {
-                            group.extend([section.into_any_element()]);
-                        } else {
-                            let group = v_flex()
-                                .gap_1()
-                                .when(!compact, gpui_kit::Styled::gap_1p5)
-                                .child(heading(name))
-                                .child(section);
-                            groups.push((name, group));
-                        }
+                        Provider::add(
+                            &mut providers,
+                            Member {
+                                machine: id,
+                                label: source_label(label, rows, index),
+                                index,
+                                source,
+                            },
+                        );
                     }
                     continue;
                 }
@@ -176,7 +204,14 @@ impl RhoApp {
             .gap_2()
             .pb_4()
             .when(!compact, gpui_kit::Styled::gap_3)
-            .children(groups.into_iter().map(|(_, group)| {
+            .children(providers.into_iter().map(|provider| {
+                let mut group = v_flex()
+                    .gap_1()
+                    .when(!compact, gpui_kit::Styled::gap_1p5)
+                    .child(heading(provider.name));
+                for block in provider.blocks {
+                    group = group.child(block.render(layout, window, cx));
+                }
                 v_flex()
                     .gap_2()
                     .when(!compact, gpui_kit::Styled::gap_3)
@@ -315,57 +350,87 @@ fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-impl Source {
-    fn render(
-        &self,
-        binding: &Rc<Binding>,
-        index: usize,
-        label: &SharedString,
-        layout: Layout,
-        cx: &Context<'_, RhoApp>,
-    ) -> Div {
-        let id = format!("limits-{}-{index}", binding.machine);
-        let status = status(&self.row, layout);
-        let header = h_flex()
+impl groups::Block<'_> {
+    fn render(self, layout: Layout, window: &mut Window, cx: &mut App) -> Div {
+        let mut group = v_flex().gap_1();
+        let count = self.machine_count();
+        if count < 2 {
+            for member in self.members() {
+                group = member.add_meters(group.child(member.header(layout, cx)), layout, cx);
+            }
+            return group;
+        }
+        let instances: Vec<_> = self.members().map(|m| m.source.instance).collect();
+        let key = SharedString::from(format!("limits-match-{instances:?}"));
+        let expanded = window.use_keyed_state(key.clone(), cx, |_, _| false);
+        let open = *expanded.read(cx);
+        let title = format!("{count} machines reporting the same limits");
+        let toggle = Button::new(SharedString::from(format!("{}-match", self.first.id())))
+            .ghost()
+            .small()
+            .icon(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .accessibility_label(format!("{title} for {}", self.first.source.row.label()))
+            .label(title)
+            .aria_expanded(open)
+            .on_click(move |_, _, cx| {
+                expanded.update(cx, |state, cx| {
+                    *state = !*state;
+                    cx.notify();
+                });
+            });
+        let group = group.child(h_flex().id(key).child(toggle)).when(open, |g| {
+            g.children(self.members().map(|m| m.header(layout, cx).pl_5()))
+        });
+        self.first.add_meters(group, layout, cx)
+    }
+}
+
+impl Member<'_> {
+    fn id(&self) -> String {
+        format!("limits-{}-{}", self.machine, self.index)
+    }
+
+    fn header(&self, layout: Layout, cx: &App) -> Div {
+        let mut status = status(&self.source.row, layout);
+        if self.source.refresh.is_some() {
+            status.insert_str(0, "Refreshing… · ");
+        }
+        h_flex()
             .w_full()
             .gap_2()
             .text_sm()
-            .child(machine_icon(&binding.machine, cx))
+            .child(machine_icon(self.machine, cx))
             .child(
                 div()
                     .min_w_0()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(label.clone()),
+                    .child(self.label.clone()),
             )
-            .child(detail(status, cx).min_w_0().flex_1())
-            .when(self.row.can_refresh(), |line| {
-                let (binding, row) = (Rc::clone(binding), Rc::clone(&self.row));
-                let busy = self.refresh.is_some();
-                line.child(
-                    Button::new(SharedString::from(format!("{id}-refresh")))
-                        .outline()
-                        .small()
-                        .label(if busy { "Refreshing…" } else { "Refresh" })
-                        .loading(busy)
-                        .disabled(busy)
-                        .accessibility_label(format!("Refresh {} on {label}", row.label()))
-                        .on_click(
-                            cx.listener(move |app, _, _, cx| app.refresh_limit(&binding, &row, cx)),
-                        ),
-                )
-            });
-        v_flex()
-            .gap_1()
-            .child(div().id(("limit-source", self.instance)).child(header))
-            .when_some(self.row.sample(), |group, sample| {
-                group.children(
-                    sample
-                        .windows
-                        .iter()
-                        .enumerate()
-                        .map(|(i, window)| meter(format!("{id}-{i}"), window, layout, cx)),
-                )
-            })
+            .child(
+                detail(status.clone(), cx)
+                    .min_w_0()
+                    .flex_1()
+                    .id(SharedString::from(self.id()))
+                    .test_support()
+                    .aria_label(format!("{}: {status}", self.label)),
+            )
+    }
+
+    fn add_meters(&self, group: Div, layout: Layout, cx: &App) -> Div {
+        let id = self.id();
+        group.when_some(self.source.row.sample(), |g, sample| {
+            g.children(
+                sample
+                    .windows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, window)| meter(format!("{id}-{i}"), window, layout, cx)),
+            )
+        })
     }
 }
 
