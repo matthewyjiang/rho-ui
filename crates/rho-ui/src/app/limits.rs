@@ -5,13 +5,15 @@ mod view;
 
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::{App, Context, Subscription, Task, Window};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{App, Context, FocusHandle, Subscription, Task, Window};
 use rho_ui_core::{Daemon, LimitsError, ProviderLimit};
 
 use super::{MachineId, Pane, RhoApp};
 
 pub(super) struct Limits {
     filter: Option<MachineId>,
+    previous_focus: Option<FocusHandle>,
     readings: HashMap<MachineId, Reading>,
     _subscriptions: [Subscription; 2],
 }
@@ -35,13 +37,19 @@ enum State {
 }
 
 struct Source {
+    instance: u64,
     row: Rc<ProviderLimit>,
     refresh: Option<Task<()>>,
 }
 
 impl Source {
     fn new(row: ProviderLimit) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Kit holds a press by element ID. Even a replacement at the same
+        // index must not inherit a click begun on an older reading.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            instance: NEXT.fetch_add(1, Ordering::Relaxed),
             row: Rc::new(row),
             refresh: None,
         }
@@ -61,6 +69,7 @@ impl RhoApp {
         }
         self.limits = Some(Limits {
             filter: None,
+            previous_focus: window.focused(cx),
             readings: HashMap::new(),
             _subscriptions: [
                 cx.observe(&self.machines, |this, _, cx| this.sync_limits(cx)),
@@ -73,9 +82,9 @@ impl RhoApp {
     }
 
     pub(super) fn close_limits(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.limits.take().is_none() {
+        let Some(visit) = self.limits.take() else {
             return;
-        }
+        };
         let active = match &self.pane {
             Pane::Session(view) => Some(view.read(cx).root_id(cx)),
             Pane::Empty | Pane::Draft(_) => None,
@@ -83,7 +92,21 @@ impl RhoApp {
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_active(active.as_ref(), cx);
         });
-        self.focus_pane(window, cx);
+        if let Some(previous) = visit
+            .previous_focus
+            .filter(|_| !window.has_active_dialog(cx))
+        {
+            // The returning pane's fields rejoin the focus tree on the next draw.
+            window.focus(&previous, cx);
+            let app = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                if previous.is_focused(window) && !previous.is_rendered(window) {
+                    let _ = app.update(cx, |app, cx| app.focus_pane(window, cx));
+                }
+            });
+        } else {
+            self.focus_pane(window, cx);
+        }
         cx.notify();
     }
 

@@ -110,6 +110,7 @@ impl RhoApp {
         let mut notices = h_flex().flex_wrap().gap_4().w_full();
         let mut has_notices = false;
         for machine in machines.iter().filter(|m| limits.includes(&m.id)) {
+            let label = machine_label(machines, &machine.id);
             let reading = limits
                 .readings
                 .get(&machine.id)
@@ -129,7 +130,8 @@ impl RhoApp {
                 Some((binding, State::Ready(rows))) => {
                     for (index, source) in rows.iter().enumerate() {
                         let name = source.row.label();
-                        let section = source.render(binding, index, &machine.label, layout, cx);
+                        let label = source_label(&label, rows, index);
+                        let section = source.render(binding, index, &label, layout, cx);
                         if let Some((_, group)) =
                             groups.iter_mut().find(|(label, _)| *label == name)
                         {
@@ -152,7 +154,7 @@ impl RhoApp {
                     .gap_2()
                     .text_sm()
                     .child(machine_icon(&machine.id, cx))
-                    .child(machine.label.clone())
+                    .child(label)
                     .child(
                         detail(status, cx)
                             .id(SharedString::from(format!("limits-{}-status", machine.id)))
@@ -192,12 +194,12 @@ impl Limits {
         let chosen = self.filter.clone();
         let label = chosen
             .as_ref()
-            .map_or_else(|| all.clone(), |id| machines.label(id));
+            .map_or_else(|| all.clone(), |id| machine_label(machines, id));
         let options = std::iter::once((None, all))
             .chain(
                 machines
                     .iter()
-                    .map(|m| (Some(m.id.clone()), m.label.clone())),
+                    .map(|m| (Some(m.id.clone()), machine_label(machines, &m.id))),
             )
             .collect::<Vec<_>>();
         let app = cx.entity().downgrade();
@@ -228,6 +230,39 @@ impl Limits {
                     })
             })
     }
+}
+
+// Configured IDs can be addresses. Number collisions in configuration order
+// instead, keeping the same visible names when the list is filtered.
+fn machine_label(machines: &Machines, id: &super::MachineId) -> SharedString {
+    let label = machines.label(id);
+    let mut matches = machines.iter().filter(|m| m.label == label);
+    if label == "All machines"
+        || machines
+            .iter()
+            .filter(|m| m.label == label)
+            .nth(1)
+            .is_some()
+    {
+        if let Some(number) = matches.position(|m| m.id == *id) {
+            return format!("{label} ({})", number + 1).into();
+        }
+    }
+    label
+}
+
+fn source_label(label: &SharedString, rows: &[Source], index: usize) -> SharedString {
+    let name = rows[index].row.label();
+    let mut matches = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.row.label() == name);
+    if matches.clone().nth(1).is_some() {
+        if let Some(number) = matches.position(|(i, _)| i == index) {
+            return format!("{label} · Source {}", number + 1).into();
+        }
+    }
+    label.clone()
 }
 
 fn heading(name: &str) -> Div {
@@ -305,7 +340,7 @@ impl Source {
             });
         v_flex()
             .gap_1()
-            .child(header)
+            .child(div().id(("limit-source", self.instance)).child(header))
             .when_some(self.row.sample(), |group, sample| {
                 group.children(
                     sample

@@ -1232,7 +1232,7 @@ impl RhoApp {
             Pane::Draft(_) | Pane::Empty => false,
         };
         if shown {
-            self.show(Pane::Empty, window, cx);
+            self.replace_pane(Pane::Empty, window, cx);
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -2059,7 +2059,7 @@ impl RhoApp {
     fn discard_draft(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.drafts.retain(|open| open.view.entity_id() != id);
         if matches!(&self.pane, Pane::Draft(view) if view.entity_id() == id) {
-            self.show(Pane::Empty, window, cx);
+            self.replace_pane(Pane::Empty, window, cx);
         } else {
             self.sync_drafts(cx);
         }
@@ -2148,7 +2148,7 @@ impl RhoApp {
         }
         self.drafts.retain(|open| !gone.contains(&open.view));
         if matches!(&self.pane, Pane::Draft(view) if gone.contains(view)) {
-            self.show(Pane::Empty, window, cx);
+            self.replace_pane(Pane::Empty, window, cx);
         } else {
             self.sync_drafts(cx);
         }
@@ -2379,7 +2379,7 @@ impl RhoApp {
                         .update(cx, |sidebar, cx| sidebar.remove(id, cx));
                     let recovered = self.recover_upload(prompt, Pick::Folder(cwd), window, cx);
                     if shown {
-                        self.show(Pane::Draft(recovered), window, cx);
+                        self.replace_pane(Pane::Draft(recovered), window, cx);
                     }
                 }
             }
@@ -2552,7 +2552,7 @@ impl RhoApp {
         let view = self.open_new_session(daemon, cwd, session, prompt, window, cx);
         self.drafts.retain(|open| open.view != *draft);
         if shown {
-            self.show(Pane::Session(view), window, cx);
+            self.replace_pane(Pane::Session(view), window, cx);
         } else {
             self.sync_drafts(cx);
         }
@@ -2754,7 +2754,7 @@ impl RhoApp {
             Pane::Empty | Pane::Draft(_) => false,
         };
         if gone {
-            self.show(Pane::Empty, window, cx);
+            self.replace_pane(Pane::Empty, window, cx);
         }
         cx.notify();
     }
@@ -2805,9 +2805,17 @@ impl RhoApp {
 
     /// Shows `pane` in the main area and puts the keyboard in it.
     fn show(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.limits = None;
+        self.replace_pane(pane, window, cx);
+    }
+
+    /// A launch or removal updates the destination of Back without navigating.
+    fn replace_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.set_pane(pane, cx);
         self.sync_following(window, cx);
-        self.focus_pane(window, cx);
+        if self.limits.is_none() {
+            self.focus_pane(window, cx);
+        }
     }
 
     /// Runs `shortcut` on the right panel's terminal with the keyboard or
@@ -2839,7 +2847,6 @@ impl RhoApp {
         };
         // A subagent's session marks the row of the session it is nested in.
         let active = session.as_ref().map(|view| view.read(cx).root_id(cx));
-        self.limits = None;
         let left = std::mem::replace(&mut self.pane, pane);
         if let Pane::Draft(left) = left {
             if !matches!(&self.pane, Pane::Draft(view) if *view == left) {
@@ -2847,8 +2854,10 @@ impl RhoApp {
             }
         }
         self.sync_drafts(cx);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_active(active.as_ref(), cx));
+        if self.limits.is_none() {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.set_active(active.as_ref(), cx));
+        }
         self.panel
             .update(cx, |panel, cx| panel.set_session(session, cx));
         cx.notify();

@@ -1880,7 +1880,11 @@ impl SidebarView {
             .iter()
             .filter_map(|machine| {
                 let offer = installs.offer(&machine.id, cx)?;
-                if machine.id.is_local() && self.list.on_screen().is_none() && offer.installs() {
+                if !self.limits_open
+                    && machine.id.is_local()
+                    && self.list.on_screen().is_none()
+                    && offer.installs()
+                {
                     return None;
                 }
                 let label = machines.tag(&machine.id).map(|tag| tag.label);

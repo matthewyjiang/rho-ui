@@ -22,6 +22,18 @@ fn section(id: &str, label: &str, left: Option<f64>) -> LimitsSection {
     section
 }
 
+fn anonymous() -> LimitsSection {
+    let mut proxy = section(
+        &format!("cliproxyapi:{}", "a".repeat(64)),
+        "CLIProxyAPI (daemon)",
+        None,
+    );
+    let sample = proxy.sample.as_mut().unwrap();
+    sample.partial = true;
+    sample.windows[0].label = "Account 1 / Window 1".into();
+    proxy
+}
+
 /// A slow machine doesn't block another. Matching labels and IDs must not
 /// route Refresh to the wrong machine, even after filtering the list.
 #[test]
@@ -37,14 +49,7 @@ fn compare_without_combining() {
     claude.refreshable = false;
     claude.sample.as_mut().unwrap().origin = LimitsOrigin::Observed;
     local.answer_limits(vec![codex.clone(), claude]);
-    let mut proxy = section(
-        &format!("cliproxyapi:{}", "a".repeat(64)),
-        "CLIProxyAPI (daemon)",
-        None,
-    );
-    let sample = proxy.sample.as_mut().unwrap();
-    sample.partial = true;
-    sample.windows[0].label = "Account 1 / Window 1".into();
+    let proxy = anonymous();
     remote.answer_limits(vec![codex.clone(), proxy]);
     remote.hold(Answers::Limits);
     let mut settings = Settings::default();
@@ -67,6 +72,7 @@ fn compare_without_combining() {
     let draft = "Update the setup guide and show me the diff.";
     ui.type_in(draft);
     ui.act(|w, cx| Theme::change(ThemeMode::Light, Some(w), cx));
+    ui.search_sidebar("guide");
     ui.shot("entry");
     assert_eq!(ui.fake().limits_reads(), []);
     ui.click("open-limits");
@@ -123,7 +129,46 @@ fn compare_without_combining() {
     ui.wait_until("return", |w, _, _| is_visible(w, "session-title"));
     assert_eq!(ui.session().id().as_str(), "guide");
     assert_eq!(ui.composer_text(), draft);
+    ui.wait_until("focus restored to search", |window, cx, app| {
+        app.sidebar_search(cx).is_focused(window)
+    });
     ui.shot("return");
+}
+
+/// Completing a launch replaces the draft behind Limits, not the page the
+/// user switched to while the checkout was opening.
+#[test]
+fn background_launch_while_comparing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, _) = crate::repo::fake_worktree(dir.path());
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "limits-launch",
+        daemon.target(),
+        Some(daemon),
+        Projects::of([main.clone()]),
+    );
+    ui.click("new-session");
+    ui.click(format!("project-local:{}", main.display()).leak());
+    ui.wait_until("draft", in_checkout(&main, Checkout::Local));
+    ui.click("project-checkout");
+    click_label(&mut ui, "New worktree");
+    ui.wait_until("new checkout", in_checkout(&main, Checkout::NewWorktree));
+    ui.fake().hold(Answers::Attaches);
+    ui.send("report");
+    ui.wait_for_daemon("launch", |f| f.waiting(Answers::Attaches) > 0);
+    ui.click("open-limits");
+    ui.wait_for_label("limits-back", "Back to draft");
+    ui.fake().release(Answers::Attaches);
+    ui.wait_for_session("started", |s| {
+        matches!(s.entries().last(), Some(Entry::Agent(_)))
+    });
+    assert_eq!(
+        ui.label("limits-back").as_deref(),
+        Some("Back to conversation")
+    );
+    ui.click("limits-back");
+    ui.wait_until("started session", |w, _, _| is_visible(w, "session-title"));
 }
 
 /// A refresh sent in one visit cannot restore revoked readings on the next.
