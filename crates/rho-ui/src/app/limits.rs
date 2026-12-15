@@ -98,12 +98,6 @@ impl RhoApp {
         {
             // The returning pane's fields rejoin the focus tree on the next draw.
             window.focus(&previous, cx);
-            let app = cx.entity().downgrade();
-            window.on_next_frame(move |window, cx| {
-                if previous.is_focused(window) && !previous.is_rendered(window) {
-                    let _ = app.update(cx, |app, cx| app.focus_pane(window, cx));
-                }
-            });
         } else {
             self.focus_pane(window, cx);
         }

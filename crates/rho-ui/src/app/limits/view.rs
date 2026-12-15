@@ -20,9 +20,9 @@ use gpui_kit::{
     Styled as _, Window,
 };
 use rho_ui_core::{LimitsFailure, LimitsOrigin, LimitsWindow, Mark, ProviderLimit};
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
-use super::{Binding, Limits, Pane, RhoApp, Source, State};
+use super::{Binding, Limits, MachineId, Pane, RhoApp, Source, State};
 use crate::{
     design::CONTENT_WIDTH,
     logos,
@@ -62,7 +62,7 @@ impl RhoApp {
                     .moves_window(DragArea::TopStrip, window, cx),
             )
             .children(window_chrome::caption_room(window, cx));
-        let machines = self.machines.read(cx);
+        let machines = machine_names(self.machines.read(cx));
         let title = h_flex()
             .w_full()
             .max_w(CONTENT_WIDTH)
@@ -76,7 +76,7 @@ impl RhoApp {
                     .text_xl()
                     .child("Limits"),
             )
-            .child(limits.picker(machines, cx));
+            .child(limits.picker(&machines, cx));
         // At 35 rem the pane fits a 10 rem window name, reset, meter,
         // percentage and gutters side by side. Below it, stack the reset.
         let layout = if width < 35. {
@@ -84,7 +84,7 @@ impl RhoApp {
         } else {
             Layout::Wide
         };
-        let list = self.limit_groups(limits, layout, cx);
+        let list = self.limit_groups(limits, &machines, layout, cx);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -103,22 +103,24 @@ impl RhoApp {
             )
             .into_any_element()
     }
-    fn limit_groups(&self, limits: &Limits, layout: Layout, cx: &Context<'_, Self>) -> Div {
+    fn limit_groups(
+        &self,
+        limits: &Limits,
+        machines: &[(MachineId, SharedString)],
+        layout: Layout,
+        cx: &Context<'_, Self>,
+    ) -> Div {
         let compact = layout == Layout::Compact;
-        let machines = self.machines.read(cx);
         let mut groups: Vec<(&str, Div)> = Vec::new();
         let mut notices = h_flex().flex_wrap().gap_4().w_full();
         let mut has_notices = false;
-        for machine in machines.iter().filter(|m| limits.includes(&m.id)) {
-            let label = machine_label(machines, &machine.id);
+        for (id, label) in machines.iter().filter(|(id, _)| limits.includes(id)) {
             let reading = limits
                 .readings
-                .get(&machine.id)
+                .get(id)
                 .filter(|r| self.current_binding(&r.binding, cx));
             let status = match reading.map(|r| (&r.binding, &r.state)) {
-                None if self.auths.read(cx).changing_credentials(&machine.id) => {
-                    "Updating credentials…"
-                }
+                None if self.auths.read(cx).changing_credentials(id) => "Updating credentials…",
                 None => "Offline",
                 Some((_, State::Loading { .. })) => "Loading limits…",
                 Some((_, State::Failed(error))) => match error {
@@ -130,7 +132,7 @@ impl RhoApp {
                 Some((binding, State::Ready(rows))) => {
                     for (index, source) in rows.iter().enumerate() {
                         let name = source.row.label();
-                        let label = source_label(&label, rows, index);
+                        let label = source_label(label, rows, index);
                         let section = source.render(binding, index, &label, layout, cx);
                         if let Some((_, group)) =
                             groups.iter_mut().find(|(label, _)| *label == name)
@@ -153,11 +155,11 @@ impl RhoApp {
                 h_flex()
                     .gap_2()
                     .text_sm()
-                    .child(machine_icon(&machine.id, cx))
-                    .child(label)
+                    .child(machine_icon(id, cx))
+                    .child(label.clone())
                     .child(
                         detail(status, cx)
-                            .id(SharedString::from(format!("limits-{}-status", machine.id)))
+                            .id(SharedString::from(format!("limits-{id}-status")))
                             .test_support()
                             .aria_label(status),
                     ),
@@ -189,17 +191,22 @@ enum Layout {
 }
 
 impl Limits {
-    fn picker(&self, machines: &Machines, cx: &Context<'_, RhoApp>) -> impl gpui_kit::IntoElement {
+    fn picker(
+        &self,
+        machines: &[(MachineId, SharedString)],
+        cx: &Context<'_, RhoApp>,
+    ) -> impl gpui_kit::IntoElement {
         let all = SharedString::from("All machines");
         let chosen = self.filter.clone();
-        let label = chosen
-            .as_ref()
-            .map_or_else(|| all.clone(), |id| machine_label(machines, id));
+        let label = machines
+            .iter()
+            .find(|(id, _)| chosen.as_ref() == Some(id))
+            .map_or_else(|| all.clone(), |(_, name)| name.clone());
         let options = std::iter::once((None, all))
             .chain(
                 machines
                     .iter()
-                    .map(|m| (Some(m.id.clone()), machine_label(machines, &m.id))),
+                    .map(|(id, name)| (Some(id.clone()), name.clone())),
             )
             .collect::<Vec<_>>();
         let app = cx.entity().downgrade();
@@ -232,23 +239,25 @@ impl Limits {
     }
 }
 
-// Configured IDs can be addresses. Number collisions in configuration order
-// instead, keeping the same visible names when the list is filtered.
-fn machine_label(machines: &Machines, id: &super::MachineId) -> SharedString {
-    let label = machines.label(id);
-    let mut matches = machines.iter().filter(|m| m.label == label);
-    if label == "All machines"
-        || machines
-            .iter()
-            .filter(|m| m.label == label)
-            .nth(1)
-            .is_some()
-    {
-        if let Some(number) = matches.position(|m| m.id == *id) {
-            return format!("{label} ({})", number + 1).into();
-        }
-    }
-    label
+// IDs can be addresses. If names collide, number *all* choices before
+// filtering: an unnumbered label could otherwise mimic a numbered one.
+fn machine_names(machines: &Machines) -> Vec<(MachineId, SharedString)> {
+    let mut labels = HashSet::from(["All machines"]);
+    let number = machines
+        .iter()
+        .any(|machine| !labels.insert(machine.label.as_ref()));
+    machines
+        .iter()
+        .enumerate()
+        .map(|(index, machine)| {
+            let label = if number {
+                format!("{}. {}", index + 1, machine.label).into()
+            } else {
+                machine.label.clone()
+            };
+            (machine.id.clone(), label)
+        })
+        .collect()
 }
 
 fn source_label(label: &SharedString, rows: &[Source], index: usize) -> SharedString {
