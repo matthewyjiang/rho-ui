@@ -176,10 +176,9 @@ pub(crate) struct DraftView {
     /// Counts the sessions the draft asked the app to open; only the
     /// latest is wanted.
     request: u64,
-    /// The user sent while the session was opening, or its settings
-    /// waited for the daemon's answer to a change; it goes out once open,
-    /// in the session's own checkout followed, and the change answered. A
-    /// refused change drops it.
+    /// A send waiting for the draft session's attach, its replay when
+    /// copying settings to another session, or an outstanding settings
+    /// change. A refused change drops it.
     queued: Option<(Prompt, Destination)>,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
@@ -759,9 +758,8 @@ impl DraftView {
         cx.emit(DraftEvent::OpenSession);
     }
 
-    /// Takes the session the app opened in `dir`, and sends a waiting
-    /// message, or, for the session's own, waits on for its attach. A
-    /// draft in no project works in `dir`, its root, from then on.
+    /// Takes the session the app opened in `dir`. A draft in no project
+    /// works in `dir`, its root, from then on.
     pub(crate) fn open(
         &mut self,
         daemon: Daemon,
@@ -917,8 +915,12 @@ impl DraftView {
             session, settings, ..
         } = &mut self.state
         {
+            let replaying = session.is_replaying();
             session.apply(update);
             show_open(session, settings, &self.composer, window, cx);
+            if replaying && !session.is_replaying() {
+                self.resume_send(cx);
+            }
         }
     }
 
@@ -1025,9 +1027,11 @@ impl DraftView {
     }
 
     fn resume_send(&mut self, cx: &mut Context<'_, Self>) {
-        if self.queued.take().is_some_and(|(prompt, destination)| {
-            prompt == self.composer.read(cx).prompt(cx) && destination == self.destination(cx)
-        }) {
+        let Some((prompt, destination)) = self.queued.take() else {
+            return;
+        };
+        cx.notify();
+        if prompt == self.composer.read(cx).prompt(cx) && destination == self.destination(cx) {
             self.send(cx);
         }
     }
@@ -1054,14 +1058,20 @@ impl DraftView {
         let destination = self.destination(cx);
         let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
-        // Its turn must reach the session live, not in the replay of an
-        // attach the daemon answers after it; and the session that takes
-        // it must have the settings the user picked, not those from before
-        // a change still on its way. It waits for the answer.
+        // A turn in the draft's session must arrive live, after attach.
+        // A separate session copies settings from the draft, including
+        // defaults for sessions it starts that arrive in the replay.
         let waits = match &self.state {
             SessionState::Open {
                 session, settings, ..
-            } => (own && session.is_attaching()) || settings.read(cx).changing(),
+            } => {
+                let pending = if own {
+                    session.is_attaching()
+                } else {
+                    session.is_replaying()
+                };
+                pending || settings.read(cx).changing()
+            }
             SessionState::Opening | SessionState::Failed | SessionState::Started => false,
         };
         match (

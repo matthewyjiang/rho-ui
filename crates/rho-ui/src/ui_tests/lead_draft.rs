@@ -90,6 +90,7 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
         [&rho_ui, &rho, &petal, &lunar].map(|path| project_row(&here, path));
     ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
 
+    ui.fake().hold(Answers::Attaches);
     ui.click("new-lead");
     let rows = [rho_ui_row, rho_row, petal_row, lunar_row];
     ui.wait_until(
@@ -145,6 +146,11 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
     ui.type_in("Fix the parser!");
     super::shots(&mut ui, "page");
     ui.act(|window, cx| window.press("enter", cx));
+    ui.cx.update(|cx| {
+        let draft = ui.app.read(cx).draft().expect("the lead's draft");
+        assert!(draft.read(cx).waits_to_send(), "wait for the draft replay");
+    });
+    ui.fake().release(Answers::Attaches);
     let picked = vec![rho, rho_ui];
     ui.wait_for_session("the lead, reaching the projects", |session| {
         session.id().as_str() == "new-2" && session.added_dirs() == picked
@@ -161,6 +167,7 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
     ui.wait_until("the lead's turn shows", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+    assert_eq!(ui.fake().prompts("new-2"), 1);
     ui.click("toggle-settled");
     ui.shot("projects");
     badges_fan_apart(&mut ui);
