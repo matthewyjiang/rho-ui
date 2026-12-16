@@ -65,27 +65,37 @@ impl RhoApp {
                     .moves_window(DragArea::TopStrip, window, cx),
             )
             .children(window_chrome::caption_room(window, cx));
+        let page = v_flex().flex_1().min_w_0().h_full().child(bar);
+        #[cfg(test)]
+        let page = page.child(limits.usage.tabs(cx));
         let machines = machine_names(self.machines.read(cx));
+        #[cfg(test)]
+        if let Some(body) = limits.usage.body(self, &machines, width, cx) {
+            return page.child(body).into_any_element();
+        }
         let title = h_flex()
             .w_full()
             .max_w(CONTENT_WIDTH)
             .justify_between()
             .gap_2()
             .flex_wrap()
-            .pb_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_xl()
-                    .child("Limits"),
-            )
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap_2()
-                    .child(limits.picker(&machines, cx))
-                    .child(self.refresh_button(limits, cx)),
-            );
+            .pb_3();
+        #[cfg(test)]
+        let title = title.justify_end().pt_3();
+        #[cfg(not(test))]
+        let title = title.child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_xl()
+                .child("Limits"),
+        );
+        let title = title.child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(limits.picker(&machines, cx))
+                .child(self.refresh_button(limits, cx)),
+        );
         // At 35 rem the pane fits a 10 rem window name, reset, meter,
         // percentage and gutters side by side. Below it, stack the reset.
         let layout = if width < 35. {
@@ -94,12 +104,7 @@ impl RhoApp {
             Layout::Wide
         };
         let list = self.limit_groups(limits, &machines, layout, window, cx);
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(bar)
-            .child(v_flex().items_center().px_4().flex_shrink_0().child(title))
+        page.child(v_flex().items_center().px_4().flex_shrink_0().child(title))
             .child(
                 v_flex()
                     .id("limits-list")

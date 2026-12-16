@@ -1,6 +1,8 @@
 //! One visit to Limits. The session or draft remains alive behind it, but is
 //! not on screen for marking messages seen. The visit owns all reads.
 
+#[cfg(test)]
+mod usage;
 mod view;
 
 use std::{collections::HashMap, rc::Rc};
@@ -12,6 +14,8 @@ use rho_ui_core::{Daemon, LimitsError, ProviderLimit};
 use super::{MachineId, Pane, RhoApp};
 
 pub(super) struct Limits {
+    #[cfg(test)]
+    usage: usage::Usage,
     filter: Option<MachineId>,
     previous_focus: Option<FocusHandle>,
     readings: HashMap<MachineId, Reading>,
@@ -69,6 +73,8 @@ impl RhoApp {
             return;
         }
         self.limits = Some(Limits {
+            #[cfg(test)]
+            usage: usage::Usage::default(),
             filter: None,
             previous_focus: window.focused(cx),
             readings: HashMap::new(),
@@ -172,6 +178,8 @@ impl RhoApp {
                 },
             );
         }
+        #[cfg(test)]
+        limits.usage.sync(&limits.readings, self.machines.read(cx));
         self.limits = Some(limits);
         cx.notify();
     }
