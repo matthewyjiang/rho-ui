@@ -226,7 +226,7 @@ impl SidebarView {
                     .gap_1()
                     .flex_shrink_0()
                     .py_2()
-                    .child(self.limits_button(Layout::Rail, cx))
+                    .child(self.limits_button(cx))
                     .child(settings_button(cx)),
             )
     }
