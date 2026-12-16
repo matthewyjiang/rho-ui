@@ -159,7 +159,7 @@ impl Usage {
             .child(self.controls(&machines, report, cx));
         if !overview.notices.is_empty() {
             let mut label = overview.notices.join(" · ");
-            if overview.received > 0 {
+            if overview.missing && overview.received > 0 {
                 label = format!("Partial · {label}");
             }
             body = body.child(
@@ -277,33 +277,43 @@ fn picker<T: Clone + Eq + 'static>(
 fn details(s: &Selection<'_>, metric: Metric, cx: &Context<'_, RhoApp>) -> Div {
     let muted = cx.theme().muted_foreground;
     let t = &s.total;
-    let labels = ["Uncached input", "Output", "Cache reads", "Cache writes"];
+    let labels = [
+        ("Uncached input", 6.5),
+        ("Output", 4.25),
+        ("Cache reads", 5.75),
+        ("Cache writes", 5.75),
+    ];
     let breakdown =
         h_flex()
             .w_full()
             .flex_wrap()
-            .gap_y_2()
-            .children(labels.into_iter().zip(t.split).map(|(label, count)| {
-                v_flex()
-                    .flex_1()
-                    .min_w(rems(6.))
-                    .gap_1()
-                    .child(div().text_sm().text_color(muted).child(label))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(chart::value(count, t.requests, Metric::Tokens)),
-                    )
-                    .when(count.missing > 0, |v| {
-                        v.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(format!("{} missing", count.missing)),
-                        )
-                    })
-            }));
+            .gap_2()
+            .children(
+                labels
+                    .into_iter()
+                    .zip(t.split)
+                    .map(|((label, width), count)| {
+                        v_flex()
+                            .flex_1()
+                            .min_w(rems(width))
+                            .gap_1()
+                            .child(div().text_sm().text_color(muted).child(label))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(chart::value(count, t.requests, Metric::Tokens)),
+                            )
+                            .when(count.missing > 0, |v| {
+                                v.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child(format!("{} missing", count.missing)),
+                                )
+                            })
+                    }),
+            );
     let mut facts = vec![if t.requests == 1 {
         "1 request".to_owned()
     } else {

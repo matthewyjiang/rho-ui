@@ -63,7 +63,7 @@ fn style(name: &str, cx: &App) -> (Option<Mark>, Hsla) {
         "Ollama" => (Some(Mark::Ollama), ColorName::Green),
         "Ollama Cloud" => (Some(Mark::Ollama), ColorName::Emerald),
         "GitHub Copilot" => (Some(Mark::GithubCopilot), ColorName::Rose),
-        "xAI" => (Some(Mark::Xai), ColorName::Gray),
+        "xAI" => return (Some(Mark::Xai), cx.theme().foreground),
         "Moonshot" => (Some(Mark::Moonshot), ColorName::Cyan),
         "Poolside" => (Some(Mark::Poolside), ColorName::Lime),
         "OpenRouter" => (Some(Mark::OpenRouter), ColorName::Pink),

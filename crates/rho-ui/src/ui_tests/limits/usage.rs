@@ -146,6 +146,13 @@ fn compare_then_filter() {
     ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
     tab(&mut ui, "monitor", 1);
     assert_eq!(ui.label("usage-total"), None);
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        assert!(
+            app.read(cx).usage_request(&MachineId::local()).is_none(),
+            "reopening Studio must not request local usage"
+        )
+    });
     let studio = request(&mut ui, "Studio");
     reply(&mut ui, &studio, Ok(week(0)));
     ui.wait_for_label("usage-total", "$30.00");
@@ -171,11 +178,20 @@ fn one_read_per_home_and_range() {
     let new = request(&mut ui, "local");
     reply(&mut ui, &new, Err(LimitsError::Denied));
     reply(&mut ui, &old, Ok(week(0)));
-    ui.wait_for_label(
-        "usage-status",
-        "local: Access denied · Studio: Duplicate connection",
-    );
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        assert!(
+            app.read(cx)
+                .usage_request(&MachineId::remote("Studio"))
+                .is_none(),
+            "denial must not try an alias"
+        )
+    });
     assert_eq!(ui.label("usage-total"), None);
+    assert!(ui
+        .label("usage-status")
+        .expect("denial")
+        .contains("Access denied"));
     tab(&mut ui, "usage-range", 3);
     let ticket = request(&mut ui, "local");
     reply(
@@ -184,6 +200,10 @@ fn one_read_per_home_and_range() {
         Ok(Report::empty(Period::NinetyDays.ending_at(now()))),
     );
     ui.wait_until("empty range", |w, _, _| is_visible(w, "usage-empty"));
+    assert!(!ui
+        .label("usage-status")
+        .expect("alias notice")
+        .contains("Partial"));
 }
 
 /// Unpriced attempts aren't free, and clock drift or connection loss removes a home.
@@ -228,10 +248,15 @@ fn gaps_and_drift() {
     capture(&mut ui, "Unknown", "cost");
     tab(&mut ui, "usage-metric", 1);
     capture(&mut ui, "50", "hourly");
+    assert!(ui
+        .label("usage-status")
+        .expect("partial")
+        .contains("Different UTC range"));
     remote.stop();
-    ui.wait_for_label(
-        "usage-status",
-        "local: Different UTC range · Studio: Offline",
-    );
+    ui.wait_until("only an incompatible home remains", |w, _, _| {
+        is_visible(w, "usage-status")
+            && !is_visible(w, "usage-total")
+            && !is_visible(w, "usage-empty")
+    });
     assert_eq!(ui.label("usage-total"), None);
 }

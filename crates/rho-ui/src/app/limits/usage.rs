@@ -75,7 +75,7 @@ impl Usage {
                 .routes
                 .entry(identity.id.clone())
                 .or_insert_with(|| id.clone());
-            if route == id {
+            if route == id && self.machine.as_ref().is_none_or(|selected| selected == id) {
                 batch.reads.entry(id.clone()).or_insert_with(|| Read {
                     binding: Rc::clone(&reading.binding),
                     ticket: Rc::new(()),
@@ -90,6 +90,7 @@ struct Overview {
     report: Report,
     notices: Vec<String>,
     received: usize,
+    missing: bool,
 }
 
 impl Batch {
@@ -103,6 +104,7 @@ impl Batch {
         let mut report = Report::empty(self.grid.clone());
         let mut notices = Vec::new();
         let mut received = 0;
+        let mut missing = false;
         for (id, label) in machines
             .iter()
             .filter(|(id, _)| choice.is_none_or(|selected| selected == id))
@@ -117,7 +119,10 @@ impl Batch {
                     Some((daemon, _)) if daemon.info().identity().is_none() => {
                         "Identity unavailable"
                     }
-                    Some(_) => "Duplicate connection",
+                    Some(_) => {
+                        notices.push(format!("{label}: Duplicate connection"));
+                        continue;
+                    }
                 },
                 Some(read) => match &read.result {
                     None => "Loading…",
@@ -131,12 +136,14 @@ impl Batch {
                     }
                 },
             };
+            missing = true;
             notices.push(format!("{label}: {status}"));
         }
         Overview {
             report,
             notices,
             received,
+            missing,
         }
     }
 }
