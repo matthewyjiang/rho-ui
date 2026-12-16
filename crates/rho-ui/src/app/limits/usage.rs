@@ -94,6 +94,26 @@ struct Overview {
 }
 
 impl Batch {
+    // The pinned machine may have reconnected to a different home. Its old
+    // reservation still prevents fallback but no longer implies coverage.
+    fn represented(&self, daemon: &rho_ui_core::Daemon, app: &RhoApp, cx: &App) -> bool {
+        let Some(home) = daemon.info().identity() else {
+            return false;
+        };
+        self.routes
+            .get(&home.id)
+            .and_then(|id| self.reads.get(id))
+            .is_some_and(|read| {
+                app.current_binding(&read.binding, cx)
+                    && read
+                        .binding
+                        .daemon
+                        .info()
+                        .identity()
+                        .is_some_and(|current| current.id == home.id)
+            })
+    }
+
     fn overview(
         &self,
         app: &RhoApp,
@@ -119,10 +139,11 @@ impl Batch {
                     Some((daemon, _)) if daemon.info().identity().is_none() => {
                         "Identity unavailable"
                     }
-                    Some(_) => {
+                    Some((daemon, _)) if self.represented(&daemon, app, cx) => {
                         notices.push(format!("{label}: Duplicate connection"));
                         continue;
                     }
+                    Some(_) => "Original connection unavailable",
                 },
                 Some(read) => match &read.result {
                     None => "Loading…",

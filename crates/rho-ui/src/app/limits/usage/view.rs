@@ -159,12 +159,17 @@ impl Usage {
             .child(self.controls(&machines, report, cx));
         if !overview.notices.is_empty() {
             let mut label = overview.notices.join(" · ");
-            if overview.missing && overview.received > 0 {
+            let partial = overview.missing && overview.received > 0;
+            if partial {
                 label = format!("Partial · {label}");
             }
             body = body.child(
                 div()
-                    .id("usage-status")
+                    .id(if partial {
+                        "usage-partial"
+                    } else {
+                        "usage-status"
+                    })
                     .test_support()
                     .aria_label(label.clone())
                     .text_sm()

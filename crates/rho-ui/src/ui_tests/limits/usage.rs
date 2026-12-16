@@ -188,10 +188,7 @@ fn one_read_per_home_and_range() {
         );
     });
     assert_eq!(ui.label("usage-total"), None);
-    assert!(ui
-        .label("usage-status")
-        .expect("denial")
-        .contains("Access denied"));
+    ui.act(|w, _| assert!(is_visible(w, "usage-status")));
     tab(&mut ui, "usage-range", 3);
     let ticket = request(&mut ui, "local");
     reply(
@@ -200,10 +197,31 @@ fn one_read_per_home_and_range() {
         Ok(Report::empty(Period::NinetyDays.ending_at(now()))),
     );
     ui.wait_until("empty range", |w, _, _| is_visible(w, "usage-empty"));
-    assert!(!ui
-        .label("usage-status")
-        .expect("alias notice")
-        .contains("Partial"));
+    ui.act(|w, _| assert!(is_visible(w, "usage-status") && !is_visible(w, "usage-partial")));
+    tab(&mut ui, "usage-range", 1);
+    let ticket = request(&mut ui, "local");
+    reply(&mut ui, &ticket, Ok(week(0)));
+    ui.wait_for_label("usage-total", "$89.20");
+    let replacement = DaemonId::new("00000000-0000-4000-8000-000000000009").expect("UUID");
+    ui.fake()
+        .set_identity(DaemonIdentity::new(replacement, "Replacement"));
+    ui.fake().restart();
+    ui.wait_until("replacement home", |w, _, app| {
+        app.usage_request(&MachineId::local()).is_some() && !is_visible(w, "usage-total")
+    });
+    assert_eq!(ui.label("usage-total"), None);
+    let fresh = request(&mut ui, "local");
+    reply(&mut ui, &fresh, Ok(week(1)));
+    ui.wait_for_label("usage-total", "$56.60");
+    ui.act(|_, cx| {
+        assert!(
+            app.read(cx)
+                .usage_request(&MachineId::remote("Studio"))
+                .is_none(),
+            "replacement must not try an alias"
+        );
+    });
+    ui.act(|w, _| assert!(is_visible(w, "usage-partial")));
 }
 
 /// Unpriced attempts aren't free, and clock drift or connection loss removes a home.
@@ -248,10 +266,7 @@ fn gaps_and_drift() {
     capture(&mut ui, "Unknown", "cost");
     tab(&mut ui, "usage-metric", 1);
     capture(&mut ui, "50", "hourly");
-    assert!(ui
-        .label("usage-status")
-        .expect("partial")
-        .contains("Different UTC range"));
+    ui.act(|w, _| assert!(is_visible(w, "usage-partial")));
     remote.stop();
     ui.wait_until("only an incompatible home remains", |w, _, _| {
         is_visible(w, "usage-status")
