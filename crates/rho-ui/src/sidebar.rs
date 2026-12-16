@@ -2092,24 +2092,21 @@ impl SidebarView {
         }
     }
 
-    /// What isn't right with each machine, then why any remote machine's
-    /// repositories couldn't be read, then what each rho needs, then
-    fn limits_button(&self, layout: Layout, cx: &Context<'_, Self>) -> Button {
+    fn limits_button(&self, cx: &Context<'_, Self>) -> Button {
         use gpui_kit::component::Selectable as _;
 
-        let button = Button::new("open-limits")
+        Button::new("open-limits")
             .ghost()
             .with_size(CHROME)
             .icon(Lucide::Gauge)
             .accessibility_label("Limits")
+            .tooltip("Limits")
             .selected(self.limits_open)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenLimits)));
-        match layout {
-            Layout::Open => button.label("Limits"),
-            Layout::Rail => button.tooltip("Limits"),
-        }
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenLimits)))
     }
 
+    /// What isn't right with each machine, then why any remote machine's
+    /// repositories couldn't be read, then what each rho needs, then
     /// Settings, Limits and the local Rho's version.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let line = IconLine::of(rems(0.75), window, cx);
@@ -2172,7 +2169,7 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
-                    .child(self.limits_button(Layout::Open, cx))
+                    .child(self.limits_button(cx))
                     .child(div().flex_1())
                     .children(version.map(|version| {
                         div()
