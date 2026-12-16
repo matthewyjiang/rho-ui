@@ -151,7 +151,7 @@ fn compare_then_filter() {
         assert!(
             app.read(cx).usage_request(&MachineId::local()).is_none(),
             "reopening Studio must not request local usage"
-        )
+        );
     });
     let studio = request(&mut ui, "Studio");
     reply(&mut ui, &studio, Ok(week(0)));
@@ -185,7 +185,7 @@ fn one_read_per_home_and_range() {
                 .usage_request(&MachineId::remote("Studio"))
                 .is_none(),
             "denial must not try an alias"
-        )
+        );
     });
     assert_eq!(ui.label("usage-total"), None);
     assert!(ui
