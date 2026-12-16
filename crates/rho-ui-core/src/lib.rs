@@ -60,6 +60,7 @@ mod timeline;
 mod tool_card;
 mod tool_diff;
 mod turn_clock;
+pub mod usage;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
