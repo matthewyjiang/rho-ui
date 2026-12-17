@@ -96,7 +96,7 @@ impl Usage {
                 self.provider
                     .filter(|p| !report.providers().any(|name| name == *p)),
             )
-            .map(|name| (name, name.into()))
+            .map(|provider| (provider, provider.label.into()))
             .collect();
         let provider = picker(
             "usage-provider",
@@ -149,12 +149,13 @@ impl Usage {
         cx: &Context<'_, RhoApp>,
     ) -> Option<AnyElement> {
         let batch = self.batch.as_ref()?;
-        let machines: Vec<_> = machines
+        let mut machines: Vec<_> = machines
             .iter()
             .filter(|(id, _)| id.linked_daemon().is_none())
             .cloned()
             .collect();
         let overview = batch.overview(app, &machines, self.machine.as_ref(), cx);
+        machines.retain(|(id, _)| batch.alias_of(id, app, cx).is_none());
         let report = &overview.report;
         let selected = report.select(self.provider, self.metric);
         let gap = rems(if width < 35. {

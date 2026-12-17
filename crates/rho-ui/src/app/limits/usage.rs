@@ -21,7 +21,7 @@ pub(super) struct Usage {
     range: Range,
     metric: Metric,
     machine: Option<MachineId>,
-    provider: Option<&'static str>,
+    provider: Option<rho_ui_core::usage::Provider>,
     batch: Option<Batch>,
     #[cfg(test)]
     now: Option<chrono::DateTime<Utc>>,
@@ -104,24 +104,34 @@ struct Overview {
 }
 
 impl Batch {
-    // The pinned machine may have reconnected to a different home. Its old
-    // reservation still prevents fallback but no longer implies coverage.
-    fn represented(&self, daemon: &rho_ui_core::Daemon, app: &RhoApp, cx: &App) -> bool {
-        let Some(home) = daemon.info().identity() else {
-            return false;
-        };
+    fn alias_of(&self, id: &MachineId, app: &RhoApp, cx: &App) -> Option<&MachineId> {
+        let (daemon, _) = app.limits_connection(id, cx)?;
         self.routes
-            .get(&home.id)
-            .and_then(|id| self.reads.get(id))
-            .is_some_and(|read| {
-                app.current_binding(&read.binding, cx)
-                    && read
-                        .binding
-                        .daemon
-                        .info()
-                        .identity()
-                        .is_some_and(|current| current.id == home.id)
-            })
+            .get(&daemon.info().identity()?.id)
+            .filter(|route| *route != id)
+    }
+
+    // Keep a reservation after replacement to prevent fallback, but only
+    // describe it as a duplicate when the same home is still represented.
+    fn duplicate<'a>(
+        &self,
+        id: &MachineId,
+        machines: &'a [(MachineId, SharedString)],
+        app: &RhoApp,
+        cx: &App,
+    ) -> Option<&'a SharedString> {
+        let route = self.alias_of(id, app, cx)?;
+        let read = self.reads.get(route)?;
+        let (daemon, _) = app.limits_connection(id, cx)?;
+        if !app.current_binding(&read.binding, cx)
+            || read.binding.daemon.info().identity()?.id != daemon.info().identity()?.id
+        {
+            return None;
+        }
+        machines
+            .iter()
+            .find(|(key, _)| key == route)
+            .map(|(_, name)| name)
     }
 
     fn overview(
@@ -149,14 +159,16 @@ impl Batch {
                     Some((daemon, _)) if daemon.info().identity().is_none() => {
                         ("identity", "Identity unavailable")
                     }
-                    Some((daemon, _)) if self.represented(&daemon, app, cx) => {
-                        notices.push((
-                            format!("usage-alias-{id}"),
-                            format!("{label}: Duplicate connection"),
-                        ));
-                        continue;
+                    Some(_) => {
+                        if let Some(original) = self.duplicate(id, machines, app, cx) {
+                            notices.push((
+                                format!("usage-alias-{id}"),
+                                format!("{label}: Same home as {original}"),
+                            ));
+                            continue;
+                        }
+                        ("unavailable", "Original connection unavailable")
                     }
-                    Some(_) => ("unavailable", "Original connection unavailable"),
                 },
                 Some(read) => match &read.result {
                     None => ("loading", "Loading…"),

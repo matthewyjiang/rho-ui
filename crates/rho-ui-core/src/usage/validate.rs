@@ -3,7 +3,8 @@ use rho_protocol::{
     UsageBucket, UsageHistoryReadResponse, UsageProvider, UsageSessions, UsageTokens,
 };
 
-use super::{Activity, Count, Range, Report, Series};
+use super::{Activity, Count, Provider, Range, Report, Series};
+use crate::Mark;
 
 impl Report {
     pub(crate) fn validated(range: Range, response: UsageHistoryReadResponse) -> Option<Self> {
@@ -21,9 +22,9 @@ impl Report {
         let mut report = Self::empty(grid);
         let mut groups = Count::default();
         for series in response.providers {
-            let name = label(series.provider)?;
+            let provider = Provider::new(series.provider)?;
             if series.buckets.len() + 1 != report.grid.edges().len()
-                || report.providers.contains_key(name)
+                || report.providers.contains_key(&provider.id)
             {
                 return None;
             }
@@ -42,7 +43,14 @@ impl Report {
                 return None;
             }
             groups += sessions;
-            report.providers.insert(name, Series { sessions, points });
+            report.providers.insert(
+                provider.id,
+                Series {
+                    provider,
+                    sessions,
+                    points,
+                },
+            );
         }
         report.sessions = response.sessions.into();
         (groups.missing == report.sessions.missing && report.sessions.known <= groups.known)
@@ -106,29 +114,32 @@ fn activity(bucket: UsageBucket) -> Option<Activity> {
     })
 }
 
-fn label(provider: UsageProvider) -> Option<&'static str> {
-    use UsageProvider as P;
-    Some(match provider {
-        P::Ollama => "Ollama",
-        P::OllamaCloud => "Ollama Cloud",
-        P::OpenAi => "OpenAI",
-        P::OpenAiCodex => "OpenAI Codex",
-        P::Anthropic => "Anthropic",
-        P::Google => "Google",
-        P::GithubCopilot => "GitHub Copilot",
-        P::Xai => "xAI",
-        P::Moonshot => "Moonshot",
-        P::Poolside => "Poolside",
-        P::OpenRouter => "OpenRouter",
-        P::KimiCode => "Kimi Code",
-        P::QwenTokenPlan => "Qwen Token Plan",
-        P::Meta => "Meta",
-        P::OpenCodeGo => "OpenCode Go",
-        P::OpenCode => "OpenCode",
-        P::MiniMax => "MiniMax",
-        P::TypeSafe => "TypeSafe",
-        P::Mistral => "Mistral",
-        P::Other => "Other",
-        _ => return None,
-    })
+impl Provider {
+    pub(super) fn new(id: UsageProvider) -> Option<Self> {
+        use UsageProvider as P;
+        let (label, mark) = match id {
+            P::Ollama => ("Ollama", Some(Mark::Ollama)),
+            P::OllamaCloud => ("Ollama Cloud", Some(Mark::Ollama)),
+            P::OpenAi => ("OpenAI", Some(Mark::OpenAi)),
+            P::OpenAiCodex => ("OpenAI Codex", Some(Mark::Codex)),
+            P::Anthropic => ("Anthropic", Some(Mark::Anthropic)),
+            P::Google => ("Google", Some(Mark::Gemini)),
+            P::GithubCopilot => ("GitHub Copilot", Some(Mark::GithubCopilot)),
+            P::Xai => ("xAI", Some(Mark::Xai)),
+            P::Moonshot => ("Moonshot", Some(Mark::Moonshot)),
+            P::Poolside => ("Poolside", Some(Mark::Poolside)),
+            P::OpenRouter => ("OpenRouter", Some(Mark::OpenRouter)),
+            P::KimiCode => ("Kimi Code", Some(Mark::Kimi)),
+            P::QwenTokenPlan => ("Qwen Token Plan", Some(Mark::Qwen)),
+            P::Meta => ("Meta", Some(Mark::Meta)),
+            P::OpenCodeGo => ("OpenCode Go", Some(Mark::OpenCode)),
+            P::OpenCode => ("OpenCode", Some(Mark::OpenCode)),
+            P::MiniMax => ("MiniMax", Some(Mark::Minimax)),
+            P::TypeSafe => ("TypeSafe", Some(Mark::TypeSafe)),
+            P::Mistral => ("Mistral", Some(Mark::Mistral)),
+            P::Other => ("Other", None),
+            _ => return None,
+        };
+        Some(Self { id, label, mark })
+    }
 }

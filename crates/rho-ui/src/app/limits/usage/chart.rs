@@ -6,10 +6,7 @@ use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
     div, rems, App, Div, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Styled as _,
 };
-use rho_ui_core::{
-    usage::{Count, Grid, Metric, Selection},
-    Mark,
-};
+use rho_ui_core::usage::{Count, Grid, Metric, Selection, UsageProvider};
 
 use crate::logos;
 
@@ -54,33 +51,31 @@ pub(super) fn value(count: Count, requests: u128, metric: Metric) -> String {
     }
 }
 
-fn style(name: &str, cx: &App) -> (Option<Mark>, Hsla) {
-    let (mark, color) = match name {
-        "Anthropic" => (Some(Mark::Anthropic), ColorName::Orange),
-        "OpenAI" => (Some(Mark::OpenAi), ColorName::Blue),
-        "Google" => (Some(Mark::Gemini), ColorName::Purple),
-        "OpenAI Codex" => (Some(Mark::Codex), ColorName::Teal),
-        "Ollama" => (Some(Mark::Ollama), ColorName::Green),
-        "Ollama Cloud" => (Some(Mark::Ollama), ColorName::Emerald),
-        "GitHub Copilot" => (Some(Mark::GithubCopilot), ColorName::Rose),
-        "xAI" => return (Some(Mark::Xai), cx.theme().foreground),
-        "Moonshot" => (Some(Mark::Moonshot), ColorName::Cyan),
-        "Poolside" => (Some(Mark::Poolside), ColorName::Lime),
-        "OpenRouter" => (Some(Mark::OpenRouter), ColorName::Pink),
-        "Kimi Code" => (Some(Mark::Kimi), ColorName::Fuchsia),
-        "Qwen Token Plan" => (Some(Mark::Qwen), ColorName::Indigo),
-        "Meta" => (Some(Mark::Meta), ColorName::Violet),
-        "OpenCode Go" => (Some(Mark::OpenCode), ColorName::Sky),
-        "OpenCode" => (Some(Mark::OpenCode), ColorName::Yellow),
-        "MiniMax" => (Some(Mark::Minimax), ColorName::Red),
-        "TypeSafe" => (Some(Mark::TypeSafe), ColorName::Neutral),
-        "Mistral" => (Some(Mark::Mistral), ColorName::Amber),
-        _ => (None, ColorName::Gray),
+fn color(id: UsageProvider, cx: &App) -> Hsla {
+    use UsageProvider as P;
+    let name = match id {
+        P::Ollama => ColorName::Green,
+        P::OllamaCloud => ColorName::Emerald,
+        P::OpenAi => ColorName::Blue,
+        P::OpenAiCodex => ColorName::Teal,
+        P::Anthropic => ColorName::Orange,
+        P::Google => ColorName::Purple,
+        P::GithubCopilot => ColorName::Rose,
+        P::Xai => return cx.theme().foreground,
+        P::Moonshot => ColorName::Cyan,
+        P::Poolside => ColorName::Lime,
+        P::OpenRouter => ColorName::Pink,
+        P::KimiCode => ColorName::Fuchsia,
+        P::QwenTokenPlan => ColorName::Indigo,
+        P::Meta => ColorName::Violet,
+        P::OpenCodeGo => ColorName::Sky,
+        P::OpenCode => ColorName::Yellow,
+        P::MiniMax => ColorName::Red,
+        P::TypeSafe => ColorName::Neutral,
+        P::Mistral => ColorName::Amber,
+        _ => ColorName::Gray,
     };
-    (
-        mark,
-        color.scale(if cx.theme().is_dark() { 400 } else { 600 }),
-    )
+    name.scale(if cx.theme().is_dark() { 400 } else { 600 })
 }
 
 fn headline(s: &Selection<'_>, metric: Metric, width: f32, cx: &App) -> Div {
@@ -125,7 +120,7 @@ fn legend(s: &Selection<'_>, metric: Metric, width: f32, cx: &App) -> Div {
         .w(rems(if width < 49. { 14.5 } else { 17. }))
         .flex_shrink_0()
         .children(s.rows.iter().map(|row| {
-            let (mark, color) = style(row.name, cx);
+            let color = color(row.provider.id, cx);
             let count = row.sum.amount(metric);
             let mut label = value(count, row.sum.requests, metric);
             if !row.sum.complete(metric) && row.sum.requests > count.missing {
@@ -145,8 +140,8 @@ fn legend(s: &Selection<'_>, metric: Metric, width: f32, cx: &App) -> Div {
                     2.75
                 }))
                 .child(div().size_2().rounded_full().bg(color))
-                .child(logos::provider_icon(mark).small())
-                .child(div().flex_1().min_w_0().child(row.name))
+                .child(logos::provider_icon(row.provider.mark).small())
+                .child(div().flex_1().min_w_0().child(row.provider.label))
                 .children(share.map(|v| div().text_color(cx.theme().muted_foreground).child(v)))
                 .child(
                     div()
@@ -205,7 +200,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
         })
         .tooltip_value(move |_, _, n| compact(n, metric).into());
     for row in series {
-        let (_, color) = style(row.name, cx);
+        let color = color(row.provider.id, cx);
         let values: Vec<_> = row
             .points
             .iter()
@@ -216,7 +211,7 @@ fn plot(s: &Selection<'_>, grid: &Grid, metric: Metric, width: f32, cx: &App) ->
             .linear()
             .stroke(color)
             .fill(color.opacity(0.085))
-            .name(row.name);
+            .name(row.provider.label);
     }
     div()
         .w_full()

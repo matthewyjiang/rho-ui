@@ -7,6 +7,7 @@ use std::ops::AddAssign;
 mod validate;
 use chrono::{DateTime, Utc};
 use rho_protocol::UsagePeriod;
+pub use rho_protocol::UsageProvider;
 
 /// Failures have no usable history, including on a previously working route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -155,9 +156,22 @@ impl AddAssign for Activity {
     }
 }
 
+/// A recognized public group, with its label and canonical logo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Provider {
+    /// Identity for aggregation and filtering.
+    pub id: UsageProvider,
+    /// Safe name, independent of local provider settings.
+    pub label: &'static str,
+    /// The generic group has no brand.
+    pub mark: Option<crate::Mark>,
+}
+
 /// One provider over a whole period.
 #[derive(Debug, Clone)]
 struct Series {
+    provider: Provider,
     /// Known distinct workspace/session pairs and attempts with missing identity.
     pub sessions: Count,
     /// Activity on the report's grid.
@@ -169,7 +183,7 @@ struct Series {
 pub struct Report {
     grid: Grid,
     sessions: Count,
-    providers: BTreeMap<&'static str, Series>,
+    providers: BTreeMap<UsageProvider, Series>,
 }
 
 impl Report {
@@ -197,6 +211,7 @@ impl Report {
         self.sessions += home.sessions;
         for (&provider, series) in &home.providers {
             let dest = self.providers.entry(provider).or_insert_with(|| Series {
+                provider: series.provider,
                 sessions: Count::default(),
                 points: vec![Activity::default(); series.points.len()],
             });
@@ -209,17 +224,17 @@ impl Report {
     }
 
     /// Safe provider labels for the picker, independent of metric or ranking.
-    pub fn providers(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.providers.keys().copied()
+    pub fn providers(&self) -> impl Iterator<Item = Provider> + '_ {
+        self.providers.values().map(|s| s.provider)
     }
 
     /// Distinct sessions and activity for a provider, or all providers.
     /// Never add session counts across providers.
-    pub fn select(&self, provider: Option<&str>, metric: Metric) -> Selection<'_> {
+    pub fn select(&self, provider: Option<Provider>, metric: Metric) -> Selection<'_> {
         let mut total = Activity::default();
         let mut rows = Vec::new();
-        for (&name, series) in &self.providers {
-            if provider.is_some_and(|p| p != name) {
+        for (&id, series) in &self.providers {
+            if provider.is_some_and(|p| p.id != id) {
                 continue;
             }
             let mut sum = Activity::default();
@@ -228,7 +243,7 @@ impl Report {
             }
             total += sum;
             rows.push(Row {
-                name,
+                provider: series.provider,
                 sum,
                 points: &series.points,
             });
@@ -241,9 +256,9 @@ impl Report {
             )
         });
         Selection {
-            sessions: provider.map_or(self.sessions, |name| {
+            sessions: provider.map_or(self.sessions, |selected| {
                 self.providers
-                    .get(name)
+                    .get(&selected.id)
                     .map_or_else(Count::default, |s| s.sessions)
             }),
             total,
@@ -255,8 +270,8 @@ impl Report {
 /// A provider contributing to a selection.
 #[derive(Debug)]
 pub struct Row<'a> {
-    /// Public group label.
-    pub name: &'static str,
+    /// Public group.
+    pub provider: Provider,
     /// Whole-period activity.
     pub sum: Activity,
     /// Bucket activity, in order.

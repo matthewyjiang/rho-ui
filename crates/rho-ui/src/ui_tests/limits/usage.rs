@@ -177,10 +177,30 @@ fn one_read_per_home_and_range() {
     ui.fake().release(Answers::Usage);
     ui.wait_until("denied", |w, _, _| is_visible(w, "usage-denied-local"));
     assert_eq!(ui.label("usage-total"), None);
+    ui.click("usage-machine");
+    ui.wait_until("scope menu", |w, _, _| {
+        w.find_all_by_role(gpui_kit::Role::MenuItem)
+            .iter()
+            .any(|item| item.label() == Some("local"))
+    });
+    ui.act(|w, _| {
+        assert!(
+            !w.find_all_by_role(gpui_kit::Role::MenuItem)
+                .iter()
+                .any(|item| item.label() == Some("Studio")),
+            "an alias is not a second machine scope"
+        );
+    });
+    click_menu_item(&mut ui, "local");
     ui.fake().answer_usage(Some(empty(Period::Days90)));
     tab(&mut ui, "usage-range", 3);
     ui.wait_until("empty range", |w, _, _| is_visible(w, "usage-empty"));
-    ui.act(|w, _| assert!(is_visible(w, "usage-status") && !is_visible(w, "usage-partial")));
+    assert_eq!(remote.usage_reads(), []);
+    ui.click("usage-machine");
+    click_menu_item(&mut ui, "All machines");
+    ui.wait_until("only a duplicate", |w, _, _| {
+        is_visible(w, "usage-status") && !is_visible(w, "usage-partial")
+    });
     ui.fake().answer_usage(Some(week(0)));
     tab(&mut ui, "usage-range", 1);
     ui.wait_for_label("usage-total", "$89.20");
