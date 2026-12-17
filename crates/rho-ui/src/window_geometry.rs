@@ -16,6 +16,7 @@ pub(super) struct Geometry {
     /// Offset from the work area's top left, not the virtual desktop's.
     normal: Bounds<Pixels>,
     maximized: bool,
+    wayland_scale: Option<f32>,
 }
 
 fn identity(display: &dyn PlatformDisplay) -> Option<[u8; 16]> {
@@ -32,7 +33,7 @@ fn work_area(display: &dyn PlatformDisplay) -> Bounds<Pixels> {
     } else if cfg!(target_os = "linux") {
         // X11 exposes the entire root screen. Wayland exposes the output's
         // position but not a window position in those coordinates.
-        area.origin = Default::default();
+        area.origin = gpui_kit::Point::default();
     }
     area
 }
@@ -69,6 +70,7 @@ pub(super) fn restore(
         display: None,
         normal: options.window_bounds.unwrap_or_default().get_bounds(),
         maximized: false,
+        wayland_scale: None,
     };
     let Some(display) = display else {
         return (options, geometry);
@@ -77,7 +79,12 @@ pub(super) fn restore(
     if !valid(area) {
         return (options, geometry);
     }
-    if let Some(saved) = saved {
+    geometry.display = identity(display.as_ref());
+    if let Some(mut saved) = saved {
+        let mut area = area;
+        if cx.compositor_name() == "Wayland" {
+            area = saved.wayland_area(area, geometry.display);
+        }
         let bounds = saved.fit(area, options.window_min_size.unwrap_or_default());
         options.display_id = Some(display.id());
         options.window_bounds = Some(bounds);
@@ -85,11 +92,28 @@ pub(super) fn restore(
         geometry.maximized = saved.maximized;
     }
     geometry.normal.origin -= area.origin;
-    geometry.display = identity(display.as_ref());
     (options, geometry)
 }
 
 impl Geometry {
+    fn wayland_area(
+        &mut self,
+        mut area: Bounds<Pixels>,
+        display: Option<[u8; 16]>,
+    ) -> Bounds<Pixels> {
+        self.normal.origin = gpui_kit::Point::default();
+        // GPUI lists outputs at integer scale but sizes the surface at
+        // fractional scale. Allow for rounding up on the same output.
+        let same = self.display.is_some() && self.display == display;
+        if let Some(scale) = self
+            .wayland_scale
+            .filter(|s| same && s.is_finite() && *s >= 1.)
+        {
+            area.size *= scale.ceil() / scale;
+        }
+        area
+    }
+
     fn fit(self, area: Bounds<Pixels>, minimum: Size<Pixels>) -> WindowBounds {
         let size = self.normal.size.min(&area.size).max(&minimum);
         let last = area.bottom_right() - size.into();
@@ -131,9 +155,15 @@ impl Geometry {
     }
 
     pub(super) fn observe<T: 'static>(self, db: StateDb, window: &mut Window, cx: &Context<'_, T>) {
-        let last = Rc::new(Cell::new(self));
+        let state = Rc::new(Placement {
+            db,
+            last: Cell::new(self),
+            pending: Cell::new(None),
+        });
+        let compositor = cx.compositor_name();
         let save = move |_: &mut T, window: &mut Window, cx: &mut Context<'_, T>| {
             if window.is_fullscreen() || window.is_simple_fullscreen() {
+                state.pending.set(None);
                 return;
             }
             let Some(display) = window.display(cx) else {
@@ -147,20 +177,68 @@ impl Geometry {
                 bounds => bounds,
             };
             let area = work_area(display.as_ref());
-            let Some(mut next) = last.get().updated(area, window.bounds(), bounds) else {
-                return;
-            };
-            next.display = identity(display.as_ref());
-            if next == last.get() {
-                return;
-            }
-            if let Ok(json) = serde_json::to_string(&next) {
-                db.set(Key::WindowGeometry, &json);
-                last.set(next);
+            if compositor == "X11" {
+                // X11 sends geometry and mode separately. Let both arrive
+                // before replacing the normal rectangle for this frame.
+                if !state.queue_x11(area, window.bounds(), bounds) {
+                    return;
+                }
+                let state = Rc::clone(&state);
+                window.on_next_frame(move |window, _| {
+                    if window.is_fullscreen() {
+                        state.pending.set(None);
+                    } else {
+                        state.flush();
+                    }
+                });
+            } else if let Some(next) = state.last.get().updated(area, window.bounds(), bounds) {
+                state.save(Geometry {
+                    display: identity(display.as_ref()),
+                    wayland_scale: (compositor == "Wayland").then(|| window.scale_factor()),
+                    ..next
+                });
             }
         };
         cx.observe_window_bounds(window, save.clone()).detach();
         cx.observe_window_display(window, save).detach();
+    }
+}
+
+struct Placement {
+    db: StateDb,
+    last: Cell<Geometry>,
+    pending: Cell<Option<Geometry>>,
+}
+
+impl Placement {
+    fn queue_x11(&self, area: Bounds<Pixels>, frame: Bounds<Pixels>, bounds: WindowBounds) -> bool {
+        let Some(next) = self.last.get().updated(area, frame, bounds) else {
+            return false;
+        };
+        self.pending.replace(Some(next)).is_none()
+    }
+
+    fn save(&self, next: Geometry) {
+        if next == self.last.get() {
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(&next) {
+            self.db.set(Key::WindowGeometry, &json);
+            self.last.set(next);
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(next) = self.pending.take() {
+            self.save(next);
+        }
+    }
+}
+
+impl Drop for Placement {
+    fn drop(&mut self) {
+        // A close can discard the next frame callback.
+        self.flush();
     }
 }
 
@@ -185,6 +263,7 @@ mod tests {
             display: None,
             normal: area,
             maximized: false,
+            wayland_scale: None,
         };
         let saved = initial
             .updated(area, frame, WindowBounds::Windowed(frame))
@@ -202,6 +281,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wayland_drops_stale_positions_without_shrinking_fractional_surfaces() {
+        let mut saved = Geometry {
+            display: Some([1; 16]),
+            normal: rect(2100., 50., 1500., 850.),
+            maximized: false,
+            wayland_scale: Some(1.5),
+        };
+        let output = rect(0., 0., 1280., 720.);
+        let area = saved.wayland_area(output, Some([1; 16]));
+        assert_eq!(
+            saved.fit(area, Size::default()).get_bounds(),
+            rect(0., 0., 1500., 850.)
+        );
+        let replacement = saved.wayland_area(output, Some([2; 16]));
+        assert_eq!(saved.fit(replacement, Size::default()).get_bounds(), output);
+    }
+
     /// A zoomed frame isn't the size to return to on unmaximize.
     #[test]
     fn maximization_keeps_normal_bounds_through_transient_events() {
@@ -211,10 +308,20 @@ mod tests {
             display: None,
             normal,
             maximized: false,
+            wayland_scale: None,
         };
-        let zoomed = saved
-            .updated(area, area, WindowBounds::Maximized(area))
-            .unwrap();
+        // X11 ConfigureNotify can precede the maximized property. Even
+        // closing before the next frame must retain the pre-zoom rectangle.
+        let db = StateDb::in_memory();
+        let state = Placement {
+            db: db.clone(),
+            last: Cell::new(saved),
+            pending: Cell::new(None),
+        };
+        state.queue_x11(area, area, WindowBounds::Windowed(area));
+        state.queue_x11(area, area, WindowBounds::Maximized(area));
+        drop(state);
+        let zoomed: Geometry = serde_json::from_str(&db.get(Key::WindowGeometry).unwrap()).unwrap();
         assert_eq!(
             zoomed.fit(area, Size::default()),
             WindowBounds::Maximized(normal)

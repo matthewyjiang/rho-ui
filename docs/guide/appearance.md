@@ -4,7 +4,7 @@ title: Appearance
 
 ## Window position
 
-The desktop app remembers the window's size, position and whether it was maximized. If you disconnect a display, Rho UI fits the window to an available screen. On Wayland, the compositor decides where it opens.
+The desktop app remembers the window's size, whether it was maximized and, where supported, its position. If you disconnect a display, Rho UI fits the window to the available desktop. On Linux, the window manager can override the position. On Wayland, the compositor always chooses it.
 
 ## Output streaming
 
