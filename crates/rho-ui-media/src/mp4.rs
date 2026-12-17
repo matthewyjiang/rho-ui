@@ -7,7 +7,7 @@ pub(super) struct Movie<'a> {
     pub width: u16,
     pub height: u16,
     pub avcc: Avc<'a>,
-    pub asc: &'a [u8],
+    pub audio_config: &'a [u8],
     pub video: Vec<&'a [u8]>,
     pub audio: Vec<&'a [u8]>,
     pub samples_per_frame: usize,
@@ -194,13 +194,23 @@ fn video_config(record: &[u8]) -> Result<Avc<'_>> {
 
 fn audio_config(entry: &[u8]) -> Result<&[u8]> {
     let esds = child(tail(entry, 28)?, b"esds")?;
-    let es = descriptor(tail(esds, 4)?, 3)?;
+    let cookie = tail(esds, 4)?;
+    let es = descriptor(cookie, 3)?;
+    if es.get(2) != Some(&0) {
+        return Err(Unsupported);
+    }
     let config = descriptor(tail(es, 3)?, 4)?;
     let asc = descriptor(tail(config, 13)?, 5)?;
     if config[0] != 0x40 || !matches!(asc, [0x11, 0x88] | [0x11, 0x88, 0x56, 0xe5, 0]) {
         return Err(Unsupported);
     }
-    Ok(asc)
+    // AudioToolbox needs the enclosing MPEG-4 ES descriptor (without the
+    // FullBox header); libavcodec and Media Foundation take its inner ASC.
+    Ok(if cfg!(target_os = "macos") {
+        cookie
+    } else {
+        asc
+    })
 }
 
 impl<'a> Movie<'a> {
@@ -243,7 +253,7 @@ impl<'a> Movie<'a> {
         if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(Unsupported);
         }
-        let asc = audio_config(child(audio_track.description, b"mp4a")?)?;
+        let audio_config = audio_config(child(audio_track.description, b"mp4a")?)?;
         let (samples_per_frame, duration) =
             timeline(&video_track, &audio_track, scale, video.len(), audio.len())?;
         let priming = audio_track.start;
@@ -251,7 +261,7 @@ impl<'a> Movie<'a> {
             width,
             height,
             avcc,
-            asc,
+            audio_config,
             video,
             audio,
             samples_per_frame,

@@ -28,7 +28,7 @@ struct Platform {
 #define TRY(expr) do { HRESULT result_ = (expr); if (FAILED(result_)) return result_; } while (0)
 
 // The inbox transform consumes Annex B, not the length-prefixed MP4 NALs.
-HRESULT annex_b(Packet src, const Track *config, BYTE *dest, DWORD &written) {
+HRESULT annex_b(Packet src, const Track *config, BYTE *dest, DWORD &written, bool &keyframe) {
     written = 0;
     auto append = [&](Packet nal) {
         memcpy(dest + written, "\0\0\0\1", 4);
@@ -46,6 +46,7 @@ HRESULT annex_b(Packet src, const Track *config, BYTE *dest, DWORD &written) {
         size_t n = (size_t(p[0]) << 24) | (size_t(p[1]) << 16) | (size_t(p[2]) << 8) | p[3];
         i += 4;
         if (!n || n > src.len - i) return E_INVALIDARG;
+        if ((src.data[i] & 31) == 5) keyframe = true;
         append({src.data + i, n});
         i += n;
     }
@@ -66,12 +67,16 @@ struct Decoder {
     }
     bool video() const { return width != 0; }
 
-    HRESULT configure(Packet config) {
+    HRESULT configure(Packet config, size_t period) {
         ComPtr<IMFMediaType> type;
         TRY(api.MFCreateMediaType(&type));
         TRY(type->SetGUID(MF_MT_MAJOR_TYPE, video() ? MFMediaType_Video : MFMediaType_Audio));
         if (video()) {
+            ComPtr<IMFAttributes> attributes;
+            TRY(transform->GetAttributes(&attributes));
+            TRY(attributes->SetUINT32(MF_LOW_LATENCY, TRUE));
             TRY(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
+            TRY(type->SetUINT64(MF_MT_FRAME_RATE, (UINT64(48000)<<32) | period));
             TRY(type->SetUINT64(MF_MT_FRAME_SIZE, (UINT64(width)<<32) | height));
             TRY(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
         } else {
@@ -117,12 +122,15 @@ struct Decoder {
         TRY(buffer->Lock(&ptr, nullptr, nullptr));
         DWORD written = DWORD(packet.len);
         HRESULT rc = S_OK;
-        if (video()) rc = annex_b(packet, config, ptr, written);
+        bool keyframe = false;
+        if (video()) rc = annex_b(packet, config, ptr, written, keyframe);
         else memcpy(ptr, packet.data, written);
         TRY(buffer->Unlock());
         TRY(rc);
         TRY(buffer->SetCurrentLength(written));
         TRY(sample->AddBuffer(buffer.Get()));
+        if (keyframe) TRY(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE));
+        if (time == 0) TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
         TRY(sample->SetSampleTime(time));
         TRY(sample->SetSampleDuration(duration));
         return transform->ProcessInput(0, sample.Get(), 0);
@@ -169,7 +177,7 @@ struct Decoder {
     }
 
     HRESULT decode(Track track, size_t period) {
-        TRY(configure(track.config));
+        TRY(configure(track.config, period));
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
         auto pts = [period](size_t i) { return LONGLONG(i * period) * 10000000 / 48000; };

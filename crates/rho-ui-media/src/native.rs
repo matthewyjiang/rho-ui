@@ -74,7 +74,7 @@ pub(super) fn decode(movie: &Movie<'_>, video: &mut [u8], audio: &mut [i16]) -> 
             movie.height,
             movie.samples_per_frame,
             track(&frames, movie.avcc.record, movie.avcc.sps, movie.avcc.pps),
-            track(&samples, movie.asc, &[], &[]),
+            track(&samples, movie.audio_config, &[], &[]),
             video.as_mut_ptr(),
             audio.as_mut_ptr(),
             &raw mut error,
