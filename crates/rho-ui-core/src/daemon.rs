@@ -116,6 +116,7 @@ mod tool_output;
 mod tree;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod uploads;
+mod usage;
 mod worktrees;
 
 pub use agents::AgentError;

@@ -1,5 +1,7 @@
 //! The footer opens one temporary view across connected machines.
 
+mod usage;
+
 use gpui_kit::component::{Theme, ThemeMode};
 use rho_ui_core::{
     fake_daemon::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId},
