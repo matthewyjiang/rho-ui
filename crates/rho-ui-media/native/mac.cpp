@@ -114,10 +114,9 @@ int sound(Track track, int16_t *pcm) {
 }
 
 // The frameworks are part of macOS. Format/session errors are not absence.
-int rho_media_support() { return ok; }
-
-int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, uint8_t *nv12, int16_t *pcm, OutputError *) {
-    DecodedImage picture{w, h, nv12};
-    int status = pictures(video, picture);
-    return status ? status : sound(audio, pcm);
+int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *output, OutputError *) {
+    if (!track.count) return ok;
+    if (!w) return sound(track, static_cast<int16_t *>(output));
+    DecodedImage picture{w, h, static_cast<uint8_t *>(output)};
+    return pictures(track, picture);
 }

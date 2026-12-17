@@ -2,10 +2,8 @@
 //! trusted bytes only: decoding is synchronous, native and not sandboxed here.
 //! No file, network or audio device is part of this interface.
 //!
-//! Linux x86-64 builds use the installed libavcodec headers and load only
-//! matching system libraries. After changing system headers, rebuild this
-//! crate (`cargo clean -p rho-ui-media` before rebuilding); Cargo does not
-//! track changes to system include directories.
+//! Linux x86-64 dynamically resolves the system `FFmpeg` 6.1 or 4.4 ABI
+//! pair. Neither development headers nor a player executable are required.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 mod mp4;
@@ -47,6 +45,14 @@ pub enum Error {
         expected: usize,
         /// Bytes actually supplied.
         received: usize,
+        /// Reported NV12 row bytes, or zero for PCM or an unspecified stride.
+        stride: u32,
+        /// Media Foundation output allocation flags.
+        stream_flags: u32,
+        /// Output type changes during decode.
+        changes: u32,
+        /// Output calls that returned only events.
+        events: u32,
     },
     /// A native decoder failed or returned unexpected output.
     Decode(i32),
@@ -104,7 +110,8 @@ impl Clip {
         check("decoded", size, limits.decoded)?;
         let mut video = vec![0; video_size];
         let mut pcm = vec![0; audio_samples];
-        native::decode(&movie, &mut video, &mut pcm)?;
+        native::video(&movie, &mut video)?;
+        native::audio(&movie, &mut pcm)?;
         pcm.copy_within(movie.priming.., 0);
         pcm.truncate(movie.duration);
         Ok(Self {

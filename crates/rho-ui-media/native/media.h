@@ -14,17 +14,17 @@ struct Track {
     Packet sps, pps;
 };
 
-enum Status { ok, no_headers, no_library, no_avc, no_aac, no_mf, failed };
-extern "C" int rho_media_support();
+enum Status { ok, no_arch, no_library, no_avc, no_aac, no_mf, failed };
 
 // Size errors at the native boundary must distinguish a truncated timeline
 // from an incompatible frame layout, even when both transforms initialize.
 struct OutputError {
     size_t requested, received;
-    int stream;
+    uint32_t stride, stream_flags, changes, events;
 };
 
-// All memory is borrowed until return. Output capacities: video.count packed
-// NV12 frames at width x height and audio.count * 1024 mono signed samples.
-extern "C" int rho_media_decode(uint16_t width, uint16_t height, size_t period, Track video, Track audio,
-                                uint8_t *nv12, int16_t *pcm, OutputError *error);
+// All memory is borrowed until return. Zero packets preflight the selected
+// codec without input. Width zero selects audio (1024 signed samples per
+// packet); otherwise each packet yields one packed width x height NV12 frame.
+extern "C" int rho_media_decode(uint16_t width, uint16_t height, size_t period,
+                                Track track, void *output, OutputError *error);

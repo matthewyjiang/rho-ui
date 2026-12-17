@@ -39,55 +39,106 @@ fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8]) -> Track {
 struct OutputError {
     requested: usize,
     received: usize,
-    stream: i32,
+    stride: u32,
+    stream_flags: u32,
+    changes: u32,
+    events: u32,
 }
 
 unsafe extern "C" {
-    fn rho_media_support() -> i32;
     fn rho_media_decode(
         width: u16,
         height: u16,
         period: usize,
-        video: Track,
-        audio: Track,
-        nv12: *mut u8,
-        pcm: *mut i16,
+        track: Track,
+        output: *mut std::ffi::c_void,
         error: *mut OutputError,
     ) -> i32;
 }
 
-pub(super) fn decode(movie: &Movie<'_>, video: &mut [u8], audio: &mut [i16]) -> Result<(), Error> {
-    let packets = |slices: &[&[u8]]| slices.iter().map(|s| Packet::new(s)).collect::<Vec<_>>();
+fn packets(slices: &[&[u8]]) -> Vec<Packet> {
+    slices.iter().map(|s| Packet::new(s)).collect()
+}
+
+pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8]) -> Result<(), Error> {
     let frames = packets(&movie.video);
-    let samples = packets(&movie.audio);
-    if video.len() != usize::from(movie.width) * usize::from(movie.height) * 3 / 2 * frames.len()
-        || audio.len() != samples.len() * 1024
-    {
+    let pixels = usize::from(movie.width) * usize::from(movie.height);
+    if dest.len() != pixels * 3 / 2 * frames.len() {
         return Err(Error::Invalid);
     }
     let mut error = OutputError::default();
-    // SAFETY: native/media.h borrows these packet tables and their backing
-    // bytes synchronously, writing at most one fixed-size output per packet.
+    // SAFETY: all packet storage lives through this synchronous call, and
+    // dest has room for one packed NV12 frame per packet (native/media.h).
     let result = unsafe {
         rho_media_decode(
             movie.width,
             movie.height,
             movie.samples_per_frame,
             track(&frames, movie.avcc.record, movie.avcc.sps, movie.avcc.pps),
-            track(&samples, movie.audio_config, &[], &[]),
-            video.as_mut_ptr(),
-            audio.as_mut_ptr(),
+            dest.as_mut_ptr().cast(),
             &raw mut error,
         )
     };
-    if error.stream != 0 {
-        return Err(Error::OutputSize {
-            stream: if error.stream == 1 { "NV12" } else { "PCM" },
-            expected: error.requested,
-            received: error.received,
-        });
+    error.finish(result, "NV12")
+}
+
+pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16]) -> Result<(), Error> {
+    let samples = packets(&movie.audio);
+    if dest.len() != samples.len() * 1024 {
+        return Err(Error::Invalid);
     }
-    status(result)
+    let mut error = OutputError::default();
+    // SAFETY: width zero selects mono audio. Each packet can write 1024
+    // samples, and neither the packets nor the output are retained.
+    let result = unsafe {
+        rho_media_decode(
+            0,
+            0,
+            1024,
+            track(&samples, movie.audio_config, &[], &[]),
+            dest.as_mut_ptr().cast(),
+            &raw mut error,
+        )
+    };
+    error.finish(result, "PCM")
+}
+
+impl OutputError {
+    fn finish(self, result: i32, stream: &'static str) -> Result<(), Error> {
+        if self.requested != self.received {
+            return Err(Error::OutputSize {
+                stream,
+                expected: self.requested,
+                received: self.received,
+                stride: self.stride,
+                stream_flags: self.stream_flags,
+                changes: self.changes,
+                events: self.events,
+            });
+        }
+        status(result)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Audio,
+    Video,
+}
+
+fn available(stream: Stream) -> Result<(), Error> {
+    let mut error = OutputError::default();
+    // SAFETY: no packets selects preflight only. No destination is accessed.
+    status(unsafe {
+        rho_media_decode(
+            u16::from(matches!(stream, Stream::Video)),
+            0,
+            0,
+            track(&[], &[], &[], &[]),
+            std::ptr::null_mut(),
+            &raw mut error,
+        )
+    })
 }
 
 /// Check for the system components without reading media or opening a device.
@@ -97,20 +148,55 @@ pub(super) fn decode(movie: &Movie<'_>, video: &mut [u8], audio: &mut [i16]) -> 
 /// Returns the missing component or an initialization failure. Success does
 /// not guarantee a given file will decode.
 pub fn check_support() -> Result<(), Error> {
-    // SAFETY: this synchronous platform check takes no arguments or callbacks.
-    status(unsafe { rho_media_support() })
+    available(Stream::Video)?;
+    available(Stream::Audio)
 }
 
 fn status(result: i32) -> Result<(), Error> {
     match result {
         0 => Ok(()),
         1 => Err(Error::Unavailable(
-            "libavcodec development headers at build time",
+            "Linux x86-64 adapter on this architecture",
         )),
-        2 => Err(Error::Unavailable("libavcodec or libavutil runtime")),
+        2 => Err(Error::Unavailable(
+            "system libavcodec/libavutil 60/58 or 58/56",
+        )),
         3 => Err(Error::Unavailable("H.264 decoder")),
         4 => Err(Error::Unavailable("AAC decoder")),
         5 => Err(Error::Unavailable("Media Foundation platform")),
         code => Err(Error::Decode(code)),
     }
+}
+
+/// A missing or failing picture transform must not hide an AAC regression.
+#[test]
+fn independent_aac_soundtrack() {
+    use std::io::Write as _;
+    let movie = Movie::parse(include_bytes!("../tests/bars.mp4")).unwrap();
+    let mut pcm = vec![0; movie.audio.len() * 1024];
+    if let Err(error) = available(Stream::Audio) {
+        assert!(
+            matches!(error, Error::Unavailable(_)),
+            "AAC initialization: {error:?}"
+        );
+        assert_eq!(audio(&movie, &mut pcm), Err(error));
+        writeln!(std::io::stderr(), "AAC NOT DECODED: {error:?}").unwrap();
+        return;
+    }
+    audio(&movie, &mut pcm).expect("requires the system AAC decoder");
+    let presentation = &pcm[movie.priming..movie.priming + movie.duration];
+    assert_eq!(presentation.len(), 48000);
+    for (k, block) in presentation.as_chunks::<6000>().0.iter().enumerate() {
+        let cycles = block[300..2700]
+            .windows(2)
+            .filter(|p| p[0] < 0 && p[1] >= 0)
+            .count();
+        assert!(cycles.abs_diff(20 + k * 16) <= 1, "tone {k}: {cycles}");
+        assert!(block[4000..5000].iter().all(|n| n.unsigned_abs() < 1024));
+    }
+    writeln!(
+        std::io::stderr(),
+        "AAC independently decoded: 48000 PCM samples, 8 tone/silence markers"
+    )
+    .unwrap();
 }

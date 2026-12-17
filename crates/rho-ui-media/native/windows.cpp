@@ -62,7 +62,8 @@ struct Decoder {
     uint16_t width, height;
     OutputError *error;
     HRESULT mismatch(size_t expected, size_t actual) const {
-        *error = {expected, actual, video() ? 1 : 2};
+        error->requested = expected;
+        error->received = actual;
         return MF_E_INVALID_STREAM_DATA;
     }
     bool video() const { return width != 0; }
@@ -82,6 +83,7 @@ struct Decoder {
         } else {
             TRY(type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC));
             TRY(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1));
+            TRY(type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16));
             TRY(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000));
             // HEAACWAVEINFO extension: raw AAC, unspecified profile, then ASC.
             BYTE user[17] = {0,0,0xfe};
@@ -109,7 +111,14 @@ struct Decoder {
                     MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != 1 ||
                     MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) != 48000) continue;
             }
-            return transform->SetOutputType(0, type.Get(), 0);
+            TRY(transform->SetOutputType(0, type.Get(), 0));
+            if (video()) {
+                ComPtr<IMFMediaType> current;
+                TRY(transform->GetOutputCurrentType(0, &current));
+                error->stride = MFGetAttributeUINT32(current.Get(), MF_MT_DEFAULT_STRIDE, 0);
+                if (error->stride && error->stride != width) return mismatch(width, error->stride);
+            }
+            return S_OK;
         }
     }
 
@@ -139,6 +148,7 @@ struct Decoder {
     HRESULT pull() {
         MFT_OUTPUT_STREAM_INFO info{};
         TRY(transform->GetOutputStreamInfo(0, &info));
+        error->stream_flags = info.dwFlags;
         MFT_OUTPUT_DATA_BUFFER output{};
         ComPtr<IMFSample> sample;
         if (!(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
@@ -154,11 +164,17 @@ struct Decoder {
         }
         DWORD status;
         HRESULT rc = transform->ProcessOutput(0, 1, &output, &status);
-        if (output.pEvents) output.pEvents->Release();
+        ComPtr<IMFCollection> events;
+        events.Attach(output.pEvents);
         if (!sample) sample.Attach(output.pSample);
         if (FAILED(rc)) return rc;
-        if ((output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)
-            return MF_E_TRANSFORM_NEED_MORE_INPUT;
+        // NO_SAMPLE is a per-stream flag, not the end of a synchronous
+        // drain. An event-only call consumed output and must be pumped again.
+        if ((output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) {
+            if (!events) return MF_E_INVALID_STREAM_DATA;
+            ++error->events;
+            return S_OK;
+        }
         if (!sample) return MF_E_INVALID_STREAM_DATA;
         ComPtr<IMFMediaBuffer> buffer;
         TRY(sample->ConvertToContiguousBuffer(&buffer));
@@ -189,51 +205,56 @@ struct Decoder {
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
                 TRY(transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
             }
+            bool changed = false, event_only = false;
             for (;;) {
+                size_t before = used;
                 HRESULT rc = pull();
                 if (rc == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
                 if (rc == MF_E_TRANSFORM_STREAM_CHANGE) {
+                    // This single, fixed-format stream can announce its format,
+                    // but must then make progress before negotiating again.
+                    if (changed) return MF_E_INVALIDMEDIATYPE;
+                    changed = true;
+                    ++error->changes;
                     TRY(output_type());
-                    rc = pull();
-                    if (rc == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
+                    continue;
                 }
                 TRY(rc);
+                if (used == before) {
+                    if (event_only) return MF_E_INVALID_STREAM_DATA;
+                    event_only = true;
+                } else {
+                    changed = event_only = false;
+                }
             }
         }
         return used == capacity ? S_OK : mismatch(capacity, used);
     }
 };
 
-int decode(const Platform &api, Track video, Track audio, uint16_t w, uint16_t h,
-           size_t period, uint8_t *nv12, int16_t *pcm, OutputError *error) {
-    Decoder pictures{api, {}, nv12, size_t(w)*h*3/2*video.count, 0, w, h, error};
-    Decoder sound{api, {}, reinterpret_cast<uint8_t *>(pcm), audio.count*2048, 0, 0, 0, error};
-    HRESULT rc = CoCreateInstance(__uuidof(CMSH264DecoderMFT), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pictures.transform));
-    if (rc == REGDB_E_CLASSNOTREG) return no_avc;
+int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track track,
+           void *output, OutputError *error) {
+    size_t bytes = w ? size_t(w)*h*3/2 : 1024*sizeof(int16_t);
+    Decoder decoder{api, {}, static_cast<uint8_t *>(output), bytes*track.count, 0, w, h, error};
+    const CLSID &cls = w ? __uuidof(CMSH264DecoderMFT) : __uuidof(CMSAACDecMFT);
+    HRESULT rc = CoCreateInstance(cls, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder.transform));
+    if (rc == REGDB_E_CLASSNOTREG) return w ? no_avc : no_aac;
     TRY(rc);
-    rc = CoCreateInstance(__uuidof(CMSAACDecMFT), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sound.transform));
-    if (rc == REGDB_E_CLASSNOTREG) return no_aac;
-    TRY(rc);
-    if (!video.count) return ok;
-    TRY(pictures.decode(video, period));
-    return sound.decode(audio, 1024);
+    if (!track.count) return ok;
+    return decoder.decode(track, period);
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track video, Track audio, uint8_t *nv12, int16_t *pcm, OutputError *error) {
+int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *output, OutputError *error) {
     Platform api;
     if (!api.module) return no_mf;
     if (!api.present()) return failed;
     TRY(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     int rc = api.MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (SUCCEEDED(rc)) {
-        rc = decode(api, video, audio, w, h, period, nv12, pcm, error);
+        rc = decode(api, w, h, period, track, output, error);
         api.MFShutdown();
     }
     CoUninitialize();
     return rc;
-}
-
-int rho_media_support() {
-    return rho_media_decode(0, 0, 0, {}, {}, nullptr, nullptr, nullptr);
 }
