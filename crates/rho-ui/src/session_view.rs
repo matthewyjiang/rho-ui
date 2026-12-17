@@ -900,7 +900,29 @@ impl SessionView {
     }
 
     pub(crate) fn untouched_replay(&self, cx: &App) -> bool {
-        self.writer == (Writer::Observing { join: false }) && self.composer.read(cx).is_empty(cx)
+        self.attachments == 0
+            && self.writer == (Writer::Observing { join: false })
+            && self.composer.read(cx).is_empty(cx)
+    }
+
+    pub(crate) fn joining_live_observer(&self) -> bool {
+        self.is_listed()
+            && matches!(self.writer, Writer::Joining { .. })
+            && !self.unloaded
+            && self.attachments != 0
+            && self.link == Link::Following
+    }
+
+    pub(crate) fn join_failed(
+        &mut self,
+        error: &DaemonError,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.give_back_waiting(window, cx);
+        self.unjoin();
+        self.error = Some(error.to_string());
+        cx.notify();
     }
 
     /// A callback may finish after the restored family was retired. Only

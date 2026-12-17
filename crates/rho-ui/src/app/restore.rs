@@ -24,16 +24,19 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub(super) fn load(app: &RhoApp, window: &Window) -> Option<Self> {
+    pub(super) fn load(app: &RhoApp, window: &Window, cx: &mut App) -> Option<Self> {
         if !app.launch.plain {
             return None;
         }
         let saved: Saved = serde_json::from_str(&app.db.get(Key::LastSession)?).ok()?;
         let machine = MachineId::from(saved.machine.as_str());
         let epoch = app.connection(&machine)?.epoch;
+        let key = SessionKey::new(machine, SessionId::from(saved.session.as_str()));
+        app.sidebar
+            .update(cx, |sidebar, _| sidebar.watch_completion(key.clone()));
         Some(Self {
             window: window.window_handle(),
-            key: SessionKey::new(machine, SessionId::from(saved.session.as_str())),
+            key,
             daemon: saved.daemon,
             epoch,
         })

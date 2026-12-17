@@ -480,6 +480,12 @@ struct OpenSession {
     _subscription: Subscription,
 }
 
+struct FollowAttempt {
+    id: SessionKey,
+    epoch: u64,
+    token: Rc<()>,
+}
+
 impl OpenSession {
     fn accepts(&self, daemon: &Daemon) -> bool {
         self.restored_from
@@ -690,7 +696,7 @@ impl RhoApp {
         app.sync_machines(window, cx);
         #[cfg(not(target_family = "wasm"))]
         {
-            app.restore = restore::Pending::load(&app, window);
+            app.restore = restore::Pending::load(&app, window, cx);
         }
         app
     }
@@ -1750,23 +1756,34 @@ impl RhoApp {
             return;
         }
         let detach = open.let_go.take();
+        let leave_observer = detach.is_none() && open.view.read(cx).joining_live_observer();
         open.follow = Rc::new(());
-        let attempt = Rc::clone(&open.follow);
+        let attempt = FollowAttempt {
+            id: id.clone(),
+            epoch,
+            token: Rc::clone(&open.follow),
+        };
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             // Where its events left off is known once the detach ended
             // their old subscription.
             if let Some(detach) = detach {
                 detach.await;
+            } else if leave_observer {
+                // End the live observer's stream before taking a cursor.
+                // Otherwise the attach can replay chunks also arriving live.
+                if let Err(error) = daemon.detach(&id.id).await {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Some(open) = this.following(&attempt) {
+                            open.view
+                                .update(cx, |view, cx| view.join_failed(&error, window, cx));
+                        }
+                    });
+                    return;
+                }
             }
             let follow = this.update(cx, |this, cx| {
-                if !this.is_current(&id.machine, epoch) {
-                    return None;
-                }
-                // Left again before this ran, it stays let go.
-                let open = this
-                    .opened(&id)
-                    .filter(|open| open.let_go.is_none() && Rc::ptr_eq(&open.follow, &attempt))?;
+                let open = this.following(&attempt)?;
                 open.view
                     .update(cx, |view, cx| view.reattach(daemon.clone(), cx))
             });
@@ -1780,16 +1797,45 @@ impl RhoApp {
                 daemon.attach(&id.id, cursor).await
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this
-                    .opened(&id)
-                    .is_some_and(|open| Rc::ptr_eq(&open.follow, &attempt))
-                {
-                    return;
-                }
-                this.attached(&daemon, epoch, &id, attached, window, cx);
+                this.finish_follow(&attempt, &daemon, attached, window, cx);
             });
         })
         .detach();
+    }
+
+    fn following(&self, attempt: &FollowAttempt) -> Option<&OpenSession> {
+        self.opened(&attempt.id).filter(|open| {
+            open.let_go.is_none()
+                && self.is_current(&attempt.id.machine, attempt.epoch)
+                && Rc::ptr_eq(&open.follow, &attempt.token)
+        })
+    }
+
+    fn finish_follow(
+        &mut self,
+        attempt: &FollowAttempt,
+        daemon: &Daemon,
+        attached: Result<Attached, DaemonError>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(open) = self.following(attempt) else {
+            return;
+        };
+        let id = &attempt.id;
+        if attached.is_err()
+            && open.view.read(cx).untouched_replay(cx)
+            && !self
+                .sessions
+                .iter()
+                .any(|other| other.view.read(cx).descends_from(&open.view, cx))
+        {
+            self.forget_session(id, window, cx);
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget_live(id, cx));
+            return;
+        }
+        self.attached(daemon, attempt.epoch, id, attached, window, cx);
     }
 
     /// Drops a session that is gone from its daemon.
@@ -3154,7 +3200,11 @@ impl RhoApp {
         };
         let open = self.insert_session(id.clone(), view.clone(), window, cx);
         open.restored_from = origin;
-        let attempt = Rc::clone(&open.follow);
+        let attempt = FollowAttempt {
+            id: id.clone(),
+            epoch,
+            token: Rc::clone(&open.follow),
+        };
         self.show(Pane::Session(view), window, cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -3163,29 +3213,7 @@ impl RhoApp {
                 Selection::Restore => daemon.observe(&id.id, None).await,
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this
-                    .opened(&id)
-                    .is_some_and(|open| Rc::ptr_eq(&open.follow, &attempt))
-                {
-                    return;
-                }
-                if selection == Selection::Restore
-                    && this.is_current(&id.machine, epoch)
-                    && attached.is_err()
-                    && this.opened(&id).is_some_and(|open| {
-                        open.view.read(cx).untouched_replay(cx)
-                            && !this
-                                .sessions
-                                .iter()
-                                .any(|other| other.view.read(cx).descends_from(&open.view, cx))
-                    })
-                {
-                    this.forget_session(&id, window, cx);
-                    this.sidebar
-                        .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
-                    return;
-                }
-                this.attached(&daemon, epoch, &id, attached, window, cx);
+                this.finish_follow(&attempt, &daemon, attached, window, cx);
             });
         })
         .detach();
@@ -3311,7 +3339,7 @@ impl RhoApp {
                     if view.read(cx).is_listed() {
                         this.sidebar.update(cx, |sidebar, cx| {
                             if view.read(cx).snapshot() {
-                                sidebar.snapshot(view.read(cx).key(), cx);
+                                sidebar.snapshot(&view.read(cx).key(), cx);
                             } else {
                                 sidebar.set_live(view.read(cx).live(), cx);
                             }

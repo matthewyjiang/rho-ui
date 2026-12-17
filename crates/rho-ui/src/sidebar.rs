@@ -434,8 +434,7 @@ pub(crate) struct SidebarView {
     focus: Focus,
     /// An unloaded replay can acknowledge its displayed completion once,
     /// never a newer completion the job feed learns about afterwards.
-    snapshot: Option<SessionKey>,
-    snapshot_seen: bool,
+    replay: Option<Replay>,
     /// The listed draft on screen.
     active_draft: Option<EntityId>,
     limits_open: bool,
@@ -471,6 +470,12 @@ pub(crate) struct SidebarModels {
 }
 
 impl EventEmitter<SidebarEvent> for SidebarView {}
+
+struct Replay {
+    id: SessionKey,
+    ended: Option<u64>,
+    snapshot: bool,
+}
 
 impl SidebarView {
     /// The one project the list is filtered to, if it is filtered to one:
@@ -562,8 +567,7 @@ impl SidebarView {
             saved_filter: state.filter,
             leads_fold: state.leads,
             focus: Focus::Focused,
-            snapshot: None,
-            snapshot_seen: false,
+            replay: None,
             active_draft: None,
             limits_open: false,
             hover: None,
@@ -755,19 +759,25 @@ impl SidebarView {
         seen: &HashMap<SessionId, SessionSeen>,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(replay) = self
+            .replay
+            .as_mut()
+            .filter(|replay| &replay.id.machine == machine)
+        {
+            let ended = seen
+                .get(&replay.id.id)
+                .and_then(|status| status.turn_ended_at_ms);
+            if !replay.snapshot {
+                replay.ended = ended;
+            } else if replay.ended != ended {
+                replay.ended = None;
+            }
+        }
         let seen = seen
             .iter()
             .map(|(id, seen)| (SessionKey::new(machine.clone(), id.clone()), *seen))
             .collect();
         let changed = self.list.set_seen(machine, seen);
-        if changed
-            && self
-                .snapshot
-                .as_ref()
-                .is_some_and(|id| &id.machine == machine)
-        {
-            self.snapshot_seen = true;
-        }
         if self.mark_active_seen(cx) || changed {
             self.rebuild(cx);
         }
@@ -782,8 +792,8 @@ impl SidebarView {
 
     /// Records an open session's title, activity and added directories.
     pub(crate) fn set_live(&mut self, live: LiveSession, cx: &mut Context<'_, Self>) {
-        if self.snapshot.as_ref() == Some(&live.id) {
-            self.snapshot = None;
+        if let Some(replay) = self.replay.as_mut().filter(|replay| replay.id == live.id) {
+            replay.snapshot = false;
         }
         let place = Place::new(live.id.machine.clone(), live.cwd.clone());
         let (workspace, added) = self.workspaces.update(cx, |workspaces, cx| {
@@ -796,11 +806,26 @@ impl SidebarView {
         }
     }
 
-    pub(crate) fn snapshot(&mut self, id: SessionKey, cx: &mut Context<'_, Self>) {
-        if self.snapshot.as_ref() != Some(&id) {
-            self.snapshot_seen = self.list.on_screen() == Some(&id);
-            self.forget_live(&id, cx);
-            self.snapshot = Some(id);
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn watch_completion(&mut self, id: SessionKey) {
+        self.replay = Some(Replay {
+            id,
+            ended: None,
+            snapshot: false,
+        });
+    }
+
+    pub(crate) fn snapshot(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        if let Some(replay) = self
+            .replay
+            .as_mut()
+            .filter(|replay| &replay.id == id && !replay.snapshot)
+        {
+            replay.snapshot = true;
+            if self.list.on_screen() == Some(id) {
+                replay.ended = None;
+            }
+            self.forget_live(id, cx);
         }
     }
 
@@ -891,11 +916,14 @@ impl SidebarView {
     /// its daemon, which keeps Done for every client. Returns whether it
     /// was Done; the list needs a rebuild after it.
     fn see_on_screen(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        if self.snapshot.is_some() && self.snapshot.as_ref() == self.list.on_screen() {
-            if self.snapshot_seen {
+        if let Some(replay) = self
+            .replay
+            .as_mut()
+            .filter(|replay| replay.snapshot && Some(&replay.id) == self.list.on_screen())
+        {
+            if replay.ended.take().is_none() {
                 return false;
             }
-            self.snapshot_seen = true;
         }
         let id = self.list.mark_on_screen_seen();
         let seen = id.is_some();
