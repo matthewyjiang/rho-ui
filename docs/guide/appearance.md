@@ -2,6 +2,10 @@
 title: Appearance
 ---
 
+## Window position
+
+The desktop app remembers the window's size, whether it was maximized and, where supported, its position. If you disconnect a display, Rho UI fits the window to the available desktop. On Linux, the window manager can override the position. Wayland chooses the position and may report less space at fractional scaling, so a large window can reopen smaller.
+
 ## Output streaming
 
 **Live** shows replies and reasoning as they arrive. **Paragraph** shows text through the last blank line, even inside a code block. **Off** waits for the next message boundary: reasoning gives way to an answer, the agent calls a tool, or the response ends. Tools still appear as they run.

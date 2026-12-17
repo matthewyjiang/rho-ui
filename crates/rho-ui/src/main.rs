@@ -100,6 +100,8 @@ mod web;
 mod web_link;
 mod window_chrome;
 mod window_fit;
+#[cfg(not(target_family = "wasm"))]
+mod window_geometry;
 mod work;
 mod workspaces;
 mod worktrees;
@@ -489,11 +491,15 @@ fn open_app(
     pele::start();
     settings.apply(cx);
     let options = window_options(cx);
+    #[cfg(not(target_family = "wasm"))]
+    let (options, geometry) = window_geometry::restore(options, db, cx);
     let db = db.clone();
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             let sidebar = SidebarState::load(&db);
             let projects = Projects::load(&db);
+            #[cfg(not(target_family = "wasm"))]
+            geometry.observe(db, window, cx);
             RhoApp::new(launch, sidebar, projects, window, cx)
         })
     });
@@ -703,7 +709,7 @@ fn shortcut(keys: &str, action: impl Action, context: Option<&str>, cx: &App) ->
     KeyBinding::load(keys, Box::new(action), context, false, None, cx).expect("the shortcut parses")
 }
 
-/// The main window: centered, large enough for the sidebar and a readable
+/// The main window defaults: centered, large enough for the sidebar and a readable
 /// transcript side by side, with the app's own title bar where it draws
 /// one (`window_chrome`).
 #[expect(
