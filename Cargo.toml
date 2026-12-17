@@ -7,7 +7,7 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/matthewyjiang/rho-ui"
 publish = false
-# gpui-pre 0.3.15 (under gpui-kit 0.12) uses str::trim_prefix and
+# gpui-pre 0.3.16 (under gpui-kit 0.13) uses str::trim_prefix and
 # mem::DropGuard, stable in 1.100.
 rust-version = "1.100"
 
@@ -69,7 +69,7 @@ rust-version = "1.100"
 # 1.22 uploads attachments and guards steers by turn.
 rho-protocol = "1.24"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
-gpui-kit = { version = "=0.12.0", features = ["syntect"] }
+gpui-kit = { version = "=0.13.0", features = ["syntect"] }
 
 # From BeautifulRust lints/lints.toml (https://github.com/morganlinton/BeautifulRust),
 # matching the rust-best-practices skill in .agents/skills. CI-strict form:

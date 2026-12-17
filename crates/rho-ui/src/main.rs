@@ -464,7 +464,6 @@ fn main() -> std::process::ExitCode {
             themes::CustomThemes::here(),
             cx,
         );
-        cx.activate(true);
     });
     std::process::ExitCode::SUCCESS
 }
@@ -490,14 +489,29 @@ fn open_app(
     pele::start();
     settings.apply(cx);
     let options = window_options(cx);
-    gpui_kit::open_window(options, cx, |window, cx| {
+    let db = db.clone();
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
-            let sidebar = SidebarState::load(db);
-            let projects = Projects::load(db);
+            let sidebar = SidebarState::load(&db);
+            let projects = Projects::load(&db);
             RhoApp::new(launch, sidebar, projects, window, cx)
         })
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            #[cfg(target_family = "wasm")]
+            log::error!("rho-ui: failed to open the window: {error:#}");
+            #[cfg(not(target_family = "wasm"))]
+            #[expect(clippy::print_stderr, reason = "startup failed before a window exists")]
+            {
+                eprintln!("rho-ui: failed to open the window: {error:#}");
+                std::process::exit(1);
+            }
+        } else if cfg!(not(target_family = "wasm")) {
+            cx.update(|cx| cx.activate(true));
+        }
     })
-    .expect("failed to open the rho-ui window");
+    .detach();
 }
 
 /// App-wide setup shared by `main` and the UI tests: GPUI Kit, the theme

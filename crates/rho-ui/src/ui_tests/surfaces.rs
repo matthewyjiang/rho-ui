@@ -68,8 +68,8 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
         is_enabled(window, &deploy)
     });
     ui.act(|window, cx| window.click(control("deploy", "notify"), cx));
-    // A radio group names its radios by index: Production is the second.
-    ui.act(|window, cx| window.within(control("deploy", "env")).click(1usize, cx));
+    let production = element_id("deploy", Part::Option(&Target::new("env"), 1));
+    ui.act(|window, cx| window.click(production, cx));
 
     let (timeout, problem) = (
         control("deploy", "timeout"),
@@ -204,6 +204,7 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
         short.clone(),
         control("gallery", "secret"),
         control("gallery", "agree"),
+        element_id("gallery", Part::Option(&Target::new("one"), 1)),
         element_id("gallery", Part::Option(&Target::new("many"), 1)),
         // A toggle group does not register itself; its chips do.
         element_id("gallery", Part::Option(&Target::new("chips"), 0)),
@@ -218,8 +219,6 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
         for id in inputs {
             let _found = window.find(id);
         }
-        // A radio group registers only its radios, by index under it.
-        let _medium = window.within(control("gallery", "one")).find(1usize);
     });
     ui.wait_for_session("the turn to finish", |session| {
         session.state() == &RunState::Idle

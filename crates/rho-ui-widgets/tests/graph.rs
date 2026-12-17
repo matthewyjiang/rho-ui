@@ -102,14 +102,14 @@ const CANVAS: Canvas = Canvas {
 /// Opens `model` at 784 by 560 pixels on [`CANVAS`], with the layout
 /// centred on `hub`.
 fn open(cx: &mut TestAppContext, model: GraphModel<Id>) -> (WindowHandle<Root>, Entity<Fixture>) {
-    cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::init(cx);
         rho_ui_widgets::init(cx);
         let bounds = Bounds {
             origin: point(px(0.), px(0.)),
             size: size(px(784.), px(560.)),
         };
-        let (window, fixture) = gpui_kit::open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..WindowOptions::default()
@@ -129,9 +129,12 @@ fn open(cx: &mut TestAppContext, model: GraphModel<Id>) -> (WindowHandle<Root>, 
                 })
             },
         )
+    });
+    let (window, fixture) = cx
+        .foreground_executor()
+        .block_test(opening)
         .expect("open the window");
-        (window.downcast::<Root>().expect("a Kit root"), fixture)
-    })
+    (window.downcast::<Root>().expect("a Kit root"), fixture)
 }
 
 fn node(id: Id) -> ElementId {

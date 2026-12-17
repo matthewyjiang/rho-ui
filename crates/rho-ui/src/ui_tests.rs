@@ -495,24 +495,26 @@ impl Harness {
             notifier: Notifier::Kept(Rc::clone(&notifications)),
         };
         let sidebar = SidebarState::load(&state);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: gpui_kit::Point::default(),
+                        size: window.unwrap_or_else(|| size(px(1200.), px(800.))),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                // In-memory projects and layout: tests never touch
+                // the user's state database.
+                |window, cx| cx.new(|cx| RhoApp::new(launch, sidebar, projects, window, cx)),
+            )
+        });
         let (window, app) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: gpui_kit::Point::default(),
-                            size: window.unwrap_or_else(|| size(px(1200.), px(800.))),
-                        })),
-                        focus: false,
-                        show: false,
-                        ..Default::default()
-                    },
-                    cx,
-                    // In-memory projects and layout: tests never touch
-                    // the user's state database.
-                    |window, cx| cx.new(|cx| RhoApp::new(launch, sidebar, projects, window, cx)),
-                )
-            })
+            .foreground_executor()
+            .block_test(opening)
             .expect("open the app window");
         let mut harness = Self {
             cx,
@@ -1004,19 +1006,21 @@ impl Harness {
     /// say it lost it.
     fn blur(&mut self) {
         self.act(|window, _| window.activate_window());
+        let opening = self.cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Elsewhere),
+            )
+        });
         let (elsewhere, _) = self
             .cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        focus: false,
-                        show: false,
-                        ..Default::default()
-                    },
-                    cx,
-                    |_, cx| cx.new(|_| Elsewhere),
-                )
-            })
+            .foreground_executor()
+            .block_test(opening)
             .expect("open another window");
         self.cx
             .update_window(elsewhere, |_, window, _| window.activate_window())

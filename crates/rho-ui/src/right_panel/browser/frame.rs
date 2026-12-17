@@ -203,8 +203,8 @@ mod tests {
     }
 
     /// A stream of frames keeps one in the GPU atlas, the one on screen,
-    /// and none once the surface goes: GPUI evicts none itself, so each
-    /// frame replaced would stay there.
+    /// and none once the surface goes. Keep the images alive so GPUI's
+    /// cleanup of unreferenced images can't mask a missed release.
     #[test]
     fn a_stream_of_frames_keeps_the_atlas_flat() {
         // With no renderer, a test window's atlas tracks what it holds. The
@@ -238,8 +238,12 @@ mod tests {
             });
             drawn.push(frame);
         }
-        // Gone, the surface takes its frames out too.
-        view.update(cx, |view, cx| view.0.release(cx));
+        // GPUI defers eviction while the last draw still uses the tile.
+        view.update(cx, |view, cx| {
+            view.0.release(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
         cx.update(|window, _| {
             for old in &drawn {
                 assert!(!window.has_image_atlas_entry(old), "a frame stayed");
