@@ -2,6 +2,10 @@
 title: Appearance
 ---
 
+## Window position
+
+The desktop app remembers the window's size, position and whether it was maximized. If you disconnect a display, Rho UI fits the window to an available screen. On Wayland, the compositor decides where it opens.
+
 ## Output streaming
 
 **Live** shows replies and reasoning as they arrive. **Paragraph** shows text through the last blank line, even inside a code block. **Off** waits for the next message boundary: reasoning gives way to an answer, the agent calls a tool, or the response ends. Tools still appear as they run.

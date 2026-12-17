@@ -95,6 +95,9 @@ const PRAGMAS: &str = "
 /// A value in the `kv` table. One enum, so no two modules share a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
+    /// The desktop window's display, normal bounds and maximization, as JSON.
+    #[cfg(not(target_family = "wasm"))]
+    WindowGeometry,
     /// `open` or `collapsed`; see [`crate::sidebar::SidebarLayout`].
     SidebarLayout,
     /// The open sidebar's width in rems; see
@@ -140,6 +143,8 @@ pub(crate) enum Key {
 impl Key {
     fn name(self) -> &'static str {
         match self {
+            #[cfg(not(target_family = "wasm"))]
+            Key::WindowGeometry => "window-geometry",
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
             Key::LeadsFold => "leads-fold",
