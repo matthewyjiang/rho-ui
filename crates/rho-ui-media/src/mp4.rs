@@ -1,0 +1,263 @@
+//! Flat ISO BMFF sample tables. Resolve packet slices here, so that native
+//! codecs never get a container, external reference or media source resolver.
+use crate::Error::{self, Invalid, Unsupported};
+type Result<T> = std::result::Result<T, Error>;
+
+pub(super) struct Movie<'a> {
+    pub width: u16,
+    pub height: u16,
+    pub avcc: &'a [u8],
+    pub asc: &'a [u8],
+    pub video: Vec<&'a [u8]>,
+    pub audio: Vec<&'a [u8]>,
+    pub samples_per_frame: usize,
+    pub duration: usize,
+    pub priming: usize,
+}
+
+fn word(bytes: &[u8], offset: usize) -> Result<usize> {
+    let value = bytes.get(offset..offset + 4).ok_or(Invalid)?;
+    usize::try_from(u32::from_be_bytes(value.try_into().map_err(|_| Invalid)?)).map_err(|_| Invalid)
+}
+
+fn tail(bytes: &[u8], skip: usize) -> Result<&[u8]> {
+    bytes.get(skip..).ok_or(Invalid)
+}
+
+fn next_box<'a>(bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
+    let size = word(bytes, 0)?;
+    let (atom, rest) = bytes.split_at_checked(size).ok_or(Invalid)?;
+    *bytes = rest;
+    Ok((atom.get(4..8).ok_or(Invalid)?, &atom[8..]))
+}
+
+fn child<'a>(mut bytes: &'a [u8], kind: &[u8]) -> Result<&'a [u8]> {
+    let mut value = None;
+    while !bytes.is_empty() {
+        let (name, body) = next_box(&mut bytes)?;
+        if name == kind && value.replace(body).is_some() {
+            return Err(Unsupported);
+        }
+    }
+    value.ok_or(Invalid)
+}
+
+// Only a single, normal-rate edit is representable. media_time is the
+// number of priming samples to remove from the beginning of the AAC track.
+struct Track<'a> {
+    table: &'a [u8],
+    description: &'a [u8],
+    scale: usize,
+    start: usize,
+    length: usize,
+}
+
+impl<'a> Track<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self> {
+        let edit = child(child(bytes, b"edts")?, b"elst")?;
+        if word(edit, 0)? != 0 || word(edit, 4)? != 1 || word(edit, 16)? != 65536 {
+            return Err(Unsupported);
+        }
+        let media = child(bytes, b"mdia")?;
+        let header = child(media, b"mdhd")?;
+        let info = child(media, b"minf")?;
+        let refs = child(child(info, b"dinf")?, b"dref")?;
+        // One URL entry, self-contained flag set, no location payload.
+        if word(refs, 4)? != 1
+            || child(tail(refs, 8)?, b"url ")? != 1_u32.to_be_bytes()
+            || word(header, 0)? != 0
+        {
+            return Err(Unsupported);
+        }
+        let table = child(info, b"stbl")?;
+        let mut rest = table;
+        while !rest.is_empty() {
+            if next_box(&mut rest)?.0 == b"ctts" {
+                return Err(Unsupported);
+            }
+        }
+        let description = child(table, b"stsd")?;
+        if word(description, 4)? != 1 || description.get(22..24) != Some(&[0, 1]) {
+            return Err(Unsupported);
+        }
+        Ok(Self {
+            table,
+            description: tail(description, 8)?,
+            scale: word(header, 12)?,
+            start: word(edit, 12)?,
+            length: word(edit, 8)?,
+        })
+    }
+
+    fn packets(&self, data: &'a [u8], base: usize) -> Result<Vec<&'a [u8]>> {
+        let sizes = child(self.table, b"stsz")?;
+        if word(sizes, 4)? != 0 {
+            return Err(Unsupported);
+        }
+        let mut sizes = rows(sizes, 8, 4)?;
+        let chunks = rows(child(self.table, b"stco")?, 4, 4)?;
+        let mut runs = rows(child(self.table, b"stsc")?, 4, 12)?.peekable();
+        let mut packets = Vec::new();
+        let mut count = 0;
+        let mut end = 0;
+        for (i, offset) in chunks.enumerate() {
+            if let Some(run) = runs.peek() {
+                if word(run, 0)? == i + 1 {
+                    count = word(run, 4)?;
+                    if word(run, 8)? != 1 {
+                        return Err(Unsupported);
+                    }
+                    runs.next();
+                }
+            }
+            let mut pos = word(offset, 0)?.checked_sub(base).ok_or(Invalid)?;
+            if pos < end || count == 0 || count > sizes.len() {
+                return Err(Invalid);
+            }
+            for size in sizes.by_ref().take(count) {
+                let n = word(size, 0)?;
+                if n == 0 || i32::try_from(n).is_err() {
+                    return Err(Invalid);
+                }
+                end = pos.checked_add(n).ok_or(Invalid)?;
+                packets.push(data.get(pos..end).ok_or(Invalid)?);
+                pos = end;
+            }
+        }
+        if packets.is_empty() || sizes.len() != 0 || runs.peek().is_some() {
+            return Err(Invalid);
+        }
+        Ok(packets)
+    }
+}
+
+fn rows(bytes: &[u8], count_at: usize, width: usize) -> Result<std::slice::ChunksExact<'_, u8>> {
+    let rows = tail(bytes, count_at + 4)?.chunks_exact(width);
+    if !rows.remainder().is_empty() || rows.len() != word(bytes, count_at)? {
+        return Err(Invalid);
+    }
+    Ok(rows)
+}
+
+// ISO 14496-1 descriptors have a base-128 length in up to four bytes.
+fn descriptor(bytes: &[u8], tag: u8) -> Result<&[u8]> {
+    if bytes.first() != Some(&tag) {
+        return Err(Unsupported);
+    }
+    let mut len = 0;
+    for (i, &b) in bytes.iter().skip(1).take(4).enumerate() {
+        len = len * 128 + usize::from(b & 127);
+        if b & 128 == 0 {
+            return bytes.get(i + 2..i + 2 + len).ok_or(Invalid);
+        }
+    }
+    Err(Invalid)
+}
+
+fn audio_config(entry: &[u8]) -> Result<&[u8]> {
+    let esds = child(tail(entry, 28)?, b"esds")?;
+    let es = descriptor(tail(esds, 4)?, 3)?;
+    let config = descriptor(tail(es, 3)?, 4)?;
+    let asc = descriptor(tail(config, 13)?, 5)?;
+    if config[0] != 0x40 || !matches!(asc, [0x11, 0x88] | [0x11, 0x88, 0x56, 0xe5, 0]) {
+        return Err(Unsupported);
+    }
+    Ok(asc)
+}
+
+impl<'a> Movie<'a> {
+    pub(super) fn parse(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.get(4..8) != Some(b"ftyp") {
+            return Err(Unsupported);
+        }
+        let data = child(bytes, b"mdat")?;
+        let base = data.as_ptr().addr() - bytes.as_ptr().addr();
+        let mut movie = child(bytes, b"moov")?;
+        let header = child(movie, b"mvhd")?;
+        let scale = word(header, 12)?;
+        if scale == 0 || word(header, 0)? != 0 {
+            return Err(Unsupported);
+        }
+        let (mut v, mut a) = (None, None);
+        while !movie.is_empty() {
+            let (name, body) = next_box(&mut movie)?;
+            if name != b"trak" {
+                continue;
+            }
+            let track = Track::parse(body)?;
+            let slot = match track.description.get(4..8) {
+                Some(b"avc1") => &mut v,
+                Some(b"mp4a") => &mut a,
+                _ => return Err(Unsupported),
+            };
+            if slot.replace(track).is_some() {
+                return Err(Unsupported);
+            }
+        }
+        let video_track = v.ok_or(Unsupported)?;
+        let audio_track = a.ok_or(Unsupported)?;
+        let video = video_track.packets(data, base)?;
+        let audio = audio_track.packets(data, base)?;
+        let times = rows(child(audio_track.table, b"stts")?, 4, 8)?;
+        let mut remaining = audio.len();
+        for row in times {
+            let count = word(row, 0)?;
+            let ticks = word(row, 4)?;
+            remaining = remaining.checked_sub(count).ok_or(Invalid)?;
+            if ticks != 1024 && !(ticks > 0 && ticks < 1024 && remaining == 0 && count == 1) {
+                return Err(Unsupported);
+            }
+        }
+        if remaining != 0 {
+            return Err(Invalid);
+        }
+        let entry = child(video_track.description, b"avc1")?;
+        let avcc = child(tail(entry, 78)?, b"avcC")?;
+        if !(8..=usize::from(u16::MAX)).contains(&avcc.len()) || avcc[0] != 1 || avcc[5] & 31 != 1 {
+            return Err(Unsupported);
+        }
+        let width = u16::from_be_bytes([entry[24], entry[25]]);
+        let height = u16::from_be_bytes([entry[26], entry[27]]);
+        if width == 0
+            || height == 0
+            || width % 2 != 0
+            || height % 2 != 0
+            || avcc.get(4) != Some(&255)
+        {
+            return Err(Unsupported);
+        }
+        let asc = audio_config(child(audio_track.description, b"mp4a")?)?;
+        let timing = child(video_track.table, b"stts")?;
+        let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
+        let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
+        if samples_per_frame == 0
+            || ticks % video_track.scale != 0
+            || word(timing, 4)? != 1
+            || word(timing, 8)? != video.len()
+            || video_track.start != 0
+        {
+            return Err(Unsupported);
+        }
+        let duration = samples_per_frame.checked_mul(video.len()).ok_or(Invalid)?;
+        let priming = audio_track.start;
+        if audio_track.scale != 48000
+            || audio_track.length != video_track.length
+            || audio_track.length.checked_mul(48000).ok_or(Invalid)?
+                != duration.checked_mul(scale).ok_or(Invalid)?
+            || duration.checked_add(priming).ok_or(Invalid)?.div_ceil(1024) != audio.len()
+        {
+            return Err(Unsupported);
+        }
+        Ok(Self {
+            width,
+            height,
+            avcc,
+            asc,
+            video,
+            audio,
+            samples_per_frame,
+            duration,
+            priming,
+        })
+    }
+}

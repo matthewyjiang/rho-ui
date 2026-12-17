@@ -7933,6 +7933,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rho-ui-media"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rho-ui-widgets"
 version = "0.20.0"
 dependencies = [

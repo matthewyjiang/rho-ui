@@ -1,0 +1,97 @@
+//! Original `bars.mp4`: 8 frames of 128×96 grayscale (column x/16 == frame
+//! is white, others black), 8 Hz. Each 6000-sample mono period starts with
+//! 3000 samples of half-scale sine at 400 + 320*frame Hz, then silence.
+//! Encoded locally with libavformat, libx264 (no B frames) and AAC-LC.
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
+use rho_ui_media::{Clip, Error, Limits};
+use std::io::Write as _;
+const BARS: &[u8] = include_bytes!("bars.mp4");
+const LIMITS: Limits = Limits {
+    input: BARS.len(),
+    decoded: 8 * 128 * 96 * 3 / 2 + 48 * 1024 * 2,
+};
+
+#[test]
+fn rejects_truncated_and_out_of_budget_media_before_decoding() {
+    assert_eq!(
+        Clip::decode(&BARS[..BARS.len() - 1], LIMITS).unwrap_err(),
+        Error::Invalid
+    );
+    let limit = LIMITS.decoded - 1;
+    assert_eq!(
+        Clip::decode(
+            BARS,
+            Limits {
+                decoded: limit,
+                ..LIMITS
+            }
+        )
+        .unwrap_err(),
+        Error::Budget {
+            payload: "decoded",
+            requested: LIMITS.decoded,
+            limit
+        }
+    );
+}
+
+#[test]
+fn rejects_external_references_instead_of_resolving_them() {
+    let mut bytes = BARS.to_vec();
+    let url = bytes.windows(4).position(|name| name == b"url ").unwrap();
+    bytes[url + 7] = 0;
+    assert_eq!(
+        Clip::decode(&bytes, LIMITS).unwrap_err(),
+        Error::Unsupported
+    );
+}
+
+#[test]
+fn system_avc_aac_timeline_or_diagnosed_missing_component() {
+    if let Err(error) = rho_ui_media::check_support() {
+        assert!(
+            matches!(error, Error::Unavailable(_)),
+            "system initialization failed: {error:?}"
+        );
+        assert_eq!(Clip::decode(BARS, LIMITS).unwrap_err(), error);
+        writeln!(
+            std::io::stderr(),
+            "AVC/AAC NOT DECODED: {error:?}; verified unavailable path"
+        )
+        .unwrap();
+        return;
+    }
+    let clip = Clip::decode(BARS, LIMITS).expect("requires the system H.264 and AAC decoders");
+    assert_eq!(clip.dimensions(), (128, 96));
+    for k in (0..8).chain([4, 2, 0]) {
+        let position = clip.at(k * 6000).unwrap();
+        assert_eq!(position.pcm.len(), 48000 - k * 6000);
+        let y = &position.nv12[128 * 48..];
+        for col in 0..8 {
+            assert_eq!(y[16 * col + 8] > 128, col == k, "video frame at {k}/8 s");
+        }
+        // Count positive crossings away from AAC transients: 2400 samples
+        // span exactly 1/20 s. An endpoint crossing can land on either side.
+        let cycles = position.pcm[300..2700]
+            .windows(2)
+            .filter(|p| p[0] < 0 && p[1] >= 0)
+            .count();
+        assert!(
+            cycles.abs_diff(20 + k * 16) <= 1,
+            "audio at {k}/8 s: {cycles}"
+        );
+        assert!(
+            position.pcm[4000..5000]
+                .iter()
+                .all(|n| n.unsigned_abs() < 1024),
+            "quiet half at {k}/8 s"
+        );
+        assert_eq!(clip.at(k * 6000 + 5999).unwrap().nv12, position.nv12);
+    }
+    assert!(clip.at(48000).is_none());
+    writeln!(
+        std::io::stderr(),
+        "AVC/AAC: 8 NV12 markers and 48000 PCM samples aligned; seeks 4,2,0"
+    )
+    .unwrap();
+}

@@ -1,0 +1,14 @@
+[package]
+name = "rho-ui-media"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true
