@@ -92,7 +92,10 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
                 .all(|n| n.unsigned_abs() < 1024),
             "quiet half at {k}/8 s"
         );
-        assert_eq!(clip.at(k * 6000 + 5999).unwrap().nv12, position.nv12);
+        let at = k * 6000 + 5999;
+        let interior = clip.at(at).unwrap();
+        assert_eq!(interior.nv12, position.nv12);
+        assert_eq!(interior.pcm, &clip.at(0).unwrap().pcm[at..]);
     }
     assert!(clip.at(48000).is_none());
     writeln!(
@@ -110,4 +113,19 @@ fn rejects_an_edit_that_would_play_aac_padding() {
     let last_delta = stts + 4 + 8 + 8 + 4;
     bytes[last_delta..last_delta + 4].copy_from_slice(&1u32.to_be_bytes());
     assert!(matches!(Clip::decode(&bytes, LIMITS), Err(Error::Invalid)));
+}
+
+/// Flat sample tables must not turn a fragmented movie into a successful prefix.
+#[test]
+fn refuses_fragmented_media_even_with_a_flat_lead_in() {
+    let mut bytes = BARS.to_vec();
+    bytes.extend_from_slice(b"\0\0\0\x08moof");
+    let limits = Limits {
+        input: bytes.len(),
+        ..LIMITS
+    };
+    assert!(matches!(
+        Clip::decode(&bytes, limits),
+        Err(Error::Unsupported)
+    ));
 }

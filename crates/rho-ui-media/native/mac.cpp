@@ -34,8 +34,7 @@ void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBuffe
 }
 
 int pictures(Track track, Picture &picture) {
-    Packet sps, pps;
-    if (!parameters(track.config, sps, pps)) return failed;
+    Packet sps = track.sps, pps = track.pps;
     const uint8_t *sets[] = {sps.data, pps.data};
     const size_t sizes[] = {sps.len, pps.len};
     Owned<CMVideoFormatDescriptionRef> format;

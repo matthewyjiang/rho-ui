@@ -1,6 +1,11 @@
 //! Bounded short-clip decoder for a desktop media worker. Accepts complete,
 //! trusted bytes only: decoding is synchronous, native and not sandboxed here.
 //! No file, network or audio device is part of this interface.
+//!
+//! Linux x86-64 builds use the installed libavcodec headers and load only
+//! matching system libraries. After changing system headers, rebuild this
+//! crate (`cargo clean -p rho-ui-media` before rebuilding); Cargo does not
+//! track changes to system include directories.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 mod mp4;

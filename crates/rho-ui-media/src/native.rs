@@ -20,13 +20,17 @@ struct Track {
     packets: *const Packet,
     count: usize,
     config: Packet,
+    sps: Packet,
+    pps: Packet,
 }
 
-fn track(packets: &[Packet], config: &[u8]) -> Track {
+fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8]) -> Track {
     Track {
         packets: packets.as_ptr(),
         count: packets.len(),
         config: Packet::new(config),
+        sps: Packet::new(sps),
+        pps: Packet::new(pps),
     }
 }
 
@@ -59,8 +63,8 @@ pub(super) fn decode(movie: &Movie<'_>, video: &mut [u8], audio: &mut [i16]) -> 
             movie.width,
             movie.height,
             movie.samples_per_frame,
-            track(&frames, movie.avcc),
-            track(&samples, movie.asc),
+            track(&frames, movie.avcc.record, movie.avcc.sps, movie.avcc.pps),
+            track(&samples, movie.asc, &[], &[]),
             video.as_mut_ptr(),
             audio.as_mut_ptr(),
         )

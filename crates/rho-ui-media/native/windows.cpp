@@ -27,7 +27,7 @@ struct Platform {
 #define TRY(expr) do { HRESULT result_ = (expr); if (FAILED(result_)) return result_; } while (0)
 
 // The inbox transform consumes Annex B, not the length-prefixed MP4 NALs.
-HRESULT annex_b(Packet src, Packet config, BYTE *dest, DWORD &written) {
+HRESULT annex_b(Packet src, const Track *config, BYTE *dest, DWORD &written) {
     written = 0;
     auto append = [&](Packet nal) {
         memcpy(dest + written, "\0\0\0\1", 4);
@@ -35,11 +35,9 @@ HRESULT annex_b(Packet src, Packet config, BYTE *dest, DWORD &written) {
         memcpy(dest + written, nal.data, nal.len);
         written += DWORD(nal.len);
     };
-    if (config.len) {
-        Packet sps, pps;
-        if (!parameters(config, sps, pps)) return E_INVALIDARG;
-        append(sps);
-        append(pps);
+    if (config) {
+        append(config->sps);
+        append(config->pps);
     }
     for (size_t i = 0; i < src.len;) {
         if (src.len - i < 4) return E_INVALIDARG;
@@ -104,11 +102,11 @@ struct Decoder {
         }
     }
 
-    HRESULT feed(Packet packet, Packet config, LONGLONG time, LONGLONG duration) {
+    HRESULT feed(Packet packet, const Track *config, LONGLONG time, LONGLONG duration) {
         ComPtr<IMFSample> sample;
         ComPtr<IMFMediaBuffer> buffer;
         TRY(api.MFCreateSample(&sample));
-        TRY(api.MFCreateMemoryBuffer(DWORD(packet.len + config.len), &buffer));
+        TRY(api.MFCreateMemoryBuffer(DWORD(packet.len + (config ? 8 + config->sps.len + config->pps.len : 0)), &buffer));
         BYTE *ptr;
         TRY(buffer->Lock(&ptr, nullptr, nullptr));
         DWORD written = DWORD(packet.len);
@@ -163,7 +161,7 @@ struct Decoder {
         LONGLONG duration = LONGLONG(period) * 10000000 / 48000;
         for (size_t i = 0; i <= track.count; ++i) {
             if (i < track.count) {
-                Packet config = video() && i == 0 ? track.config : Packet{};
+                auto *config = video() && i == 0 ? &track : nullptr;
                 TRY(feed(track.packets[i], config, LONGLONG(i)*duration, duration));
             } else {
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));

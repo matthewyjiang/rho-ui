@@ -6,7 +6,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Movie<'a> {
     pub width: u16,
     pub height: u16,
-    pub avcc: &'a [u8],
+    pub avcc: Avc<'a>,
     pub asc: &'a [u8],
     pub video: Vec<&'a [u8]>,
     pub audio: Vec<&'a [u8]>,
@@ -28,7 +28,11 @@ fn next_box<'a>(bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
     let size = word(bytes, 0)?;
     let (atom, rest) = bytes.split_at_checked(size).ok_or(Invalid)?;
     *bytes = rest;
-    Ok((atom.get(4..8).ok_or(Invalid)?, &atom[8..]))
+    let name = atom.get(4..8).ok_or(Invalid)?;
+    if matches!(name, b"moof" | b"mvex") {
+        return Err(Unsupported);
+    }
+    Ok((name, &atom[8..]))
 }
 
 fn child<'a>(mut bytes: &'a [u8], kind: &[u8]) -> Result<&'a [u8]> {
@@ -154,6 +158,40 @@ fn descriptor(bytes: &[u8], tag: u8) -> Result<&[u8]> {
     Err(Invalid)
 }
 
+pub(super) struct Avc<'a> {
+    pub record: &'a [u8],
+    pub sps: &'a [u8],
+    pub pps: &'a [u8],
+}
+
+fn parameter(bytes: &[u8], kind: u8) -> Result<(&[u8], &[u8])> {
+    let (size, bytes) = bytes.split_first_chunk::<2>().ok_or(Invalid)?;
+    let (set, rest) = bytes
+        .split_at_checked(usize::from(u16::from_be_bytes(*size)))
+        .ok_or(Invalid)?;
+    if set.first().ok_or(Invalid)? & 31 != kind {
+        return Err(Invalid);
+    }
+    Ok((set, rest))
+}
+
+fn video_config(record: &[u8]) -> Result<Avc<'_>> {
+    // Four-byte NAL lengths, one sequence and one picture parameter set.
+    if !(8..=usize::from(u16::MAX)).contains(&record.len())
+        || record[0] != 1
+        || record[4] != 255
+        || record[5] & 31 != 1
+    {
+        return Err(Unsupported);
+    }
+    let (sps, rest) = parameter(&record[6..], 7)?;
+    if rest.first() != Some(&1) {
+        return Err(Unsupported);
+    }
+    let (pps, _) = parameter(&rest[1..], 8)?;
+    Ok(Avc { record, sps, pps })
+}
+
 fn audio_config(entry: &[u8]) -> Result<&[u8]> {
     let esds = child(tail(entry, 28)?, b"esds")?;
     let es = descriptor(tail(esds, 4)?, 3)?;
@@ -199,18 +237,10 @@ impl<'a> Movie<'a> {
         let video = video_track.packets(data, base)?;
         let audio = audio_track.packets(data, base)?;
         let entry = child(video_track.description, b"avc1")?;
-        let avcc = child(tail(entry, 78)?, b"avcC")?;
-        if !(8..=usize::from(u16::MAX)).contains(&avcc.len()) || avcc[0] != 1 || avcc[5] & 31 != 1 {
-            return Err(Unsupported);
-        }
+        let avcc = video_config(child(tail(entry, 78)?, b"avcC")?)?;
         let width = u16::from_be_bytes([entry[24], entry[25]]);
         let height = u16::from_be_bytes([entry[26], entry[27]]);
-        if width == 0
-            || height == 0
-            || width % 2 != 0
-            || height % 2 != 0
-            || avcc.get(4) != Some(&255)
-        {
+        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(Unsupported);
         }
         let asc = audio_config(child(audio_track.description, b"mp4a")?)?;
