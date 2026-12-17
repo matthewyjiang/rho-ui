@@ -13,6 +13,21 @@ namespace {
 // Do not import MF at startup: Windows N may have no media platform at all.
 struct Platform {
     HMODULE module = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    DWORD load_error = module ? ERROR_SUCCESS : GetLastError();
+    int load_failure() const {
+        // ERROR_MOD_NOT_FOUND can refer to a dependency of a present DLL.
+        if (load_error == ERROR_MOD_NOT_FOUND) {
+            WCHAR path[MAX_PATH];
+            constexpr WCHAR suffix[] = L"\\mfplat.dll";
+            UINT len = GetSystemDirectoryW(path, MAX_PATH);
+            if (len && len <= MAX_PATH - ARRAYSIZE(suffix)) {
+                memcpy(path + len, suffix, sizeof suffix);
+                if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+                    return no_mf;
+            }
+        }
+        return load_error ? HRESULT_FROM_WIN32(load_error) : E_FAIL;
+    }
 #define API(name) decltype(&::name) name = module ? reinterpret_cast<decltype(&::name)>(GetProcAddress(module, #name)) : nullptr
     API(MFStartup);
     API(MFShutdown);
@@ -172,8 +187,11 @@ struct Decoder {
         // drain. An event-only call consumed output and must be pumped again.
         if ((output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) {
             if (!events) return MF_E_INVALID_STREAM_DATA;
-            ++error->events;
-            return S_OK;
+            DWORD count;
+            TRY(events->GetElementCount(&count));
+            if (!count || count > UINT32_MAX - error->events) return MF_E_INVALID_STREAM_DATA;
+            error->events += count;
+            return S_FALSE;
         }
         if (!sample) return MF_E_INVALID_STREAM_DATA;
         ComPtr<IMFMediaBuffer> buffer;
@@ -205,11 +223,11 @@ struct Decoder {
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
                 TRY(transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
             }
-            bool changed = false, event_only = false;
+            bool changed = false;
             for (;;) {
-                size_t before = used;
                 HRESULT rc = pull();
                 if (rc == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
+                if (rc == S_FALSE) continue; // Consumed events, no sample.
                 if (rc == MF_E_TRANSFORM_STREAM_CHANGE) {
                     // This single, fixed-format stream can announce its format,
                     // but must then make progress before negotiating again.
@@ -220,12 +238,7 @@ struct Decoder {
                     continue;
                 }
                 TRY(rc);
-                if (used == before) {
-                    if (event_only) return MF_E_INVALID_STREAM_DATA;
-                    event_only = true;
-                } else {
-                    changed = event_only = false;
-                }
+                changed = false;
             }
         }
         return used == capacity ? S_OK : mismatch(capacity, used);
@@ -241,13 +254,18 @@ int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track tra
     if (rc == REGDB_E_CLASSNOTREG) return w ? no_avc : no_aac;
     TRY(rc);
     if (!track.count) return ok;
-    return decoder.decode(track, period);
+    rc = decoder.decode(track, period);
+    if (FAILED(rc) && !error->requested && !error->received) {
+        error->requested = decoder.capacity;
+        error->received = decoder.used;
+    }
+    return rc;
 }
 }
 
 int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *output, OutputError *error) {
     Platform api;
-    if (!api.module) return no_mf;
+    if (!api.module) return api.load_failure();
     if (!api.present()) return failed;
     TRY(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     int rc = api.MFStartup(MF_VERSION, MFSTARTUP_LITE);

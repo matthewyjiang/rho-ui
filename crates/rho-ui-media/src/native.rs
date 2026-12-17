@@ -105,8 +105,9 @@ pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16]) -> Result<(), Error> {
 
 impl OutputError {
     fn finish(self, result: i32, stream: &'static str) -> Result<(), Error> {
-        if self.requested != self.received {
-            return Err(Error::OutputSize {
+        if self.requested != 0 || self.received != 0 {
+            return Err(Error::Output {
+                code: result,
                 stream,
                 expected: self.requested,
                 received: self.received,

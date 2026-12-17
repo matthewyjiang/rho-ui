@@ -37,11 +37,13 @@ pub enum Error {
     },
     /// Missing OS component, distinct from a decoder rejecting the input.
     Unavailable(&'static str),
-    /// A native output did not fill the required format or presentation range.
-    OutputSize {
+    /// A transform failed or did not fill the required format or presentation range.
+    Output {
+        /// Original native error code.
+        code: i32,
         /// Which output failed validation.
         stream: &'static str,
-        /// Expected byte count or remaining capacity.
+        /// Expected byte count, stride or remaining capacity.
         expected: usize,
         /// Bytes actually supplied.
         received: usize,
@@ -51,7 +53,7 @@ pub enum Error {
         stream_flags: u32,
         /// Output type changes during decode.
         changes: u32,
-        /// Output calls that returned only events.
+        /// Events consumed without a sample.
         events: u32,
     },
     /// A native decoder failed or returned unexpected output.
