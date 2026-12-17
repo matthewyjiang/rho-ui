@@ -336,6 +336,9 @@ pub(crate) struct SessionView {
     height: Pixels,
     /// A prompt on its way to the daemon.
     outgoing: Option<Outgoing>,
+    /// Messages between leaving the composer and acknowledgement. Multiple
+    /// steers and side questions may be outstanding at the same time.
+    in_flight: Vec<Rc<Prompt>>,
     /// The read of the session's commands in flight; see
     /// [`command_refresh`].
     command_refresh: CommandRefresh,
@@ -467,28 +470,23 @@ impl SessionView {
         });
         let title_fit = cx.new(|_| TitleFit::new());
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
-        let mut subscriptions =
-            vec![
-                cx.observe(&title_fit, |_, _, cx| cx.notify()),
-                cx.subscribe_in(&settings, window, Self::on_settings_event),
-                cx.observe(&settings, Self::on_settings_changed),
-                // The rows say what the daemon read of each process.
-                cx.observe(&processes, |_, _, cx| cx.notify()),
-                // The title bar shows the project and the machine, which
-                // can change.
-                cx.observe(workspace.table(), |_, _, cx| cx.notify()),
-                cx.observe(machines, |this, _, cx| this.machines_changed(cx)),
-                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                        InputEvent::Change => cx.notify(),
-                        _ => {}
-                    }
-                }),
-                // Attachments added or removed.
-                cx.observe(&composer, |_, _, cx| cx.notify()),
-                Self::watch_for_commands(&input, window, cx),
-            ];
+        let mut subscriptions = vec![
+            cx.observe(&title_fit, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&settings, window, Self::on_settings_event),
+            cx.observe(&settings, Self::on_settings_changed),
+            // The rows say what the daemon read of each process.
+            cx.observe(&processes, |_, _, cx| cx.notify()),
+            // The title bar shows the project and the machine, which
+            // can change.
+            cx.observe(workspace.table(), |_, _, cx| cx.notify()),
+            cx.observe(machines, |this, _, cx| this.machines_changed(cx)),
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+                this.on_composer_input(event, window, cx);
+            }),
+            // Attachments added or removed.
+            cx.observe(&composer, |_, _, cx| cx.notify()),
+            Self::watch_for_commands(&input, window, cx),
+        ];
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
@@ -516,6 +514,7 @@ impl SessionView {
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
+            in_flight: Vec::new(),
             command_refresh: CommandRefresh::default(),
             opening: None,
             link: Link::Following,
@@ -876,6 +875,19 @@ impl SessionView {
         }
     }
 
+    fn on_composer_input(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }
+    }
+
     /// The auth profile the session's model runs on, once known.
     fn model_auth(&self) -> Option<&str> {
         self.session.auth()
@@ -889,6 +901,20 @@ impl SessionView {
 
     pub(crate) fn untouched_replay(&self, cx: &App) -> bool {
         self.writer == (Writer::Observing { join: false }) && self.composer.read(cx).is_empty(cx)
+    }
+
+    /// A callback may finish after the restored family was retired. Only
+    /// the owner who takes the message can return or commit it.
+    fn finish_message(&mut self, prompt: &Rc<Prompt>) -> bool {
+        let Some(index) = self
+            .in_flight
+            .iter()
+            .position(|pending| Rc::ptr_eq(pending, prompt))
+        else {
+            return false;
+        };
+        self.in_flight.remove(index);
+        true
     }
 
     /// Marking the row active acknowledges unread work. A passive replay
@@ -918,6 +944,19 @@ impl SessionView {
         if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
             self.give_back(Prompt::clone(prompt), window, cx);
         }
+        for message in std::mem::take(&mut self.in_flight).into_iter().rev() {
+            self.give_back(Rc::unwrap_or_clone(message), window, cx);
+        }
+        let unread: Vec<_> = self
+            .session
+            .pending_steers()
+            .filter(|steer| steer.can_withdraw())
+            .map(|steer| steer.prompt().clone())
+            .collect();
+        for message in unread.into_iter().rev() {
+            self.give_back(message, window, cx);
+        }
+        self.give_back_dropped_steers(window, cx);
         self.take_back_held(window, cx);
         self.recover_upload(window, cx).or_else(|| {
             self.composer
@@ -1012,12 +1051,16 @@ impl SessionView {
     /// does once nothing writes it: what it shows is all there is until it
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
-        // An unloaded desktop replay still accepts an explicit join.
+        self.unloaded = true;
         if self.is_listed() {
+            cx.emit(SessionEvent::LiveChanged);
             return;
         }
-        self.unloaded = true;
         self.run_ended(cx);
+    }
+
+    pub(crate) fn snapshot(&self) -> bool {
+        self.unloaded && self.is_listed() && !self.holds()
     }
 
     /// Whether [`Self::unload`] was called, for UI tests.
@@ -1330,6 +1373,7 @@ impl SessionView {
         if !self.follows_again() {
             return None;
         }
+        self.unloaded = false;
         self.follow_asked();
         self.reported = None;
         self.command_refresh.reattached();
@@ -1422,7 +1466,7 @@ impl SessionView {
     /// connects: unless its first attach failed, or it is an observed
     /// session whose events ended for good.
     pub(crate) fn follows_again(&self) -> bool {
-        !self.unloaded && !self.failed_to_attach()
+        (!self.unloaded || self.is_listed()) && !self.failed_to_attach()
     }
 
     /// Whether the app may stop following the session while it is off
@@ -1986,9 +2030,15 @@ impl SessionView {
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let ended = self.session.ended_turn().cloned();
+        let steer = Rc::new(steer);
+        self.in_flight.push(Rc::clone(&steer));
         cx.spawn_in(window, async move |this, cx| {
             let result = daemon.steer(&id, &steer).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.finish_message(&steer) {
+                    return;
+                }
+                let steer = Rc::unwrap_or_clone(steer);
                 match result {
                     Ok(accepted) => {
                         this.session.steer_sent(accepted, steer);
@@ -2027,10 +2077,16 @@ impl SessionView {
             self.hold(prompt, sent_after, window, cx);
             return;
         }
+        let prompt = Rc::new(prompt);
+        self.in_flight.push(Rc::clone(&prompt));
         let daemon = self.daemon.clone();
         cx.spawn_in(window, async move |this, cx| {
             let jobs = daemon.jobs().await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.finish_message(&prompt) {
+                    return;
+                }
+                let prompt = Rc::unwrap_or_clone(prompt);
                 let id = this.session.id();
                 // Only a turn under way or waiting for a person refuses one.
                 let listed = jobs.is_ok_and(|jobs| {

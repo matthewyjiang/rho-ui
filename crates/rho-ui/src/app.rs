@@ -3091,18 +3091,12 @@ impl RhoApp {
         let carried = match self.opened(&id) {
             // A click on a session that couldn't be opened tries again, with
             // what was typed in its closed composer.
-            Some(open)
-                if open.view.read(cx).failed_to_attach()
-                    && self
-                        .daemon(&id.machine)
-                        .is_some_and(|daemon| open.accepts(daemon)) =>
-            {
+            Some(open) if open.restored_from.is_none() && open.view.read(cx).failed_to_attach() => {
                 let typed = open
                     .view
                     .update(cx, |view, cx| view.take_message(window, cx));
-                let origin = open.restored_from.clone();
                 self.forget_session(&id, window, cx);
-                Some((typed, origin))
+                Some(typed)
             }
             Some(open) => {
                 let view = open.view.clone();
@@ -3152,10 +3146,10 @@ impl RhoApp {
         let origin = if selection == Selection::Restore {
             view.update(cx, |view, _| view.watch());
             daemon.info().identity().map(|identity| identity.id.clone())
-        } else if let Some((typed, origin)) = carried {
-            view.update(cx, |view, cx| view.carry_message(typed, window, cx));
-            origin
         } else {
+            if let Some(typed) = carried {
+                view.update(cx, |view, cx| view.carry_message(typed, window, cx));
+            }
             None
         };
         let open = self.insert_session(id.clone(), view.clone(), window, cx);
@@ -3178,9 +3172,13 @@ impl RhoApp {
                 if selection == Selection::Restore
                     && this.is_current(&id.machine, epoch)
                     && attached.is_err()
-                    && this
-                        .opened(&id)
-                        .is_some_and(|open| open.view.read(cx).untouched_replay(cx))
+                    && this.opened(&id).is_some_and(|open| {
+                        open.view.read(cx).untouched_replay(cx)
+                            && !this
+                                .sessions
+                                .iter()
+                                .any(|other| other.view.read(cx).descends_from(&open.view, cx))
+                    })
                 {
                     this.forget_session(&id, window, cx);
                     this.sidebar
@@ -3311,9 +3309,13 @@ impl RhoApp {
             |this, view, event: &SessionEvent, window, cx| match event {
                 SessionEvent::LiveChanged => {
                     if view.read(cx).is_listed() {
-                        let live = view.read(cx).live();
-                        this.sidebar
-                            .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
+                        this.sidebar.update(cx, |sidebar, cx| {
+                            if view.read(cx).snapshot() {
+                                sidebar.snapshot(view.read(cx).key(), cx);
+                            } else {
+                                sidebar.set_live(view.read(cx).live(), cx);
+                            }
+                        });
                         if this.limits.is_none()
                             && matches!(&this.pane, Pane::Session(active) if active == view)
                         {

@@ -432,6 +432,10 @@ pub(crate) struct SidebarView {
     /// Whether the window has the focus, as its last change said: the
     /// session on screen counts as seen only while it does.
     focus: Focus,
+    /// An unloaded replay can acknowledge its displayed completion once,
+    /// never a newer completion the job feed learns about afterwards.
+    snapshot: Option<SessionKey>,
+    snapshot_seen: bool,
     /// The listed draft on screen.
     active_draft: Option<EntityId>,
     limits_open: bool,
@@ -558,6 +562,8 @@ impl SidebarView {
             saved_filter: state.filter,
             leads_fold: state.leads,
             focus: Focus::Focused,
+            snapshot: None,
+            snapshot_seen: false,
             active_draft: None,
             limits_open: false,
             hover: None,
@@ -754,6 +760,14 @@ impl SidebarView {
             .map(|(id, seen)| (SessionKey::new(machine.clone(), id.clone()), *seen))
             .collect();
         let changed = self.list.set_seen(machine, seen);
+        if changed
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|id| &id.machine == machine)
+        {
+            self.snapshot_seen = true;
+        }
         if self.mark_active_seen(cx) || changed {
             self.rebuild(cx);
         }
@@ -768,6 +782,9 @@ impl SidebarView {
 
     /// Records an open session's title, activity and added directories.
     pub(crate) fn set_live(&mut self, live: LiveSession, cx: &mut Context<'_, Self>) {
+        if self.snapshot.as_ref() == Some(&live.id) {
+            self.snapshot = None;
+        }
         let place = Place::new(live.id.machine.clone(), live.cwd.clone());
         let (workspace, added) = self.workspaces.update(cx, |workspaces, cx| {
             let added = (live.added_dirs.as_deref())
@@ -776,6 +793,14 @@ impl SidebarView {
         });
         if self.list.set_live(live, workspace, added, time::now_unix()) {
             self.rebuild(cx);
+        }
+    }
+
+    pub(crate) fn snapshot(&mut self, id: SessionKey, cx: &mut Context<'_, Self>) {
+        if self.snapshot.as_ref() != Some(&id) {
+            self.snapshot_seen = self.list.on_screen() == Some(&id);
+            self.forget_live(&id, cx);
+            self.snapshot = Some(id);
         }
     }
 
@@ -866,6 +891,12 @@ impl SidebarView {
     /// its daemon, which keeps Done for every client. Returns whether it
     /// was Done; the list needs a rebuild after it.
     fn see_on_screen(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.snapshot.is_some() && self.snapshot.as_ref() == self.list.on_screen() {
+            if self.snapshot_seen {
+                return false;
+            }
+            self.snapshot_seen = true;
+        }
         let id = self.list.mark_on_screen_seen();
         let seen = id.is_some();
         if let Some(id) = id {

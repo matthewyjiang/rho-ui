@@ -107,6 +107,9 @@ impl SessionView {
         if let Writer::Observing { join } = &mut self.writer {
             *join = true;
         } else if self.is_listed() && self.writer == Writer::Observer {
+            if self.failed_to_attach() {
+                self.loading = super::Loading::Attaching;
+            }
             self.writer = Writer::Joining { requested: false };
             return true;
         }
