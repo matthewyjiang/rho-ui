@@ -196,7 +196,7 @@ fn audio_config(entry: &[u8]) -> Result<&[u8]> {
     let esds = child(tail(entry, 28)?, b"esds")?;
     let cookie = tail(esds, 4)?;
     let es = descriptor(cookie, 3)?;
-    if es.get(2) != Some(&0) {
+    if es.get(2).ok_or(Invalid)? & 0xe0 != 0 {
         return Err(Unsupported);
     }
     let config = descriptor(tail(es, 3)?, 4)?;
