@@ -235,6 +235,7 @@ fn a_long_plugin_row_is_capped_and_shows_all_in_a_dialog() {
 
     let pstack = listed(&ui, None, PluginScope::User, "pstack").expect("pstack is installed");
     let skill = pstack.skills.last().expect("pstack provides skills");
+    ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input(skill, cx));
     ui.wait_until("matching plugin by skill", |window, _, _| {
         is_visible(window, all) && window.try_find("plugin-details-user-notes").is_none()
