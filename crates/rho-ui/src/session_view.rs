@@ -1510,7 +1510,14 @@ impl SessionView {
         match self.outgoing.take() {
             Some(Outgoing::Waiting { prompt, .. }) => {
                 self.give_back(prompt, window, cx);
-                self.unjoin();
+                // A stall returns the file but the issued attach still answers
+                // if this link recovers. It no longer has a message to send.
+                if !(self.is_listed()
+                    && matches!(self.link, Link::Waiting(_))
+                    && matches!(self.writer, Writer::Joining { requested: true }))
+                {
+                    self.unjoin();
+                }
                 self.after_change(window, cx);
             }
             other => self.outgoing = other,
@@ -2680,7 +2687,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let entries = link_menu::entries(link, self.link_here(cx));
+        let mut here = self.link_here(cx);
+        here.browser &= !self.awaiting_join();
+        let entries = link_menu::entries(link, here);
         let view = cx.entity().downgrade();
         let on_pick: link_menu::PickHandler = Rc::new(move |pick, window, cx| {
             let _ = view.update(cx, |this, cx| this.pick(pick, window, cx));
@@ -2692,6 +2701,10 @@ impl SessionView {
     /// Does what a link's click, or its menu, picked.
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<'_, Self>) {
         match pick {
+            Pick::Panel(PanelRequest::Page(_)) if self.awaiting_join() => {
+                self.error = self.lacks(Surface::Browser).map(String::from);
+                cx.notify();
+            }
             Pick::Panel(request) => cx.emit(SessionEvent::Panel(request)),
             Pick::Desktop(act) => link_menu::act(act, self.transcript.links(), window, cx),
         }
