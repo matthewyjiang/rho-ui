@@ -81,7 +81,11 @@ fn high_profile_level_1_1_timeline() {
         assert_eq!(&bytes[start + 1..start + 4], &[100, 0, 9]);
         bytes[start + 3] = 11;
     }
-    if let Err(error @ Error::Unavailable(_)) = rho_ui_media::check_support() {
+    if let Err(error) = rho_ui_media::check_support() {
+        assert!(
+            matches!(error, Error::Unavailable(_)),
+            "system initialization failed: {error:?}"
+        );
         assert_eq!(Clip::decode(&bytes, LIMITS).unwrap_err(), error);
         writeln!(std::io::stderr(), "Level 1.1 NOT DECODED: {error:?}").unwrap();
         return;
