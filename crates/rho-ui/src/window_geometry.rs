@@ -162,6 +162,11 @@ impl Geometry {
             };
             let area = work_area(display.as_ref());
             if compositor == "X11" {
+                // Hidden X11 windows lose the maximized flag, even when
+                // the window manager is just reconfiguring a minimized one.
+                if !window.is_visible() {
+                    return;
+                }
                 // X11 sends geometry and mode separately. Let both arrive
                 // before replacing the normal rectangle for this frame.
                 if !state.queue_x11(area, window.bounds(), bounds) {
@@ -206,6 +211,7 @@ impl Placement {
             next.normal = if latest.size == frame.size {
                 prior
             } else {
+                self.x11_sizes.set((latest, latest));
                 latest
             };
         }
@@ -322,10 +328,12 @@ mod tests {
             db: db.clone(),
             last: Cell::new(saved),
             pending: Cell::new(None),
-            x11_sizes: Cell::new((normal, normal)),
+            x11_sizes: Cell::new((rect(10., 10., 830., 550.), normal)),
         };
         state.queue_x11(area, normal, WindowBounds::Maximized(normal));
         state.queue_x11(area, area, WindowBounds::Maximized(area));
+        state.flush();
+        state.queue_x11(area, normal, WindowBounds::Maximized(normal));
         state.flush();
         assert_eq!(
             state.last.get().fit(area, Size::default(), "X11"),
