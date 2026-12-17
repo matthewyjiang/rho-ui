@@ -256,3 +256,27 @@ fn gaps_and_drift() {
             && !is_visible(w, "usage-empty")
     });
 }
+
+/// A reconnect can make the selected route the second alias in machine order.
+/// A new period still reads that route, not the newly arrived alias.
+#[test]
+fn keep_explicit_route_on_reconnect() {
+    let (mut ui, remote) = open("usage-reconnect", 2);
+    ui.fake().answer_usage(Some(week(1)));
+    remote.answer_usage(Some(week(0)));
+    tab(&mut ui, "monitor", 1);
+    ui.wait_for_label("usage-total", "$145.80");
+    ui.click("usage-machine");
+    click_menu_item(&mut ui, "Studio");
+    ui.wait_for_label("usage-total", "$89.20");
+    let alias = DaemonId::new("00000000-0000-4000-8000-000000000002").unwrap();
+    ui.fake().set_identity(DaemonIdentity::new(alias, "Alias"));
+    let before = ui.fake().limits_reads().len();
+    ui.fake().restart();
+    ui.wait_for_daemon("new connection", |f| f.limits_reads().len() > before);
+    remote.answer_usage(Some(empty(Period::Days30)));
+    tab(&mut ui, "usage-range", 2);
+    ui.wait_until("Studio answered", |w, _, _| is_visible(w, "usage-empty"));
+    assert_eq!(remote.usage_reads(), [Period::Days7, Period::Days30]);
+    assert_eq!(ui.fake().usage_reads(), [Period::Days7]);
+}

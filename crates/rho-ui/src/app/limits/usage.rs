@@ -70,7 +70,12 @@ impl Usage {
                 .is_some_and(|r| Rc::ptr_eq(&r.binding, &read.binding))
                 && machines.get(id).is_some()
         });
-        let ids: Vec<_> = machines.iter().map(|m| m.id.clone()).collect();
+        // A new period keeps the chosen route, even if an earlier machine
+        // in the list reconnected to the same home in the meantime.
+        let mut ids: Vec<_> = machines.iter().map(|m| m.id.clone()).collect();
+        if let Some(selected) = &self.machine {
+            ids.sort_by_key(|id| id != selected);
+        }
         for id in &ids {
             if id.linked_daemon().is_some() {
                 continue;
@@ -121,11 +126,9 @@ impl Batch {
         cx: &App,
     ) -> Option<&'a SharedString> {
         let route = self.alias_of(id, app, cx)?;
-        let read = self.reads.get(route)?;
+        let (original, _) = app.limits_connection(route, cx)?;
         let (daemon, _) = app.limits_connection(id, cx)?;
-        if !app.current_binding(&read.binding, cx)
-            || read.binding.daemon.info().identity()?.id != daemon.info().identity()?.id
-        {
+        if original.info().identity()?.id != daemon.info().identity()?.id {
             return None;
         }
         machines
