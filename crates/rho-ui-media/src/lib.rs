@@ -39,6 +39,15 @@ pub enum Error {
     },
     /// Missing OS component, distinct from a decoder rejecting the input.
     Unavailable(&'static str),
+    /// A native output did not fill the required format or presentation range.
+    OutputSize {
+        /// Which output failed validation.
+        stream: &'static str,
+        /// Expected byte count or remaining capacity.
+        expected: usize,
+        /// Bytes actually supplied.
+        received: usize,
+    },
     /// A native decoder failed or returned unexpected output.
     Decode(i32),
 }

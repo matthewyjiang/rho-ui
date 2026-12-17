@@ -103,7 +103,7 @@ int rho_media_support() {
     return ok;
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, uint8_t *nv12, int16_t *pcm) {
+int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, uint8_t *nv12, int16_t *pcm, OutputError *) {
     Codec api;
     if (auto rc = api.status(); rc != ok) return rc;
     const size_t pixels = size_t(w) * h;
@@ -137,5 +137,5 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, u
 }
 #else
 int rho_media_support() { return no_headers; }
-int rho_media_decode(uint16_t, uint16_t, size_t, Track, Track, uint8_t *, int16_t *) { return no_headers; }
+int rho_media_decode(uint16_t, uint16_t, size_t, Track, Track, uint8_t *, int16_t *, OutputError *) { return no_headers; }
 #endif

@@ -19,9 +19,10 @@ struct Platform {
     API(MFCreateMediaType);
     API(MFCreateSample);
     API(MFCreateMemoryBuffer);
+    API(MFCreateAlignedMemoryBuffer);
 #undef API
     ~Platform() { if (module) FreeLibrary(module); }
-    bool present() const { return MFStartup && MFShutdown && MFCreateMediaType && MFCreateSample && MFCreateMemoryBuffer; }
+    bool present() const { return MFStartup && MFShutdown && MFCreateMediaType && MFCreateSample && MFCreateMemoryBuffer && MFCreateAlignedMemoryBuffer; }
 };
 
 #define TRY(expr) do { HRESULT result_ = (expr); if (FAILED(result_)) return result_; } while (0)
@@ -58,6 +59,11 @@ struct Decoder {
     size_t capacity;
     size_t used = 0;
     uint16_t width, height;
+    OutputError *error;
+    HRESULT mismatch(size_t expected, size_t actual) const {
+        *error = {expected, actual, video() ? 1 : 2};
+        return MF_E_INVALID_STREAM_DATA;
+    }
     bool video() const { return width != 0; }
 
     HRESULT configure(Packet config) {
@@ -130,7 +136,11 @@ struct Decoder {
         if (!(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
             ComPtr<IMFMediaBuffer> buffer;
             TRY(api.MFCreateSample(&sample));
-            TRY(api.MFCreateMemoryBuffer(info.cbSize, &buffer));
+            if (info.cbAlignment) {
+                TRY(api.MFCreateAlignedMemoryBuffer(info.cbSize, info.cbAlignment - 1, &buffer));
+            } else {
+                TRY(api.MFCreateMemoryBuffer(info.cbSize, &buffer));
+            }
             TRY(sample->AddBuffer(buffer.Get()));
             output.pSample = sample.Get();
         }
@@ -139,30 +149,33 @@ struct Decoder {
         if (output.pEvents) output.pEvents->Release();
         if (!sample) sample.Attach(output.pSample);
         if (FAILED(rc)) return rc;
-        if (!sample) return E_UNEXPECTED;
+        if ((output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)
+            return MF_E_TRANSFORM_NEED_MORE_INPUT;
+        if (!sample) return MF_E_INVALID_STREAM_DATA;
         ComPtr<IMFMediaBuffer> buffer;
         TRY(sample->ConvertToContiguousBuffer(&buffer));
         BYTE *data;
         DWORD n;
         TRY(buffer->Lock(&data, nullptr, &n));
-        bool valid = n && n <= capacity - used && (!video() || n == size_t(width)*height*3/2);
+        size_t limit = video() ? size_t(width)*height*3/2 : capacity - used;
+        bool valid = n && n <= capacity - used && (!video() || n == limit);
         if (valid) {
             memcpy(dest + used, data, n);
             used += n;
         }
         TRY(buffer->Unlock());
-        return valid ? S_OK : E_UNEXPECTED;
+        return valid ? S_OK : mismatch(limit, n);
     }
 
     HRESULT decode(Track track, size_t period) {
         TRY(configure(track.config));
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
-        LONGLONG duration = LONGLONG(period) * 10000000 / 48000;
+        auto pts = [period](size_t i) { return LONGLONG(i * period) * 10000000 / 48000; };
         for (size_t i = 0; i <= track.count; ++i) {
             if (i < track.count) {
                 auto *config = video() && i == 0 ? &track : nullptr;
-                TRY(feed(track.packets[i], config, LONGLONG(i)*duration, duration));
+                TRY(feed(track.packets[i], config, pts(i), pts(i+1)-pts(i)));
             } else {
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
                 TRY(transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
@@ -178,14 +191,14 @@ struct Decoder {
                 TRY(rc);
             }
         }
-        return used == capacity ? S_OK : E_UNEXPECTED;
+        return used == capacity ? S_OK : mismatch(capacity, used);
     }
 };
 
 int decode(const Platform &api, Track video, Track audio, uint16_t w, uint16_t h,
-           size_t period, uint8_t *nv12, int16_t *pcm) {
-    Decoder pictures{api, {}, nv12, size_t(w)*h*3/2*video.count, 0, w, h};
-    Decoder sound{api, {}, reinterpret_cast<uint8_t *>(pcm), audio.count*2048, 0, 0, 0};
+           size_t period, uint8_t *nv12, int16_t *pcm, OutputError *error) {
+    Decoder pictures{api, {}, nv12, size_t(w)*h*3/2*video.count, 0, w, h, error};
+    Decoder sound{api, {}, reinterpret_cast<uint8_t *>(pcm), audio.count*2048, 0, 0, 0, error};
     HRESULT rc = CoCreateInstance(__uuidof(CMSH264DecoderMFT), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pictures.transform));
     if (rc == REGDB_E_CLASSNOTREG) return no_avc;
     TRY(rc);
@@ -198,14 +211,14 @@ int decode(const Platform &api, Track video, Track audio, uint16_t w, uint16_t h
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track video, Track audio, uint8_t *nv12, int16_t *pcm) {
+int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track video, Track audio, uint8_t *nv12, int16_t *pcm, OutputError *error) {
     Platform api;
     if (!api.module) return no_mf;
     if (!api.present()) return failed;
     TRY(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     int rc = api.MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (SUCCEEDED(rc)) {
-        rc = decode(api, video, audio, w, h, period, nv12, pcm);
+        rc = decode(api, video, audio, w, h, period, nv12, pcm, error);
         api.MFShutdown();
     }
     CoUninitialize();
@@ -213,5 +226,5 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track video, Track a
 }
 
 int rho_media_support() {
-    return rho_media_decode(0, 0, 0, {}, {}, nullptr, nullptr);
+    return rho_media_decode(0, 0, 0, {}, {}, nullptr, nullptr, nullptr);
 }

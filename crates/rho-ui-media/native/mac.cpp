@@ -8,7 +8,7 @@ template <typename T> struct Owned {
     ~Owned() { if (value) CFRelease(value); }
 };
 
-struct Picture {
+struct DecodedImage {
     size_t width, height;
     uint8_t *output;
     bool received = false;
@@ -16,7 +16,7 @@ struct Picture {
 
 void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
              CMTime, CMTime) {
-    auto &picture = *static_cast<Picture *>(ctx);
+    auto &picture = *static_cast<DecodedImage *>(ctx);
     if (status || !image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
         CVPixelBufferGetWidth(image) != picture.width || CVPixelBufferGetHeight(image) != picture.height ||
         CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
@@ -33,7 +33,7 @@ void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBuffe
     picture.received = true;
 }
 
-int pictures(Track track, Picture &picture) {
+int pictures(Track track, DecodedImage &picture) {
     Packet sps = track.sps, pps = track.pps;
     const uint8_t *sets[] = {sps.data, pps.data};
     const size_t sizes[] = {sps.len, pps.len};
@@ -116,8 +116,8 @@ int sound(Track track, int16_t *pcm) {
 // The frameworks are part of macOS. Format/session errors are not absence.
 int rho_media_support() { return ok; }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, uint8_t *nv12, int16_t *pcm) {
-    Picture picture{w, h, nv12};
+int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, uint8_t *nv12, int16_t *pcm, OutputError *) {
+    DecodedImage picture{w, h, nv12};
     int status = pictures(video, picture);
     return status ? status : sound(audio, pcm);
 }

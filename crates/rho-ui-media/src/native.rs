@@ -34,6 +34,14 @@ fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8]) -> Track {
     }
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct OutputError {
+    requested: usize,
+    received: usize,
+    stream: i32,
+}
+
 unsafe extern "C" {
     fn rho_media_support() -> i32;
     fn rho_media_decode(
@@ -44,6 +52,7 @@ unsafe extern "C" {
         audio: Track,
         nv12: *mut u8,
         pcm: *mut i16,
+        error: *mut OutputError,
     ) -> i32;
 }
 
@@ -56,6 +65,7 @@ pub(super) fn decode(movie: &Movie<'_>, video: &mut [u8], audio: &mut [i16]) -> 
     {
         return Err(Error::Invalid);
     }
+    let mut error = OutputError::default();
     // SAFETY: native/media.h borrows these packet tables and their backing
     // bytes synchronously, writing at most one fixed-size output per packet.
     let result = unsafe {
@@ -67,8 +77,16 @@ pub(super) fn decode(movie: &Movie<'_>, video: &mut [u8], audio: &mut [i16]) -> 
             track(&samples, movie.asc, &[], &[]),
             video.as_mut_ptr(),
             audio.as_mut_ptr(),
+            &raw mut error,
         )
     };
+    if error.stream != 0 {
+        return Err(Error::OutputSize {
+            stream: if error.stream == 1 { "NV12" } else { "PCM" },
+            expected: error.requested,
+            received: error.received,
+        });
+    }
     status(result)
 }
 
