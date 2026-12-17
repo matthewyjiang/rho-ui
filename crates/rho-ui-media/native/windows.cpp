@@ -49,6 +49,10 @@ bool annex_b(Packet src, const Track &track, bool first, BYTE *dest, DWORD &writ
         memcpy(dest + written, "\0\0\0\1", 4);
         written += 4;
         memcpy(dest + written, nal.data, nal.len);
+        // The inbox MFT drains High profile Level 1b (level_idc 9) without
+        // a picture. Signal the enclosing Level 1.1 on the copied SPS only.
+        if (nal.len >= 4 && (nal.data[0] & 31) == 7 && nal.data[1] == 100 && nal.data[3] == 9)
+            dest[written + 3] = 11;
         written += DWORD(nal.len);
     };
     size_t start = 0;
