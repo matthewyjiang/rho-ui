@@ -39,8 +39,14 @@ pub enum Error {
     Unavailable(&'static str),
     /// A transform failed or did not fill the required format or presentation range.
     Output {
-        /// Original native error code.
-        code: i32,
+        /// Transform operation or local validation step that failed.
+        stage: &'static str,
+        /// Original failed HRESULT, absent for a local validation error.
+        code: Option<i32>,
+        /// Number of packets accepted before the failure.
+        accepted: usize,
+        /// Last reported minimum input buffer size in bytes.
+        minimum_input: u32,
         /// Which output failed validation.
         stream: &'static str,
         /// Expected byte count, stride or remaining capacity.

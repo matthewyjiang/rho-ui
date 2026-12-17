@@ -21,6 +21,9 @@ enum Status { ok, no_arch, no_library, no_avc, no_aac, no_mf, failed };
 struct OutputError {
     size_t requested, received;
     uint32_t stride, stream_flags, changes, events;
+    uint32_t minimum_input, local;
+    size_t accepted;
+    const char *stage; // Static ASCII literal, never media-derived.
 };
 
 // All memory is borrowed until return. Zero packets preflight the selected

@@ -62,11 +62,45 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
         return;
     }
     let clip = Clip::decode(BARS, LIMITS).expect("requires the system H.264 and AAC decoders");
-    assert_eq!(clip.dimensions(), (128, 96));
+    assert_timeline(&clip);
+    writeln!(
+        std::io::stderr(),
+        "AVC/AAC: 8 NV12 markers and 48000 PCM samples aligned; seeks 4,2,0"
+    )
+    .unwrap();
+}
+
+/// The same High profile pictures fit both Level 1b and Level 1.1. Some
+/// decoders treat their SPS level codes differently, even at the same size.
+#[test]
+fn high_profile_level_1_1_timeline() {
+    let mut bytes = BARS.to_vec();
+    let avcc = bytes.windows(4).position(|name| name == b"avcC").unwrap() + 4;
+    // Keep the record and its single SPS consistent; no picture data changes.
+    for start in [avcc, avcc + 8] {
+        assert_eq!(&bytes[start + 1..start + 4], &[100, 0, 9]);
+        bytes[start + 3] = 11;
+    }
+    if let Err(error @ Error::Unavailable(_)) = rho_ui_media::check_support() {
+        assert_eq!(Clip::decode(&bytes, LIMITS).unwrap_err(), error);
+        writeln!(std::io::stderr(), "Level 1.1 NOT DECODED: {error:?}").unwrap();
+        return;
+    }
+    let clip = Clip::decode(&bytes, LIMITS).expect("High profile Level 1.1");
+    assert_timeline(&clip);
+    writeln!(
+        std::io::stderr(),
+        "Level 1.1: 8 NV12 and PCM markers aligned"
+    )
+    .unwrap();
+}
+
+fn assert_timeline(clip: &Clip) {
+    assert_eq!(clip.dimensions(), (128, 96), "coded frame size");
     for k in (0..8).chain([4, 2, 0]) {
-        let position = clip.at(k * 6000).unwrap();
-        assert_eq!(position.pcm.len(), 48000 - k * 6000);
-        assert_eq!(position.nv12.len(), 128 * 96 * 3 / 2);
+        let position = clip.at(k * 6000).expect("frame boundary");
+        assert_eq!(position.pcm.len(), 48000 - k * 6000, "PCM length");
+        assert_eq!(position.nv12.len(), 128 * 96 * 3 / 2, "packed NV12 length");
         // Both chroma planes are constant neutral gray, even across the bar.
         assert!(
             position.nv12[128 * 96..].iter().all(|&c| c == 128),
@@ -93,16 +127,15 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
             "quiet half at {k}/8 s"
         );
         let at = k * 6000 + 5999;
-        let interior = clip.at(at).unwrap();
-        assert_eq!(interior.nv12, position.nv12);
-        assert_eq!(interior.pcm, &clip.at(0).unwrap().pcm[at..]);
+        let interior = clip.at(at).expect("last sample of frame");
+        assert_eq!(interior.nv12, position.nv12, "seek within frame");
+        assert_eq!(
+            interior.pcm,
+            &clip.at(0).expect("start").pcm[at..],
+            "PCM seek"
+        );
     }
-    assert!(clip.at(48000).is_none());
-    writeln!(
-        std::io::stderr(),
-        "AVC/AAC: 8 NV12 markers and 48000 PCM samples aligned; seeks 4,2,0"
-    )
-    .unwrap();
+    assert!(clip.at(48000).is_none(), "seek at end");
 }
 
 /// A short last packet leaves a full decoder block, but its padding isn't audio.

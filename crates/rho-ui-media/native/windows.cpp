@@ -43,7 +43,7 @@ struct Platform {
 #define TRY(expr) do { HRESULT result_ = (expr); if (FAILED(result_)) return result_; } while (0)
 
 // The inbox transform consumes Annex B, not the length-prefixed MP4 NALs.
-HRESULT annex_b(Packet src, const Track *config, BYTE *dest, DWORD &written, bool &keyframe) {
+bool annex_b(Packet src, const Track &track, bool first, BYTE *dest, DWORD &written, bool &keyframe) {
     written = 0;
     auto append = [&](Packet nal) {
         memcpy(dest + written, "\0\0\0\1", 4);
@@ -51,21 +51,29 @@ HRESULT annex_b(Packet src, const Track *config, BYTE *dest, DWORD &written, boo
         memcpy(dest + written, nal.data, nal.len);
         written += DWORD(nal.len);
     };
-    if (config) {
-        append(config->sps);
-        append(config->pps);
-    }
+    size_t start = 0;
     for (size_t i = 0; i < src.len;) {
-        if (src.len - i < 4) return E_INVALIDARG;
+        if (src.len - i < 4) return false;
         auto *p = src.data + i;
         size_t n = (size_t(p[0]) << 24) | (size_t(p[1]) << 16) | (size_t(p[2]) << 8) | p[3];
         i += 4;
-        if (!n || n > src.len - i) return E_INVALIDARG;
-        if ((src.data[i] & 31) == 5) keyframe = true;
+        if (!n || n > src.len - i) return false;
+        int kind = src.data[i] & 31;
+        if (kind == 5) keyframe = true;
+        // An access-unit delimiter, if present, must precede parameter sets.
+        if (kind == 9 && i == 4) start = n + 4;
         append({src.data + i, n});
         i += n;
     }
-    return S_OK;
+    if (keyframe || first) {
+        DWORD extra = DWORD(8 + track.sps.len + track.pps.len);
+        memmove(dest + start + extra, dest + start, written - start);
+        written = DWORD(start);
+        append(track.sps);
+        append(track.pps);
+        written = DWORD(src.len) + extra;
+    }
+    return true;
 }
 
 struct Decoder {
@@ -76,10 +84,15 @@ struct Decoder {
     size_t used = 0;
     uint16_t width, height;
     OutputError *error;
+    HRESULT reject(const char *stage) const {
+        error->stage = stage;
+        error->local = 1;
+        return E_FAIL;
+    }
     HRESULT mismatch(size_t expected, size_t actual) const {
         error->requested = expected;
         error->received = actual;
-        return MF_E_INVALID_STREAM_DATA;
+        return reject(error->stage);
     }
     bool video() const { return width != 0; }
 
@@ -102,7 +115,7 @@ struct Decoder {
             TRY(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000));
             // HEAACWAVEINFO extension: raw AAC, unspecified profile, then ASC.
             BYTE user[17] = {0,0,0xfe};
-            if (config.len > sizeof(user)-12) return E_INVALIDARG;
+            if (config.len > sizeof(user)-12) return reject("AAC configuration");
             memcpy(user + 12, config.data, config.len);
             TRY(type->SetBlob(MF_MT_USER_DATA, user, DWORD(12 + config.len)));
         }
@@ -120,7 +133,7 @@ struct Decoder {
                 if (subtype != MFVideoFormat_NV12) continue;
                 UINT64 size;
                 TRY(type->GetUINT64(MF_MT_FRAME_SIZE, &size));
-                if (size != ((UINT64(width)<<32) | height)) return MF_E_INVALIDMEDIATYPE;
+                if (size != ((UINT64(width)<<32) | height)) return reject("frame dimensions");
             } else {
                 if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16 ||
                     MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != 1 ||
@@ -137,30 +150,38 @@ struct Decoder {
         }
     }
 
-    HRESULT feed(Packet packet, const Track *config, LONGLONG time, LONGLONG duration) {
+    HRESULT feed(Packet packet, const Track &track, LONGLONG time, LONGLONG duration) {
+        error->stage = "input buffer";
+        MFT_INPUT_STREAM_INFO info{};
+        TRY(transform->GetInputStreamInfo(0, &info));
+        error->minimum_input = info.cbSize;
+        size_t capacity = packet.len + (video() ? 8 + track.sps.len + track.pps.len : 0);
+        if (capacity > UINT32_MAX) return mismatch(UINT32_MAX, capacity);
+        DWORD size = capacity < info.cbSize ? info.cbSize : DWORD(capacity);
         ComPtr<IMFSample> sample;
         ComPtr<IMFMediaBuffer> buffer;
         TRY(api.MFCreateSample(&sample));
-        TRY(api.MFCreateMemoryBuffer(DWORD(packet.len + (config ? 8 + config->sps.len + config->pps.len : 0)), &buffer));
+        TRY(api.MFCreateAlignedMemoryBuffer(size, info.cbAlignment ? info.cbAlignment - 1 : 0, &buffer));
         BYTE *ptr;
         TRY(buffer->Lock(&ptr, nullptr, nullptr));
         DWORD written = DWORD(packet.len);
-        HRESULT rc = S_OK;
         bool keyframe = false;
-        if (video()) rc = annex_b(packet, config, ptr, written, keyframe);
-        else memcpy(ptr, packet.data, written);
+        bool valid = !video() || annex_b(packet, track, error->accepted == 0, ptr, written, keyframe);
+        if (!video()) memcpy(ptr, packet.data, written);
         TRY(buffer->Unlock());
-        TRY(rc);
+        if (!valid) return reject("Annex B conversion");
         TRY(buffer->SetCurrentLength(written));
         TRY(sample->AddBuffer(buffer.Get()));
         if (keyframe) TRY(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE));
         if (time == 0) TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
         TRY(sample->SetSampleTime(time));
         TRY(sample->SetSampleDuration(duration));
+        error->stage = "ProcessInput";
         return transform->ProcessInput(0, sample.Get(), 0);
     }
 
-    HRESULT pull() {
+    HRESULT pull(bool draining) {
+        error->stage = "output buffer";
         MFT_OUTPUT_STREAM_INFO info{};
         TRY(transform->GetOutputStreamInfo(0, &info));
         error->stream_flags = info.dwFlags;
@@ -178,6 +199,7 @@ struct Decoder {
             output.pSample = sample.Get();
         }
         DWORD status;
+        error->stage = draining ? "ProcessOutput (drain)" : "ProcessOutput";
         HRESULT rc = transform->ProcessOutput(0, 1, &output, &status);
         ComPtr<IMFCollection> events;
         events.Attach(output.pEvents);
@@ -186,14 +208,15 @@ struct Decoder {
         // NO_SAMPLE is a per-stream flag, not the end of a synchronous
         // drain. An event-only call consumed output and must be pumped again.
         if ((output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) {
-            if (!events) return MF_E_INVALID_STREAM_DATA;
+            if (!events) return reject("no sample or events");
             DWORD count;
             TRY(events->GetElementCount(&count));
-            if (!count || count > UINT32_MAX - error->events) return MF_E_INVALID_STREAM_DATA;
+            if (!count || count > UINT32_MAX - error->events) return reject("invalid event count");
             error->events += count;
             return S_FALSE;
         }
-        if (!sample) return MF_E_INVALID_STREAM_DATA;
+        if (!sample) return reject("missing sample");
+        error->stage = "output sample";
         ComPtr<IMFMediaBuffer> buffer;
         TRY(sample->ConvertToContiguousBuffer(&buffer));
         BYTE *data;
@@ -211,27 +234,32 @@ struct Decoder {
     }
 
     HRESULT decode(Track track, size_t period) {
+        error->stage = "configure";
         TRY(configure(track.config, period));
+        error->stage = "start";
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
         auto pts = [period](size_t i) { return LONGLONG(i * period) * 10000000 / 48000; };
         for (size_t i = 0; i <= track.count; ++i) {
             if (i < track.count) {
-                auto *config = video() && i == 0 ? &track : nullptr;
-                TRY(feed(track.packets[i], config, pts(i), pts(i+1)-pts(i)));
+                TRY(feed(track.packets[i], track, pts(i), pts(i+1)-pts(i)));
+                ++error->accepted;
             } else {
+                error->stage = "end of stream";
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
+                error->stage = "drain";
                 TRY(transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
             }
             bool changed = false;
             for (;;) {
-                HRESULT rc = pull();
+                HRESULT rc = pull(i == track.count);
                 if (rc == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
                 if (rc == S_FALSE) continue; // Consumed events, no sample.
                 if (rc == MF_E_TRANSFORM_STREAM_CHANGE) {
                     // This single, fixed-format stream can announce its format,
                     // but must then make progress before negotiating again.
-                    if (changed) return MF_E_INVALIDMEDIATYPE;
+                    if (changed) return reject("repeated format change");
+                    error->stage = "format change";
                     changed = true;
                     ++error->changes;
                     TRY(output_type());
@@ -241,6 +269,7 @@ struct Decoder {
                 changed = false;
             }
         }
+        error->stage = "incomplete after drain";
         return used == capacity ? S_OK : mismatch(capacity, used);
     }
 };

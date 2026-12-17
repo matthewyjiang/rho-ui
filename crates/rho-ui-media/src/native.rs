@@ -43,6 +43,10 @@ struct OutputError {
     stream_flags: u32,
     changes: u32,
     events: u32,
+    minimum_input: u32,
+    local: u32,
+    accepted: usize,
+    stage: *const std::ffi::c_char,
 }
 
 unsafe extern "C" {
@@ -105,9 +109,14 @@ pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16]) -> Result<(), Error> {
 
 impl OutputError {
     fn finish(self, result: i32, stream: &'static str) -> Result<(), Error> {
-        if self.requested != 0 || self.received != 0 {
+        if result != 0 && !self.stage.is_null() {
+            // SAFETY: the adapter sets this only to static ASCII literals, never input data.
+            let stage = unsafe { std::ffi::CStr::from_ptr(self.stage) };
             return Err(Error::Output {
-                code: result,
+                stage: stage.to_str().unwrap_or("unknown"),
+                code: (self.local == 0).then_some(result),
+                accepted: self.accepted,
+                minimum_input: self.minimum_input,
                 stream,
                 expected: self.requested,
                 received: self.received,
