@@ -887,13 +887,6 @@ impl SessionView {
         &self.daemon
     }
 
-    pub(crate) fn restored_from(&self) -> Option<rho_ui_core::DaemonId> {
-        if matches!(self.writer, Writer::Observing { .. }) {
-            return Some(self.daemon.info().identity()?.id.clone());
-        }
-        None
-    }
-
     pub(crate) fn untouched_replay(&self, cx: &App) -> bool {
         self.writer == (Writer::Observing { join: false }) && self.composer.read(cx).is_empty(cx)
     }
@@ -911,12 +904,17 @@ impl SessionView {
     }
 
     #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn retire(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.set_link(Link::Lost, window, cx);
+        self.give_back_opening(window, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn recover_composer(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<ComposerState>> {
-        self.set_link(Link::Lost, window, cx);
         if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
             self.give_back(Prompt::clone(prompt), window, cx);
         }

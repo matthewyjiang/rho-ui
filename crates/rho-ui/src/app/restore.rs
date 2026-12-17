@@ -41,42 +41,54 @@ impl Pending {
 }
 
 impl RhoApp {
-    /// The same address now serves another home. Free the row for an
-    /// explicit open, without taking any of the user's input there.
-    pub(super) fn retire_replaced_session(
+    /// The address changed, or now serves another home. Recover exactly
+    /// the family that forgetting the restored session will drop.
+    pub(super) fn retire_restored(
         &mut self,
         machine: &MachineId,
+        replacement: Option<&super::Daemon>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(daemon) = self.daemon(machine) else {
-            return;
-        };
-        let Some(old) = self
-            .sessions
-            .iter()
-            .find(|open| open.id.machine == *machine && !open.accepts(daemon))
-        else {
+        let Some(old) = self.sessions.iter().find(|open| {
+            open.id.machine == *machine
+                && open.restored_from.is_some()
+                && replacement.is_none_or(|daemon| !open.accepts(daemon))
+        }) else {
             return;
         };
         let id = old.id.clone();
-        let shown = matches!(&self.pane, Pane::Session(view) if *view == old.view);
-        let composer = old
-            .view
-            .update(cx, |view, cx| view.recover_composer(window, cx));
-        self.forget_session(&id, window, cx);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
-        if let Some(composer) = composer {
+        let family: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|open| open.view == old.view || open.view.read(cx).descends_from(&old.view, cx))
+            .map(|open| open.view.clone())
+            .collect();
+        // Return unsent side questions before taking their parent's composer.
+        for view in family.iter().rev() {
+            view.update(cx, |view, cx| view.retire(window, cx));
+        }
+        let mut shown = None;
+        for view in family {
+            let Some(composer) = view.update(cx, |view, cx| view.recover_composer(window, cx))
+            else {
+                continue;
+            };
             let draft = self.recover_upload(
                 composer,
                 super::Pick::NoProject(MachineId::local()),
                 window,
                 cx,
             );
-            if shown {
-                self.replace_pane(Pane::Draft(draft), window, cx);
+            if matches!(&self.pane, Pane::Session(active) if *active == view) {
+                shown = Some(draft);
             }
+        }
+        self.forget_session(&id, window, cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
+        if let Some(draft) = shown {
+            self.replace_pane(Pane::Draft(draft), window, cx);
         }
     }
 

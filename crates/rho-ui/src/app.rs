@@ -1259,6 +1259,8 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        #[cfg(not(target_family = "wasm"))]
+        self.retire_restored(machine, None, window, cx);
         let shown = match &self.pane {
             Pane::Session(view) => view.read(cx).key().machine == *machine,
             Pane::Draft(_) | Pane::Empty => false,
@@ -1697,7 +1699,9 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         #[cfg(not(target_family = "wasm"))]
-        self.retire_replaced_session(machine, window, cx);
+        if let Some(daemon) = self.daemon(machine).cloned() {
+            self.retire_restored(machine, Some(&daemon), window, cx);
+        }
         // The connection that one let go was followed in is gone, and with
         // it what its detach waited on.
         for open in &mut self.sessions {
@@ -3096,8 +3100,9 @@ impl RhoApp {
                 let typed = open
                     .view
                     .update(cx, |view, cx| view.take_message(window, cx));
+                let origin = open.restored_from.clone();
                 self.forget_session(&id, window, cx);
-                Some(typed)
+                Some((typed, origin))
             }
             Some(open) => {
                 let view = open.view.clone();
@@ -3144,13 +3149,18 @@ impl RhoApp {
             .with_pull_requests(prs, cx)
             .with_session_list(sidebar, cx)
         });
-        if selection == Selection::Restore {
+        let origin = if selection == Selection::Restore {
             view.update(cx, |view, _| view.watch());
-        }
-        if let Some(typed) = carried {
+            daemon.info().identity().map(|identity| identity.id.clone())
+        } else if let Some((typed, origin)) = carried {
             view.update(cx, |view, cx| view.carry_message(typed, window, cx));
-        }
-        let attempt = self.insert_session(id.clone(), view.clone(), window, cx);
+            origin
+        } else {
+            None
+        };
+        let open = self.insert_session(id.clone(), view.clone(), window, cx);
+        open.restored_from = origin;
+        let attempt = Rc::clone(&open.follow);
         self.show(Pane::Session(view), window, cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -3294,7 +3304,7 @@ impl RhoApp {
         view: Entity<SessionView>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Rc<()> {
+    ) -> &mut OpenSession {
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -3385,16 +3395,14 @@ impl RhoApp {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
         }
-        let follow = Rc::new(());
-        self.sessions.push(OpenSession {
+        self.sessions.push_mut(OpenSession {
             id,
-            follow: Rc::clone(&follow),
-            restored_from: view.read(cx).restored_from(),
+            follow: Rc::new(()),
+            restored_from: None,
             view,
             let_go: None,
             _subscription: subscription,
-        });
-        follow
+        })
     }
 
     /// What the app follows of the onboarding: its steps, which it draws,
