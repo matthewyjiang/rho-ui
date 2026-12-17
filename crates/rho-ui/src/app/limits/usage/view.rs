@@ -45,6 +45,20 @@ impl Usage {
         )
     }
 
+    fn dates(&self, report: &Report) -> String {
+        let edges = report.grid().edges();
+        let end = edges.last().expect("exclusive end");
+        format!(
+            "{} – {} UTC",
+            edges[0].format(if self.range == Range::Day {
+                "%b %-d %H:%M"
+            } else {
+                "%b %-d"
+            }),
+            end.format("%b %-d, %Y %H:%M")
+        )
+    }
+
     fn mode(&self, cx: &Context<'_, RhoApp>) -> TabBar {
         TabBar::new("usage-metric")
             .segmented()
@@ -157,37 +171,32 @@ impl Usage {
             .when(width < 35., gpui_kit::Styled::py_2)
             .gap(gap)
             .child(self.controls(&machines, report, cx));
-        if !overview.notices.is_empty() {
-            let mut label = overview.notices.join(" · ");
+        let has_notices = !overview.notices.is_empty();
+        if has_notices {
             let partial = overview.missing && overview.received > 0;
-            if partial {
-                label = format!("Partial · {label}");
-            }
             body = body.child(
-                div()
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_sm()
                     .id(if partial {
                         "usage-partial"
                     } else {
                         "usage-status"
                     })
                     .test_support()
-                    .aria_label(label.clone())
-                    .text_sm()
-                    .child(label),
+                    .when(partial, |v| v.child("Partial ·"))
+                    .children(overview.notices.into_iter().map(|(id, label)| {
+                        div()
+                            .id(SharedString::from(id))
+                            .test_support()
+                            .aria_label(label.clone())
+                            .child(label)
+                    })),
             );
         }
         if overview.received > 0 {
-            let edges = report.grid().edges();
-            let end = edges.last().expect("exclusive end");
-            let dates = format!(
-                "{} – {} UTC",
-                edges[0].format(if self.range == Range::Day {
-                    "%b %-d %H:%M"
-                } else {
-                    "%b %-d"
-                }),
-                end.format("%b %-d, %Y %H:%M")
-            );
+            let dates = self.dates(report);
             let mode = self.mode(cx);
             body = body.child(
                 h_flex()
@@ -216,7 +225,7 @@ impl Usage {
                     .child(Separator::horizontal())
                     .child(details(&selected, self.metric, cx));
             }
-        } else if overview.notices.is_empty() {
+        } else if !has_notices {
             body = body.child("Machine unavailable");
         }
         Some(

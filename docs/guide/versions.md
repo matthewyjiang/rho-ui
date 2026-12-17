@@ -18,5 +18,6 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.19 | [Commands added mid-session](./commands). [Signing an MCP server in](./mcp-sign-in) with OAuth. [Adding every linked machine](./adding-linked-machines). [Every linked machine at once](./every-linked-machine): linking a new machine with all of them, vouched devices, and revoking or removing on all of them. Devin's [platform](./runtimes), and Rho choosing Devin's repository. A new session on Devin or Antigravity opening in the mode set in it, not only in Rho's. |
 | 3.22 | [File uploads](./attachments#files-on-another-machine) to sessions on another machine, [usage limits](./limits) and [CLIProxyAPI quota](./providers#cliproxyapi-quota). |
 | 3.23 | [CLIProxyAPI setup](./providers#cliproxyapi) and optional local quota monitoring. |
+| 3.24 | [Usage history](./limits#usage-history) across connected machines. |
 
 Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

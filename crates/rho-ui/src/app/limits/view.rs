@@ -66,29 +66,18 @@ impl RhoApp {
             )
             .children(window_chrome::caption_room(window, cx));
         let page = v_flex().flex_1().min_w_0().h_full().child(bar);
-        #[cfg(test)]
         let page = page.child(limits.usage.tabs(cx));
         let machines = machine_names(self.machines.read(cx));
-        #[cfg(test)]
         if let Some(body) = limits.usage.body(self, &machines, width, cx) {
             return page.child(body).into_any_element();
         }
         let title = h_flex()
             .w_full()
             .max_w(CONTENT_WIDTH)
-            .justify_between()
+            .justify_end()
             .gap_2()
             .flex_wrap()
-            .pb_3();
-        #[cfg(test)]
-        let title = title.justify_end().pt_3();
-        #[cfg(not(test))]
-        let title = title.child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_xl()
-                .child("Limits"),
-        );
+            .py_3();
         let title = title.child(
             h_flex()
                 .min_w_0()

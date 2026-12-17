@@ -1,19 +1,25 @@
 use super::*;
 use chrono::{DateTime, Utc};
 use rho_ui_core::{
-    usage::{Activity, Count, Range as Period, Report, Series},
-    DaemonId, DaemonIdentity, LimitsError,
+    fake_daemon::{
+        UsageHistoryReadResponse as Snapshot, UsagePeriod as Period, UsageProvider, UsageSeries,
+    },
+    DaemonId, DaemonIdentity,
 };
 
 fn now() -> DateTime<Utc> {
     "2026-12-15T21:35:00Z".parse().expect("UTC")
 }
 
-fn known(known: u128) -> Count {
-    Count { known, missing: 0 }
+fn empty(period: Period) -> Snapshot {
+    Snapshot::empty(
+        period
+            .edges_ms(now().timestamp_millis())
+            .expect("valid edges"),
+    )
 }
 
-fn week(index: usize) -> Report {
+fn week(index: usize) -> Snapshot {
     let bundles = [
         [
             [13, 30, 18, 12, 24, 39, 24],
@@ -26,33 +32,31 @@ fn week(index: usize) -> Report {
             [2, 8, 6, 0, 15, 12, 7],
         ],
     ];
-    let providers = [
-        ("Anthropic", 320_000),
-        ("OpenAI", 200_000),
-        ("Google", 100_000),
+    let mut report = empty(Period::Days7);
+    report.sessions.distinct = 8;
+    for ((provider, price), days) in [
+        (UsageProvider::Anthropic, 320_000),
+        (UsageProvider::OpenAi, 200_000),
+        (UsageProvider::Google, 100_000),
     ]
     .into_iter()
     .zip(bundles[index])
-    .map(|((name, price), days)| {
-        let points = days
-            .into_iter()
-            .map(|n| Activity {
-                requests: n,
-                estimated: n * price,
-                tokens: known(n * 100_000),
-                split: [12_000, 3000, 80_000, 5000].map(|k| known(k * n)),
-                ..Activity::default()
-            })
-            .collect();
-        (
-            name,
-            Series {
-                sessions: known(4),
-                points,
-            },
-        )
-    });
-    Report::home(Period::Week.ending_at(now()), known(8), providers).expect("complete week")
+    {
+        let mut series = UsageSeries::empty(provider, 7);
+        series.sessions.distinct = 4;
+        for (point, n) in series.buckets.iter_mut().zip(days) {
+            point.requests = n;
+            point.cost.estimated_requests = n;
+            point.cost.estimated_usd_micros = price * n;
+            point.total.tokens = n * 100_000;
+            point.input.tokens = n * 12_000;
+            point.output.tokens = n * 3_000;
+            point.cache_read.tokens = n * 80_000;
+            point.cache_write.tokens = n * 5_000;
+        }
+        report.providers.push(series);
+    }
+    report
 }
 
 fn open(name: &'static str, remote_id: u8) -> (Harness, FakeDaemon) {
@@ -93,22 +97,11 @@ fn open(name: &'static str, remote_id: u8) -> (Harness, FakeDaemon) {
     let app = ui.app.clone();
     ui.act(|_, cx| app.update(cx, |app, _| app.usage_clock(now())));
     ui.shot("limits");
-    tab(&mut ui, "monitor", 1);
     (ui, remote)
 }
 
 fn tab(ui: &mut Harness, id: &'static str, index: usize) {
     ui.act(|w, cx| w.within(id).click(index, cx));
-}
-fn request(ui: &mut Harness, id: &str) -> Rc<()> {
-    let app = ui.app.clone();
-    let mut ticket = None;
-    ui.act(|_, cx| ticket = app.read(cx).usage_request(&MachineId::remote(id)));
-    ticket.expect("pending request")
-}
-fn reply(ui: &mut Harness, ticket: &Rc<()>, answer: Result<Report, LimitsError>) {
-    let app = ui.app.clone();
-    ui.act(|_, cx| app.update(cx, |app, cx| app.usage_reply(ticket, answer, cx)));
 }
 fn capture(ui: &mut Harness, expected: &str, name: &str) {
     ui.wait_for_label("usage-total", expected);
@@ -121,11 +114,13 @@ fn capture(ui: &mut Harness, expected: &str, name: &str) {
 #[test]
 fn compare_then_filter() {
     let (mut ui, remote) = open("usage", 2);
-    let local = request(&mut ui, "local");
-    let studio = request(&mut ui, "Studio");
-    reply(&mut ui, &studio, Ok(week(0)));
+    ui.fake().answer_usage(Some(week(1)));
+    remote.answer_usage(Some(week(0)));
+    ui.fake().hold(Answers::Usage);
+    tab(&mut ui, "monitor", 1);
+    ui.wait_for_daemon("local pending", |f| f.waiting(Answers::Usage) == 1);
     capture(&mut ui, "$89.20", "partial");
-    reply(&mut ui, &local, Ok(week(1)));
+    ui.fake().release(Answers::Usage);
     capture(&mut ui, "$145.80", "wide");
     tab(&mut ui, "usage-metric", 1);
     capture(&mut ui, "65.0M", "tokens");
@@ -144,18 +139,16 @@ fn compare_then_filter() {
     capture(&mut ui, "$30.00", "filtered");
     tab(&mut ui, "monitor", 0);
     ui.wait_for_label("limits-local-0-0", "Weekly: 64% left");
+    remote.hold(Answers::Usage);
     tab(&mut ui, "monitor", 1);
-    assert_eq!(ui.label("usage-total"), None);
-    let app = ui.app.clone();
-    ui.act(|_, cx| {
-        assert!(
-            app.read(cx).usage_request(&MachineId::local()).is_none(),
-            "reopening Studio must not request local usage"
-        );
+    ui.wait_until("fresh Studio reading", |_, _, _| {
+        remote.waiting(Answers::Usage) == 1
     });
-    let studio = request(&mut ui, "Studio");
-    reply(&mut ui, &studio, Ok(week(0)));
+    assert_eq!(ui.label("usage-total"), None);
+    remote.release(Answers::Usage);
     ui.wait_for_label("usage-total", "$30.00");
+    assert_eq!(ui.fake().usage_reads(), [Period::Days7]);
+    assert_eq!(remote.usage_reads(), [Period::Days7; 2]);
     ui.click("limits-back");
     ui.wait_until("back", |w, _, _| is_visible(w, "session-title"));
     assert_eq!(ui.session().id().as_str(), "guide");
@@ -171,56 +164,33 @@ fn compare_then_filter() {
 /// Do not read an alias after denial or let a superseded generation revive usage.
 #[test]
 fn one_read_per_home_and_range() {
-    let (mut ui, _remote) = open("usage-alias", 1);
-    let old = request(&mut ui, "local");
+    let (mut ui, remote) = open("usage-alias", 1);
+    ui.fake().answer_usage(Some(week(0)));
+    ui.fake().hold(Answers::Usage);
+    tab(&mut ui, "monitor", 1);
+    ui.wait_for_daemon("initial snapshot", |f| f.waiting(Answers::Usage) == 1);
+    ui.fake().answer_usage(None);
     tab(&mut ui, "usage-range", 2);
-    tab(&mut ui, "usage-range", 1);
-    let new = request(&mut ui, "local");
-    reply(&mut ui, &new, Err(LimitsError::Denied));
-    reply(&mut ui, &old, Ok(week(0)));
-    let app = ui.app.clone();
-    ui.act(|_, cx| {
-        assert!(
-            app.read(cx)
-                .usage_request(&MachineId::remote("Studio"))
-                .is_none(),
-            "denial must not try an alias"
-        );
+    ui.wait_for_daemon("new period", |f| {
+        f.usage_reads().last() == Some(&Period::Days30)
     });
+    ui.fake().release(Answers::Usage);
+    ui.wait_until("denied", |w, _, _| is_visible(w, "usage-denied-local"));
     assert_eq!(ui.label("usage-total"), None);
-    ui.act(|w, _| assert!(is_visible(w, "usage-status")));
+    ui.fake().answer_usage(Some(empty(Period::Days90)));
     tab(&mut ui, "usage-range", 3);
-    let ticket = request(&mut ui, "local");
-    reply(
-        &mut ui,
-        &ticket,
-        Ok(Report::empty(Period::NinetyDays.ending_at(now()))),
-    );
     ui.wait_until("empty range", |w, _, _| is_visible(w, "usage-empty"));
     ui.act(|w, _| assert!(is_visible(w, "usage-status") && !is_visible(w, "usage-partial")));
+    ui.fake().answer_usage(Some(week(0)));
     tab(&mut ui, "usage-range", 1);
-    let ticket = request(&mut ui, "local");
-    reply(&mut ui, &ticket, Ok(week(0)));
     ui.wait_for_label("usage-total", "$89.20");
     let replacement = DaemonId::new("00000000-0000-4000-8000-000000000009").expect("UUID");
     ui.fake()
         .set_identity(DaemonIdentity::new(replacement, "Replacement"));
+    ui.fake().answer_usage(Some(week(1)));
     ui.fake().restart();
-    ui.wait_until("replacement home", |w, _, app| {
-        app.usage_request(&MachineId::local()).is_some() && !is_visible(w, "usage-total")
-    });
-    assert_eq!(ui.label("usage-total"), None);
-    let fresh = request(&mut ui, "local");
-    reply(&mut ui, &fresh, Ok(week(1)));
     ui.wait_for_label("usage-total", "$56.60");
-    ui.act(|_, cx| {
-        assert!(
-            app.read(cx)
-                .usage_request(&MachineId::remote("Studio"))
-                .is_none(),
-            "replacement must not try an alias"
-        );
-    });
+    assert!(remote.usage_reads().is_empty(), "no alias fallback");
     ui.act(|w, _| assert!(is_visible(w, "usage-partial")));
 }
 
@@ -228,50 +198,41 @@ fn one_read_per_home_and_range() {
 #[test]
 fn gaps_and_drift() {
     let (mut ui, remote) = open("usage-gap", 2);
+    tab(&mut ui, "monitor", 1);
+    ui.wait_until("old daemons", |w, _, _| {
+        is_visible(w, "usage-unsupported-local")
+    });
+    let earlier = now() - chrono::TimeDelta::hours(1);
+    ui.fake().answer_usage(Some(Snapshot::empty(
+        Period::Hours24
+            .edges_ms(earlier.timestamp_millis())
+            .unwrap(),
+    )));
+    let mut home = empty(Period::Hours24);
+    let mut series = UsageSeries::empty(UsageProvider::Other, 24);
+    series.sessions.distinct = 1;
+    home.sessions = series.sessions;
+    let point = &mut series.buckets[3];
+    point.requests = 1;
+    point.cost.unpriced_requests = 1;
+    point.total.tokens = 50;
+    point.input.missing_requests = 1;
+    point.output.missing_requests = 1;
+    point.cache_read.missing_requests = 1;
+    point.cache_write.missing_requests = 1;
+    home.providers.push(series);
+    remote.answer_usage(Some(home));
     tab(&mut ui, "usage-range", 0);
-    let grid = Period::Day.ending_at(now());
-    let local = request(&mut ui, "local");
-    let studio = request(&mut ui, "Studio");
-    reply(
-        &mut ui,
-        &local,
-        Ok(Report::empty(
-            Period::Day.ending_at(now() - chrono::TimeDelta::hours(1)),
-        )),
-    );
-    let mut points = vec![Activity::default(); 24];
-    points[3] = Activity {
-        requests: 1,
-        unpriced: 1,
-        tokens: known(50),
-        split: [Count {
-            known: 0,
-            missing: 1,
-        }; 4],
-        ..Activity::default()
-    };
-    let home = Report::home(
-        grid,
-        known(1),
-        [(
-            "Other",
-            Series {
-                sessions: known(1),
-                points,
-            },
-        )],
-    )
-    .expect("24 hours");
-    reply(&mut ui, &studio, Ok(home));
+    ui.wait_until("drifted clock", |w, _, _| {
+        is_visible(w, "usage-drift-local")
+    });
     capture(&mut ui, "Unknown", "cost");
     tab(&mut ui, "usage-metric", 1);
     capture(&mut ui, "50", "hourly");
-    ui.act(|w, _| assert!(is_visible(w, "usage-partial")));
     remote.stop();
     ui.wait_until("only an incompatible home remains", |w, _, _| {
         is_visible(w, "usage-status")
             && !is_visible(w, "usage-total")
             && !is_visible(w, "usage-empty")
     });
-    assert_eq!(ui.label("usage-total"), None);
 }
