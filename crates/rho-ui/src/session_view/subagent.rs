@@ -156,7 +156,9 @@ impl SessionView {
     ) {
         self.writer = Writer::Joining { requested: false };
         // Its events no longer ended for good: the app follows it again.
-        self.unloaded = false;
+        if self.is_subagent() {
+            self.unloaded = false;
+        }
         self.error = None;
         let key = PromptKey::generate();
         self.outgoing = Some(Outgoing::Waiting { prompt, key });

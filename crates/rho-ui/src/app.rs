@@ -1756,6 +1756,16 @@ impl RhoApp {
             return;
         }
         let detach = open.let_go.take();
+        if open.restored_from.is_some() {
+            let shown = self.limits.is_none()
+                && matches!(&self.pane, Pane::Session(view) if *view == open.view);
+            self.sidebar.update(cx, |sidebar, cx| {
+                if shown {
+                    sidebar.set_active(None, cx);
+                }
+                sidebar.follow_again(id);
+            });
+        }
         let leave_observer = detach.is_none() && open.view.read(cx).joining_live_observer();
         open.follow = Rc::new(());
         let attempt = FollowAttempt {
@@ -3337,21 +3347,21 @@ impl RhoApp {
             |this, view, event: &SessionEvent, window, cx| match event {
                 SessionEvent::LiveChanged => {
                     if view.read(cx).is_listed() {
+                        let visible = view.read(cx).visible_root(cx);
+                        let shown = this.limits.is_none()
+                            && matches!(&this.pane, Pane::Session(active) if active == view);
                         this.sidebar.update(cx, |sidebar, cx| {
                             if view.read(cx).snapshot() {
                                 sidebar.snapshot(&view.read(cx).key(), cx);
-                            } else {
+                            } else if visible.is_some() {
                                 sidebar.set_live(view.read(cx).live(), cx);
+                            } else {
+                                sidebar.forget_live(&view.read(cx).key(), cx);
+                            }
+                            if shown {
+                                sidebar.set_active(visible.as_ref(), cx);
                             }
                         });
-                        if this.limits.is_none()
-                            && matches!(&this.pane, Pane::Session(active) if active == view)
-                        {
-                            if let Some(id) = view.read(cx).visible_root(cx) {
-                                this.sidebar
-                                    .update(cx, |sidebar, cx| sidebar.set_active(Some(&id), cx));
-                            }
-                        }
                     }
                     // Off screen, a turn that ended, or the replay that
                     // caught up, may leave it idle.

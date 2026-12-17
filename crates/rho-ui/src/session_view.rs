@@ -944,7 +944,10 @@ impl SessionView {
     pub(crate) fn visible_root(&self, cx: &App) -> Option<SessionKey> {
         if self.is_listed()
             && !self.holds()
-            && (!matches!(self.loading, Loading::Ready) || self.session.is_replaying())
+            && (self.writer != Writer::Observer
+                || self.link != Link::Following
+                || !matches!(self.loading, Loading::Ready)
+                || self.session.is_replaying())
         {
             return None;
         }
@@ -1451,6 +1454,9 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        if self.is_listed() && !self.holds() {
+            self.reported = None;
+        }
         if self.link != Link::Following {
             self.command_refresh.cancel_send();
         }

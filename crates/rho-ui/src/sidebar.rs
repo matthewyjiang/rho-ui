@@ -792,9 +792,7 @@ impl SidebarView {
 
     /// Records an open session's title, activity and added directories.
     pub(crate) fn set_live(&mut self, live: LiveSession, cx: &mut Context<'_, Self>) {
-        if let Some(replay) = self.replay.as_mut().filter(|replay| replay.id == live.id) {
-            replay.snapshot = false;
-        }
+        self.follow_again(&live.id);
         let place = Place::new(live.id.machine.clone(), live.cwd.clone());
         let (workspace, added) = self.workspaces.update(cx, |workspaces, cx| {
             let added = (live.added_dirs.as_deref())
@@ -813,6 +811,12 @@ impl SidebarView {
             ended: None,
             snapshot: false,
         });
+    }
+
+    pub(crate) fn follow_again(&mut self, id: &SessionKey) {
+        if let Some(replay) = self.replay.as_mut().filter(|replay| &replay.id == id) {
+            replay.snapshot = false;
+        }
     }
 
     pub(crate) fn snapshot(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
