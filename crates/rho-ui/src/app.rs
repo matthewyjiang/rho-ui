@@ -3432,7 +3432,7 @@ impl RhoApp {
                 SessionEvent::ModelChanged => {}
             },
         );
-        if view.read(cx).is_listed() {
+        if view.read(cx).is_listed() && view.read(cx).visible_root(cx).is_some() {
             let live = view.read(cx).live();
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_live(live, cx));

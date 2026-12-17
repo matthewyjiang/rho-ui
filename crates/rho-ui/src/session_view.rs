@@ -965,8 +965,7 @@ impl SessionView {
     /// Marking the row active acknowledges unread work. A passive replay
     /// isn't seen until its conversation can actually be shown.
     pub(crate) fn visible_root(&self, cx: &App) -> Option<SessionKey> {
-        if self.is_listed()
-            && !self.holds()
+        if self.awaiting_join()
             && (self.writer != Writer::Observer
                 || self.link != Link::Following
                 || !matches!(self.loading, Loading::Ready)
@@ -1014,10 +1013,9 @@ impl SessionView {
         })
     }
 
-    /// The session's browser, as its daemon last reported it; `None` while
-    /// its browser tools never ran.
+    /// The session's browser, once its controls are available.
     pub(crate) fn browser(&self) -> Option<&rho_ui_core::SessionBrowser> {
-        self.session.browser()
+        self.session.browser().filter(|_| !self.awaiting_join())
     }
 
     /// Where the session's newest browser call acted on its page.
@@ -1048,7 +1046,7 @@ impl SessionView {
     /// Why the session's runtime can't do `capability`, as the daemon
     /// says; `None` when it can, or before the daemon says.
     pub(crate) fn unavailable(&self, capability: Capability) -> Option<SharedString> {
-        if matches!(capability, Capability::SideChat) && self.is_listed() && !self.holds() {
+        if matches!(capability, Capability::SideChat) && self.awaiting_join() {
             return Some("Select this session in the sidebar before starting a side chat.".into());
         }
         let why = self.session.engine().unavailable(capability)?;
@@ -1069,6 +1067,11 @@ impl SessionView {
     /// chat, which show under the session they belong to.
     pub(crate) fn is_listed(&self) -> bool {
         matches!(self.role, Role::Main)
+    }
+
+    /// A restored conversation has no session controls until an explicit attach.
+    fn awaiting_join(&self) -> bool {
+        self.is_listed() && !self.holds()
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1108,7 +1111,7 @@ impl SessionView {
     }
 
     pub(crate) fn snapshot(&self) -> bool {
-        self.unloaded && self.is_listed() && !self.holds()
+        self.unloaded && self.awaiting_join()
     }
 
     /// Whether [`Self::unload`] was called, for UI tests.
@@ -1178,6 +1181,9 @@ impl SessionView {
     /// Why the session's runtime can't serve `surface`
     /// ([`Surface::needs`]); `None` when it can.
     pub(crate) fn lacks(&self, surface: Surface) -> Option<SharedString> {
+        if surface == Surface::Browser && self.awaiting_join() {
+            return Some("Select this session in the sidebar before using its browser.".into());
+        }
         self.unavailable(surface.needs()?)
     }
 
@@ -1260,7 +1266,7 @@ impl SessionView {
             // Until the replay is in, the session has no state yet, or a
             // past turn's, so a busy state is no turn to stop.
             Loading::Attaching | Loading::Replaying { .. } => ComposerMode::Loading,
-            Loading::Ready if self.is_listed() && !self.holds() && self.is_busy() => {
+            Loading::Ready if self.awaiting_join() && self.is_busy() => {
                 ComposerMode::Closed("Select this session in the sidebar to join the running turn.")
             }
             #[cfg(not(target_family = "wasm"))]
@@ -1475,7 +1481,7 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
-        if self.is_listed() && !self.holds() {
+        if self.awaiting_join() {
             self.reported = None;
         }
         if self.link != Link::Following {
@@ -1894,7 +1900,7 @@ impl SessionView {
         }
         let message = current.text();
         let side = side_question(message).map(str::to_owned);
-        if side.is_some() && self.is_listed() && !self.holds() {
+        if side.is_some() && self.awaiting_join() {
             self.start_side_chat(cx);
             return;
         }
@@ -2461,9 +2467,6 @@ impl SessionView {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
                 if let Some(action) = acted.send {
-                    // The keyboard goes back to the composer, where the
-                    // reply is followed, as after an answered question.
-                    window.focus(&self.composer.focus_handle(cx), cx);
                     self.send_surface_action(action, panel.downgrade(), window, cx);
                 }
             }
@@ -2490,9 +2493,12 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.holds() {
+        if self.awaiting_join() {
+            self.error =
+                Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
+        window.focus(&self.composer.focus_handle(cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let _ = panel.update(cx, SurfacePanel::sending);
@@ -2519,7 +2525,7 @@ impl SessionView {
     /// Where the composer's MCP requests go: the session, through the
     /// daemon the view has now.
     fn connect_composer(&self, cx: &mut Context<'_, Self>) {
-        if self.is_listed() && !self.holds() {
+        if self.awaiting_join() {
             return;
         }
         let link = McpLink {
