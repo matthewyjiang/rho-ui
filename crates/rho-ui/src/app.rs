@@ -1368,7 +1368,7 @@ impl RhoApp {
 
     fn follow_sidebar(
         sidebar: &Entity<SidebarView>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> [Subscription; 2] {
         [
