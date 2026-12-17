@@ -37,12 +37,13 @@ struct Codec {
     API(av_new_packet);
     API(av_packet_unref);
 #undef API
-    bool loaded() const {
-        return util.handle && av.handle && avcodec_version && avutil_version &&
+    Status status() const {
+        if (!util.handle || !av.handle) return no_library;
+        return avcodec_version && avutil_version &&
             avcodec_version() >> 16 == LIBAVCODEC_VERSION_MAJOR && avutil_version() >> 16 == LIBAVUTIL_VERSION_MAJOR &&
             avcodec_find_decoder && avcodec_alloc_context3 && avcodec_free_context && avcodec_open2 &&
             avcodec_send_packet && avcodec_receive_frame && av_mallocz && av_frame_alloc && av_frame_free &&
-            av_new_packet && av_packet_unref;
+            av_new_packet && av_packet_unref ? ok : failed;
     }
 };
 
@@ -84,6 +85,7 @@ struct Decoder {
             }
             if (rc < 0) return rc;
             while ((rc = api.avcodec_receive_frame(context, frame)) == 0) {
+                if (frame->decode_error_flags || (frame->flags & AV_FRAME_FLAG_CORRUPT)) return failed;
                 if (out >= track.count || !write(*frame, out++)) return failed;
             }
             if (rc != (i == track.count ? AVERROR_EOF : AVERROR(EAGAIN))) return failed;
@@ -95,7 +97,7 @@ struct Decoder {
 
 int rho_media_support() {
     Codec api;
-    if (!api.loaded()) return no_library;
+    if (auto rc = api.status(); rc != ok) return rc;
     if (!api.avcodec_find_decoder(AV_CODEC_ID_H264)) return no_avc;
     if (!api.avcodec_find_decoder(AV_CODEC_ID_AAC)) return no_aac;
     return ok;
@@ -103,7 +105,7 @@ int rho_media_support() {
 
 int rho_media_decode(uint16_t w, uint16_t h, size_t, Track video, Track audio, uint8_t *nv12, int16_t *pcm) {
     Codec api;
-    if (!api.loaded()) return no_library;
+    if (auto rc = api.status(); rc != ok) return rc;
     const size_t pixels = size_t(w) * h;
     // H.264 decoders allocate whole 16x16 macroblocks even for cropped frames.
     int rc = Decoder{api}.decode(AV_CODEC_ID_H264, video, int64_t((w+15)&~15) * ((h+15)&~15),

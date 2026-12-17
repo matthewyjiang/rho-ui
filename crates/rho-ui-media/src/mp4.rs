@@ -198,19 +198,6 @@ impl<'a> Movie<'a> {
         let audio_track = a.ok_or(Unsupported)?;
         let video = video_track.packets(data, base)?;
         let audio = audio_track.packets(data, base)?;
-        let times = rows(child(audio_track.table, b"stts")?, 4, 8)?;
-        let mut remaining = audio.len();
-        for row in times {
-            let count = word(row, 0)?;
-            let ticks = word(row, 4)?;
-            remaining = remaining.checked_sub(count).ok_or(Invalid)?;
-            if ticks != 1024 && !(ticks > 0 && ticks < 1024 && remaining == 0 && count == 1) {
-                return Err(Unsupported);
-            }
-        }
-        if remaining != 0 {
-            return Err(Invalid);
-        }
         let entry = child(video_track.description, b"avc1")?;
         let avcc = child(tail(entry, 78)?, b"avcC")?;
         if !(8..=usize::from(u16::MAX)).contains(&avcc.len()) || avcc[0] != 1 || avcc[5] & 31 != 1 {
@@ -227,27 +214,9 @@ impl<'a> Movie<'a> {
             return Err(Unsupported);
         }
         let asc = audio_config(child(audio_track.description, b"mp4a")?)?;
-        let timing = child(video_track.table, b"stts")?;
-        let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
-        let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
-        if samples_per_frame == 0
-            || ticks % video_track.scale != 0
-            || word(timing, 4)? != 1
-            || word(timing, 8)? != video.len()
-            || video_track.start != 0
-        {
-            return Err(Unsupported);
-        }
-        let duration = samples_per_frame.checked_mul(video.len()).ok_or(Invalid)?;
+        let (samples_per_frame, duration) =
+            timeline(&video_track, &audio_track, scale, video.len(), audio.len())?;
         let priming = audio_track.start;
-        if audio_track.scale != 48000
-            || audio_track.length != video_track.length
-            || audio_track.length.checked_mul(48000).ok_or(Invalid)?
-                != duration.checked_mul(scale).ok_or(Invalid)?
-            || duration.checked_add(priming).ok_or(Invalid)?.div_ceil(1024) != audio.len()
-        {
-            return Err(Unsupported);
-        }
         Ok(Self {
             width,
             height,
@@ -260,4 +229,55 @@ impl<'a> Movie<'a> {
             priming,
         })
     }
+}
+
+fn timeline(
+    video_track: &Track<'_>,
+    audio_track: &Track<'_>,
+    scale: usize,
+    frames: usize,
+    packets: usize,
+) -> Result<(usize, usize)> {
+    let times = rows(child(audio_track.table, b"stts")?, 4, 8)?;
+    let mut remaining = packets;
+    let mut samples = 0usize;
+    for row in times {
+        let count = word(row, 0)?;
+        let ticks = word(row, 4)?;
+        remaining = remaining.checked_sub(count).ok_or(Invalid)?;
+        samples = samples
+            .checked_add(count.checked_mul(ticks).ok_or(Invalid)?)
+            .ok_or(Invalid)?;
+        if ticks != 1024 && !(ticks > 0 && ticks < 1024 && remaining == 0 && count == 1) {
+            return Err(Unsupported);
+        }
+    }
+    if remaining != 0 {
+        return Err(Invalid);
+    }
+    let timing = child(video_track.table, b"stts")?;
+    let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
+    let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
+    if samples_per_frame == 0
+        || ticks % video_track.scale != 0
+        || word(timing, 4)? != 1
+        || word(timing, 8)? != frames
+        || video_track.start != 0
+    {
+        return Err(Unsupported);
+    }
+    let duration = samples_per_frame.checked_mul(frames).ok_or(Invalid)?;
+    let priming = audio_track.start;
+    if audio_track.scale != 48000
+        || audio_track.length != video_track.length
+        || audio_track.length.checked_mul(48000).ok_or(Invalid)?
+            != duration.checked_mul(scale).ok_or(Invalid)?
+        || duration.checked_add(priming).ok_or(Invalid)?.div_ceil(1024) != packets
+    {
+        return Err(Unsupported);
+    }
+    if priming.checked_add(duration).ok_or(Invalid)? > samples {
+        return Err(Invalid);
+    }
+    Ok((samples_per_frame, duration))
 }

@@ -202,7 +202,8 @@ int decode(const Platform &api, Track video, Track audio, uint16_t w, uint16_t h
 
 int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track video, Track audio, uint8_t *nv12, int16_t *pcm) {
     Platform api;
-    if (!api.present()) return no_mf;
+    if (!api.module) return no_mf;
+    if (!api.present()) return failed;
     TRY(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     int rc = api.MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (SUCCEEDED(rc)) {

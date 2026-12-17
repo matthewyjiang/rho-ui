@@ -66,6 +66,12 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
     for k in (0..8).chain([4, 2, 0]) {
         let position = clip.at(k * 6000).unwrap();
         assert_eq!(position.pcm.len(), 48000 - k * 6000);
+        assert_eq!(position.nv12.len(), 128 * 96 * 3 / 2);
+        // Both chroma planes are constant neutral gray, even across the bar.
+        assert!(
+            position.nv12[128 * 96..].iter().all(|&c| c == 128),
+            "non-neutral chroma at {k}/8 s"
+        );
         let y = &position.nv12[128 * 48..];
         for col in 0..8 {
             assert_eq!(y[16 * col + 8] > 128, col == k, "video frame at {k}/8 s");
@@ -94,4 +100,14 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
         "AVC/AAC: 8 NV12 markers and 48000 PCM samples aligned; seeks 4,2,0"
     )
     .unwrap();
+}
+
+/// A short last packet leaves a full decoder block, but its padding isn't audio.
+#[test]
+fn rejects_an_edit_that_would_play_aac_padding() {
+    let mut bytes = BARS.to_vec();
+    let stts = bytes.windows(4).rposition(|name| name == b"stts").unwrap();
+    let last_delta = stts + 4 + 8 + 8 + 4;
+    bytes[last_delta..last_delta + 4].copy_from_slice(&1u32.to_be_bytes());
+    assert!(matches!(Clip::decode(&bytes, LIMITS), Err(Error::Invalid)));
 }
