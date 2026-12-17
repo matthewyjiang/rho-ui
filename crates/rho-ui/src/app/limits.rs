@@ -94,7 +94,7 @@ impl RhoApp {
             Pane::Empty | Pane::Draft(_) => None,
         };
         self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_active(active.as_ref(), cx);
+            sidebar.set_visible(active.as_ref(), cx);
         });
         if let Some(previous) = visit
             .previous_focus

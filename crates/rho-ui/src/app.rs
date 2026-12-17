@@ -3361,7 +3361,7 @@ impl RhoApp {
                                 sidebar.forget_live(&view.read(cx).key(), cx);
                             }
                             if shown {
-                                sidebar.set_active(visible.as_ref(), cx);
+                                sidebar.set_visible(visible.as_ref(), cx);
                             }
                         });
                     }

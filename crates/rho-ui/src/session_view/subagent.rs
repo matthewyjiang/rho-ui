@@ -278,11 +278,17 @@ impl SessionView {
             // The connection ends next; the next one attaches again.
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => *requested = false,
             Err(error) => {
+                self.command_refresh.cancel_send();
                 self.writer = if self.is_subagent() {
                     Writer::Run
                 } else {
                     Writer::Observer
                 };
+                // A row click before any replay succeeded is an ordinary
+                // explicit open. Keep its failure and the retry affordance.
+                if self.is_listed() && self.attachments == 0 {
+                    return ControlFlow::Continue(());
+                }
                 // A run writes it: one its parent started, as the user's
                 // own ended. Watched, the view says so while it runs.
                 if let (Role::Subagent(_, subagent), DaemonError::Busy(_)) = (&mut self.role, error)

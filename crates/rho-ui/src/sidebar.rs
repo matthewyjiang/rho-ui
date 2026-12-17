@@ -826,7 +826,7 @@ impl SidebarView {
             .filter(|replay| &replay.id == id && !replay.snapshot)
         {
             replay.snapshot = true;
-            if self.list.on_screen() == Some(id) {
+            if self.focus == Focus::Focused && self.list.on_screen() == Some(id) {
                 replay.ended = None;
             }
             self.forget_live(id, cx);
@@ -862,14 +862,23 @@ impl SidebarView {
 
     /// Records which session the pane is showing.
     pub(crate) fn set_active(&mut self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
+        self.show_session(id, Focus::Focused, cx);
+    }
+
+    pub(crate) fn set_visible(&mut self, id: Option<&SessionKey>, cx: &mut Context<'_, Self>) {
+        self.show_session(id, self.focus, cx);
+    }
+
+    fn show_session(&mut self, id: Option<&SessionKey>, focus: Focus, cx: &mut Context<'_, Self>) {
         if self.limits_open {
             self.limits_open = false;
             cx.notify();
         }
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
-            // Opening a session is seeing it, focus or not.
-            self.see_on_screen(cx);
+            if focus == Focus::Focused {
+                self.see_on_screen(cx);
+            }
             // Its PR is listed, whichever shelf it is on.
             self.rebuild(cx);
         }

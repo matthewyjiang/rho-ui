@@ -72,7 +72,7 @@ impl RhoApp {
             view.update(cx, |view, cx| view.retire(window, cx));
         }
         let mut shown = None;
-        for view in family {
+        for view in &family {
             let Some(composer) = view.update(cx, |view, cx| view.recover_composer(window, cx))
             else {
                 continue;
@@ -83,11 +83,12 @@ impl RhoApp {
                 window,
                 cx,
             );
-            if matches!(&self.pane, Pane::Session(active) if *active == view) {
+            if matches!(&self.pane, Pane::Session(active) if active == view) {
                 shown = Some(draft);
             }
         }
         self.forget_session(&id, window, cx);
+        self.panel.update(cx, |panel, _| panel.retire(&family));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
         if let Some(draft) = shown {

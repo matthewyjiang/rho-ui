@@ -941,6 +941,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.command_refresh.cancel_send();
         self.give_back_waiting(window, cx);
         self.unjoin();
         self.error = Some(error.to_string());
@@ -1787,6 +1788,7 @@ impl SessionView {
         self.discard_when_idle(cx);
         if self.holds() {
             self.read_history(window, cx);
+            self.resume_joined_send(window, cx);
         }
     }
 
