@@ -244,8 +244,17 @@ enum Outgoing {
     Waiting { prompt: Prompt, key: PromptKey },
 }
 
+/// A new session is ready. A saved session waits for the first response;
+/// a desktop replay also has no authority to use the session's tools.
+#[derive(Clone, Copy)]
+pub(crate) enum Initial {
+    New,
+    Attach,
+    Replay,
+}
+
 /// Whether the session is usable yet.
-pub(crate) enum Loading {
+enum Loading {
     /// A new session, or a saved one whose replay has caught up.
     Ready,
     /// The attach to a saved session has not answered yet, or its replay
@@ -449,7 +458,7 @@ impl SessionView {
         session: Session,
         workspace: WorkspaceRef,
         machines: &Entity<Machines>,
-        loading: Loading,
+        initial: Initial,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -495,12 +504,20 @@ impl SessionView {
             cwd,
             workspace,
             role: Role::Main,
-            writer: Writer::User,
+            writer: if matches!(initial, Initial::Replay) {
+                Writer::Observing { join: false }
+            } else {
+                Writer::User
+            },
             discarding: Discarding::No,
             unloaded: false,
             // A resumed session is already saved.
-            prompted: matches!(loading, Loading::Attaching),
-            loading,
+            prompted: !matches!(initial, Initial::New),
+            loading: if matches!(initial, Initial::New) {
+                Loading::Ready
+            } else {
+                Loading::Attaching
+            },
             transcript,
             composer,
             settings,
@@ -544,16 +561,18 @@ impl SessionView {
             model: None,
             history: history::History::default(),
         };
-        view.sync_link_dirs(cx);
-        view.transcript
-            .sync(view.session.entries(), Feed::Replay, cx);
-        view.sync_settings(window, cx);
-        view.sync_kind(window, cx);
-        let link = view.mcp_link();
-        view.composer
-            .update(cx, |composer, _| composer.set_mcp(link));
-        view.reported = Some(view.live());
+        view.initialize(window, cx);
         view
+    }
+
+    fn initialize(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_link_dirs(cx);
+        self.transcript
+            .sync(self.session.entries(), Feed::Replay, cx);
+        self.sync_settings(window, cx);
+        self.sync_kind(window, cx);
+        self.connect_composer(cx);
+        self.reported = Some(self.live());
     }
 
     /// The session's added directories, listed only until
@@ -630,7 +649,7 @@ impl SessionView {
             session,
             workspace,
             &machines,
-            Loading::Attaching,
+            Initial::Attach,
             window,
             cx,
         );
@@ -665,7 +684,7 @@ impl SessionView {
             session,
             workspace,
             &machines,
-            Loading::Attaching,
+            Initial::Attach,
             window,
             cx,
         );
@@ -694,6 +713,9 @@ impl SessionView {
             window,
             cx,
         );
+        if !self.holds() {
+            added_dirs.update(cx, |dirs, cx| dirs.set_refused(self.unheld_why(), cx));
+        }
         Self {
             added_dirs,
             title_bar: TitleBarSources {
@@ -1026,7 +1048,7 @@ impl SessionView {
     /// says; `None` when it can, or before the daemon says.
     pub(crate) fn unavailable(&self, capability: Capability) -> Option<SharedString> {
         if matches!(capability, Capability::SideChat) && self.is_listed() && !self.holds() {
-            return self.unheld_why();
+            return Some("Select this session in the sidebar before starting a side chat.".into());
         }
         let why = self.session.engine().unavailable(capability)?;
         Some(SharedString::from(why.to_owned()))
@@ -1418,9 +1440,7 @@ impl SessionView {
         // they are read once it is caught up.
         self.mcp = None;
         self.daemon = daemon;
-        let link = self.mcp_link();
-        self.composer
-            .update(cx, |composer, _| composer.set_mcp(link));
+        self.connect_composer(cx);
         Some(Follow {
             cursor: self.session.reattach(),
             observe: !self.attaches(),
@@ -1872,6 +1892,10 @@ impl SessionView {
         }
         let message = current.text();
         let side = side_question(message).map(str::to_owned);
+        if side.is_some() && self.is_listed() && !self.holds() {
+            self.start_side_chat(cx);
+            return;
+        }
         if prompt_only && (side.is_some() || self.session.state().is_busy()) {
             return;
         }
@@ -2492,11 +2516,16 @@ impl SessionView {
 
     /// Where the composer's MCP requests go: the session, through the
     /// daemon the view has now.
-    fn mcp_link(&self) -> McpLink {
-        McpLink {
+    fn connect_composer(&self, cx: &mut Context<'_, Self>) {
+        if self.is_listed() && !self.holds() {
+            return;
+        }
+        let link = McpLink {
             daemon: self.daemon.clone(),
             session: self.session.id().clone(),
-        }
+        };
+        self.composer
+            .update(cx, |composer, _| composer.set_mcp(link));
     }
 
     /// Whether the session's settings may change: once it is loaded, and a

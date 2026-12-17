@@ -98,7 +98,7 @@ use crate::{
     },
     session_list::DraftRow,
     session_search::{self, OpenHit},
-    session_view::{Link, Loading, SessionEvent, SessionView},
+    session_view::{Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view,
@@ -3105,7 +3105,7 @@ impl RhoApp {
                 session,
                 workspace,
                 &machines,
-                Loading::Ready,
+                Initial::New,
                 window,
                 cx,
             )
@@ -3189,7 +3189,10 @@ impl RhoApp {
                 session,
                 workspace,
                 &machines,
-                Loading::Attaching,
+                match selection {
+                    Selection::Explicit => Initial::Attach,
+                    Selection::Restore => Initial::Replay,
+                },
                 window,
                 cx,
             )
@@ -3200,7 +3203,6 @@ impl RhoApp {
             .with_session_list(sidebar, cx)
         });
         let origin = if selection == Selection::Restore {
-            view.update(cx, |view, _| view.watch());
             daemon.info().identity().map(|identity| identity.id.clone())
         } else {
             if let Some(typed) = carried {

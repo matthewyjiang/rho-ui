@@ -269,7 +269,12 @@ impl SessionView {
             return ControlFlow::Continue(());
         };
         match result {
-            Ok(_) => self.writer = Writer::User,
+            Ok(_) => {
+                self.writer = Writer::User;
+                if self.is_listed() {
+                    self.connect_composer(cx);
+                }
+            }
             // The connection ends next; the next one attaches again.
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => *requested = false,
             Err(error) => {
