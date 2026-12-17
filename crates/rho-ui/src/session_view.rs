@@ -102,7 +102,7 @@ use rho_ui_core::{
 use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
 use self::side_chat::{side_question, Discarding};
-use self::subagent::Subagent;
+use self::subagent::{Subagent, Writer};
 use crate::{
     added_dirs::{AddedDirs, DirsAccess},
     auths::Auths,
@@ -295,6 +295,7 @@ pub(crate) struct SessionView {
     /// The workspace and branch, for the header.
     workspace: WorkspaceRef,
     role: Role,
+    writer: Writer,
     /// How far a side chat whose tab closed is from being deleted.
     discarding: Discarding,
     /// The daemon stopped sending an observed session's events, as when a
@@ -465,7 +466,6 @@ impl SessionView {
             )
         });
         let title_fit = cx.new(|_| TitleFit::new());
-        let added_dirs = Self::listed_dirs(&daemon, &session, &workspace, window, cx);
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions =
             vec![
@@ -491,11 +491,13 @@ impl SessionView {
             ];
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
+            added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
             daemon,
             session,
             cwd,
             workspace,
             role: Role::Main,
+            writer: Writer::User,
             discarding: Discarding::No,
             unloaded: false,
             // A resumed session is already saved.
@@ -506,7 +508,6 @@ impl SessionView {
             settings,
             link_menu: cx.new(|_| LinkMenu::default()),
             sign_in: None,
-            added_dirs,
             prs: None,
             machines: machines.clone(),
             session_list: None,
@@ -636,6 +637,7 @@ impl SessionView {
         );
         Self {
             role: Role::Subagent(parent.downgrade(), Subagent::default()),
+            writer: Writer::Run,
             title_bar: TitleBarSources {
                 projects: None,
                 _redraws: renamed,
@@ -885,6 +887,18 @@ impl SessionView {
         &self.daemon
     }
 
+    /// An observer and its first message belong to the daemon that
+    /// supplied the replay, even if the same machine now reaches another.
+    pub(crate) fn accepts_daemon(&self, daemon: &Daemon) -> bool {
+        !self.is_listed()
+            || self.holds()
+            || self
+                .daemon
+                .info()
+                .identity()
+                .is_some_and(|old| daemon.info().identity().is_some_and(|now| now.id == old.id))
+    }
+
     /// The session's browser, as its daemon last reported it; `None` while
     /// its browser tools never ran.
     pub(crate) fn browser(&self) -> Option<&rho_ui_core::SessionBrowser> {
@@ -919,6 +933,9 @@ impl SessionView {
     /// Why the session's runtime can't do `capability`, as the daemon
     /// says; `None` when it can, or before the daemon says.
     pub(crate) fn unavailable(&self, capability: Capability) -> Option<SharedString> {
+        if matches!(capability, Capability::SideChat) && self.is_listed() && !self.holds() {
+            return self.unheld_why();
+        }
         let why = self.session.engine().unavailable(capability)?;
         Some(SharedString::from(why.to_owned()))
     }
@@ -937,6 +954,14 @@ impl SessionView {
     /// chat, which show under the session they belong to.
     pub(crate) fn is_listed(&self) -> bool {
         matches!(self.role, Role::Main)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn can_remember(&self) -> bool {
+        self.is_listed()
+            && self.prompted
+            && self.holds()
+            && (self.attachments != 0 || matches!(self.loading, Loading::Ready))
     }
 
     /// The session at the top of this one's nesting: itself, unless it is
@@ -959,6 +984,10 @@ impl SessionView {
     /// does once nothing writes it: what it shows is all there is until it
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
+        // An unloaded desktop replay still accepts an explicit join.
+        if self.is_listed() {
+            return;
+        }
         self.unloaded = true;
         self.run_ended(cx);
     }
@@ -1096,6 +1125,14 @@ impl SessionView {
     /// What the composer offers: `send` takes nothing unless it is Send or
     /// Stop.
     fn composer_mode(&self) -> ComposerMode {
+        if self.is_listed()
+            && matches!(
+                self.writer,
+                Writer::Joining { .. } | Writer::Observing { .. }
+            )
+        {
+            return ComposerMode::Loading;
+        }
         if self.not_restored().is_some() {
             return ComposerMode::Closed("Couldn't restore this conversation");
         }
@@ -1183,6 +1220,10 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let join = matches!(self.writer, Writer::Observing { join: true });
+        if matches!(self.writer, Writer::Observing { .. }) {
+            self.writer = Writer::Observer;
+        }
         if self.joined(&result, window, cx).is_break() {
             return;
         }
@@ -1229,6 +1270,9 @@ impl SessionView {
         self.check_receipt(window, cx);
         if answered {
             self.send_waiting(window, cx);
+            if join {
+                self.join_restored(cx);
+            }
         }
         // A question asked before the attach answered arrives with it.
         if !asked {
@@ -1359,6 +1403,10 @@ impl SessionView {
     pub(crate) fn can_let_go(&self) -> bool {
         let session = &self.session;
         !self.is_side()
+            && !matches!(
+                self.writer,
+                Writer::Observing { .. } | Writer::Joining { .. }
+            )
             && self.prompted
             && self.follows_again()
             && matches!(self.loading, Loading::Ready)
@@ -1610,7 +1658,9 @@ impl SessionView {
         }
         self.send_held(window, cx);
         self.discard_when_idle(cx);
-        self.read_history(window, cx);
+        if self.holds() {
+            self.read_history(window, cx);
+        }
     }
 
     /// Follows the session's models: tells the app when the session moved
@@ -1979,7 +2029,7 @@ impl SessionView {
 
     /// Sends the held message as a prompt once it is due.
     fn send_held(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.outgoing.is_some() {
+        if self.outgoing.is_some() || !self.holds() {
             return;
         }
         if let Some(prompt) = self.session.take_due() {
@@ -2292,6 +2342,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.holds() {
+            return;
+        }
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let _ = panel.update(cx, SurfacePanel::sending);

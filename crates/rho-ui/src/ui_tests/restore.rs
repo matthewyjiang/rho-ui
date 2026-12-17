@@ -1,0 +1,93 @@
+use super::*;
+use rho_ui_core::fake_daemon::MeshMethods;
+
+fn machine() -> FakeDaemon {
+    let daemon = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        replay_turns: 20,
+        ..Script::default()
+    });
+    keep(&daemon, &["old"]);
+    daemon
+}
+
+fn launch(local: &FakeDaemon, remote: &FakeDaemon, state: &StateDb) -> Harness {
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    Harness::open_on(
+        "restore",
+        local.target(),
+        None,
+        Machines {
+            settings,
+            remote_sockets: vec![("box".to_owned(), socket)],
+            dir: Some(LaunchDir::Default(None)),
+            ..Machines::default()
+        },
+        state.clone(),
+    )
+}
+
+fn saved(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
+    let state = StateDb::in_memory();
+    let mut ui = launch(local, remote, &state);
+    ui.click("session-box-old");
+    ui.wait_for_session("remote history", |session| session.entries().len() > 20);
+    state
+}
+
+/// The same ID can appear locally before the saved machine answers.
+/// Only an explicit message may attach, and it waits for that attach.
+#[test]
+fn the_last_session_replays_without_joining() {
+    let (local, remote) = (machine(), machine());
+    let state = saved(&local, &remote);
+    remote.hold(Answers::SessionLists);
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_until("local duplicate", |window, _, _| {
+        is_visible(window, "session-local-old") && remote.waiting(Answers::SessionLists) != 0
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "composer-send")));
+    remote.release(Answers::SessionLists);
+    ui.wait_for_session("restored history", |session| session.entries().len() > 20);
+    ui.type_in("a deliberate follow-up");
+    assert_eq!(ui.composer_text(), "a deliberate follow-up");
+    ui.shot("replay");
+    assert_eq!(local.attaches("old"), 0);
+    assert_eq!(remote.attaches("old"), 1);
+    remote.hold(Answers::Attaches);
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("joining", |_, _, _| remote.waiting(Answers::Attaches) == 1);
+    assert_eq!(remote.prompts("old"), 0);
+    remote.release(Answers::Attaches);
+    ui.wait_until("sent once on the right machine", |_, _, _| {
+        remote.prompts("old") == 1
+    });
+    assert_eq!(remote.attaches("old"), 2);
+    assert_eq!(local.prompts("old"), 0);
+}
+
+/// A late listing must not replace a new draft, even if it has no text.
+#[test]
+fn a_draft_wins_over_late_restore() {
+    let (local, remote) = (machine(), machine());
+    let state = saved(&local, &remote);
+    remote.hold(Answers::SessionLists);
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_until("waiting on box", |_, _, _| {
+        remote.waiting(Answers::SessionLists) != 0
+    });
+    ui.act(|window, cx| window.press("secondary-n", cx));
+    ui.wait_until("new draft", |_, _, app| app.draft().is_some());
+    remote.release(Answers::SessionLists);
+    ui.wait_until("remote list", |_, cx, app| {
+        app.listed_sessions(cx)
+            .iter()
+            .any(|(key, _)| key.machine.as_str() == "box" && key.id.as_str() == "old")
+    });
+    ui.act(|window, _| assert!(is_visible(window, "draft-view")));
+    assert_eq!(remote.attaches("old"), 1);
+}

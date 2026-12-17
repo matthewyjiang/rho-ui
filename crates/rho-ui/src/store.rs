@@ -98,6 +98,9 @@ pub(crate) enum Key {
     /// The desktop window's display, normal bounds and maximization, as JSON.
     #[cfg(not(target_family = "wasm"))]
     WindowGeometry,
+    /// The last desktop session and its machine and daemon IDs, as JSON.
+    #[cfg(not(target_family = "wasm"))]
+    LastSession,
     /// `open` or `collapsed`; see [`crate::sidebar::SidebarLayout`].
     SidebarLayout,
     /// The open sidebar's width in rems; see
@@ -145,6 +148,8 @@ impl Key {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Key::WindowGeometry => "window-geometry",
+            #[cfg(not(target_family = "wasm"))]
+            Key::LastSession => "last-session",
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
             Key::LeadsFold => "leads-fold",

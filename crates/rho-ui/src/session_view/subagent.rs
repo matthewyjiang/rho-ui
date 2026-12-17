@@ -24,7 +24,6 @@ use crate::{design::space, session_settings::model_summary};
 /// What the view knows of a subagent's session.
 #[derive(Default)]
 pub(super) struct Subagent {
-    writer: Writer,
     /// Whether the user's follow-up waits in the box, hidden, for a run
     /// another started to end: the daemon refused it as busy.
     kept: bool,
@@ -33,14 +32,17 @@ pub(super) struct Subagent {
     runtime: Option<Runtime>,
 }
 
-/// Who writes a subagent's session, as its view follows it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Writer {
+/// Who writes a session as its view follows it. A restored desktop
+/// session, like an ended subagent's, starts with an observer only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Writer {
     /// Its run: the view observes it.
-    #[default]
     Run,
-    /// No one: its run ended. The view still holds nothing.
-    Ended,
+    /// Finish the outstanding observe before honoring a row click. Its
+    /// reply cannot stand in for an attach, or race that attach's replay.
+    Observing { join: bool },
+    /// The view holds nothing. The user may ask it to attach.
+    Observer,
     /// The user, whose first message waits for the view to attach;
     /// `requested` once the app asked the daemon for that.
     Joining { requested: bool },
@@ -70,33 +72,43 @@ impl SessionView {
     /// reads its servers. It holds a subagent's only once its attach
     /// answered.
     pub(super) fn holds(&self) -> bool {
-        self.as_subagent()
-            .is_none_or(|subagent| subagent.writer == Writer::User)
+        self.writer == Writer::User
     }
 
     /// Whether the view attaches to the session when it follows it, rather
     /// than observes it.
     pub(super) fn attaches(&self) -> bool {
-        self.as_subagent()
-            .is_none_or(|subagent| matches!(subagent.writer, Writer::Joining { .. } | Writer::User))
+        matches!(self.writer, Writer::Joining { .. } | Writer::User)
     }
 
     /// Whether the view takes the user's messages: a subagent's session
     /// only once rho can continue it.
     pub(super) fn takes_messages(&self) -> bool {
-        self.as_subagent()
-            .is_none_or(|subagent| match subagent.writer {
-                Writer::Run => false,
-                Writer::Ended => subagent.continuable(),
-                Writer::Joining { .. } | Writer::User => true,
-            })
+        self.as_subagent().is_none_or(|subagent| match self.writer {
+            Writer::Run | Writer::Observing { .. } => false,
+            Writer::Observer => subagent.continuable(),
+            Writer::Joining { .. } | Writer::User => true,
+        })
     }
 
     /// Whether the next message follows up a subagent whose run ended,
     /// attaching the view first ([`Self::follow_up`]).
     pub(super) fn follows_up(&self) -> bool {
-        self.as_subagent()
-            .is_some_and(|subagent| subagent.writer == Writer::Ended && subagent.continuable())
+        self.writer == Writer::Observer && self.takes_messages()
+    }
+
+    pub(crate) fn watch(&mut self) {
+        self.writer = Writer::Observing { join: false };
+    }
+
+    /// A deliberate click on the restored row asks for a normal attach.
+    pub(crate) fn join_restored(&mut self, cx: &mut Context<'_, Self>) {
+        if let Writer::Observing { join } = &mut self.writer {
+            *join = true;
+        } else if self.is_listed() && self.writer == Writer::Observer {
+            self.writer = Writer::Joining { requested: false };
+            cx.emit(SessionEvent::FollowAgain);
+        }
     }
 
     /// Reads a subagent's runtime from its row in the sidebar, redrawing
@@ -121,8 +133,8 @@ impl SessionView {
     /// ended: only observers hear that, and only once nothing writes it.
     pub(super) fn run_ended(&mut self, cx: &mut Context<'_, Self>) {
         if let Role::Subagent(_, subagent) = &mut self.role {
-            if subagent.writer == Writer::Run {
-                subagent.writer = Writer::Ended;
+            if self.writer == Writer::Run {
+                self.writer = Writer::Observer;
                 subagent.kept = false;
                 cx.notify();
             }
@@ -137,10 +149,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Role::Subagent(_, subagent) = &mut self.role else {
-            return;
-        };
-        subagent.writer = Writer::Joining { requested: false };
+        self.writer = Writer::Joining { requested: false };
         // Its events no longer ended for good: the app follows it again.
         self.unloaded = false;
         self.error = None;
@@ -153,10 +162,11 @@ impl SessionView {
     /// The app asks the daemon to follow the session again
     /// ([`Self::reattach`]): a follow-up's attach is on its way.
     pub(super) fn follow_asked(&mut self) {
-        if let Role::Subagent(_, subagent) = &mut self.role {
-            if let Writer::Joining { requested } = &mut subagent.writer {
-                *requested = true;
-            }
+        if self.is_listed() && self.writer == Writer::Observer {
+            self.watch();
+        }
+        if let Writer::Joining { requested } = &mut self.writer {
+            *requested = true;
         }
     }
 
@@ -166,7 +176,7 @@ impl SessionView {
     /// The app is asked for the attach if it couldn't ask the daemon yet,
     /// as while the link stalled.
     pub(super) fn joins_first(&self, cx: &mut Context<'_, Self>) -> bool {
-        let Some(Writer::Joining { requested }) = self.as_subagent().map(|sub| sub.writer) else {
+        let Writer::Joining { requested } = self.writer else {
             return false;
         };
         if !requested {
@@ -184,10 +194,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let Role::Subagent(_, subagent) = &mut self.role else {
-            return false;
-        };
-        if subagent.writer != (Writer::Joining { requested: false }) {
+        if self.writer != (Writer::Joining { requested: false }) {
             return false;
         }
         self.give_back_waiting(window, cx);
@@ -198,11 +205,9 @@ impl SessionView {
     /// nothing, nor attaches when it follows the session again, until the
     /// user sends it.
     pub(super) fn unjoin(&mut self) {
-        if let Role::Subagent(_, subagent) = &mut self.role {
-            if matches!(subagent.writer, Writer::Joining { .. }) {
-                subagent.writer = Writer::Ended;
-                self.unloaded = true;
-            }
+        if matches!(self.writer, Writer::Joining { .. }) {
+            self.writer = Writer::Observer;
+            self.unloaded = self.is_subagent();
         }
     }
 
@@ -211,10 +216,8 @@ impl SessionView {
     /// again: its parent may have followed it up meanwhile, and the user's
     /// next message attaches again.
     pub(crate) fn let_go(&mut self, _cx: &mut Context<'_, Self>) {
-        if let Role::Subagent(_, subagent) = &mut self.role {
-            if subagent.writer == Writer::User {
-                subagent.writer = Writer::Run;
-            }
+        if self.is_subagent() && self.writer == Writer::User {
+            self.writer = Writer::Run;
         }
     }
 
@@ -229,10 +232,10 @@ impl SessionView {
     /// Why the view doesn't change a subagent's session's settings, if it
     /// doesn't hold it.
     pub(super) fn unheld_why(&self) -> Option<SharedString> {
-        let why = match self.as_subagent()?.writer {
+        let why = match self.writer {
             Writer::User => return None,
             Writer::Joining { .. } => "It's being attached.",
-            Writer::Run | Writer::Ended => "Send it a message first.",
+            Writer::Run | Writer::Observer | Writer::Observing { .. } => "Send it a message first.",
         };
         Some(why.into())
     }
@@ -255,21 +258,23 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> ControlFlow<()> {
-        let Role::Subagent(_, subagent) = &mut self.role else {
-            return ControlFlow::Continue(());
-        };
-        let Writer::Joining { requested } = &mut subagent.writer else {
+        let Writer::Joining { requested } = &mut self.writer else {
             return ControlFlow::Continue(());
         };
         match result {
-            Ok(_) => subagent.writer = Writer::User,
+            Ok(_) => self.writer = Writer::User,
             // The connection ends next; the next one attaches again.
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => *requested = false,
             Err(error) => {
-                subagent.writer = Writer::Run;
+                self.writer = if self.is_subagent() {
+                    Writer::Run
+                } else {
+                    Writer::Observer
+                };
                 // A run writes it: one its parent started, as the user's
                 // own ended. Watched, the view says so while it runs.
-                if matches!(error, DaemonError::Busy(_)) {
+                if let (Role::Subagent(_, subagent), DaemonError::Busy(_)) = (&mut self.role, error)
+                {
                     subagent.kept = true;
                 } else {
                     self.error = Some(format!("Couldn't follow it up: {error}"));
@@ -310,7 +315,7 @@ impl SessionView {
                 .and_then(|options| model_summary(options, self.session.engine())),
         );
         let later = self.as_subagent().is_some_and(|subagent| {
-            subagent.writer == Writer::Run && subagent.continuable() && !subagent.kept
+            self.writer == Writer::Run && subagent.continuable() && !subagent.kept
         });
         h_flex()
             .id("subagent-status")
