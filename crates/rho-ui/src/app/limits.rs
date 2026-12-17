@@ -90,11 +90,11 @@ impl RhoApp {
             return;
         };
         let active = match &self.pane {
-            Pane::Session(view) => Some(view.read(cx).root_id(cx)),
+            Pane::Session(view) => view.read(cx).visible_root(cx),
             Pane::Empty | Pane::Draft(_) => None,
         };
         self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_active(active.as_ref(), cx);
+            sidebar.set_visible(active.as_ref(), cx);
         });
         if let Some(previous) = visit
             .previous_focus

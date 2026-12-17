@@ -1251,6 +1251,16 @@ impl RightPanel {
         }
     }
 
+    /// A replacement daemon may reuse a session key for a different checkout.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn retire(&mut self, family: &[Entity<SessionView>]) {
+        self.sets.retain(|_, set| {
+            !family
+                .iter()
+                .any(|view| view.entity_id() == set.view.entity_id())
+        });
+    }
+
     /// Closes the side-chat tabs of `dropped`, views the app let go of.
     pub(crate) fn close_side_chats(
         &mut self,

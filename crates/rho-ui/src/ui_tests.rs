@@ -131,6 +131,7 @@ mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
 mod recorded;
+mod restore;
 mod runtime_options;
 mod runtime_switch;
 mod runtimes;
@@ -476,6 +477,7 @@ impl Harness {
         cx.update(|cx| cx.set_global(Chrome::System));
         cx.update(|cx| settings.apply(cx));
         let launch = LaunchConfig {
+            plain: matches!(dir, Some(LaunchDir::Default(_))),
             dir: dir.unwrap_or_else(|| LaunchDir::Given(std::env::temp_dir())),
             local: Targets {
                 daemon: target.clone(),
@@ -495,6 +497,7 @@ impl Harness {
             notifier: Notifier::Kept(Rc::clone(&notifications)),
         };
         let sidebar = SidebarState::load(&state);
+        let db = state.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
@@ -509,7 +512,7 @@ impl Harness {
                 cx,
                 // In-memory projects and layout: tests never touch
                 // the user's state database.
-                |window, cx| cx.new(|cx| RhoApp::new(launch, sidebar, projects, window, cx)),
+                |window, cx| cx.new(|cx| RhoApp::new(launch, sidebar, projects, db, window, cx)),
             )
         });
         let (window, app) = cx

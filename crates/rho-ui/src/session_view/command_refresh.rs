@@ -30,6 +30,9 @@ use super::{Link, Loading, SessionView};
 /// composer's command asked for one.
 #[derive(Default)]
 pub(super) struct CommandRefresh {
+    /// Like a command read, joining a restored session leaves the message
+    /// in the composer until its destination and contents are checked.
+    joining: Option<PendingCommand>,
     reading: Option<Reading>,
     /// Whether the composer's command asked for a read already; cleared
     /// once the composer holds none.
@@ -40,10 +43,13 @@ pub(super) struct CommandRefresh {
 
 impl CommandRefresh {
     pub(super) fn waiting(&self) -> Option<&PendingCommand> {
-        self.reading.as_ref()?.waiting.as_ref()
+        self.joining
+            .as_ref()
+            .or_else(|| self.reading.as_ref()?.waiting.as_ref())
     }
 
     pub(super) fn cancel_send(&mut self) {
+        self.joining = None;
         if let Some(reading) = &mut self.reading {
             reading.waiting = None;
         }
@@ -152,16 +158,55 @@ impl SessionView {
         let Some(name) = named_command(message.text()) else {
             return false;
         };
+        if self.is_listed() && self.follows_up() && self.join_restored() {
+            self.command_refresh.joining = Some(self.pending_send(message, cx));
+            cx.emit(super::SessionEvent::FollowAgain);
+            cx.notify();
+            return true;
+        }
         if self.session.lists_command(name) || !self.reads_commands() {
             return false;
         }
-        let pending = PendingCommand {
+        let pending = self.pending_send(message, cx);
+        if self.command_refresh.waiting() != Some(&pending) {
+            self.read_commands(Some(pending), window, cx);
+        }
+        true
+    }
+
+    fn pending_send(&self, message: &Prompt, cx: &gpui_kit::App) -> PendingCommand {
+        PendingCommand {
             message: message.clone(),
             target: self.send_to(message),
             selection: self.composer.read(cx).selection(),
-        };
-        if self.command_refresh.waiting() != Some(&pending) {
-            self.read_commands(Some(pending), window, cx);
+        }
+    }
+
+    pub(super) fn resume_joined_send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !matches!(self.loading, Loading::Ready) {
+            return;
+        }
+        if let Some(pending) = self.command_refresh.joining.take() {
+            if self.still_current(&pending, cx) {
+                self.send_message(CommandCheck::Check, window, cx);
+            }
+        }
+    }
+
+    fn still_current(&self, pending: &PendingCommand, cx: &mut Context<'_, Self>) -> bool {
+        if self.composer.read(cx).selection() != pending.selection
+            || self.composer.read(cx).prompt(cx) != pending.message
+        {
+            return false;
+        }
+        if self.send_to(&pending.message) != pending.target {
+            self.composer.update(cx, |composer, cx| {
+                composer.refuse(
+                    "The turn changed. Check the conversation and send again.".into(),
+                    cx,
+                );
+            });
+            return false;
         }
         true
     }
@@ -198,29 +243,10 @@ impl SessionView {
         if matches!(answer, Ok(None)) {
             self.command_refresh.unserved = true;
         }
-        let Some(PendingCommand {
-            message,
-            target,
-            selection,
-        }) = waiting
-        else {
+        let Some(pending) = waiting.filter(|pending| self.still_current(pending, cx)) else {
             return;
         };
-        if self.composer.read(cx).selection() != selection
-            || self.composer.read(cx).prompt(cx) != message
-        {
-            return;
-        }
-        if self.send_to(&message) != target {
-            self.composer.update(cx, |composer, cx| {
-                composer.refuse(
-                    "The turn changed. Check the conversation and send again.".into(),
-                    cx,
-                );
-            });
-            return;
-        }
-        let Some(name) = named_command(message.text()) else {
+        let Some(name) = named_command(pending.message.text()) else {
             unreachable!("a send waits only for a command it names");
         };
         let why = match answer {

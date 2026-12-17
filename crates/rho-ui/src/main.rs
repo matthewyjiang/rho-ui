@@ -355,7 +355,8 @@ const USAGE: &str = "usage: rho-ui [DIR] [--rho PROGRAM]
 /// Parses `[DIR] [--rho PROGRAM]`. Returns the usage text on bad input.
 #[cfg(not(target_family = "wasm"))]
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, String> {
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    let plain = args.peek().is_none();
     let mut dir: Option<PathBuf> = None;
     let mut rho = PathBuf::from("rho");
     while let Some(arg) = args.next() {
@@ -393,6 +394,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
     };
     let daemon = DaemonTarget::rho(&rho).ok_or("can't find the rho home: set RHO_HOME or HOME")?;
     Ok(LaunchConfig {
+        plain,
         dir,
         local: Targets {
             rho: Some(RhoInstall::Here {
@@ -499,8 +501,16 @@ fn open_app(
             let sidebar = SidebarState::load(&db);
             let projects = Projects::load(&db);
             #[cfg(not(target_family = "wasm"))]
-            geometry.observe(db, window, cx);
-            RhoApp::new(launch, sidebar, projects, window, cx)
+            geometry.observe(db.clone(), window, cx);
+            RhoApp::new(
+                launch,
+                sidebar,
+                projects,
+                #[cfg(not(target_family = "wasm"))]
+                db,
+                window,
+                cx,
+            )
         })
     });
     cx.spawn(async move |cx| {

@@ -77,6 +77,8 @@ impl SessionView {
         if self.needs_upload(&prompt) {
             self.outgoing = Some(Outgoing::Fork(Rc::clone(&prompt)));
             cx.notify();
+        } else if !prompt.is_empty() {
+            self.in_flight.push(Rc::clone(&prompt));
         }
         cx.emit(SessionEvent::SideChat(
             (!prompt.is_empty()).then_some(prompt),
@@ -92,7 +94,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) -> bool {
         if !self.needs_upload(question) {
-            return true;
+            return self.finish_message(question);
         }
         if !matches!(&self.outgoing,Some(Outgoing::Fork(current)) if Rc::ptr_eq(question,current)) {
             return false;
