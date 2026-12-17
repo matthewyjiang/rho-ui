@@ -101,14 +101,16 @@ impl SessionView {
         self.writer = Writer::Observing { join: false };
     }
 
-    /// A deliberate click on the restored row asks for a normal attach.
-    pub(crate) fn join_restored(&mut self, cx: &mut Context<'_, Self>) {
+    /// Whether a deliberate row click needs an attach now. An outstanding
+    /// observe defers it until the response, successful or not.
+    pub(crate) fn join_restored(&mut self) -> bool {
         if let Writer::Observing { join } = &mut self.writer {
             *join = true;
         } else if self.is_listed() && self.writer == Writer::Observer {
             self.writer = Writer::Joining { requested: false };
-            cx.emit(SessionEvent::FollowAgain);
+            return true;
         }
+        false
     }
 
     /// Reads a subagent's runtime from its row in the sidebar, redrawing

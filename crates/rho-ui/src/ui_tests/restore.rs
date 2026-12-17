@@ -91,3 +91,31 @@ fn a_draft_wins_over_late_restore() {
     ui.act(|window, _| assert!(is_visible(window, "draft-view")));
     assert_eq!(remote.attaches("old"), 1);
 }
+
+/// A first prompt awaiting acknowledgement must not follow a repointed
+/// machine to a different daemon that also has a session called `old`.
+#[test]
+fn a_restored_prompt_stays_on_its_original_daemon() {
+    let (local, remote) = (machine(), machine());
+    let state = saved(&local, &remote);
+    let mut ui = launch(&local, &remote, &state);
+    ui.wait_for_session("restored history", |session| session.entries().len() > 20);
+    remote.hold(Answers::Prompts);
+    ui.send("original destination");
+    ui.wait_until("unacknowledged", |_, _, _| {
+        remote.waiting(Answers::Prompts) == 1
+    });
+    let replacement =
+        rho_ui_core::DaemonIdentity::new(machine().daemon_id(), "replacement".to_owned());
+    remote.set_identity(replacement);
+    let lists = remote.detailed_lists();
+    remote.restart();
+    ui.wait_until("message back after replacement", |_, cx, app| {
+        remote.detailed_lists() > lists
+            && app.active_session().is_some_and(|view| {
+                view.read(cx).composer_prompt(cx).text() == "original destination"
+            })
+    });
+    assert_eq!(remote.attaches("old"), 2);
+    assert_eq!(remote.prompts("old"), 0);
+}

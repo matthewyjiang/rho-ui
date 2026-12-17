@@ -466,12 +466,23 @@ enum Selection {
 /// the sidebar in step with it.
 struct OpenSession {
     id: SessionKey,
+    /// A restored conversation stays on the same daemon even after the
+    /// user joins: a lost prompt acknowledgement can lead to a retry.
+    restored_from: Option<rho_ui_core::DaemonId>,
     view: Entity<SessionView>,
     /// The detach of a session the app let go (see
     /// [`RhoApp::sync_following`]). Following it again waits for it, so the
     /// daemon can't take the attach first and then end it.
     let_go: Option<Task<()>>,
     _subscription: Subscription,
+}
+
+impl OpenSession {
+    fn accepts(&self, daemon: &Daemon) -> bool {
+        self.restored_from
+            .as_ref()
+            .is_none_or(|saved| daemon.info().identity().is_some_and(|now| &now.id == saved))
+    }
 }
 
 pub(crate) struct RhoApp {
@@ -1724,7 +1735,7 @@ impl RhoApp {
         let Some(open) = self.sessions.iter_mut().find(|open| open.id == *id) else {
             return;
         };
-        if !open.view.read(cx).accepts_daemon(&daemon) {
+        if !open.accepts(&daemon) {
             open.view
                 .update(cx, |view, cx| view.set_link(Link::Lost, window, cx));
             return;
@@ -2834,7 +2845,10 @@ impl RhoApp {
             match (&open.let_go, shown == Some(&open.view)) {
                 (Some(_), true) => follow = Some(open.id.clone()),
                 (None, false) if open.view.read(cx).can_let_go() => {
-                    if let Some((daemon, _)) = self.ready(&open.id.machine) {
+                    if let Some((daemon, _)) = self
+                        .ready(&open.id.machine)
+                        .filter(|(daemon, _)| open.accepts(daemon))
+                    {
                         let_go.push((ix, daemon));
                     }
                 }
@@ -3053,16 +3067,29 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let carried = match self.opened(&id).map(|open| open.view.clone()) {
+        let carried = match self.opened(&id) {
             // A click on a session that couldn't be opened tries again, with
             // what was typed in its closed composer.
-            Some(view) if view.read(cx).failed_to_attach() => {
-                let typed = view.update(cx, |view, cx| view.take_message(window, cx));
+            Some(open)
+                if open.view.read(cx).failed_to_attach()
+                    && self
+                        .daemon(&id.machine)
+                        .is_some_and(|daemon| open.accepts(daemon)) =>
+            {
+                let typed = open
+                    .view
+                    .update(cx, |view, cx| view.take_message(window, cx));
                 self.forget_session(&id, window, cx);
                 Some(typed)
             }
-            Some(view) => {
-                view.update(cx, SessionView::join_restored);
+            Some(open) => {
+                let view = open.view.clone();
+                // A released view already follows again when shown, after
+                // its detach. Only a still-followed observer needs a request.
+                let joining = view.update(cx, |view, _| view.join_restored());
+                if joining && open.let_go.is_none() {
+                    self.reattach(&id, window, cx);
+                }
                 self.show(Pane::Session(view), window, cx);
                 return;
             }
@@ -3118,6 +3145,9 @@ impl RhoApp {
                 if selection == Selection::Restore
                     && this.is_current(&id.machine, epoch)
                     && attached.is_err()
+                    && this
+                        .opened(&id)
+                        .is_some_and(|open| open.view.read(cx).untouched_replay(cx))
                 {
                     this.forget_session(&id, window, cx);
                     this.sidebar
@@ -3326,6 +3356,7 @@ impl RhoApp {
         }
         self.sessions.push(OpenSession {
             id,
+            restored_from: view.read(cx).restored_from(),
             view,
             let_go: None,
             _subscription: subscription,

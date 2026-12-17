@@ -887,16 +887,15 @@ impl SessionView {
         &self.daemon
     }
 
-    /// An observer and its first message belong to the daemon that
-    /// supplied the replay, even if the same machine now reaches another.
-    pub(crate) fn accepts_daemon(&self, daemon: &Daemon) -> bool {
-        !self.is_listed()
-            || self.holds()
-            || self
-                .daemon
-                .info()
-                .identity()
-                .is_some_and(|old| daemon.info().identity().is_some_and(|now| now.id == old.id))
+    pub(crate) fn restored_from(&self) -> Option<rho_ui_core::DaemonId> {
+        if matches!(self.writer, Writer::Observing { .. }) {
+            return Some(self.daemon.info().identity()?.id.clone());
+        }
+        None
+    }
+
+    pub(crate) fn untouched_replay(&self, cx: &App) -> bool {
+        self.writer == (Writer::Observing { join: false }) && self.composer.read(cx).is_empty(cx)
     }
 
     /// The session's browser, as its daemon last reported it; `None` while
@@ -1141,6 +1140,9 @@ impl SessionView {
             // Until the replay is in, the session has no state yet, or a
             // past turn's, so a busy state is no turn to stop.
             Loading::Attaching | Loading::Replaying { .. } => ComposerMode::Loading,
+            Loading::Ready if self.is_listed() && !self.holds() && self.is_busy() => {
+                ComposerMode::Closed("Select this session in the sidebar to join the running turn.")
+            }
             #[cfg(not(target_family = "wasm"))]
             Loading::Ready
                 if matches!(self.outgoing, Some(Outgoing::Upload(_) | Outgoing::Fork(_)))
@@ -1224,6 +1226,10 @@ impl SessionView {
         if matches!(self.writer, Writer::Observing { .. }) {
             self.writer = Writer::Observer;
         }
+        if join && result.is_err() && self.join_restored() {
+            cx.emit(SessionEvent::FollowAgain);
+            return;
+        }
         if self.joined(&result, window, cx).is_break() {
             return;
         }
@@ -1270,8 +1276,8 @@ impl SessionView {
         self.check_receipt(window, cx);
         if answered {
             self.send_waiting(window, cx);
-            if join {
-                self.join_restored(cx);
+            if join && self.join_restored() {
+                cx.emit(SessionEvent::FollowAgain);
             }
         }
         // A question asked before the attach answered arrives with it.
