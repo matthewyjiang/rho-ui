@@ -157,8 +157,9 @@ struct Decoder {
         BYTE *data;
         DWORD n;
         TRY(buffer->Lock(&data, nullptr, &n));
-        size_t limit = video() ? size_t(width)*height*3/2 : capacity - used;
-        bool valid = n && n <= capacity - used && (!video() || n == limit);
+        const size_t remaining = capacity - used;
+        const size_t limit = video() && n <= remaining ? size_t(width)*height*3/2 : remaining;
+        bool valid = n && n <= remaining && (!video() || n == limit);
         if (valid) {
             memcpy(dest + used, data, n);
             used += n;
