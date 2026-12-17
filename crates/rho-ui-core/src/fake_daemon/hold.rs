@@ -104,11 +104,13 @@ pub enum Answers {
     McpLogins,
     /// A limits snapshot or explicit refresh.
     Limits,
+    /// A snapshot of usage history.
+    Usage,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 28]);
+pub(super) struct Holds([Hold; 29]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -139,6 +141,7 @@ impl Holds {
             Answers::Forks => 25,
             Answers::Receipts => 26,
             Answers::Limits => 27,
+            Answers::Usage => 28,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };

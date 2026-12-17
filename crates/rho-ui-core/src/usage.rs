@@ -4,7 +4,23 @@
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
 
-use chrono::{DateTime, TimeDelta, Timelike, Utc};
+mod validate;
+use chrono::{DateTime, Utc};
+use rho_protocol::UsagePeriod;
+
+/// Failures have no usable history, including on a previously working route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum UsageError {
+    /// Predates history reads.
+    #[error("Usage not supported")]
+    Unsupported,
+    /// This connection does not have access.
+    #[error("Access denied")]
+    Denied,
+    /// No usable snapshot.
+    #[error("Usage unavailable")]
+    Unavailable,
+}
 
 /// The most recent completed UTC hours or calendar dates.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -25,31 +41,26 @@ pub enum Range {
 pub struct Grid(Vec<DateTime<Utc>>);
 
 impl Range {
+    pub(crate) fn period(self) -> UsagePeriod {
+        match self {
+            Self::Day => UsagePeriod::Hours24,
+            Self::Week => UsagePeriod::Days7,
+            Self::ThirtyDays => UsagePeriod::Days30,
+            Self::NinetyDays => UsagePeriod::Days90,
+        }
+    }
+
     /// The last date can be partial. Midnight closes the previous date.
     ///
     /// # Panics
     /// If the range would predate chrono's minimum date.
     pub fn ending_at(self, now: DateTime<Utc>) -> Grid {
-        let end = now
-            .date_naive()
-            .and_hms_opt(now.hour(), 0, 0)
-            .expect("UTC hour")
-            .and_utc();
-        let days = match self {
-            Self::Day => return Grid((0..=24).rev().map(|i| end - TimeDelta::hours(i)).collect()),
-            Self::Week => 7,
-            Self::ThirtyDays => 30,
-            Self::NinetyDays => 90,
-        };
-        let last = (end - TimeDelta::hours(1))
-            .date_naive()
-            .and_time(chrono::NaiveTime::MIN)
-            .and_utc();
         Grid(
-            (0..days)
-                .rev()
-                .map(|i| last - TimeDelta::days(i))
-                .chain([end])
+            self.period()
+                .edges_ms(now.timestamp_millis())
+                .expect("chrono timestamp fits Unix milliseconds")
+                .into_iter()
+                .map(|ms| DateTime::from_timestamp_millis(ms).expect("range within UTC calendar"))
                 .collect(),
         )
     }
@@ -146,7 +157,7 @@ impl AddAssign for Activity {
 
 /// One provider over a whole period.
 #[derive(Debug, Clone)]
-pub struct Series {
+struct Series {
     /// Known distinct workspace/session pairs and attempts with missing identity.
     pub sessions: Count,
     /// Activity on the report's grid.
@@ -169,25 +180,6 @@ impl Report {
             sessions: Count::default(),
             providers: BTreeMap::new(),
         }
-    }
-
-    /// Construct one home with independent session counts. Reject duplicate
-    /// labels and holes rather than silently overwriting or zero filling.
-    pub fn home(
-        grid: Grid,
-        sessions: Count,
-        providers: impl IntoIterator<Item = (&'static str, Series)>,
-    ) -> Option<Self> {
-        let mut report = Self::empty(grid);
-        report.sessions = sessions;
-        for (provider, series) in providers {
-            if series.points.len() + 1 != report.grid.edges().len()
-                || report.providers.insert(provider, series).is_some()
-            {
-                return None;
-            }
-        }
-        Some(report)
     }
 
     /// Grid of every contributing home.

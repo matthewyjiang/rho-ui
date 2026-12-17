@@ -450,6 +450,7 @@ pub mod runtimes;
 mod search;
 mod secrets;
 mod service;
+mod usage;
 pub use service::StreamPart;
 mod sessions;
 mod shell;
@@ -507,6 +508,7 @@ pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Reco
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
+pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
 pub use runtimes::{Antigravity, RuntimeMethods};
 use secrets::FakeSecrets;
@@ -4169,6 +4171,7 @@ struct State {
     /// What `rho/model/refresh` finds and answers.
     model_refresh: models::FakeModelRefresh,
     limits: limits::Limits,
+    usage: usage::History,
     auth: FakeAuth,
     pull_requests: FakePullRequests,
     browsers: browser::FakeBrowsers,
@@ -4379,6 +4382,7 @@ impl State {
             })),
             model_refresh: models::FakeModelRefresh::default(),
             limits: limits::Limits::default(),
+            usage: usage::History::default(),
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
             browsers: browser::FakeBrowsers::default(),
