@@ -101,6 +101,7 @@ fn a_restored_prompt_stays_on_its_original_daemon() {
     let mut ui = launch(&local, &remote, &state);
     ui.wait_for_session("restored history", |session| session.entries().len() > 20);
     remote.hold(Answers::Prompts);
+    ui.paste(pasted_png(320, 180, RED));
     ui.send("original destination");
     ui.wait_until("unacknowledged", |_, _, _| {
         remote.waiting(Answers::Prompts) == 1
@@ -110,12 +111,24 @@ fn a_restored_prompt_stays_on_its_original_daemon() {
     remote.set_identity(replacement);
     let lists = remote.detailed_lists();
     remote.restart();
-    ui.wait_until("message back after replacement", |_, cx, app| {
+    ui.wait_until("local recovery draft after replacement", |_, cx, app| {
         remote.detailed_lists() > lists
-            && app.active_session().is_some_and(|view| {
-                view.read(cx).composer_prompt(cx).text() == "original destination"
+            && app.draft().is_some_and(|view| {
+                let draft = view.read(cx);
+                let message = draft.composer_prompt(cx);
+                message.text() == "original destination"
+                    && image_bytes(message.attachments()).len() == 1
+                    && draft.session_key().is_none()
+                    && draft.cwd().machine.is_local()
             })
     });
     assert_eq!(remote.attaches("old"), 2);
+    let recovery = draft_row(&mut ui);
+    ui.click("session-box-old");
+    ui.wait_until("replacement opened explicitly", |window, _, _| {
+        remote.attaches("old") == 3 && is_visible(window, recovery.clone())
+    });
+    assert_eq!(ui.composer_text(), "");
+    ui.act(|window, _| assert_eq!(composer_attachments(window), Vec::<u64>::new()));
     assert_eq!(remote.prompts("old"), 0);
 }

@@ -41,6 +41,45 @@ impl Pending {
 }
 
 impl RhoApp {
+    /// The same address now serves another home. Free the row for an
+    /// explicit open, without taking any of the user's input there.
+    pub(super) fn retire_replaced_session(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(daemon) = self.daemon(machine) else {
+            return;
+        };
+        let Some(old) = self
+            .sessions
+            .iter()
+            .find(|open| open.id.machine == *machine && !open.accepts(daemon))
+        else {
+            return;
+        };
+        let id = old.id.clone();
+        let shown = matches!(&self.pane, Pane::Session(view) if *view == old.view);
+        let composer = old
+            .view
+            .update(cx, |view, cx| view.recover_composer(window, cx));
+        self.forget_session(&id, window, cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
+        if let Some(composer) = composer {
+            let draft = self.recover_upload(
+                composer,
+                super::Pick::NoProject(MachineId::local()),
+                window,
+                cx,
+            );
+            if shown {
+                self.replace_pane(Pane::Draft(draft), window, cx);
+            }
+        }
+    }
+
     pub(super) fn cancel_restore_on_input<E: InteractiveElement>(
         &self,
         root: E,

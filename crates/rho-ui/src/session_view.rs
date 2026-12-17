@@ -235,7 +235,7 @@ enum Outgoing {
     #[cfg(not(target_family = "wasm"))]
     Fork(Rc<Prompt>),
     /// Sent; the daemon has yet to answer.
-    Sent,
+    Sent(Rc<Prompt>),
     /// Its try reached a daemon that was stopping, or a connection that
     /// ended, so its turn may or may not have begun. It goes again under
     /// the same key once an attach answers, which the daemon then takes
@@ -896,6 +896,37 @@ impl SessionView {
 
     pub(crate) fn untouched_replay(&self, cx: &App) -> bool {
         self.writer == (Writer::Observing { join: false }) && self.composer.read(cx).is_empty(cx)
+    }
+
+    /// Marking the row active acknowledges unread work. A passive replay
+    /// isn't seen until its conversation can actually be shown.
+    pub(crate) fn visible_root(&self, cx: &App) -> Option<SessionKey> {
+        if self.is_listed()
+            && !self.holds()
+            && (!matches!(self.loading, Loading::Ready) || self.session.is_replaying())
+        {
+            return None;
+        }
+        Some(self.root_id(cx))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recover_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Entity<ComposerState>> {
+        self.set_link(Link::Lost, window, cx);
+        if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
+            self.give_back(Prompt::clone(prompt), window, cx);
+        }
+        self.take_back_held(window, cx);
+        self.recover_upload(window, cx).or_else(|| {
+            self.composer
+                .read(cx)
+                .has_message(cx)
+                .then(|| self.composer.clone())
+        })
     }
 
     /// The session's browser, as its daemon last reported it; `None` while
@@ -1857,7 +1888,8 @@ impl SessionView {
             self.start_upload(prompt, rho_ui_core::UploadAction::Prompt, window, cx);
             return;
         }
-        self.outgoing = Some(Outgoing::Sent);
+        let prompt = Rc::new(prompt);
+        self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
         // A new session's attach may still be on its way, as when the first
         // message goes at once; `after_change` then takes the state for
@@ -1877,7 +1909,9 @@ impl SessionView {
         cx.spawn_in(window, async move |this, cx| {
             let result = daemon.prompt(&id, &prompt, &key).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !matches!(&this.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, &prompt)) { return; }
                 this.outgoing = None;
+                let prompt = Rc::unwrap_or_clone(prompt);
                 match result {
                     Ok(turn) => {
                         this.prompt_accepted(&turn, cx);

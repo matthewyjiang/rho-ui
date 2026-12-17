@@ -316,6 +316,11 @@ impl SessionView {
         if self.is_subagent() {
             return HistoryShown::Subagent;
         }
+        if !self.holds() {
+            return HistoryShown::Refused(
+                "Select this session in the sidebar to see its history.".into(),
+            );
+        }
         match &self.history.tree {
             Tree::Unread | Tree::Failed if matches!(self.history.phase, Phase::Reading { .. }) => {
                 HistoryShown::Reading

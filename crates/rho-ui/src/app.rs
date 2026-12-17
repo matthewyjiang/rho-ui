@@ -466,6 +466,9 @@ enum Selection {
 /// the sidebar in step with it.
 struct OpenSession {
     id: SessionKey,
+    /// Only this attempt can finish following this particular view. A lag
+    /// notification can cause a second observe within one connection.
+    follow: Rc<()>,
     /// A restored conversation stays on the same daemon even after the
     /// user joins: a lost prompt acknowledgement can lead to a retry.
     restored_from: Option<rho_ui_core::DaemonId>,
@@ -1693,6 +1696,8 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        #[cfg(not(target_family = "wasm"))]
+        self.retire_replaced_session(machine, window, cx);
         // The connection that one let go was followed in is gone, and with
         // it what its detach waited on.
         for open in &mut self.sessions {
@@ -1741,6 +1746,8 @@ impl RhoApp {
             return;
         }
         let detach = open.let_go.take();
+        open.follow = Rc::new(());
+        let attempt = Rc::clone(&open.follow);
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             // Where its events left off is known once the detach ended
@@ -1753,7 +1760,9 @@ impl RhoApp {
                     return None;
                 }
                 // Left again before this ran, it stays let go.
-                let open = this.opened(&id).filter(|open| open.let_go.is_none())?;
+                let open = this
+                    .opened(&id)
+                    .filter(|open| open.let_go.is_none() && Rc::ptr_eq(&open.follow, &attempt))?;
                 open.view
                     .update(cx, |view, cx| view.reattach(daemon.clone(), cx))
             });
@@ -1767,6 +1776,12 @@ impl RhoApp {
                 daemon.attach(&id.id, cursor).await
             };
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this
+                    .opened(&id)
+                    .is_some_and(|open| Rc::ptr_eq(&open.follow, &attempt))
+                {
+                    return;
+                }
                 this.attached(&daemon, epoch, &id, attached, window, cx);
             });
         })
@@ -2919,7 +2934,9 @@ impl RhoApp {
             Pane::Empty | Pane::Draft(_) => None,
         };
         // A subagent's session marks the row of the session it is nested in.
-        let active = session.as_ref().map(|view| view.read(cx).root_id(cx));
+        let active = session
+            .as_ref()
+            .and_then(|view| view.read(cx).visible_root(cx));
         let left = std::mem::replace(&mut self.pane, pane);
         #[cfg(not(target_family = "wasm"))]
         self.remember_session(cx);
@@ -3133,7 +3150,7 @@ impl RhoApp {
         if let Some(typed) = carried {
             view.update(cx, |view, cx| view.carry_message(typed, window, cx));
         }
-        self.insert_session(id.clone(), view.clone(), window, cx);
+        let attempt = self.insert_session(id.clone(), view.clone(), window, cx);
         self.show(Pane::Session(view), window, cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -3142,6 +3159,12 @@ impl RhoApp {
                 Selection::Restore => daemon.observe(&id.id, None).await,
             };
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this
+                    .opened(&id)
+                    .is_some_and(|open| Rc::ptr_eq(&open.follow, &attempt))
+                {
+                    return;
+                }
                 if selection == Selection::Restore
                     && this.is_current(&id.machine, epoch)
                     && attached.is_err()
@@ -3271,7 +3294,7 @@ impl RhoApp {
         view: Entity<SessionView>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> Rc<()> {
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -3281,6 +3304,14 @@ impl RhoApp {
                         let live = view.read(cx).live();
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
+                        if this.limits.is_none()
+                            && matches!(&this.pane, Pane::Session(active) if active == view)
+                        {
+                            if let Some(id) = view.read(cx).visible_root(cx) {
+                                this.sidebar
+                                    .update(cx, |sidebar, cx| sidebar.set_active(Some(&id), cx));
+                            }
+                        }
                     }
                     // Off screen, a turn that ended, or the replay that
                     // caught up, may leave it idle.
@@ -3354,13 +3385,16 @@ impl RhoApp {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
         }
+        let follow = Rc::new(());
         self.sessions.push(OpenSession {
             id,
+            follow: Rc::clone(&follow),
             restored_from: view.read(cx).restored_from(),
             view,
             let_go: None,
             _subscription: subscription,
         });
+        follow
     }
 
     /// What the app follows of the onboarding: its steps, which it draws,
