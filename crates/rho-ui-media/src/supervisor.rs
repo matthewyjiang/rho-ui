@@ -151,6 +151,7 @@ mod tests {
     /// an already-running call later succeeds, without admitting a second one.
     #[test]
     fn cancellation_waits_for_retirement_and_suppresses_late_success() {
+        let _slot = crate::TEST_SLOT.lock().unwrap();
         let permit = reserve().unwrap();
         let (entered, ready) = mpsc::channel();
         let (release, held) = mpsc::channel();
