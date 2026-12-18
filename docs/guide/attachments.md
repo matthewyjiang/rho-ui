@@ -19,16 +19,16 @@ Rho UI uploads files that would go by path. The session must allow attachments a
 Uploads start when the message is due to go, even for queued messages. Selecting files or switching machines doesn’t upload anything. Choose original files, not symbolic links, and leave them unchanged until transfer finishes. The agent gets generated paths on the session’s machine. Its usual permissions apply. A separate sandbox may not see those paths.
 
 - Keep the app open to keep your draft. Cancel stops the message, not a running turn. If any file fails, nothing goes. Reattach files that changed.
-- If delivery is uncertain, check the conversation before resending. A steer can be in effect before you see it. Resending can leave another copy.
+- If delivery is uncertain, check the conversation before resending. A steer may still be waiting for the model. Resending can leave another copy.
 - Rho keeps completed batches, even after failed or cancelled delivery, until it discards or deletes the session. Forks still refer to the original files.
 
-Each session allows 4,096 files per batch, 512 MiB of storage and one transfer at a time. Across sessions: 1 GiB and four transfers per connection. Storage includes filesystem overhead. Rho reserves 512 MiB free when admitting uploads.
+Up to 4,096 files per batch, one batch per connection and four at once per machine. Storage, including filesystem overhead: 512 MiB per session, 1 GiB total. Rho reserves 512 MiB free when admitting uploads.
 
 ## MCP resources
 
 Type `@` in an open session (not a draft) to attach a resource from its MCP servers. Rho UI reads it immediately. Wait for the read to finish before sending.
 
-The agent gets text under the resource URI, or a lone image. Text over 128 KiB is cut off and marked. Binary data and mixed images get descriptions instead. Resource templates aren’t listed.
+The model gets text under the resource URI or a lone image. Text beyond 200 KiB is cut off and marked. Binary parts are described. Resource templates insert editable URI text.
 
 ## Videos in replies
 

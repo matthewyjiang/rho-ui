@@ -30,6 +30,7 @@ pub(super) struct Player {
     image: Arc<RenderImage>,
     sample: usize,
     pending: bool,
+    seek: u64,
     progress: f32,
     length: usize,
     slider: Entity<SliderState>,
@@ -63,6 +64,7 @@ impl Player {
             };
             if let SliderEvent::Release(value) = event {
                 player.progress = value.start();
+                player.seek += 1;
                 player.output.seek(sample_at(value.start()));
                 cx.notify();
             }
@@ -78,6 +80,7 @@ impl Player {
             image,
             sample: 0,
             pending: false,
+            seek: 0,
             progress: 0.,
             length,
             slider,
@@ -115,6 +118,7 @@ impl Player {
         if !self.pending && !self.same_frame(self.sample, sample) {
             let render = frame(&self.clip, sample, cx.background_executor());
             self.pending = true;
+            let seek = self.seek;
             cx.spawn_in(w, async move |view, cx| {
                 let image = render.await;
                 let _ = view.update_in(cx, |view, w, cx| {
@@ -125,8 +129,16 @@ impl Player {
                         return;
                     };
                     player.pending = false;
-                    let current = player.output.snapshot().sample.min(player.length - 1);
-                    if player.same_frame(current, sample) {
+                    let now = player.output.snapshot();
+                    let current = now.sample.min(player.length - 1);
+                    // A slow conversion still advances a playing movie. A seek
+                    // retires work for the previous position, even on replay.
+                    if player.seek == seek
+                        && (player.same_frame(current, sample)
+                            || (now.state == State::Playing
+                                && player.sample < sample
+                                && sample <= current))
+                    {
                         player.sample = sample;
                         let old = std::mem::replace(&mut player.image, image);
                         w.on_next_frame(move |w, _| {
@@ -151,7 +163,9 @@ impl Player {
         if matches!(now.state, State::Playing | State::Preparing) {
             w.request_animation_frame();
         }
-        self.update_picture(now.sample, generation, w, cx);
+        if now.state != State::Preparing {
+            self.update_picture(now.sample, generation, w, cx);
+        }
         // Kit can draw between moving the thumb and delivering its Change
         // event. Don't overwrite a user's uncommitted seek on that frame.
         let thumb = self.slider.read(cx).value().start();
@@ -177,7 +191,10 @@ impl Player {
             if !view.valid(generation, cx) {
                 return;
             }
-            if let super::State::Showing(p) = &view.state {
+            if let super::State::Showing(p) = &mut view.state {
+                if now.state == State::Ended {
+                    p.seek += 1;
+                }
                 action(&p.output);
                 cx.notify();
             }

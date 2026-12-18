@@ -1103,6 +1103,8 @@ impl SessionView {
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
         self.unloaded = true;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.transcript.stop_videos(cx);
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);
             return;
@@ -1381,6 +1383,8 @@ impl SessionView {
                 // As after a move of the conversation, which detaches.
                 self.history_attached(cx);
                 self.transcript.reattached();
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                self.transcript.video_link(&self.link, cx);
                 self.attachments += 1;
                 self.give_back_dropped_steers(window, cx);
             }
@@ -1422,6 +1426,8 @@ impl SessionView {
         daemon: Daemon,
         cx: &mut Context<'_, Self>,
     ) -> Option<Follow> {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.transcript.stop_videos(cx);
         self.link = Link::Following;
         cx.notify();
         if !self.follows_again() {
@@ -1481,6 +1487,8 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.transcript.video_link(&self.link, cx);
         if self.awaiting_join() {
             self.reported = None;
         }

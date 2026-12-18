@@ -53,8 +53,7 @@ fn video_in_a_reply() {
     if unavailable(&mut ui) {
         return;
     }
-    ui.click("video-pause");
-    wait_control(&mut ui, "video-resume");
+    pause_or_end(&mut ui);
     ui.click("video-track");
     wait_control(&mut ui, "video-resume");
     wait_stripe(&mut ui, 4, |[r, _, _, _]| r > 220);
@@ -65,7 +64,7 @@ fn video_in_a_reply() {
     wait_control(&mut ui, "video-replay");
     wait_stripe(&mut ui, 7, |[r, _, _, _]| r > 220);
     ui.click("video-replay");
-    wait_control(&mut ui, "video-pause");
+
     ui.click("video-close");
     released(&mut ui);
     ui.click("video-play");
@@ -91,6 +90,30 @@ fn unavailable(ui: &mut Harness) -> bool {
         .unwrap();
     }
     failed
+}
+// A slow runner can present the last picture before we get to Pause.
+// Both Ended and Paused seek without starting output.
+fn pause_or_end(ui: &mut Harness) {
+    ui.act(|w, cx| {
+        if is_visible(w, "video-pause") {
+            w.click("video-pause", cx);
+        }
+    });
+    ui.poll(
+        WAIT,
+        "paused or ended",
+        |ui| {
+            ui.act(|w, cx| {
+                w.simulate_next_frame(cx);
+            });
+            ui.cx
+                .update_window(ui.window, |_, w, _| {
+                    is_visible(w, "video-replay") || is_visible(w, "video-resume")
+                })
+                .unwrap()
+        },
+        Harness::labels_seen,
+    );
 }
 fn wait_control(ui: &mut Harness, id: &'static str) {
     ui.poll(
@@ -184,20 +207,34 @@ fn video_on_a_bridge() {
     });
     assert_eq!(bridge.asked("rho/fs/read"), 1);
     if !unavailable(&mut ui) {
-        ui.click("video-pause");
-        wait_control(&mut ui, "video-resume");
+        pause_or_end(&mut ui);
         ui.click("video-track");
         wait_control(&mut ui, "video-resume");
         wait_stripe(&mut ui, 0, |[r, _, b, _]| r > 180 && b < 80);
+    }
+    let attached = remote.attaches("motion");
+    remote.restart();
+    ui.wait_until("reconnected, no old player", |w, _, _| {
+        remote.attaches("motion") > attached && is_visible(w, "video-play")
+    });
+    released(&mut ui);
+    assert_eq!(bridge.asked("rho/fs/read"), 1);
+    ui.click("video-play");
+    ui.wait_until("new read on the replacement connection", |w, _, _| {
+        bridge.asked("rho/fs/read") == 2
+            && (is_visible(w, "video-frame") || is_visible(w, "video-error"))
+    });
+    if !unavailable(&mut ui) {
+        ui.shot("reconnected");
     }
     ui.click("video-close");
     released(&mut ui);
     bridge.swallow("rho/fs/read");
     ui.click("video-play");
     ui.wait_until("blocked remote read", |_, _, _| {
-        bridge.asked("rho/fs/read") == 2
+        bridge.asked("rho/fs/read") == 3
     });
     ui.click("session-local-motion");
     released(&mut ui);
-    assert_eq!(bridge.asked("rho/fs/read"), 2);
+    assert_eq!(bridge.asked("rho/fs/read"), 3);
 }

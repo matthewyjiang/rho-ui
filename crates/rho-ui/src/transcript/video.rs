@@ -19,8 +19,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, Context, Entity, EntityId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use rho_ui_core::HostFile;
 use rho_ui_media::{reserve, Error, INPUT_LIMIT};
@@ -38,15 +39,15 @@ use player::Player;
 pub(super) struct Source {
     place: Place,
     workspaces: Entity<Workspaces>,
-    epoch: Option<u64>,
+    binding: Entity<Option<u64>>,
 }
 
 impl Source {
-    pub(super) fn new(place: &Place, workspaces: &Entity<Workspaces>, cx: &App) -> Self {
+    pub(super) fn new(place: &Place, workspaces: &Entity<Workspaces>, cx: &mut App) -> Self {
         Self {
             place: place.clone(),
             workspaces: workspaces.clone(),
-            epoch: workspaces.read(cx).epoch(&place.machine),
+            binding: cx.new(|cx| workspaces.read(cx).epoch(&place.machine)),
         }
     }
 
@@ -64,8 +65,32 @@ impl Source {
         }
     }
 
-    fn connected(&self, cx: &App) -> bool {
-        self.epoch.is_some() && self.epoch == self.workspaces.read(cx).epoch(&self.place.machine)
+    fn bind(&self, epoch: Option<u64>, cx: &mut App) {
+        self.binding.update(cx, |bound, cx| {
+            if *bound != epoch {
+                *bound = epoch;
+                cx.notify();
+            }
+        });
+    }
+}
+
+impl super::Transcript {
+    /// Revoke a clip as soon as the link stalls, even before Workspaces
+    /// installs the next host. Only a fresh click may use a new connection.
+    pub(crate) fn stop_videos(&self, cx: &mut App) {
+        self.videos.bind(None, cx);
+    }
+
+    pub(crate) fn video_link(&self, link: &crate::session_view::Link, cx: &mut App) {
+        let source = &self.videos;
+        let epoch = match link {
+            crate::session_view::Link::Following => {
+                source.workspaces.read(cx).epoch(&source.place.machine)
+            }
+            _ => None,
+        };
+        source.bind(epoch, cx);
     }
 }
 
@@ -109,14 +134,17 @@ impl MarkdownPlugin for Block {
         let start = node.source_range().map_or(0, |r| r.start);
         // Kit retains this entity only while this exact block is drawn. A new
         // transcript or a replaced text part has a different text entity.
-        let key = SharedString::from(format!("video-{}-{}-{start}-{path}", self.text, self.entry));
+        let epoch = *self.source.binding.read(cx);
+        let key = SharedString::from(format!(
+            "video-{}-{}-{epoch:?}-{start}-{path}",
+            self.text, self.entry
+        ));
         w.use_keyed_state(key, cx, |_, cx| {
-            cx.observe(&self.source.workspaces, |view: &mut Viewer, _, cx| {
+            let workspace = cx.observe(&self.source.binding, |view: &mut Viewer, _, cx| {
                 if matches!(view.state, State::Opening(_) | State::Showing(_)) {
                     view.valid(view.generation, cx);
                 }
-            })
-            .detach();
+            });
             cx.on_release(|view: &mut Viewer, cx| view.retire(cx))
                 .detach();
             Viewer {
@@ -124,7 +152,9 @@ impl MarkdownPlugin for Block {
                 entry: self.entry,
                 pictures: self.pictures.clone(),
                 path: path.clone(),
+                epoch,
                 state: State::Ready,
+                _workspace: workspace,
                 generation: 0,
             }
         })
@@ -183,7 +213,9 @@ struct Viewer {
     entry: usize,
     path: SharedString,
     state: State,
+    epoch: Option<u64>,
     generation: u64,
+    _workspace: gpui_kit::Subscription,
 }
 
 impl Viewer {
@@ -210,11 +242,22 @@ impl Viewer {
         self.resize(cx);
     }
 
+    fn connected(&self, cx: &App) -> bool {
+        self.epoch.is_some()
+            && self.epoch == *self.source.binding.read(cx)
+            && self.epoch
+                == self
+                    .source
+                    .workspaces
+                    .read(cx)
+                    .epoch(&self.source.place.machine)
+    }
+
     fn valid(&mut self, generation: u64, cx: &mut Context<'_, Self>) -> bool {
         if generation != self.generation {
             return false;
         }
-        if self.source.connected(cx) {
+        if self.connected(cx) {
             return true;
         }
         self.fail("The session’s connection changed.".into(), cx);
@@ -321,8 +364,7 @@ fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
 
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if matches!(self.state, State::Opening(_) | State::Showing(_)) && !self.source.connected(cx)
-        {
+        if matches!(self.state, State::Opening(_) | State::Showing(_)) && !self.connected(cx) {
             self.fail("The session’s connection changed.".into(), cx);
         }
         let machine = self.source.place.machine.as_str();
