@@ -1,0 +1,176 @@
+use crate::{Clip, Error};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::thread;
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Exclusive admission for one host read, decode and retained clip.
+#[derive(Debug)]
+pub struct Permit(());
+
+/// Reserve before requesting bytes on Play. No I/O, codec probe or thread starts here.
+///
+/// # Errors
+/// Returns [`Error::Busy`] until the previous read, worker or last clip owner retires.
+pub fn reserve() -> Result<Permit, Error> {
+    if BUSY.swap(true, Ordering::Acquire) {
+        return Err(Error::Busy);
+    }
+    Ok(Permit(()))
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+impl Permit {
+    /// Start decoding a complete authorized file on a dedicated thread.
+    ///
+    /// # Errors
+    /// Rejects oversized input before spawning, or failure to start the thread.
+    pub fn decode(self, bytes: Vec<u8>) -> Result<Decode, Error> {
+        crate::check("input bytes", bytes.len(), crate::INPUT_LIMIT)?;
+        Decode::start(move |cancel| Clip::decode(self, &bytes, cancel))
+    }
+}
+
+type Outcome = Result<Arc<Clip>, Error>;
+
+#[derive(Debug, Default)]
+struct Completion {
+    result: Option<Outcome>,
+    waker: Option<Waker>,
+}
+
+/// Await for the complete clip. Drop to cancel, or call [`Self::cancel`] and
+/// then await to know when native cleanup has finished. Cancellation cannot
+/// interrupt a synchronous system call or isolate a native crash.
+#[derive(Debug)]
+#[must_use = "dropping the future cancels decoding"]
+pub struct Decode {
+    cancel: Arc<AtomicBool>,
+    completion: Arc<Mutex<Completion>>,
+}
+
+impl Decode {
+    fn start(
+        work: impl FnOnce(&AtomicBool) -> Result<Clip, Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        let job = Self {
+            cancel: Arc::default(),
+            completion: Arc::default(),
+        };
+        let cancel = Arc::clone(&job.cancel);
+        let completion = Arc::downgrade(&job.completion);
+        thread::Builder::new()
+            .name("media-decode".into())
+            .spawn(move || {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&cancel)))
+                        .unwrap_or(Err(Error::Worker))
+                        .map(Arc::new);
+                let Some(completion) = completion.upgrade() else {
+                    return;
+                };
+                let waker = {
+                    let mut state = completion.lock().expect("decode completion lock");
+                    state.result = Some(result);
+                    state.waker.take()
+                };
+                drop(completion);
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            })
+            .map_err(|_| Error::Worker)?;
+        Ok(job)
+    }
+
+    /// Discard even an already completed result if it hasn't been taken yet.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Future for Decode {
+    type Output = Outcome;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Outcome> {
+        let mut state = self.completion.lock().expect("decode completion lock");
+        let Some(result) = state.result.take() else {
+            state.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        };
+        if self.cancel.load(Ordering::Relaxed) {
+            Poll::Ready(Err(Error::Cancelled))
+        } else {
+            Poll::Ready(result)
+        }
+    }
+}
+
+impl Drop for Decode {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::task::Wake;
+
+    struct Notify(mpsc::Sender<()>);
+
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    /// Native calls cannot be interrupted. Revocation must still win when
+    /// an already-running call later succeeds, without admitting a second one.
+    #[test]
+    fn cancellation_waits_for_retirement_and_suppresses_late_success() {
+        let permit = reserve().unwrap();
+        let (entered, ready) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let (observed, cancelled) = mpsc::channel();
+        let mut job = Decode::start(move |cancel| {
+            entered.send(thread::current().id()).unwrap();
+            held.recv().unwrap();
+            observed.send(cancel.load(Ordering::Relaxed)).unwrap();
+            Ok(Clip {
+                video: vec![0; 6],
+                pcm: vec![0],
+                width: 2,
+                height: 2,
+                samples_per_frame: 1,
+                _permit: permit,
+            })
+        })
+        .unwrap();
+        assert_ne!(ready.recv().unwrap(), thread::current().id());
+        job.cancel();
+        let (wake, notified) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Notify(wake)));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
+        assert_eq!(reserve().unwrap_err(), Error::Busy);
+        release.send(()).unwrap();
+        notified.recv().unwrap();
+        assert!(cancelled.recv().unwrap());
+        assert!(matches!(
+            Pin::new(&mut job).poll(&mut cx),
+            Poll::Ready(Err(Error::Cancelled))
+        ));
+        assert!(reserve().is_ok());
+    }
+}

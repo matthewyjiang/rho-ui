@@ -1,4 +1,6 @@
 use crate::{mp4::Movie, Error};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[repr(C)]
 struct Packet {
@@ -22,15 +24,24 @@ struct Track {
     config: Packet,
     sps: Packet,
     pps: Packet,
+    context: *const c_void,
+    cancelled: unsafe extern "C" fn(*const c_void) -> bool,
 }
 
-fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8]) -> Track {
+unsafe extern "C" fn cancelled(context: *const c_void) -> bool {
+    // SAFETY: track borrows the flag until the synchronous adapter returns.
+    unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+}
+
+fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8], cancel: &AtomicBool) -> Track {
     Track {
         packets: packets.as_ptr(),
         count: packets.len(),
         config: Packet::new(config),
         sps: Packet::new(sps),
         pps: Packet::new(pps),
+        context: std::ptr::from_ref(cancel).cast(),
+        cancelled,
     }
 }
 
@@ -64,7 +75,7 @@ fn packets(slices: &[&[u8]]) -> Vec<Packet> {
     slices.iter().map(|s| Packet::new(s)).collect()
 }
 
-pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8]) -> Result<(), Error> {
+pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> Result<(), Error> {
     let frames = packets(&movie.video);
     let pixels = usize::from(movie.width) * usize::from(movie.height);
     if dest.len() != pixels * 3 / 2 * frames.len() {
@@ -78,7 +89,13 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8]) -> Result<(), Error> {
             movie.width,
             movie.height,
             movie.samples_per_frame,
-            track(&frames, movie.avcc.record, movie.avcc.sps, movie.avcc.pps),
+            track(
+                &frames,
+                movie.avcc.record,
+                movie.avcc.sps,
+                movie.avcc.pps,
+                cancel,
+            ),
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )
@@ -86,7 +103,7 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8]) -> Result<(), Error> {
     error.finish(result, "NV12")
 }
 
-pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16]) -> Result<(), Error> {
+pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16], cancel: &AtomicBool) -> Result<(), Error> {
     let samples = packets(&movie.audio);
     if dest.len() != samples.len() * 1024 {
         return Err(Error::Invalid);
@@ -99,7 +116,7 @@ pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16]) -> Result<(), Error> {
             0,
             0,
             1024,
-            track(&samples, movie.audio_config, &[], &[]),
+            track(&samples, movie.audio_config, &[], &[], cancel),
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )
@@ -130,38 +147,6 @@ impl OutputError {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Stream {
-    Audio,
-    Video,
-}
-
-fn available(stream: Stream) -> Result<(), Error> {
-    let mut error = OutputError::default();
-    // SAFETY: no packets selects preflight only. No destination is accessed.
-    status(unsafe {
-        rho_media_decode(
-            u16::from(matches!(stream, Stream::Video)),
-            0,
-            0,
-            track(&[], &[], &[], &[]),
-            std::ptr::null_mut(),
-            &raw mut error,
-        )
-    })
-}
-
-/// Check for the system components without reading media or opening a device.
-/// Call only after an explicit play request, on the worker thread.
-///
-/// # Errors
-/// Returns the missing component or an initialization failure. Success does
-/// not guarantee a given file will decode.
-pub fn check_support() -> Result<(), Error> {
-    available(Stream::Video)?;
-    available(Stream::Audio)
-}
-
 fn status(result: i32) -> Result<(), Error> {
     match result {
         0 => Ok(()),
@@ -182,18 +167,17 @@ fn status(result: i32) -> Result<(), Error> {
 #[test]
 fn independent_aac_soundtrack() {
     use std::io::Write as _;
-    let movie = Movie::parse(include_bytes!("../tests/bars.mp4")).unwrap();
+    let cancel = AtomicBool::new(false);
+    let movie = Movie::parse(include_bytes!("../tests/bars.mp4"), &cancel).unwrap();
     let mut pcm = vec![0; movie.audio.len() * 1024];
-    if let Err(error) = available(Stream::Audio) {
+    if let Err(error) = audio(&movie, &mut pcm, &cancel) {
         assert!(
             matches!(error, Error::Unavailable(_)),
             "AAC initialization: {error:?}"
         );
-        assert_eq!(audio(&movie, &mut pcm), Err(error));
         writeln!(std::io::stderr(), "AAC NOT DECODED: {error:?}").unwrap();
         return;
     }
-    audio(&movie, &mut pcm).expect("requires the system AAC decoder");
     let presentation = &pcm[movie.priming..movie.priming + movie.duration];
     assert_eq!(presentation.len(), 48000);
     for (k, block) in presentation.as_chunks::<6000>().0.iter().enumerate() {

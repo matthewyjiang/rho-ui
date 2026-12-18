@@ -56,7 +56,7 @@ template<class Frame>
 bool write_frame(const Frame &f, int channels, uint16_t w, uint16_t h, void *dest, size_t i) {
     if (f.decode_error_flags || (f.flags & corrupt)) return false;
     if (!w) {
-        if (channels != 1 || f.sample_rate != 48000 || f.format != fltp || f.nb_samples != 1024) return false;
+        if (!f.data[0] || f.linesize[0] < 1024 * int(sizeof(float)) || channels != 1 || f.sample_rate != 48000 || f.format != fltp || f.nb_samples != 1024) return false;
         auto *source = reinterpret_cast<const float *>(f.data[0]);
         auto *pcm = static_cast<int16_t *>(dest) + i * 1024;
         for (int n = 0; n < 1024; ++n) {
@@ -66,6 +66,9 @@ bool write_frame(const Frame &f, int channels, uint16_t w, uint16_t h, void *des
         return true;
     }
     if (f.width != w || f.height != h || f.format != yuv420p) return false;
+    for (int plane = 0; plane < 3; ++plane) {
+        if (!f.data[plane] || f.linesize[plane] < (plane ? w/2 : w)) return false;
+    }
     const size_t pixels = size_t(w) * h;
     auto *dst = static_cast<uint8_t *>(dest) + i * pixels * 3 / 2;
     for (ptrdiff_t y = 0; y < h; ++y) memcpy(dst + y*w, f.data[0] + y*f.linesize[0], w);
@@ -114,9 +117,10 @@ template<unsigned Major> struct Decoder {
     }
     int decode(const AVCodec *codec, uint16_t w, uint16_t h, Track track, void *dest) {
         if (!context || !frame || !packet) return failed;
-        // H.264 decoders allocate complete 16x16 macroblocks even for crops.
+        // Include aligned frame strides: libavcodec 58 requested 192x90
+        // for a 160x90 clip, beyond the coded macroblock width.
         if (api.av_opt_set_int(context, "threads", 1, 0) < 0 ||
-            (w && api.av_opt_set_int(context, "max_pixels", int64_t((w+15)&~15) * ((h+15)&~15), 0) < 0)) return failed;
+            (w && api.av_opt_set_int(context, "max_pixels", int64_t((w+63)&~63) * ((h+15)&~15), 0) < 0)) return failed;
         auto *extra = padded(track.config);
         if (!extra) return failed;
         int len = int(track.config.len);
@@ -127,10 +131,11 @@ template<unsigned Major> struct Decoder {
         if (rc < 0) return rc;
         size_t out = 0;
         for (size_t i = 0; i <= track.count; ++i) {
+            if (track.stopped()) return failed;
             rc = i == track.count ? api.avcodec_send_packet(context, nullptr) : send(track.packets[i]);
             if (rc != 0) return rc;
             while ((rc = api.avcodec_receive_frame(context, frame)) == 0) {
-                if (out >= track.count || !write(w, h, dest, out++)) return failed;
+                if (track.stopped() || out >= track.count || !write(w, h, dest, out++)) return failed;
             }
             if (rc != (i == track.count ? end_of_file : -EAGAIN)) return failed;
         }
@@ -146,7 +151,6 @@ int run(const char *av, const char *util, unsigned util_major, uint16_t w, uint1
     if (!api.valid(util_major)) return failed;
     auto *codec = api.avcodec_find_decoder_by_name(w ? "h264" : "aac");
     if (!codec) return w ? no_avc : no_aac;
-    if (!track.count) return ok;
     return Decoder<Major>{api, api.avcodec_alloc_context3(codec)}.decode(codec, w, h, track, dest);
 }
 }

@@ -3,66 +3,91 @@
 //! 3000 samples of half-scale sine at 400 + 320*frame Hz, then silence.
 //! Encoded locally with libavformat, libx264 (no B frames) and AAC-LC.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
-use rho_ui_media::{Clip, Error, Limits};
+use rho_ui_media::{reserve, Clip, Error, INPUT_LIMIT};
 use std::io::Write as _;
-const BARS: &[u8] = include_bytes!("bars.mp4");
-const LIMITS: Limits = Limits {
-    input: BARS.len(),
-    decoded: 8 * 128 * 96 * 3 / 2 + 48 * 1024 * 2,
-};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::thread;
 
+const BARS: &[u8] = include_bytes!("bars.mp4");
+static PLAYBACK: Mutex<()> = Mutex::new(());
+
+fn decode(bytes: &[u8]) -> Result<Arc<Clip>, Error> {
+    struct Caller(thread::Thread);
+    impl std::task::Wake for Caller {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut job = std::pin::pin!(reserve()?.decode(bytes.to_vec())?);
+    let waker = Waker::from(Arc::new(Caller(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        match std::future::Future::poll(job.as_mut(), &mut cx) {
+            Poll::Ready(result) => return result,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+/// The slot also bounds the host read and storage retained by playback.
 #[test]
-fn rejects_truncated_and_out_of_budget_media_before_decoding() {
+fn refuses_concurrent_reads_and_releases_after_rejection() {
+    let _serial = PLAYBACK.lock().unwrap();
+    let permit = reserve().unwrap();
+    assert_eq!(reserve().unwrap_err(), Error::Busy);
     assert_eq!(
-        Clip::decode(&BARS[..BARS.len() - 1], LIMITS).unwrap_err(),
-        Error::Invalid
-    );
-    let limit = LIMITS.decoded - 1;
-    assert_eq!(
-        Clip::decode(
-            BARS,
-            Limits {
-                decoded: limit,
-                ..LIMITS
-            }
-        )
-        .unwrap_err(),
+        permit.decode(vec![0; INPUT_LIMIT + 1]).unwrap_err(),
         Error::Budget {
-            payload: "decoded",
-            requested: LIMITS.decoded,
-            limit
+            payload: "input bytes",
+            requested: INPUT_LIMIT + 1,
+            limit: INPUT_LIMIT,
         }
     );
+    assert_eq!(decode(&BARS[..BARS.len() - 1]).unwrap_err(), Error::Invalid);
+    let mut bytes = BARS.to_vec();
+    let entry = bytes.windows(4).rposition(|name| name == b"avc1").unwrap() + 4;
+    bytes[entry + 24..entry + 26].copy_from_slice(&65534u16.to_be_bytes());
+    assert_eq!(
+        decode(&bytes).unwrap_err(),
+        Error::Budget {
+            payload: "long edge pixels",
+            requested: 65534,
+            limit: 1920,
+        }
+    );
+    assert!(reserve().is_ok());
 }
 
 #[test]
 fn rejects_external_references_instead_of_resolving_them() {
+    let _serial = PLAYBACK.lock().unwrap();
     let mut bytes = BARS.to_vec();
     let url = bytes.windows(4).position(|name| name == b"url ").unwrap();
     bytes[url + 7] = 0;
-    assert_eq!(
-        Clip::decode(&bytes, LIMITS).unwrap_err(),
-        Error::Unsupported
-    );
+    assert_eq!(decode(&bytes).unwrap_err(), Error::Unsupported);
 }
 
 #[test]
 fn system_avc_aac_timeline_or_diagnosed_missing_component() {
-    if let Err(error) = rho_ui_media::check_support() {
-        assert!(
-            matches!(error, Error::Unavailable(_)),
-            "system initialization failed: {error:?}"
-        );
-        assert_eq!(Clip::decode(BARS, LIMITS).unwrap_err(), error);
-        writeln!(
-            std::io::stderr(),
-            "AVC/AAC NOT DECODED: {error:?}; verified unavailable path"
-        )
-        .unwrap();
-        return;
-    }
-    let clip = Clip::decode(BARS, LIMITS).expect("requires the system H.264 and AAC decoders");
-    assert_timeline(&clip);
+    let _serial = PLAYBACK.lock().unwrap();
+    let clip = match decode(BARS) {
+        Err(error @ Error::Unavailable(_)) => {
+            writeln!(
+                std::io::stderr(),
+                "AVC/AAC NOT DECODED: {error:?}; verified unavailable path"
+            )
+            .unwrap();
+            return;
+        }
+        result => result.expect("requires the system H.264 and AAC decoders"),
+    };
+    let playback = Arc::clone(&clip);
+    drop(clip);
+    assert_eq!(reserve().unwrap_err(), Error::Busy);
+    assert_timeline(&playback);
+    drop(playback);
+    assert!(reserve().is_ok());
     writeln!(
         std::io::stderr(),
         "AVC/AAC: 8 NV12 markers and 48000 PCM samples aligned; seeks 4,2,0"
@@ -74,6 +99,7 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
 /// decoders treat their SPS level codes differently, even at the same size.
 #[test]
 fn high_profile_level_1_1_timeline() {
+    let _serial = PLAYBACK.lock().unwrap();
     let mut bytes = BARS.to_vec();
     let avcc = bytes.windows(4).position(|name| name == b"avcC").unwrap() + 4;
     // Keep the record and its single SPS consistent; no picture data changes.
@@ -81,22 +107,40 @@ fn high_profile_level_1_1_timeline() {
         assert_eq!(&bytes[start + 1..start + 4], &[100, 0, 9]);
         bytes[start + 3] = 11;
     }
-    if let Err(error) = rho_ui_media::check_support() {
-        assert!(
-            matches!(error, Error::Unavailable(_)),
-            "system initialization failed: {error:?}"
-        );
-        assert_eq!(Clip::decode(&bytes, LIMITS).unwrap_err(), error);
-        writeln!(std::io::stderr(), "Level 1.1 NOT DECODED: {error:?}").unwrap();
-        return;
-    }
-    let clip = Clip::decode(&bytes, LIMITS).expect("High profile Level 1.1");
+    let clip = match decode(&bytes) {
+        Err(error @ Error::Unavailable(_)) => {
+            writeln!(std::io::stderr(), "Level 1.1 NOT DECODED: {error:?}").unwrap();
+            return;
+        }
+        result => result.expect("High profile Level 1.1"),
+    };
     assert_timeline(&clip);
     writeln!(
         std::io::stderr(),
         "Level 1.1: 8 NV12 and PCM markers aligned"
     )
     .unwrap();
+}
+
+/// A second original fixture alternates solid red and blue. Gray bars alone
+/// cannot distinguish packed UV from VU or separate chroma planes.
+#[test]
+fn preserves_nv12_chroma_order() {
+    let _serial = PLAYBACK.lock().unwrap();
+    let clip = match decode(include_bytes!("chroma.mp4")) {
+        Err(error @ Error::Unavailable(_)) => {
+            writeln!(std::io::stderr(), "Chroma NOT DECODED: {error:?}").unwrap();
+            return;
+        }
+        result => result.unwrap(),
+    };
+    for frame in 0..8 {
+        let uv = &clip.at(frame * 6000).unwrap().nv12[128 * 96..];
+        for &[u, v] in uv.as_chunks::<2>().0 {
+            assert_eq!((u > 128, v > 128), (frame % 2 == 1, frame % 2 == 0));
+        }
+    }
+    writeln!(std::io::stderr(), "NV12: 8 red/blue chroma markers").unwrap();
 }
 
 fn assert_timeline(clip: &Clip) {
@@ -145,31 +189,27 @@ fn assert_timeline(clip: &Clip) {
 /// A short last packet leaves a full decoder block, but its padding isn't audio.
 #[test]
 fn rejects_an_edit_that_would_play_aac_padding() {
+    let _serial = PLAYBACK.lock().unwrap();
     let mut bytes = BARS.to_vec();
     let stts = bytes.windows(4).rposition(|name| name == b"stts").unwrap();
     let last_delta = stts + 4 + 8 + 8 + 4;
     bytes[last_delta..last_delta + 4].copy_from_slice(&1u32.to_be_bytes());
-    assert!(matches!(Clip::decode(&bytes, LIMITS), Err(Error::Invalid)));
+    assert!(matches!(decode(&bytes), Err(Error::Invalid)));
 }
 
 /// Flat sample tables must not turn a fragmented movie into a successful prefix.
 #[test]
 fn refuses_fragmented_media_even_with_a_flat_lead_in() {
+    let _serial = PLAYBACK.lock().unwrap();
     let mut bytes = BARS.to_vec();
     bytes.extend_from_slice(b"\0\0\0\x08moof");
-    let limits = Limits {
-        input: bytes.len(),
-        ..LIMITS
-    };
-    assert!(matches!(
-        Clip::decode(&bytes, limits),
-        Err(Error::Unsupported)
-    ));
+    assert!(matches!(decode(&bytes), Err(Error::Unsupported)));
 }
 
 /// Excluded tracks must not become visible or audible just because they decode.
 #[test]
 fn rejects_disabled_or_non_movie_tracks() {
+    let _serial = PLAYBACK.lock().unwrap();
     let headers: Vec<_> = BARS
         .windows(4)
         .enumerate()
@@ -181,7 +221,7 @@ fn rejects_disabled_or_non_movie_tracks() {
             let mut bytes = BARS.to_vec();
             bytes[header + 7] &= !flag;
             assert!(
-                matches!(Clip::decode(&bytes, LIMITS), Err(Error::Unsupported)),
+                matches!(decode(&bytes), Err(Error::Unsupported)),
                 "accepted track at {header} without flag {flag}"
             );
         }

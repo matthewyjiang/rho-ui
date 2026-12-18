@@ -154,7 +154,8 @@ struct Decoder {
         }
     }
 
-    HRESULT feed(Packet packet, const Track &track, LONGLONG time, LONGLONG duration) {
+    HRESULT feed(size_t index, const Track &track, LONGLONG time, LONGLONG duration) {
+        const auto packet = track.packets[index];
         error->stage = "input buffer";
         MFT_INPUT_STREAM_INFO info{};
         TRY(transform->GetInputStreamInfo(0, &info));
@@ -170,7 +171,7 @@ struct Decoder {
         TRY(buffer->Lock(&ptr, nullptr, nullptr));
         DWORD written = DWORD(packet.len);
         bool keyframe = false;
-        bool valid = !video() || annex_b(packet, track, error->accepted == 0, ptr, written, keyframe);
+        bool valid = !video() || annex_b(packet, track, index == 0, ptr, written, keyframe);
         if (!video()) memcpy(ptr, packet.data, written);
         TRY(buffer->Unlock());
         if (!valid) return reject("Annex B conversion");
@@ -245,8 +246,9 @@ struct Decoder {
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
         auto pts = [period](size_t i) { return LONGLONG(i * period) * 10000000 / 48000; };
         for (size_t i = 0; i <= track.count; ++i) {
+            if (track.stopped()) return E_ABORT;
             if (i < track.count) {
-                TRY(feed(track.packets[i], track, pts(i), pts(i+1)-pts(i)));
+                TRY(feed(i, track, pts(i), pts(i+1)-pts(i)));
                 ++error->accepted;
             } else {
                 error->stage = "end of stream";
@@ -256,6 +258,7 @@ struct Decoder {
             }
             bool changed = false;
             for (;;) {
+                if (track.stopped()) return E_ABORT;
                 HRESULT rc = pull(i == track.count);
                 if (rc == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
                 if (rc == S_FALSE) continue; // Consumed events, no sample.
@@ -286,7 +289,6 @@ int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track tra
     HRESULT rc = CoCreateInstance(cls, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder.transform));
     if (rc == REGDB_E_CLASSNOTREG) return w ? no_avc : no_aac;
     TRY(rc);
-    if (!track.count) return ok;
     rc = decoder.decode(track, period);
     if (FAILED(rc) && !error->requested && !error->received) {
         error->requested = decoder.capacity;
@@ -304,7 +306,8 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *o
     int rc = api.MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (SUCCEEDED(rc)) {
         rc = decode(api, w, h, period, track, output, error);
-        api.MFShutdown();
+        HRESULT cleanup = api.MFShutdown();
+        if (rc == ok && FAILED(cleanup)) rc = cleanup;
     }
     CoUninitialize();
     return rc;
