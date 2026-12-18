@@ -91,14 +91,14 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
 #[test]
 fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
     struct Device {
-        write: mpsc::Sender<Vec<i16>>,
+        write: mpsc::Sender<Option<Vec<i16>>>,
         clock: mpsc::Receiver<Result<usize, AudioError>>,
     }
     impl Output for Device {
         fn step(&mut self, offer: Option<&[i16]>) -> Result<(usize, usize), AudioError> {
             let samples = offer.unwrap_or_default();
             let n = samples.len().min(2);
-            self.write.send(samples[..n].to_vec()).unwrap();
+            self.write.send(offer.map(|s| s[..n].to_vec())).unwrap();
             Ok((n, self.clock.recv_timeout(WAIT).unwrap()?))
         }
     }
@@ -124,10 +124,10 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
         AudioError::Busy
     );
     let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
-    assert_eq!(writes.recv_timeout(WAIT).unwrap(), [1, 2]);
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), Some(vec![1, 2]));
     player.pause();
     advance.send(Ok(0)).unwrap();
-    assert_eq!(writes.recv_timeout(WAIT).unwrap(), []);
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), None);
     assert_eq!(
         player.snapshot(),
         Snapshot {
@@ -139,17 +139,25 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
     assert_eq!(wait(&player, State::Paused), 2);
     player.resume();
     let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
-    assert_eq!(writes.recv_timeout(WAIT).unwrap(), [3, 4]);
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), Some(vec![3, 4]));
     player.seek(1);
     advance.send(Ok(2)).unwrap();
     let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
-    assert_eq!(writes.recv_timeout(WAIT).unwrap(), [2, 3]);
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), Some(vec![2, 3]));
+    player.pause();
+    advance.send(Ok(0)).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), None);
+    player.resume();
+    advance.send(Ok(2)).unwrap();
+    let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), Some(vec![4]));
+    assert_eq!(player.snapshot().state, State::Preparing);
     drop(clip);
     player.close();
     advance.send(Ok(0)).unwrap();
-    assert_eq!(writes.recv_timeout(WAIT).unwrap(), []);
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), None);
     assert_eq!(crate::reserve().unwrap_err(), crate::Error::Busy);
     advance.send(Err(AudioError::Interrupted)).unwrap();
-    assert_eq!(wait(&player, State::Failed(AudioError::Interrupted)), 1);
+    assert_eq!(wait(&player, State::Failed(AudioError::Interrupted)), 3);
     assert!(crate::reserve().is_ok());
 }

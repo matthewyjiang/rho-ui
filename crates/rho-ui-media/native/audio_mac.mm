@@ -93,8 +93,8 @@ bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool,
         @try {
             if (!out->enqueue(samples, count)) return false;
             *accepted = count;
-            *presented = out->fence->played;
-            return true;
+            *presented = out->fence->played.load();
+            return !out->fence->invalid.load();
         } @catch (NSException *) { return false; }
     }
 }

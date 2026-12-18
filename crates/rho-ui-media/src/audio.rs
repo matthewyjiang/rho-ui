@@ -22,6 +22,13 @@ pub enum AudioError {
     Unavailable,
     /// The output was lost or stopped reporting a usable playback clock.
     Interrupted,
+    /// A responsive endpoint reported no new presentation boundary.
+    Stalled {
+        /// Observed interval without progress.
+        elapsed: Duration,
+        /// Maximum tolerated no-progress interval.
+        limit: Duration,
+    },
 }
 
 /// Only `Closed` and `Failed` release the player's clip reference.
@@ -214,17 +221,19 @@ impl Shared {
                 drop(self.changed.wait(control).expect("audio control"));
                 continue;
             }
+            control.snapshot.state = State::Preparing;
             drop(control);
             self.stream(&pcm[start..], start, open(start)?)?;
         }
     }
 
     fn stream(&self, pcm: &[i16], start: usize, mut output: impl Output) -> Result<(), AudioError> {
+        // 30 s is an entire longest supported presentation without advancing
+        // even one sample. A wedged native call is not interruptible.
+        const STALL: Duration = Duration::from_secs(30);
         let mut written = 0;
         let mut presented = 0;
         let mut progress = Instant::now();
-        let stall =
-            Duration::from_secs(u64::try_from(crate::SECONDS).expect("clip duration fits u64"));
         let mut draining = false;
         loop {
             let control = self.lock();
@@ -246,10 +255,11 @@ impl Shared {
             written += accepted;
             if position > presented {
                 progress = Instant::now();
-            } else if progress.elapsed() >= stall {
-                // A responsive backend that hasn't advanced in a whole maximum
-                // clip is unusable. A wedged native call is not interruptible.
-                return Err(AudioError::Interrupted);
+            } else if progress.elapsed() >= STALL {
+                return Err(AudioError::Stalled {
+                    elapsed: progress.elapsed(),
+                    limit: STALL,
+                });
             }
             presented = position;
             let mut control = self.lock();

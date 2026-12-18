@@ -13,6 +13,13 @@ static size_t frames(UINT64 ticks, UINT64 frequency) {
     return static_cast<size_t>(ticks * pcm().nSamplesPerSec / frequency);
 }
 
+static bool continuous(size_t written, size_t position, UINT32 padding, bool draining) {
+    if (padding > written) return false;
+    if (draining && !padding) return true;
+    if (written && !padding) return false;
+    return position <= written - padding;
+}
+
 struct Output {
     struct Apartment {
         HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -57,21 +64,22 @@ Output *rho_audio_open(size_t ahead) {
 
 bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool draining,
                     size_t *accepted, size_t *presented) {
-    UINT32 padding;
-    if (FAILED(out->client->GetCurrentPadding(&padding)) || padding > out->capacity) return false;
+    size_t now = out->position;
     if (out->written) {
-        // Empty before the tail means the clock may include an underrun gap.
-        if (!padding && !draining) return false;
         UINT64 ticks;
         HRESULT hr = out->clock->GetPosition(&ticks, nullptr);
         if (FAILED(hr)) return false;
         if (hr == S_OK) {
             if (ticks > UINT64_MAX / 48000) return false;
-            size_t now = frames(ticks, out->frequency);
-            if (!draining && now > out->written) return false;
-            out->position = std::min(now, out->written);
+            now = frames(ticks, out->frequency);
         }
     }
+    // Read padding *after* the clock. A clock running through starvation
+    // must not retire samples that are still in the endpoint buffer.
+    UINT32 padding;
+    if (FAILED(out->client->GetCurrentPadding(&padding)) || padding > out->capacity) return false;
+    if (!continuous(out->written, now, padding, draining)) return false;
+    out->position = std::min(now, out->written);
     *presented = out->position;
     UINT32 frames = static_cast<UINT32>(std::min<size_t>(count, out->capacity - padding));
     if (frames) {
@@ -93,6 +101,7 @@ extern "C" bool rho_audio_check_pcm() {
     LARGE_INTEGER hz;
     if (!QueryPerformanceFrequency(&hz)) return false;
     auto rate = static_cast<UINT64>(hz.QuadPart);
+    if (continuous(6000, 6100, 100, true) || !continuous(6000, 6100, 0, true)) return false;
     return frames(rate, rate) * sizeof(int16_t) == pcm().nAvgBytesPerSec &&
            frames(1249999, 10000000) == 5999 && frames(1250000, 10000000) == 6000;
 }
