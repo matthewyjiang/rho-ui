@@ -1,0 +1,122 @@
+#include "media.h"
+#include <AudioToolbox/AudioToolbox.h>
+#include <VideoToolbox/VideoToolbox.h>
+
+namespace {
+template <typename T> struct Owned {
+    T value = nullptr;
+    ~Owned() { if (value) CFRelease(value); }
+};
+
+struct DecodedImage {
+    size_t width, height;
+    uint8_t *output;
+    bool received = false;
+};
+
+void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
+             CMTime, CMTime) {
+    auto &picture = *static_cast<DecodedImage *>(ctx);
+    if (status || !image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        CVPixelBufferGetWidth(image) != picture.width || CVPixelBufferGetHeight(image) != picture.height ||
+        CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
+    auto dest = picture.output;
+    for (size_t plane = 0; plane < 2; ++plane) {
+        auto *data = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
+        size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
+        for (size_t y = 0; y < picture.height >> plane; ++y) {
+            memcpy(dest, data + y * stride, picture.width);
+            dest += picture.width;
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    picture.received = true;
+}
+
+int pictures(Track track, DecodedImage &picture) {
+    Packet sps = track.sps, pps = track.pps;
+    const uint8_t *sets[] = {sps.data, pps.data};
+    const size_t sizes[] = {sps.len, pps.len};
+    Owned<CMVideoFormatDescriptionRef> format;
+    OSStatus rc = CMVideoFormatDescriptionCreateFromH264ParameterSets(nullptr, 2, sets, sizes, 4, &format.value);
+    if (rc) return rc;
+    auto dimensions = CMVideoFormatDescriptionGetDimensions(format.value);
+    if (size_t(dimensions.width) != picture.width || size_t(dimensions.height) != picture.height) return failed;
+    Owned<CFMutableDictionaryRef> output{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+    int nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberIntType, &nv12)};
+    Owned<CFMutableDictionaryRef> spec{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+    if (!output.value || !pixel.value || !spec.value) return failed;
+    CFDictionarySetValue(output.value, kCVPixelBufferPixelFormatTypeKey, pixel.value);
+    CFDictionarySetValue(spec.value, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanFalse);
+    VTDecompressionOutputCallbackRecord callback{receive, &picture};
+    Owned<VTDecompressionSessionRef> session;
+    rc = VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session.value);
+    if (rc) return rc;
+    // Neither asynchronous nor temporal processing is enabled. The callback
+    // and all uses of the borrowed packet finish inside DecodeFrame.
+    for (size_t i = 0; i < track.count; ++i) {
+        const Packet &packet = track.packets[i];
+        Owned<CMBlockBufferRef> block;
+        rc = CMBlockBufferCreateWithMemoryBlock(nullptr, const_cast<uint8_t *>(packet.data), packet.len,
+            kCFAllocatorNull, nullptr, 0, packet.len, 0, &block.value);
+        if (rc) return rc;
+        Owned<CMSampleBufferRef> sample;
+        rc = CMSampleBufferCreateReady(nullptr, block.value, format.value, 1, 0, nullptr, 1, &packet.len, &sample.value);
+        if (rc) return rc;
+        picture.received = false;
+        rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, nullptr, nullptr);
+        if (rc) return rc;
+        if (!picture.received) return failed;
+        picture.output += picture.width * picture.height * 3 / 2;
+    }
+    return ok;
+}
+
+struct AudioInput {
+    Track track;
+    size_t next = 0;
+    AudioStreamPacketDescription description{};
+};
+
+OSStatus provide(AudioConverterRef, UInt32 *count, AudioBufferList *buffers,
+                 AudioStreamPacketDescription **description, void *context) {
+    auto &input = *static_cast<AudioInput *>(context);
+    if (input.next == input.track.count) { *count = 0; return noErr; }
+    auto packet = input.track.packets[input.next++];
+    *count = 1;
+    input.description.mDataByteSize = UInt32(packet.len);
+    if (description) *description = &input.description;
+    buffers->mNumberBuffers = 1;
+    buffers->mBuffers[0] = {1, UInt32(packet.len), const_cast<uint8_t *>(packet.data)};
+    return noErr;
+}
+
+int sound(Track track, int16_t *pcm) {
+    AudioStreamBasicDescription aac{48000, kAudioFormatMPEG4AAC, kMPEG4Object_AAC_LC, 0, 1024, 0, 1, 0, 0};
+    AudioStreamBasicDescription raw{48000, kAudioFormatLinearPCM, kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                     2, 1, 2, 1, 16, 0};
+    AudioConverterRef decoder = nullptr;
+    OSStatus rc = AudioConverterNew(&aac, &raw, &decoder);
+    if (rc) return rc;
+    rc = AudioConverterSetProperty(decoder, kAudioConverterDecompressionMagicCookie,
+                                   UInt32(track.config.len), track.config.data);
+    AudioInput input{track};
+    for (size_t i = 0; !rc && i < track.count; ++i) {
+        UInt32 frames = 1024;
+        AudioBufferList output{1, {{1, 2048, pcm + i * 1024}}};
+        rc = AudioConverterFillComplexBuffer(decoder, provide, &input, &frames, &output, nullptr);
+        if (!rc && frames != 1024) rc = failed;
+    }
+    AudioConverterDispose(decoder);
+    return rc;
+}
+}
+
+// The frameworks are part of macOS. Format/session errors are not absence.
+int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *output, OutputError *) {
+    if (!track.count) return ok;
+    if (!w) return sound(track, static_cast<int16_t *>(output));
+    DecodedImage picture{w, h, static_cast<uint8_t *>(output)};
+    return pictures(track, picture);
+}
