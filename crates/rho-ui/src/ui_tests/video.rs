@@ -69,7 +69,7 @@ fn video_in_a_reply() {
     released(&mut ui);
     ui.click("video-play");
     ui.wait_until("missing file", |w, _, _| is_visible(w, "video-error"));
-    assert_eq!(ui.label("video-error").as_deref(), Some("File not found."));
+    ui.act(|w, _| assert!(is_visible(w, "video-missing")));
     ui.shot("missing");
 }
 
@@ -79,10 +79,7 @@ fn unavailable(ui: &mut Harness) -> bool {
     ui.act(|w, _| failed = is_visible(w, "video-error"));
     if failed {
         ui.shot("unavailable");
-        assert_eq!(
-            ui.label("video-error").as_deref(),
-            Some("Video playback is unavailable on this system.")
-        );
+        ui.act(|w, _| assert!(is_visible(w, "video-unavailable")));
         std::io::Write::write_all(
             &mut std::io::stderr(),
             b"video: no system decoder; fallback verified\n",

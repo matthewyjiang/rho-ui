@@ -1602,7 +1602,8 @@ impl Transcript {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
                         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                        videos: (!running && self.feed == Feed::Live).then_some(&self.videos),
+                        // A long running turn can start on a page we haven't loaded.
+                        videos: (self.feed == Feed::Live && !running && (turn.is_some() || self.clock.running_turn().is_none())).then_some(&self.videos),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,

@@ -569,6 +569,8 @@ impl SessionView {
         self.sync_link_dirs(cx);
         self.transcript
             .sync(self.session.entries(), Feed::Replay, cx);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
         self.connect_composer(cx);
@@ -1388,8 +1390,6 @@ impl SessionView {
                 // As after a move of the conversation, which detaches.
                 self.history_attached(cx);
                 self.transcript.reattached();
-                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                self.transcript.video_link(&self.link, cx);
                 self.attachments += 1;
                 self.give_back_dropped_steers(window, cx);
             }
@@ -1493,7 +1493,7 @@ impl SessionView {
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        self.transcript.video_link(&self.link, cx);
+        self.sync_video_link(cx);
         if self.awaiting_join() {
             self.reported = None;
         }
@@ -1708,6 +1708,18 @@ impl SessionView {
         });
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn sync_video_link(&self, cx: &mut App) {
+        // A replacement replay keeps the previous rows on screen. Never
+        // authorize those old paths against the replacement connection.
+        if matches!(self.loading, Loading::Ready) && !self.session.is_replaying() && !self.unloaded
+        {
+            self.transcript.video_link(&self.link, cx);
+        } else {
+            self.transcript.stop_videos(cx);
+        }
+    }
+
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1738,6 +1750,8 @@ impl SessionView {
             self.transcript.set_delay(self.session.delay());
             self.sync_browsing();
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
         self.sync_card(window, cx);

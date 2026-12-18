@@ -133,29 +133,33 @@ impl MarkdownPlugin for Block {
         let mdast::Node::Code(code) = node else {
             return None;
         };
-        if code.lang.as_deref() != Some("video") || code.position.as_ref()?.start.column != 1 {
+        let start = &code.position.as_ref()?.start;
+        if code.lang.as_deref() != Some("video") || start.column != 1 {
             return None;
         }
         let raw = cx.node_source(node)?;
         let path = video_path(raw)?;
         Some(
-            MarkdownNode::new(self.name(), SharedString::from(path.to_owned()))
-                .text(path.to_owned())
-                .markdown(raw.to_owned())
-                .accessibility_label(path.to_owned()),
+            MarkdownNode::new(
+                self.name(),
+                (start.line, SharedString::from(path.to_owned())),
+            )
+            .text(path.to_owned())
+            .markdown(raw.to_owned())
+            .accessibility_label(path.to_owned()),
         )
     }
 
     fn render(&self, node: &MarkdownNode, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(path) = node.data::<SharedString>() else {
+        let Some((line, path)) = node.data::<(usize, SharedString)>() else {
             return div().into_any_element();
         };
-        let start = node.source_range().map_or(0, |r| r.start);
+        // Linking a path higher up (or using Find) changes byte offsets but not lines.
         // Kit retains this entity only while this exact block is drawn. A new
         // transcript or a replaced text part has a different text entity.
         let binding = *self.source.binding.read(cx);
         let key = SharedString::from(format!(
-            "video-{}-{}-{}-{start}-{path}",
+            "video-{}-{}-{}-{line}-{path}",
             self.text, self.entry, binding.visit
         ));
         w.use_keyed_state(key, cx, |_, cx| {
@@ -223,7 +227,26 @@ enum State {
     Ready,
     Opening(oneshot::Sender<()>),
     Showing(Player),
-    Failed(SharedString),
+    Failed(Failure),
+}
+
+enum Failure {
+    Missing,
+    Unavailable,
+    Other(SharedString),
+}
+
+impl Failure {
+    fn description(&self) -> (&'static str, SharedString) {
+        match self {
+            Self::Missing => ("video-missing", "File not found.".into()),
+            Self::Unavailable => (
+                "video-unavailable",
+                "Video playback is unavailable on this system.".into(),
+            ),
+            Self::Other(why) => ("video-failure", why.clone()),
+        }
+    }
 }
 
 struct Viewer {
@@ -255,7 +278,7 @@ impl Viewer {
         }
     }
 
-    fn fail(&mut self, why: SharedString, cx: &mut Context<'_, Self>) {
+    fn fail(&mut self, why: Failure, cx: &mut Context<'_, Self>) {
         self.retire(cx);
         self.state = State::Failed(why);
         self.resize(cx);
@@ -279,7 +302,10 @@ impl Viewer {
         if self.connected(cx) {
             return true;
         }
-        self.fail("The session’s connection changed.".into(), cx);
+        self.fail(
+            Failure::Other("The session’s connection changed.".into()),
+            cx,
+        );
         false
     }
 
@@ -317,19 +343,20 @@ impl Viewer {
             let result = async {
                 let bytes = match file {
                     Ok(HostFile::Bytes(bytes)) => bytes,
-                    Ok(HostFile::Gone) => return Err("File not found.".into()),
+                    Ok(HostFile::Gone) => return Err(Failure::Missing),
                     Ok(HostFile::TooLarge) => {
-                        return Err(format!(
-                            "Video exceeds the {} MiB file limit.",
-                            INPUT_LIMIT >> 20
-                        )
-                        .into())
+                        return Err(Failure::Other(
+                            format!("Video exceeds the {} MiB file limit.", INPUT_LIMIT >> 20)
+                                .into(),
+                        ))
                     }
                     Err(why @ ReadError::NoHost(NoHost::Older { .. })) => {
-                        return Err(why.to_string().into())
+                        return Err(Failure::Other(why.to_string().into()))
                     }
                     Err(_) => {
-                        return Err("Couldn’t read this file on the session’s machine.".into())
+                        return Err(Failure::Other(
+                            "Couldn’t read this file on the session’s machine.".into(),
+                        ))
                     }
                 };
                 let mut job = permit.decode(bytes).map_err(message)?;
@@ -349,7 +376,9 @@ impl Viewer {
                 if !view.valid(generation, cx) {
                     return;
                 }
-                match result.and_then(|(clip, first)| Player::new(clip, first, w, cx)) {
+                match result.and_then(|(clip, first)| {
+                    Player::new(clip, first, w, cx).map_err(Failure::Other)
+                }) {
                     Ok(player) => {
                         view.state = State::Showing(player);
                         view.resize(cx);
@@ -362,9 +391,9 @@ impl Viewer {
     }
 }
 
-fn message(error: Error) -> SharedString {
-    match error {
-        Error::Unavailable(_) => "Video playback is unavailable on this system.".into(),
+fn message(error: Error) -> Failure {
+    Failure::Other(match error {
+        Error::Unavailable(_) => return Failure::Unavailable,
         Error::Unsupported => "This video format isn’t supported.".into(),
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Worker | Error::Output { .. } | Error::Decode(_) => {
@@ -373,7 +402,7 @@ fn message(error: Error) -> SharedString {
         Error::Allocation | Error::Budget { .. } | Error::Busy | Error::Cancelled => {
             error.to_string().into()
         }
-    }
+    })
 }
 
 fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
@@ -387,7 +416,10 @@ fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if matches!(self.state, State::Opening(_) | State::Showing(_)) && !self.connected(cx) {
-            self.fail("The session’s connection changed.".into(), cx);
+            self.fail(
+                Failure::Other("The session’s connection changed.".into()),
+                cx,
+            );
         }
         let machine = self.source.place.machine.as_str();
         let name = SharedString::from(format!("{} · {machine}", self.path));
@@ -421,25 +453,30 @@ impl Render for Viewer {
                 .child(Spinner::new().small())
                 .child(close)
                 .into_any_element(),
-            State::Failed(why) => h_flex()
-                .id("video-error")
-                .aria_label(why.clone())
-                .test_support()
-                .w_full()
-                .gap(space::SIBLING)
-                .child(
-                    v_flex().flex_1().min_w_0().text_sm().child(name).child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(why.clone()),
-                    ),
-                )
-                .child(close)
-                .into_any_element(),
+            State::Failed(reason) => {
+                let (id, why) = reason.description();
+                h_flex()
+                    .id("video-error")
+                    .aria_label(why.clone())
+                    .test_support()
+                    .w_full()
+                    .gap(space::SIBLING)
+                    .child(
+                        v_flex().flex_1().min_w_0().text_sm().child(name).child(
+                            div()
+                                .id(id)
+                                .test_support()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(why),
+                        ),
+                    )
+                    .child(close)
+                    .into_any_element()
+            }
             State::Showing(player) => match player.draw(close, self.generation, w, cx) {
                 Ok(body) => body,
                 Err(why) => {
-                    self.fail(why, cx);
+                    self.fail(Failure::Other(why), cx);
                     div().into_any_element()
                 }
             },
