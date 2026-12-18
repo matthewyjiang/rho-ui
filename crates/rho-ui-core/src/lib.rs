@@ -59,6 +59,8 @@ pub mod sync;
 mod timeline;
 mod tool_card;
 mod tool_diff;
+#[cfg(local)]
+pub mod transcript_file;
 mod turn_clock;
 pub mod usage;
 

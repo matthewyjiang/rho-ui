@@ -1640,6 +1640,11 @@ impl Session {
         &self.id
     }
 
+    /// The workspace from the most recent attachment, as sent by the daemon.
+    pub fn workspace(&self) -> Option<&Path> {
+        self.workspace.as_deref()
+    }
+
     /// rho's title for the session, once it has one.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
