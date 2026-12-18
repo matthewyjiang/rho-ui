@@ -772,7 +772,12 @@ impl SessionList {
                 pinned: None,
             });
         }
-        self.rows[unsaved..].sort_by_key(|row| Reverse(row.updated));
+        // Break ties by machine, not by which daemon answered last.
+        self.rows[unsaved..].sort_by(|a, b| {
+            b.updated
+                .cmp(&a.updated)
+                .then_with(|| a.id.machine.cmp(&b.id.machine))
+        });
     }
 
     /// Records an open session's title and activity; `workspace` is its
@@ -2374,10 +2379,8 @@ mod tests {
             agent: None,
         };
         let mut list = SessionList::default();
-        list.set_saved(
-            &here(),
-            vec![saved("a", Some("here a"), 3), saved("b", Some("here b"), 1)],
-        );
+        let ours = || vec![saved("a", Some("here a"), 3), saved("b", Some("here b"), 1)];
+        list.set_saved(&here(), ours());
         list.set_saved(&there, vec![theirs("a", 2)]);
         let roots = |ix: usize| match ix {
             0 => ("atlas", Path::new("/w")),
@@ -2386,7 +2389,15 @@ mod tests {
         list.rebuild(4, &HashSet::new(), named(roots));
         assert_eq!(shown(&list), ["here a", "there a", "here b"]);
 
-        // A second answer from one machine replaces only its rows.
+        // Unchanged answers mustn't move tied sessions under the pointer.
+        let tied = || vec![theirs("b", 3), theirs("a", 3)];
+        for (machine, sessions) in [(&there, tied()), (&here(), ours()), (&there, tied())] {
+            list.set_saved(machine, sessions);
+            list.rebuild(4, &HashSet::new(), named(roots));
+            assert_eq!(shown(&list), ["here a", "there b", "there a", "here b"]);
+        }
+
+        // A newer answer from one machine replaces only its rows.
         list.set_saved(&there, vec![theirs("a", 5)]);
         list.rebuild(6, &HashSet::new(), named(roots));
         assert_eq!(shown(&list), ["there a", "here a", "here b"]);
