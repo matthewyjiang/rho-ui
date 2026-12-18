@@ -70,6 +70,8 @@ impl RhoApp {
         if self.limits.is_some() {
             return;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.leave_videos(cx);
         self.limits = Some(Limits {
             usage: usage::Usage::default(),
             filter: None,

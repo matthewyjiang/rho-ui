@@ -2981,6 +2981,13 @@ impl RhoApp {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn leave_videos(&self, cx: &mut Context<'_, Self>) {
+        if let Pane::Session(view) = &self.pane {
+            view.update(cx, |view, cx| view.leave_videos(cx));
+        }
+    }
+
     /// Puts `pane` in the main area, marks its row in the sidebar, and
     /// shows its session in the right panel, leaving the keyboard where it
     /// is. A draft it replaces is left; see [`Self::leave_draft`].
@@ -2997,6 +3004,10 @@ impl RhoApp {
         let active = session
             .as_ref()
             .and_then(|view| view.read(cx).visible_root(cx));
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if !matches!(&self.pane, Pane::Session(view) if Some(view) == session.as_ref()) {
+            self.leave_videos(cx);
+        }
         let left = std::mem::replace(&mut self.pane, pane);
         #[cfg(not(target_family = "wasm"))]
         self.remember_session(cx);

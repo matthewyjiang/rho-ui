@@ -1,0 +1,237 @@
+use super::*;
+use rho_ui_core::fake_daemon::StreamPart;
+
+const BARS: &[u8] = include_bytes!("../../../rho-ui-media/tests/bars.mp4");
+const REPLY: &str = "The white bar moves to the right.\n\n```video\nbars.mp4\n```";
+
+/// A streamed example never reads a file. Play reads the finished reply's
+/// current file and Close gives up its decoder and playback slot.
+#[test]
+fn video_in_a_reply() {
+    let _guard = MEDIA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = rho_ui_core::platform::canonicalize(dir.path())
+        .unwrap()
+        .join("Motion");
+    std::fs::create_dir(&folder).unwrap();
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1", "old"]);
+    let mut ui = Harness::open_with(
+        "video",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            dir: Some(LaunchDir::Given(folder.clone())),
+            ..Machines::default()
+        },
+    );
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("stream", |s| s.state() != &RunState::Idle);
+    let id = SessionId::from("new-1");
+    ui.fake().stream(&id, StreamPart::Reply(REPLY));
+    ui.wait_for_session(
+        "streaming",
+        |s| matches!(s.entries().last(), Some(Entry::Agent(m)) if m.text() == REPLY),
+    );
+    ui.settle();
+    ui.act(|w, _| assert!(!is_visible(w, "video-play")));
+    ui.fake().stream(&id, StreamPart::Done(REPLY));
+    ui.wait_for_session("movie reply", |s| {
+        s.state() == &RunState::Idle
+            && matches!(s.entries().last(), Some(Entry::Agent(m)) if m.text() == REPLY)
+    });
+    ui.settle();
+    ui.wait_until("ready", |w, _, _| is_visible(w, "video-play"));
+    ui.shot("ready");
+    std::fs::write(folder.join("bars.mp4"), BARS).unwrap();
+    ui.click("video-play");
+    ui.wait_until("playback", |w, _, _| {
+        is_visible(w, "video-frame") || is_visible(w, "video-error")
+    });
+    if unavailable(&mut ui) {
+        return;
+    }
+    pause_or_end(&mut ui);
+    ui.click("video-track");
+    wait_control(&mut ui, "video-resume");
+    wait_stripe(&mut ui, 4, |[r, _, _, _]| r > 220);
+    ui.shot("paused");
+    assert!(stripe(&mut ui, 0)[0] < 30);
+    std::fs::remove_file(folder.join("bars.mp4")).unwrap();
+    ui.click("video-resume");
+    wait_control(&mut ui, "video-replay");
+    wait_stripe(&mut ui, 7, |[r, _, _, _]| r > 220);
+    ui.click("video-replay");
+
+    ui.click("video-close");
+    released(&mut ui);
+    ui.click("video-play");
+    ui.wait_until("missing file", |w, _, _| is_visible(w, "video-error"));
+    ui.act(|w, _| assert!(is_visible(w, "video-missing")));
+    ui.shot("missing");
+}
+
+static MEDIA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn unavailable(ui: &mut Harness) -> bool {
+    let mut failed = false;
+    ui.act(|w, _| failed = is_visible(w, "video-error"));
+    if failed {
+        ui.shot("unavailable");
+        ui.act(|w, _| assert!(is_visible(w, "video-unavailable")));
+        std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"video: no system decoder; fallback verified\n",
+        )
+        .unwrap();
+    }
+    failed
+}
+// A slow runner can present the last picture before we get to Pause.
+// Both Ended and Paused seek without starting output.
+fn pause_or_end(ui: &mut Harness) {
+    ui.act(|w, cx| {
+        if is_visible(w, "video-pause") {
+            w.click("video-pause", cx);
+        }
+    });
+    ui.poll(
+        WAIT,
+        "paused or ended",
+        |ui| {
+            ui.act(|w, cx| {
+                w.simulate_next_frame(cx);
+            });
+            ui.cx
+                .update_window(ui.window, |_, w, _| {
+                    is_visible(w, "video-replay") || is_visible(w, "video-resume")
+                })
+                .unwrap()
+        },
+        Harness::labels_seen,
+    );
+}
+fn wait_control(ui: &mut Harness, id: &'static str) {
+    ui.poll(
+        WAIT,
+        id,
+        |ui| {
+            ui.act(|w, cx| {
+                w.simulate_next_frame(cx);
+            });
+            ui.cx
+                .update_window(ui.window, |_, w, _| is_visible(w, id))
+                .unwrap()
+        },
+        Harness::labels_seen,
+    );
+}
+fn released(ui: &mut Harness) {
+    ui.wait_until("video released", |w, _, _| {
+        !is_visible(w, "video-frame") && rho_ui_media::reserve().is_ok()
+    });
+}
+// Output can confirm a paused seek before its BGRA upload is ready.
+fn wait_stripe(ui: &mut Harness, n: u32, ready: impl Fn([u8; 4]) -> bool) {
+    ui.poll(
+        WAIT,
+        "the picture at the confirmed position",
+        |ui| {
+            ui.frame();
+            ready(stripe(ui, n))
+        },
+        Harness::labels_seen,
+    );
+}
+
+fn stripe(ui: &mut Harness, n: u32) -> [u8; 4] {
+    let b = ui.bounds_of("video-frame");
+    let image = ui.cx.capture_screenshot(ui.window).unwrap();
+    let x = b.left() + b.size.width * (f32::from(u16::try_from(n).unwrap()) + 0.5) / 8.;
+    let pixel = |p: Pixels| u32::try_from((p * 2.).round().to_i32()).unwrap();
+    image.get_pixel(pixel(x), pixel(b.center().y)).0
+}
+
+/// A saved reply on a paired machine must not probe on replay or read
+/// the local session's namesake. Leaving it must retire the player.
+#[test]
+fn video_on_a_bridge() {
+    use rho_ui_core::fake_bridge::FakeBridge;
+    let _guard = MEDIA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let root = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    let folder = root.join("Remote");
+    std::fs::create_dir(&folder).unwrap();
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    keep(&local, &[]);
+    keep(&remote, &[]);
+    local.save_session("motion", &root, "Local bars");
+    remote.save_session("motion", &folder, "Remote bars");
+    remote.deliver(&SessionId::from("motion"), REPLY);
+    std::fs::write(root.join("bars.mp4"), BARS).unwrap();
+    std::fs::write(
+        folder.join("bars.mp4"),
+        include_bytes!("../../../rho-ui-media/tests/chroma.mp4"),
+    )
+    .unwrap();
+    let token = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let bridge = FakeBridge::set_up(&remote, token);
+    let id = MachineId::remote("studio");
+    let keys = Keychain::memory();
+    keys.set(&id.token_account(), token).unwrap();
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::bridge(id, bridge.address(), Vec::new())];
+    let mut ui = Harness::open_with(
+        "bridge-video",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            keychain: TestKeychain(keys),
+            ..Machines::default()
+        },
+    );
+    ui.click("session-studio-motion");
+    ui.wait_until("remote video", |w, _, _| is_visible(w, "video-play"));
+    assert_eq!(bridge.asked("rho/fs/read"), 0);
+    ui.click("video-play");
+    ui.wait_until("playback", |w, _, _| {
+        is_visible(w, "video-frame") || is_visible(w, "video-error")
+    });
+    assert_eq!(bridge.asked("rho/fs/read"), 1);
+    if !unavailable(&mut ui) {
+        pause_or_end(&mut ui);
+        ui.click("video-track");
+        wait_control(&mut ui, "video-resume");
+        wait_stripe(&mut ui, 0, |[r, _, b, _]| r > 180 && b < 80);
+    }
+    let attached = remote.attaches("motion");
+    remote.restart();
+    ui.wait_until("reconnected, no old player", |w, _, _| {
+        remote.attaches("motion") > attached && is_visible(w, "video-play")
+    });
+    released(&mut ui);
+    assert_eq!(bridge.asked("rho/fs/read"), 1);
+    ui.click("video-play");
+    ui.wait_until("new read on the replacement connection", |w, _, _| {
+        bridge.asked("rho/fs/read") == 2
+            && (is_visible(w, "video-frame") || is_visible(w, "video-error"))
+    });
+    if !unavailable(&mut ui) {
+        ui.shot("reconnected");
+    }
+    ui.click("video-close");
+    released(&mut ui);
+    bridge.swallow("rho/fs/read");
+    ui.click("video-play");
+    ui.wait_until("blocked remote read", |_, _, _| {
+        bridge.asked("rho/fs/read") == 3
+    });
+    ui.click("session-local-motion");
+    released(&mut ui);
+    assert_eq!(bridge.asked("rho/fs/read"), 3);
+}

@@ -126,6 +126,12 @@ web = ["dep:rust-embed"]
 [lints]
 workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+rho-ui-media = { path = "../rho-ui-media" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
+rho-ui-media = { path = "../rho-ui-media", features = ["test-support"] }
+
 [dev-dependencies]
 # Offscreen windows, simulated input and element queries for the UI tests.
 # Same source and version as the normal dependency, so features unify.

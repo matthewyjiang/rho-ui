@@ -569,6 +569,8 @@ impl SessionView {
         self.sync_link_dirs(cx);
         self.transcript
             .sync(self.session.entries(), Feed::Replay, cx);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
         self.connect_composer(cx);
@@ -1098,11 +1100,18 @@ impl SessionView {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn leave_videos(&self, cx: &mut App) {
+        self.transcript.leave_videos(cx);
+    }
+
     /// The daemon stopped sending this observed session's events, as it
     /// does once nothing writes it: what it shows is all there is until it
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
         self.unloaded = true;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.transcript.stop_videos(cx);
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);
             return;
@@ -1422,6 +1431,8 @@ impl SessionView {
         daemon: Daemon,
         cx: &mut Context<'_, Self>,
     ) -> Option<Follow> {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.transcript.stop_videos(cx);
         self.link = Link::Following;
         cx.notify();
         if !self.follows_again() {
@@ -1481,6 +1492,8 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.sync_video_link(cx);
         if self.awaiting_join() {
             self.reported = None;
         }
@@ -1695,6 +1708,18 @@ impl SessionView {
         });
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn sync_video_link(&self, cx: &mut App) {
+        // A replacement replay keeps the previous rows on screen. Never
+        // authorize those old paths against the replacement connection.
+        if matches!(self.loading, Loading::Ready) && !self.session.is_replaying() && !self.unloaded
+        {
+            self.transcript.video_link(&self.link, cx);
+        } else {
+            self.transcript.stop_videos(cx);
+        }
+    }
+
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1725,6 +1750,8 @@ impl SessionView {
             self.transcript.set_delay(self.session.delay());
             self.sync_browsing();
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
         self.sync_card(window, cx);

@@ -8,26 +8,38 @@ What the model gets depends on the file:
 | --- | --- |
 | PNG, JPEG, GIF or WebP image | An image the model sees |
 | Text file up to 200,000 characters | Its whole text |
-| Anything else: a PDF, a binary, a longer text file | Its path, for the agent to read with its own tools |
+| Anything else, including PDFs and longer text | A path for the agent’s tools |
 
-On this machine a path points to the original. Changing the file changes what the agent can read. Files over 12 MiB go by path even if they're text or images. The message, including inline data and links, must fit in 16 MiB.
+Local paths point to the original, including later changes. Files over 12 MiB always go by path. The message, including inline data and links, must fit in 16 MiB.
 
 ## Files on another machine
 
-For a session on another machine, Rho UI uploads files that would go by path. The session must allow attachments and saving. Use a paired bridge or SSH. If the machine's Rho is [too old](./versions), [update it](./update-rho) or remove those files. Images and short text that fit still travel in the message.
+Rho UI uploads files that would go by path. The session must allow attachments and saving. Use a paired bridge or SSH. If the machine’s Rho is [too old](./versions), [update it](./update-rho) or remove those files. Images and short text that fit still travel in the message.
 
-Selecting a file or switching machines doesn't upload it. The transfer starts when the message is due to go, even for a message waiting for the current turn to end. Choose the original files, not symbolic links. Keep them in place and unchanged until transfer finishes. The agent gets generated paths on the session's machine, not the contents. Its usual permissions still apply. A separate sandbox may not see those paths.
+Uploads start when the message is due to go, even for queued messages. Selecting files or switching machines doesn’t upload anything. Choose original files, not symbolic links, and leave them unchanged until transfer finishes. The agent gets generated paths on the session’s machine. Its usual permissions apply. A separate sandbox may not see those paths.
 
-- Cancel during upload stops the message, not a running turn. If any file fails, none of the message goes. Keep the app open to keep your draft. Reattach files that changed.
-- If delivery is uncertain, check the conversation before sending again. A steer can be waiting for the model without having been used yet.
-- Rho keeps completed batches until it discards or deletes the session, even if sending fails or you cancel just as the upload finishes. Sending again can leave another copy. A fork still refers to the original session's files.
+- Keep the app open to keep your draft. Cancel stops the message, not a running turn. If any file fails, nothing goes. Reattach files that changed.
+- If delivery is uncertain, check the conversation before resending. A steer may still be waiting for the model. Resending can leave another copy.
+- Rho keeps completed batches, even after failed or cancelled delivery, until it discards or deletes the session. Forks still refer to the original files.
 
-A batch can contain up to 4,096 files. Storage includes filesystem overhead: 512 MiB per session, 1 GiB across sessions. Rho reserves 512 MiB of free space when admitting uploads. Only one batch can run per connection and four at once on a machine.
+Up to 4,096 files per batch, one batch per connection and four at once per machine. Storage, including filesystem overhead: 512 MiB per session, 1 GiB total. Rho reserves 512 MiB free when admitting uploads.
 
 ## MCP resources
 
-Type `@` to attach a resource one of the session's MCP servers offers, such as a document or a database row. Rho UI reads the resource when you pick it, and the message can't be sent until the read is done.
+Type `@` in an open session (not a draft) to attach a resource from its MCP servers. Rho UI reads it immediately. Wait for the read to finish before sending.
 
-- The model gets the resource's text under its URI, or a lone image as an image. Text beyond 200 KiB is cut off and says so, and binary parts are described rather than sent.
-- A resource template, such as `docs://users/{id}`, goes into the message as text for you to fill in.
-- Resources are offered only in an open session, not in a draft.
+The model gets text under the resource URI or a lone image. Text beyond 200 KiB is cut off and marked. Binary parts are described. Resource templates insert editable URI text.
+
+## Videos in replies
+
+A desktop reply can name a video relative to the session folder:
+
+````md
+```video
+artifacts/preview.mp4
+```
+````
+
+Play reads the current file on the session’s machine, following symbolic links even outside the folder. Play, resume, replay and seeking while playing use your local default output. Unplugging headphones can switch sound to speakers.
+
+Rho UI plays one clip at a time using system codecs where available. Use self-contained MP4 with constant-rate H.264 (no reordered frames) and mono 48 kHz AAC-LC. Limits apply together: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded. Three seconds at 1080p24 exceeds the decoded limit.
