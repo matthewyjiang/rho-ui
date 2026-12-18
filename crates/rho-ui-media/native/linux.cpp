@@ -153,6 +153,7 @@ int run(const char *av, const char *util, unsigned util_major, uint16_t w, uint1
     if (stat(av, &st)) return errno == ENOENT ? no_library : failed;
     Codec<Major> api{Library(util), Library(av)};
     if (!api.valid(util_major)) return failed;
+    if (track.stopped()) return failed;
     auto *codec = api.avcodec_find_decoder_by_name(w ? "h264" : "aac");
     if (!codec) return w ? no_avc : no_aac;
     return Decoder<Major>{api, api.avcodec_alloc_context3(codec)}.decode(codec, w, h, track, dest);

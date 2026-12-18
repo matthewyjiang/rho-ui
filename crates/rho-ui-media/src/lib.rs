@@ -209,6 +209,7 @@ impl Request {
         pcm.try_reserve_exact(audio_samples)
             .map_err(|_| Error::Allocation)?;
         pcm.resize(audio_samples, 0);
+        checkpoint(cancel)?;
         native::audio(&movie, &mut pcm, cancel)?;
         checkpoint(cancel)?;
         pcm.copy_within(movie.priming.., 0);

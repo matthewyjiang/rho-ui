@@ -110,8 +110,8 @@ int sound(Track track, int16_t *pcm) {
     AudioConverterRef decoder = nullptr;
     OSStatus rc = AudioConverterNew(&aac, &raw, &decoder);
     if (rc) return rc;
-    rc = AudioConverterSetProperty(decoder, kAudioConverterDecompressionMagicCookie,
-                                   UInt32(track.config.len), track.config.data);
+    rc = track.stopped() ? failed : AudioConverterSetProperty(decoder,
+            kAudioConverterDecompressionMagicCookie, UInt32(track.config.len), track.config.data);
     AudioInput input{track};
     for (size_t i = 0; !rc && i < track.count; ++i) {
         if (track.stopped()) { rc = failed; break; }
@@ -127,6 +127,7 @@ int sound(Track track, int16_t *pcm) {
 }
 
 int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *output, OutputError *) {
+    if (track.stopped()) return failed;
     if (!w) return sound(track, static_cast<int16_t *>(output));
     DecodedImage picture{w, h, static_cast<uint8_t *>(output)};
     return pictures(track, picture);
