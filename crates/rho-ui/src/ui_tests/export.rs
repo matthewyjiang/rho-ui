@@ -491,3 +491,21 @@ fn unload_cancels_before_the_next_reply() {
     ui.act(|w, _| assert!(is_visible(w, "export-error") && !is_usable(w, SAVE)));
     assert_eq!(fs::read_dir(dir.path()).expect("local folder").count(), 0);
 }
+
+/// An attach may have ended while the draft was still in the composer.
+#[test]
+fn promotion_does_not_revive_a_detached_draft() {
+    let mut ui = Harness::start("detached-draft", script());
+    ui.open_draft();
+    let key = draft_session(&mut ui).expect("open draft");
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        app.update(cx, |app, cx| {
+            crate::app::export::detached(rho_ui_core::Detached::Behind, app, &key, window, cx);
+        });
+    });
+    ui.send("report");
+    ui.wait_for_session("promoted", |session| session.id() == &key.id);
+    no_export(&mut ui);
+    assert_eq!(ui.fake().attaches(key.id.as_str()), 1);
+}

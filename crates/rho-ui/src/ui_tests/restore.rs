@@ -31,7 +31,7 @@ fn launch(local: &FakeDaemon, remote: &FakeDaemon, state: &StateDb) -> Harness {
     )
 }
 
-fn saved(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
+pub(super) fn saved(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
     let state = StateDb::in_memory();
     let mut ui = launch(local, remote, &state);
     ui.click("session-box-old");

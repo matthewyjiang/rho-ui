@@ -927,13 +927,18 @@ impl SessionView {
         &self.daemon
     }
 
+    pub(crate) fn detached(&mut self, cx: &mut Context<'_, Self>) {
+        self.session.detached();
+        cx.notify();
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_attachment(&self) -> Option<(&str, u64)> {
-        (self.link == Link::Following
-            && !self.unloaded
-            && matches!(self.loading, Loading::Ready)
-            && !self.session.is_replaying())
-        .then_some((self.session.workspace()?.to_str()?, self.attachments))
+        (self.link == Link::Following && !self.unloaded && matches!(self.loading, Loading::Ready))
+            .then_some((
+                self.session.attached_workspace()?.to_str()?,
+                self.attachments,
+            ))
     }
 
     pub(crate) fn untouched_replay(&self, cx: &App) -> bool {
@@ -1125,8 +1130,6 @@ impl SessionView {
         self.unloaded = true;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
-        #[cfg(not(target_family = "wasm"))]
-        cx.notify();
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);
             return;
