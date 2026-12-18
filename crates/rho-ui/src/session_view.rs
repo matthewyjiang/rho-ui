@@ -1098,6 +1098,11 @@ impl SessionView {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn leave_videos(&self, cx: &mut App) {
+        self.transcript.leave_videos(cx);
+    }
+
     /// The daemon stopped sending this observed session's events, as it
     /// does once nothing writes it: what it shows is all there is until it
     /// is observed again. A subagent's run ended.

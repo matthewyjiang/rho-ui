@@ -135,9 +135,7 @@ impl Player {
                     // retires work for the previous position, even on replay.
                     if player.seek == seek
                         && (player.same_frame(current, sample)
-                            || (now.state == State::Playing
-                                && player.sample < sample
-                                && sample <= current))
+                            || (now.state == State::Playing && sample <= current))
                     {
                         player.sample = sample;
                         let old = std::mem::replace(&mut player.image, image);

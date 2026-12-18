@@ -1005,6 +1005,8 @@ impl Transcript {
     /// moved, as a discarded response's do; [`Self::sync`] builds what is
     /// there now.
     pub(crate) fn truncate(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.leave_videos(cx);
         self.release = self.release.take().filter(|hold| hold.entry < from);
         let rows = self.timeline.truncate(from);
         // What comes in its place is the daemon's account again, not news.

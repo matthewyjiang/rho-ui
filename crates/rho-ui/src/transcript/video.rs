@@ -28,18 +28,24 @@ use rho_ui_media::{reserve, Error, INPUT_LIMIT};
 
 use crate::{
     design::space,
-    folders,
+    folders::{self, NoHost, ReadError},
     machines::Place,
     pictures::{PictureRead, Pictures},
     workspaces::Workspaces,
 };
 use player::Player;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Binding {
+    epoch: Option<u64>,
+    visit: u64,
+}
+
 #[derive(Clone)]
 pub(super) struct Source {
     place: Place,
     workspaces: Entity<Workspaces>,
-    binding: Entity<Option<u64>>,
+    binding: Entity<Binding>,
 }
 
 impl Source {
@@ -47,7 +53,10 @@ impl Source {
         Self {
             place: place.clone(),
             workspaces: workspaces.clone(),
-            binding: cx.new(|cx| workspaces.read(cx).epoch(&place.machine)),
+            binding: cx.new(|cx| Binding {
+                epoch: workspaces.read(cx).epoch(&place.machine),
+                visit: 0,
+            }),
         }
     }
 
@@ -67,8 +76,9 @@ impl Source {
 
     fn bind(&self, epoch: Option<u64>, cx: &mut App) {
         self.binding.update(cx, |bound, cx| {
-            if *bound != epoch {
-                *bound = epoch;
+            if bound.epoch != epoch {
+                bound.epoch = epoch;
+                bound.visit += 1;
                 cx.notify();
             }
         });
@@ -76,6 +86,15 @@ impl Source {
 }
 
 impl super::Transcript {
+    /// Keyed elements live until redraw. Invalidate their tickets now, so a
+    /// finished decode can't start audio after the user has left the pane.
+    pub(crate) fn leave_videos(&self, cx: &mut App) {
+        self.videos.binding.update(cx, |bound, cx| {
+            bound.visit += 1;
+            cx.notify();
+        });
+    }
+
     /// Revoke a clip as soon as the link stalls, even before Workspaces
     /// installs the next host. Only a fresh click may use a new connection.
     pub(crate) fn stop_videos(&self, cx: &mut App) {
@@ -134,13 +153,13 @@ impl MarkdownPlugin for Block {
         let start = node.source_range().map_or(0, |r| r.start);
         // Kit retains this entity only while this exact block is drawn. A new
         // transcript or a replaced text part has a different text entity.
-        let epoch = *self.source.binding.read(cx);
+        let binding = *self.source.binding.read(cx);
         let key = SharedString::from(format!(
-            "video-{}-{}-{epoch:?}-{start}-{path}",
-            self.text, self.entry
+            "video-{}-{}-{}-{start}-{path}",
+            self.text, self.entry, binding.visit
         ));
         w.use_keyed_state(key, cx, |_, cx| {
-            let workspace = cx.observe(&self.source.binding, |view: &mut Viewer, _, cx| {
+            let subscription = cx.observe(&self.source.binding, |view: &mut Viewer, _, cx| {
                 if matches!(view.state, State::Opening(_) | State::Showing(_)) {
                     view.valid(view.generation, cx);
                 }
@@ -152,9 +171,9 @@ impl MarkdownPlugin for Block {
                 entry: self.entry,
                 pictures: self.pictures.clone(),
                 path: path.clone(),
-                epoch,
+                binding,
                 state: State::Ready,
-                _workspace: workspace,
+                _binding: subscription,
                 generation: 0,
             }
         })
@@ -213,9 +232,9 @@ struct Viewer {
     entry: usize,
     path: SharedString,
     state: State,
-    epoch: Option<u64>,
+    binding: Binding,
     generation: u64,
-    _workspace: gpui_kit::Subscription,
+    _binding: gpui_kit::Subscription,
 }
 
 impl Viewer {
@@ -243,9 +262,9 @@ impl Viewer {
     }
 
     fn connected(&self, cx: &App) -> bool {
-        self.epoch.is_some()
-            && self.epoch == *self.source.binding.read(cx)
-            && self.epoch
+        self.binding.epoch.is_some()
+            && self.binding == *self.source.binding.read(cx)
+            && self.binding.epoch
                 == self
                     .source
                     .workspaces
@@ -305,6 +324,9 @@ impl Viewer {
                             INPUT_LIMIT >> 20
                         )
                         .into())
+                    }
+                    Err(why @ ReadError::NoHost(NoHost::Older { .. })) => {
+                        return Err(why.to_string().into())
                     }
                     Err(_) => {
                         return Err("Couldn’t read this file on the session’s machine.".into())
