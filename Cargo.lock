@@ -7858,6 +7858,7 @@ dependencies = [
  "regex",
  "resvg",
  "rho-ui-core",
+ "rho-ui-media",
  "rho-ui-widgets",
  "rqrr",
  "rquickjs",

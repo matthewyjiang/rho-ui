@@ -11193,3 +11193,6 @@ fn worktrees_prune_the_merged_ones() {
     });
     ui.shot("pruned");
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod video;

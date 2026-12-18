@@ -27,6 +27,8 @@ pub(crate) mod moves;
 mod older;
 mod outputs;
 pub(crate) mod streaming;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod video;
 use streaming::Release;
 mod viewport;
 mod web_icons;
@@ -394,6 +396,8 @@ pub(crate) struct Transcript {
     /// Per entry: a user message's attachments, or a tool's images, ready
     /// to draw.
     attachments: Vec<Vec<Preview>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    videos: video::Source,
     /// The images the session's messages show by path.
     pictures: Entity<Pictures>,
     /// The paths the session mentions, and which are files.
@@ -449,6 +453,8 @@ impl Transcript {
         cx: &mut App,
     ) -> Self {
         Self {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            videos: video::Source::new(cwd, workspaces, cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
             sessions: HashMap::new(),
@@ -1593,6 +1599,8 @@ impl Transcript {
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
+                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                        videos: (!running && self.feed == Feed::Live).then_some(&self.videos),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,
@@ -1891,6 +1899,8 @@ fn attachment_cell(ix: usize, n: usize, preview: &Preview, card: Attachment) -> 
 
 /// What a message row draws besides its entry.
 struct Shown<'a> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    videos: Option<&'a video::Source>,
     /// The message's text, if it has any: for a reply, its part `part`.
     text: Option<&'a Entity<TextViewState>>,
     part: usize,
@@ -2018,6 +2028,8 @@ fn reply_part(
         text,
         part,
         ends_message,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        videos,
         attachments: _,
         search,
         pictures,
@@ -2040,10 +2052,16 @@ fn reply_part(
         .filter(|_| part == 0)
         .map(|offer| moves::continue_button(ix, offer));
     let text = text.map(|text| {
+        let extensions = message_extensions(pictures, links, ix, search);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let extensions = match videos {
+            Some(source) => extensions.plugin(source.block(ix, text, pictures)),
+            None => extensions,
+        };
         TextView::new(text)
             .style(style)
             .code_block_actions(code_actions)
-            .markdown_extensions(message_extensions(pictures, links, ix, search))
+            .markdown_extensions(extensions)
             .on_link_click(link_menu::on_url_click(links))
             .selectable(true)
             .motion(match phase {
@@ -2145,7 +2163,7 @@ fn render_message(
         search,
         pictures,
         links,
-        phase: _,
+        ..
     } = *shown;
     let key = ElementId::named_usize("row", ix);
     match entry {
