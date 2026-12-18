@@ -1769,16 +1769,19 @@ impl RhoApp {
         let Some((daemon, epoch)) = self.ready(&id.machine) else {
             return;
         };
-        // Its link stalled: the connection that takes over follows it.
-        if self
+        let stalled = self
             .connection(&id.machine)
-            .is_some_and(|connection| connection.redial.is_some())
-        {
-            return;
-        }
+            .is_some_and(|connection| connection.redial.is_some());
         let Some(open) = self.sessions.iter_mut().find(|open| open.id == *id) else {
             return;
         };
+        // A Behind detach can arrive before a stalled link resumes. Even if
+        // the same connection recovers, the old attachment is no longer valid.
+        open.follow = Rc::new(std::cell::Cell::new(false));
+        cx.notify();
+        if stalled {
+            return;
+        }
         if !open.accepts(&daemon) {
             open.view
                 .update(cx, |view, cx| view.set_link(Link::Lost, window, cx));
@@ -1796,8 +1799,6 @@ impl RhoApp {
             });
         }
         let leave_observer = detach.is_none() && open.view.read(cx).joining_live_observer();
-        open.follow = Rc::new(std::cell::Cell::new(false));
-        cx.notify();
         let attempt = FollowAttempt {
             id: id.clone(),
             epoch,
