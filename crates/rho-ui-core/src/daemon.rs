@@ -91,6 +91,8 @@ mod commands;
 mod config_files;
 mod configured;
 mod devices;
+#[cfg(local)]
+pub(crate) mod export;
 mod history;
 mod hooks_config;
 mod jobs;
@@ -759,6 +761,8 @@ pub struct PendingUpgrade {
 /// Why the daemon stopped sending a session's events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Detached {
+    /// A newer daemon ended the subscription without a known recovery action.
+    Unknown,
     /// The session's events moved past what this client had read: it fell
     /// too far behind, the daemon unloaded the session, or the
     /// conversation moved to another branch. Attach again with the
@@ -908,8 +912,7 @@ impl DaemonEvents {
                         DetachReason::Restarting => Detached::Restarting,
                         DetachReason::NotLoaded => Detached::Unloaded,
                         DetachReason::DaemonStopping => Detached::Stopping,
-                        // What a newer daemon added.
-                        _ => continue,
+                        _ => Detached::Unknown,
                     };
                     return Some(DaemonEvent::Detached {
                         session: detached.session.into(),

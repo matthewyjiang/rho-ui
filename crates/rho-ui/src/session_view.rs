@@ -332,6 +332,8 @@ pub(crate) struct SessionView {
     /// doing, and a subagent's session its own runtime, kept up to date as
     /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
     /// Whether the sidebar lists a child of the session, which the ⋯ menu
     /// offers Agents for; see [`Self::sync_children`].
     has_children: bool,
@@ -526,6 +528,8 @@ impl SessionView {
             prs: None,
             machines: machines.clone(),
             session_list: None,
+            #[cfg(not(target_family = "wasm"))]
+            owner: None,
             has_children: false,
             origin: None,
             card: None,
@@ -921,6 +925,20 @@ impl SessionView {
     /// is followed again on another connection.
     pub(crate) fn daemon(&self) -> &Daemon {
         &self.daemon
+    }
+
+    pub(crate) fn detached(&mut self, cx: &mut Context<'_, Self>) {
+        self.session.detached();
+        cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn export_attachment(&self) -> Option<(&str, u64)> {
+        (self.link == Link::Following && !self.unloaded && matches!(self.loading, Loading::Ready))
+            .then_some((
+                self.session.attached_workspace()?.to_str()?,
+                self.attachments,
+            ))
     }
 
     pub(crate) fn untouched_replay(&self, cx: &App) -> bool {

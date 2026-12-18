@@ -1255,6 +1255,9 @@ pub struct Session {
     /// The directory the session works in, once attached. Diffs name their
     /// files relative to it.
     workspace: Option<PathBuf>,
+    /// A late attach reply still settles replay, but cannot revive a
+    /// subscription the daemon has already ended. Survives draft promotion.
+    detached: bool,
     sync: Sync,
     /// The stream the latest attach answered with, once one did.
     stream: Option<StreamId>,
@@ -1364,6 +1367,7 @@ impl Session {
             answered: None,
             opening: TurnOpening::Opened,
             workspace: None,
+            detached: false,
             sync: Sync::Attaching(Vec::new()),
             stream: None,
             seq: Seq(0),
@@ -1468,6 +1472,7 @@ impl Session {
     /// stream, and in the saved conversation, which outlasts the stream.
     /// `None` before any arrived, which replays the whole conversation.
     pub fn reattach(&mut self) -> Option<Cursor> {
+        self.detached = false;
         // Work seen running that the daemon no longer lists once the new
         // attachment caught up ended while nothing followed it.
         let running = self
@@ -1638,6 +1643,19 @@ impl Session {
     /// The ID rho knows this session by.
     pub fn id(&self) -> &SessionId {
         &self.id
+    }
+
+    /// Ends attachment-bound operations without changing the saved replay.
+    /// Only a new follow can make the workspace current again.
+    pub fn detached(&mut self) {
+        self.detached = true;
+    }
+
+    /// The workspace as sent by the daemon for the current, caught-up attachment.
+    pub fn attached_workspace(&self) -> Option<&Path> {
+        self.workspace
+            .as_deref()
+            .filter(|_| !self.detached && !self.is_replaying())
     }
 
     /// rho's title for the session, once it has one.

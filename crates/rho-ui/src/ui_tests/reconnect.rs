@@ -310,3 +310,57 @@ fn install_rho(home: &std::path::Path, fake: &FakeDaemon) {
         ),
     );
 }
+
+#[test]
+fn withdrawing_a_stalled_follow_up_does_not_revive_an_unloaded_observer() {
+    use rho_ui_core::fake_daemon::{export::Exports, MeshMethods};
+    let remote = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        exports: Exports::Held,
+        replay_turns: 20,
+        ..Script::default()
+    });
+    keep(&remote, &["old"]);
+    let local = FakeDaemon::start(Script::default());
+    let state = super::restore::saved(&local, &remote);
+    let dir = tempfile::tempdir().expect("temporary home");
+    let home = dir.path().join("home");
+    install_rho(&home, &remote);
+    let sshd = FakeSshd::start(&home);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let mut ui = Harness::open_on(
+        "withdraw",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            dir: Some(LaunchDir::Default(None)),
+            ..Machines::default()
+        },
+        state,
+    );
+    ui.wait_for_session("restored history", |session| session.entries().len() > 20);
+    ui.settle();
+    sshd.unreachable();
+    sshd.stall();
+    ui.wait_until("stalled", |w, _, _| is_visible(w, "link-notice"));
+    ui.send("look further");
+    ui.act(|w, cx| w.press("escape", cx));
+    assert_eq!(ui.composer_text(), "look further");
+    sshd.resume();
+    ui.wait_until("recovered", |w, _, _| !is_visible(w, "link-notice"));
+    ui.settle();
+    assert_eq!(remote.attaches("old"), 1);
+    assert_eq!(remote.prompts("old"), 0);
+    ui.click("session-menu");
+    ui.settle();
+    ui.act(|w, _| {
+        let rows = menu_labels(w);
+        assert!(
+            !rows.is_empty() && !rows.iter().any(|row| row == "Export conversation…"),
+            "unloaded session offered export: {rows:?}"
+        );
+    });
+}

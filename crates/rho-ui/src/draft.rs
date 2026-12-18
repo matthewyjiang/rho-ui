@@ -904,6 +904,12 @@ impl DraftView {
         }
     }
 
+    pub(crate) fn detached(&mut self) {
+        if let SessionState::Open { session, .. } = &mut self.state {
+            session.detached();
+        }
+    }
+
     /// Applies an event the daemon sent for the open session.
     pub(crate) fn apply(
         &mut self,
