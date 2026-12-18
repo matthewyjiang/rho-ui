@@ -84,12 +84,19 @@ pub struct Snapshot {
     pub state: State,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pending {
+    None,
+    Retire,
+    Seek(usize),
+    Close,
+}
+
 #[derive(Debug)]
 struct Control {
     snapshot: Snapshot,
-    seek: Option<usize>,
+    pending: Pending,
     playing: bool,
-    close: bool,
 }
 
 #[derive(Debug)]
@@ -138,9 +145,8 @@ impl Playback {
                     sample: 0,
                     state: State::Preparing,
                 },
-                seek: None,
+                pending: Pending::None,
                 playing: true,
-                close: false,
             }),
             changed: Condvar::new(),
             #[cfg(test)]
@@ -172,7 +178,9 @@ impl Playback {
 
     fn request(&self, update: impl FnOnce(&mut Control)) {
         let mut control = self.0.lock();
-        if control.close || matches!(control.snapshot.state, State::Closed | State::Failed(_)) {
+        if control.pending == Pending::Close
+            || matches!(control.snapshot.state, State::Closed | State::Failed(_))
+        {
             return;
         }
         update(&mut control);
@@ -182,7 +190,13 @@ impl Playback {
 
     /// Stop feeding the device. Observe [`State::Paused`] before assuming quiet.
     pub fn pause(&self) {
-        self.request(|c| c.playing = false);
+        self.request(|c| {
+            c.playing = false;
+            // Resume changes intent but cannot cancel an accepted retirement.
+            if c.pending == Pending::None {
+                c.pending = Pending::Retire;
+            }
+        });
     }
 
     /// Continue at the paused boundary. Use [`Self::replay`] at end.
@@ -192,20 +206,20 @@ impl Playback {
 
     /// Seek without changing play/pause intent. Beyond the last sample means end.
     pub fn seek(&self, sample: usize) {
-        self.request(|c| c.seek = Some(sample));
+        self.request(|c| c.pending = Pending::Seek(sample));
     }
 
     /// Play from the start without another read or decode.
     pub fn replay(&self) {
         self.request(|c| {
-            c.seek = Some(0);
+            c.pending = Pending::Seek(0);
             c.playing = true;
         });
     }
 
     /// Revoke further playback. Wait for Closed or Failed before replacing.
     pub fn close(&self) {
-        self.request(|c| c.close = true);
+        self.request(|c| c.pending = Pending::Close);
     }
 }
 
@@ -245,12 +259,12 @@ impl Shared {
     ) -> Result<(), AudioError> {
         loop {
             let mut control = self.lock();
-            if control.close {
-                return Ok(());
+            match control.pending {
+                Pending::Close => return Ok(()),
+                Pending::Seek(sample) => control.snapshot.sample = sample.min(pcm.len()),
+                Pending::Retire | Pending::None => {}
             }
-            if let Some(sample) = control.seek.take() {
-                control.snapshot.sample = sample.min(pcm.len());
-            }
+            control.pending = Pending::None;
             let start = control.snapshot.sample;
             if start == pcm.len() || !control.playing {
                 control.snapshot.state = if start == pcm.len() {
@@ -277,12 +291,8 @@ impl Shared {
         let mut written = 0;
         let mut presented = 0;
         let mut progress = Instant::now();
-        let mut revoked = false;
         loop {
-            let control = self.lock();
-            revoked |= control.close || !control.playing || control.seek.is_some();
-            let draining = revoked || written == pcm.len();
-            drop(control);
+            let draining = self.lock().pending != Pending::None || written == pcm.len();
             if draining && written == presented {
                 break;
             }
@@ -307,12 +317,7 @@ impl Shared {
             presented = position;
             let mut control = self.lock();
             control.snapshot.sample = start + presented;
-            if !revoked
-                && !control.close
-                && control.playing
-                && control.seek.is_none()
-                && presented != 0
-            {
+            if control.pending == Pending::None && presented != 0 {
                 control.snapshot.state = State::Playing;
             }
             if presented == pcm.len() || (draining && presented == written) {

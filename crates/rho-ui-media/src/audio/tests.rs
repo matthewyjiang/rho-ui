@@ -144,9 +144,9 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
     let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
     assert_eq!(writes.recv_timeout(WAIT).unwrap(), Some(vec![2, 3]));
     player.pause();
+    player.resume();
     advance.send(Ok(0)).unwrap();
     assert_eq!(writes.recv_timeout(WAIT).unwrap(), None);
-    player.resume();
     advance.send(Ok(2)).unwrap();
     let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
     assert_eq!(writes.recv_timeout(WAIT).unwrap(), Some(vec![4]));
