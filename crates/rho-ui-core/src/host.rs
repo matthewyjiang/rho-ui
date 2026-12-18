@@ -370,7 +370,10 @@ impl Host {
                     .map_or(HostFile::TooLarge, HostFile::Bytes))
             }
             FsReadContent::Stream { stream } => {
-                let file = self.pieces(stream).collect(ReadMode::WholeWithin(limit)).await?;
+                let file = self
+                    .pieces(stream)
+                    .collect(ReadMode::WholeWithin(limit))
+                    .await?;
                 Ok(if file.truncated {
                     HostFile::TooLarge
                 } else {
