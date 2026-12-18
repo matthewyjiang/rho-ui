@@ -31,7 +31,7 @@
 //! views: each redraws only when it changes, so a hover in one never
 //! rebuilds the others.
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -470,13 +470,22 @@ enum Selection {
     Restore,
 }
 
+/// An outstanding attach can still settle a view after a detach. Only a
+/// fresh, successful follow can then authorize another export.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FollowState {
+    Pending,
+    Attached,
+    Detached,
+}
+
 /// A session the user opened in this run, with the subscription that keeps
 /// the sidebar in step with it.
 struct OpenSession {
     id: SessionKey,
     /// Only this attempt can finish following this particular view. A lag
     /// notification can cause a second observe within one connection.
-    follow: Rc<std::cell::Cell<bool>>,
+    follow: Rc<Cell<FollowState>>,
     /// A pending deletion outlives even a concurrent follow attempt.
     #[cfg(not(target_family = "wasm"))]
     deletion: Rc<()>,
@@ -494,7 +503,7 @@ struct OpenSession {
 struct FollowAttempt {
     id: SessionKey,
     epoch: u64,
-    token: Rc<std::cell::Cell<bool>>,
+    token: Rc<Cell<FollowState>>,
 }
 
 impl OpenSession {
@@ -1376,14 +1385,15 @@ impl RhoApp {
                 let session = key(session);
                 match reason {
                     // Unless the app let it go meanwhile.
-                    Detached::Behind
-                        if self
-                            .opened(&session)
-                            .is_some_and(|open| open.let_go.is_none()) =>
-                    {
-                        self.reattach(&session, window, cx);
+                    Detached::Behind => {
+                        if let Some(open) =
+                            self.opened(&session).filter(|open| open.let_go.is_none())
+                        {
+                            open.follow.set(FollowState::Detached);
+                            cx.notify();
+                            self.reattach(&session, window, cx);
+                        }
                     }
-                    Detached::Behind => {}
                     Detached::Deleted => self.session_deleted(&session, window, cx),
                     // A daemon that says how it ends says so next.
                     Detached::Restarting => self.expect_restart(machine),
@@ -1769,19 +1779,16 @@ impl RhoApp {
         let Some((daemon, epoch)) = self.ready(&id.machine) else {
             return;
         };
-        let stalled = self
+        // Its link stalled: the connection that takes over follows it.
+        if self
             .connection(&id.machine)
-            .is_some_and(|connection| connection.redial.is_some());
+            .is_some_and(|connection| connection.redial.is_some())
+        {
+            return;
+        }
         let Some(open) = self.sessions.iter_mut().find(|open| open.id == *id) else {
             return;
         };
-        // A Behind detach can arrive before a stalled link resumes. Even if
-        // the same connection recovers, the old attachment is no longer valid.
-        open.follow = Rc::new(std::cell::Cell::new(false));
-        cx.notify();
-        if stalled {
-            return;
-        }
         if !open.accepts(&daemon) {
             open.view
                 .update(cx, |view, cx| view.set_link(Link::Lost, window, cx));
@@ -1799,6 +1806,8 @@ impl RhoApp {
             });
         }
         let leave_observer = detach.is_none() && open.view.read(cx).joining_live_observer();
+        open.follow = Rc::new(Cell::new(FollowState::Pending));
+        cx.notify();
         let attempt = FollowAttempt {
             id: id.clone(),
             epoch,
@@ -1876,7 +1885,13 @@ impl RhoApp {
                 .update(cx, |sidebar, cx| sidebar.forget_live(id, cx));
             return;
         }
-        open.follow.set(attached.is_ok());
+        if open.follow.get() == FollowState::Pending {
+            open.follow.set(if attached.is_ok() {
+                FollowState::Attached
+            } else {
+                FollowState::Detached
+            });
+        }
         self.attached(daemon, attempt.epoch, id, attached, window, cx);
     }
 
@@ -2742,7 +2757,7 @@ impl RhoApp {
         let open = self.opened(&id).is_some();
         #[cfg(not(target_family = "wasm"))]
         let deleting = self.opened(&id).map(|open| {
-            open.follow.set(false);
+            open.follow.set(FollowState::Detached);
             cx.notify();
             Rc::clone(&open.deletion)
         });
@@ -3263,7 +3278,7 @@ impl RhoApp {
         };
         let open = self.insert_session(id.clone(), view.clone(), window, cx);
         open.restored_from = origin;
-        open.follow.set(false);
+        open.follow.set(FollowState::Pending);
         let attempt = FollowAttempt {
             id: id.clone(),
             epoch,
@@ -3496,7 +3511,7 @@ impl RhoApp {
         }
         self.sessions.push_mut(OpenSession {
             id,
-            follow: Rc::new(std::cell::Cell::new(true)),
+            follow: Rc::new(Cell::new(FollowState::Attached)),
             #[cfg(not(target_family = "wasm"))]
             deletion: Rc::new(()),
             restored_from: None,

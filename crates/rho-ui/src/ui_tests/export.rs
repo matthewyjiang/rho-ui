@@ -332,32 +332,39 @@ fn export_after_a_stall() {
     ui.wait_until("saved", |_, _, _| path.exists());
     assert_eq!(fs::read(path).expect("local file"), b"abc");
     ui.settle();
-    sshd.stall();
-    ui.wait_until("stalled again", |w, _, _| is_visible(w, "link-notice"));
     let app = ui.app.clone();
     let key = SessionKey::new(MachineId::remote("box"), SessionId::from("old"));
-    ui.act(|window, cx| {
-        app.update(cx, |app, cx| {
-            crate::app::export::detached(rho_ui_core::Detached::Behind, app, &key, window, cx);
+    for count in [1, 2] {
+        sshd.stall();
+        ui.wait_until("stalled", |w, _, _| is_visible(w, "link-notice"));
+        ui.act(|window, cx| {
+            app.update(cx, |app, cx| {
+                crate::app::export::detached(rho_ui_core::Detached::Behind, app, &key, window, cx);
+            });
         });
-    });
-    sshd.resume();
-    ui.wait_until("back online", |w, _, _| !is_visible(w, "link-notice"));
-    ui.settle();
-    ui.click("session-menu");
-    ui.settle();
-    ui.act(|w, cx| {
-        let labels = menu_labels(w);
-        assert!(!labels.is_empty() && !labels.iter().any(|item| item == MENU));
-        w.press("escape", cx);
-    });
-    assert_eq!(remote.attaches("old"), 1, "no implicit reattach");
-    ui.click("session-local-s1");
-    ui.wait_until("old subscription released", |_, _, _| {
-        remote.followers("old") == 0
-    });
-    ui.click("session-box-old");
-    ui.wait_until("fresh attachment", |_, _, _| remote.attaches("old") == 2);
+        sshd.resume();
+        if count == 2 {
+            remote.release(Answers::Attaches);
+        }
+        ui.wait_until("back online", |w, _, _| !is_visible(w, "link-notice"));
+        ui.wait_for_session("held replay settles", |session| !session.is_replaying());
+        no_export(&mut ui);
+        assert_eq!(remote.attaches("old"), count, "no implicit reattach");
+        ui.click("session-local-s1");
+        ui.wait_until("old subscription released", |_, _, _| {
+            remote.followers("old") == 0
+        });
+        if count == 1 {
+            remote.hold(Answers::Attaches);
+        }
+        ui.click("session-box-old");
+        if count == 1 {
+            ui.wait_until("held reattach", |_, _, _| {
+                remote.waiting(Answers::Attaches) == 1
+            });
+        }
+    }
+    ui.wait_until("fresh attachment", |_, _, _| remote.attaches("old") == 3);
     ui.wait_for_session("caught up", |session| !session.is_replaying());
     open_from_menu(&mut ui, MENU);
     ui.wait_until("save available", |w, _, _| is_usable(w, SAVE));
@@ -383,16 +390,7 @@ fn export_waits_for_a_new_attachment() {
         })
     });
     ui.click("session-local-old");
-    ui.click("session-menu");
-    ui.settle();
-    ui.act(|w, cx| {
-        let labels = menu_labels(w);
-        assert!(
-            !labels.is_empty() && !labels.iter().any(|item| item == MENU),
-            "not following yet: {labels:?}"
-        );
-        w.press("escape", cx);
-    });
+    no_export(&mut ui);
     release.send(()).expect("detach pending");
     ui.wait_for_daemon("followed again", |fake| fake.attaches("old") == 2);
     ui.wait_for_session("caught up", |session| !session.is_replaying());
@@ -419,13 +417,7 @@ fn export_waits_for_a_new_attachment() {
     });
     ui.wait_for_daemon("follow during deletion", |fake| fake.attaches("old") == 3);
     ui.wait_for_session("caught up", |session| !session.is_replaying());
-    ui.click("session-menu");
-    ui.settle();
-    ui.act(|w, cx| {
-        let labels = menu_labels(w);
-        assert!(!labels.is_empty() && !labels.iter().any(|item| item == MENU));
-        w.press("escape", cx);
-    });
+    no_export(&mut ui);
     release.send(()).expect("delete held");
     ui.wait_for_daemon("reattach after refusal", |fake| fake.attaches("old") == 4);
     click_label(&mut ui, "Close");
@@ -434,13 +426,26 @@ fn export_waits_for_a_new_attachment() {
     open_from_menu(&mut ui, MENU);
 }
 
+fn no_export(ui: &mut Harness) {
+    ui.click("session-menu");
+    ui.settle();
+    ui.act(|w, cx| {
+        let labels = menu_labels(w);
+        assert!(!labels.is_empty() && !labels.iter().any(|item| item == MENU));
+        w.press("escape", cx);
+    });
+}
+
 fn select_full_by_keyboard(ui: &mut Harness) {
     ui.click("session-menu");
     ui.settle();
     ui.act(|w, cx| {
         let rows = menu_labels(w);
-        assert_eq!(rows.last().expect("item"), MENU);
-        for _ in rows {
+        let index = rows
+            .iter()
+            .position(|row| row == MENU)
+            .expect("export item");
+        for _ in 0..=index {
             w.press("down", cx);
         }
         w.press("enter", cx);

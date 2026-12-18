@@ -66,11 +66,11 @@ impl Binding {
             && app.limits.is_none()
             && app
                 .connection(&self.session.machine)
-                .is_some_and(|c| !c.export_ended)
+                .is_some_and(|c| !c.export_ended && c.redial.is_none())
             && app.opened(&self.session).is_some_and(|open| {
                 open.view == view
                     && open.let_go.is_none()
-                    && open.follow.get()
+                    && open.follow.get() == super::FollowState::Attached
                     && Rc::strong_count(&open.deletion) == 1
             })
             && source.key() == self.session
