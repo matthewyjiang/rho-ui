@@ -12,17 +12,23 @@ unsafe extern "C" {
         accepted: *mut usize,
         presented: *mut usize,
     ) -> bool;
-    fn rho_audio_close(output: *mut c_void);
+    fn rho_audio_close(output: *mut c_void) -> bool;
 }
 
-pub(super) struct Output(NonNull<c_void>);
+pub(super) struct Output {
+    handle: NonNull<c_void>,
+    started: bool,
+}
 
 impl Output {
     pub(super) fn open() -> Result<Self, AudioError> {
         // SAFETY: the calling thread owns the adapter until Drop, including
         // partially initialized streams; null means no ownership transferred.
         NonNull::new(unsafe { rho_audio_open(super::AHEAD) })
-            .map(Self)
+            .map(|handle| Self {
+                handle,
+                started: false,
+            })
             .ok_or(AudioError::Unavailable)
     }
 }
@@ -36,7 +42,7 @@ impl super::Output for Output {
         // neither the input slice nor the two output pointers escape the call.
         let success = unsafe {
             rho_audio_step(
-                self.0.as_ptr(),
+                self.handle.as_ptr(),
                 samples.as_ptr(),
                 samples.len(),
                 offer.is_none(),
@@ -44,8 +50,23 @@ impl super::Output for Output {
                 &raw mut presented,
             )
         };
-        if success {
-            Ok((accepted, presented))
+        if !success {
+            return Err(if self.started {
+                AudioError::Interrupted
+            } else {
+                AudioError::Unavailable
+            });
+        }
+        self.started |= accepted > 0;
+        Ok((accepted, presented))
+    }
+
+    fn retire(self) -> Result<(), AudioError> {
+        let out = std::mem::ManuallyDrop::new(self);
+        // SAFETY: consume the unique handle even on failure. Drop is reserved
+        // for best-effort cleanup after an earlier error or unwind.
+        if unsafe { rho_audio_close(out.handle.as_ptr()) } {
+            Ok(())
         } else {
             Err(AudioError::Interrupted)
         }
@@ -55,7 +76,7 @@ impl super::Output for Output {
 impl Drop for Output {
     fn drop(&mut self) {
         // SAFETY: unique handle from open, released once on its owning thread.
-        unsafe { rho_audio_close(self.0.as_ptr()) };
+        unsafe { rho_audio_close(self.handle.as_ptr()) };
     }
 }
 

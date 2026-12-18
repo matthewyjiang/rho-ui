@@ -20,6 +20,11 @@ static bool continuous(size_t written, size_t position, UINT32 padding, bool dra
     return position <= written - padding;
 }
 
+// Immediately after ReleaseBuffer there must still be frames from the
+// previous packet ahead of the refill. Otherwise a scheduling gap may have
+// let the endpoint run through silence between the two submissions.
+static bool overlapped(UINT32 queued, UINT32 refill) { return queued > refill; }
+
 struct Output {
     struct Apartment {
         HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -49,12 +54,7 @@ struct Output {
             SUCCEEDED(client->GetService(IID_PPV_ARGS(&clock))) &&
             SUCCEEDED(clock->GetFrequency(&frequency)) && frequency;
     }
-    ~Output() {
-        if (written) {
-            client->Stop();
-            client->Reset();
-        }
-    }
+
 };
 
 Output *rho_audio_open(size_t ahead) {
@@ -87,20 +87,31 @@ bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool drai
         if (FAILED(out->render->GetBuffer(frames, &buffer))) return false;
         memcpy(buffer, samples, frames * sizeof(int16_t));
         if (FAILED(out->render->ReleaseBuffer(frames, 0))) return false;
-        if (!out->written && FAILED(out->client->Start())) return false;
+        if (!out->written) {
+            if (FAILED(out->client->Start())) return false;
+        } else {
+            if (FAILED(out->client->GetCurrentPadding(&padding)) ||
+                !overlapped(padding, frames)) return false;
+        }
         *accepted = frames;
         out->written += frames;
     }
     return true;
 }
 
-void rho_audio_close(Output *out) { delete out; }
+bool rho_audio_close(Output *out) {
+    bool ok = !out->written || (SUCCEEDED(out->client->Stop()) && SUCCEEDED(out->client->Reset()));
+    delete out;
+    return ok;
+}
 
 // WASAPI positions are device units, not frame counts or QPC timestamps.
 extern "C" bool rho_audio_check_pcm() {
     LARGE_INTEGER hz;
     if (!QueryPerformanceFrequency(&hz)) return false;
     auto rate = static_cast<UINT64>(hz.QuadPart);
+    if (!continuous(6000, 5800, 100, false) || overlapped(100, 100) ||
+        !overlapped(200, 100)) return false;
     if (continuous(6000, 6100, 100, true) || !continuous(6000, 6100, 0, true)) return false;
     return frames(rate, rate) * sizeof(int16_t) == pcm().nAvgBytesPerSec &&
            frames(1249999, 10000000) == 5999 && frames(1250000, 10000000) == 6000;

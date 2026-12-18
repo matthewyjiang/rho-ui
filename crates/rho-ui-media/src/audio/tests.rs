@@ -161,3 +161,39 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
     assert_eq!(wait(&player, State::Failed(AudioError::Interrupted)), 3);
     assert!(crate::reserve().is_ok());
 }
+
+/// The full window must stop admission until presentation advances, and a
+/// failed teardown must not be reported as a successful end.
+#[test]
+fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
+    struct Full(usize);
+    impl Output for Full {
+        fn step(&mut self, offer: Option<&[i16]>) -> Result<(usize, usize), AudioError> {
+            self.0 += 1;
+            match (self.0, offer.map(<[i16]>::len)) {
+                (1, Some(AHEAD)) => Ok((AHEAD, 0)),
+                (2, Some(0)) => Ok((0, AHEAD)),
+                (3, Some(1)) => Ok((1, AHEAD + 1)),
+                _ => Err(AudioError::Worker),
+            }
+        }
+        fn retire(self) -> Result<(), AudioError> {
+            Err(AudioError::Interrupted)
+        }
+    }
+    let _slot = crate::TEST_SLOT.lock().unwrap();
+    let clip = Arc::new(Clip {
+        video: vec![0; 6],
+        pcm: vec![0; AHEAD + 1],
+        width: 2,
+        height: 2,
+        samples_per_frame: AHEAD + 1,
+        _permit: crate::reserve().unwrap(),
+    });
+    let player = Playback::start(clip, |_| Ok(Full(0))).unwrap();
+    assert_eq!(
+        wait(&player, State::Failed(AudioError::Interrupted)),
+        AHEAD + 1
+    );
+    assert!(crate::reserve().is_ok());
+}

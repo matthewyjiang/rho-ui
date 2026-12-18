@@ -99,7 +99,13 @@ bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool,
     }
 }
 
-void rho_audio_close(Output *out) { @autoreleasepool { delete out; } }
+bool rho_audio_close(Output *out) {
+    @autoreleasepool {
+        auto state = out->fence;
+        delete out;
+        return !state->invalid.load();
+    }
+}
 
 // Called only by the device-free native format test.
 extern "C" bool rho_audio_check_pcm() {

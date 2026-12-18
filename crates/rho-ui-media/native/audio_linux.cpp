@@ -93,7 +93,6 @@ struct Output {
     }
     ~Output() {
         if (stream) {
-            api.stream_disconnect(stream);
             api.stream_unref(stream);
         }
         if (context) {
@@ -146,7 +145,11 @@ bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool drai
     return true;
 }
 
-void rho_audio_close(Output *out) { delete out; }
+bool rho_audio_close(Output *out) {
+    bool ok = !out->stream || out->api.stream_disconnect(out->stream) == 0;
+    delete out;
+    return ok;
+}
 // Exercise the actual library without a context, server or output stream.
 extern "C" bool rho_audio_check_pcm() {
     Pulse api;
@@ -157,5 +160,5 @@ extern "C" bool rho_audio_check_pcm() {
 #else
 Output *rho_audio_open(size_t) { return nullptr; }
 bool rho_audio_step(Output *, const int16_t *, size_t, bool, size_t *, size_t *) { return false; }
-void rho_audio_close(Output *) {}
+bool rho_audio_close(Output *) { return false; }
 #endif

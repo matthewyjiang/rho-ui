@@ -31,6 +31,22 @@ pub enum AudioError {
     },
 }
 
+impl std::fmt::Display for AudioError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("another player is active"),
+            Self::Worker => f.write_str("audio thread failed"),
+            Self::Unavailable => f.write_str("sound output unavailable"),
+            Self::Interrupted => f.write_str("sound output interrupted"),
+            Self::Stalled { elapsed, limit } => {
+                write!(f, "sound output stalled for {elapsed:?} (limit {limit:?})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AudioError {}
+
 /// Only `Closed` and `Failed` release the player's clip reference.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
@@ -191,6 +207,13 @@ trait Output {
     // None means drain, Some(empty) means wait for room. Return the accepted
     // prefix length and the stream-relative presentation clock.
     fn step(&mut self, samples: Option<&[i16]>) -> Result<(usize, usize), AudioError>;
+
+    fn retire(self) -> Result<(), AudioError>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
 }
 
 impl Shared {
@@ -241,7 +264,7 @@ impl Shared {
                 control.close || !control.playing || control.seek.is_some() || written == pcm.len();
             drop(control);
             if draining && written == presented {
-                return Ok(());
+                return output.retire();
             }
             let end = if draining {
                 written
@@ -268,7 +291,7 @@ impl Shared {
                 control.snapshot.state = State::Playing;
             }
             if presented == pcm.len() || (draining && presented == written) {
-                return Ok(());
+                return output.retire();
             }
             drop(
                 self.changed
