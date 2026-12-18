@@ -1,4 +1,4 @@
-use crate::{Clip, Error};
+use crate::{Clip, Error, Request};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,8 +35,9 @@ impl Permit {
     /// # Errors
     /// Rejects oversized input before spawning, or failure to start the thread.
     pub fn decode(self, bytes: Vec<u8>) -> Result<Decode, Error> {
-        crate::check("input bytes", bytes.len(), crate::INPUT_LIMIT)?;
-        Decode::start(move |cancel| Clip::decode(self, &bytes, cancel))
+        let request = Request { bytes, permit: self };
+        crate::check("input bytes", request.bytes.len(), crate::INPUT_LIMIT)?;
+        Decode::start(move |cancel| request.decode(cancel))
     }
 }
 
@@ -102,11 +103,15 @@ impl Future for Decode {
     type Output = Outcome;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Outcome> {
+        let waker = cx.waker().clone();
         let mut state = self.completion.lock().expect("decode completion lock");
         let Some(result) = state.result.take() else {
-            state.waker = Some(cx.waker().clone());
+            let previous = state.waker.replace(waker);
+            drop(state);
+            drop(previous);
             return Poll::Pending;
         };
+        drop(state);
         if self.cancel.load(Ordering::Relaxed) {
             Poll::Ready(Err(Error::Cancelled))
         } else {

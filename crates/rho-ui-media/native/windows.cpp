@@ -307,7 +307,10 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *o
     if (SUCCEEDED(rc)) {
         rc = decode(api, w, h, period, track, output, error);
         HRESULT cleanup = api.MFShutdown();
-        if (rc == ok && FAILED(cleanup)) rc = cleanup;
+        if (rc == ok && FAILED(cleanup)) {
+            error->stage = "MFShutdown";
+            rc = cleanup;
+        }
     }
     CoUninitialize();
     return rc;

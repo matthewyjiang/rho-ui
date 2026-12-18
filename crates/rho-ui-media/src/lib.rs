@@ -157,9 +157,16 @@ impl fmt::Debug for Position<'_> {
     }
 }
 
-impl Clip {
-    fn decode(permit: Permit, bytes: &[u8], cancel: &AtomicBool) -> Result<Self, Error> {
-        let movie = mp4::Movie::parse(bytes, cancel)?;
+// Drop order matters even on a failed spawn or decode: release the compressed
+// storage before admitting another host read. Success moves the permit to Clip.
+struct Request {
+    bytes: Vec<u8>,
+    permit: Permit,
+}
+
+impl Request {
+    fn decode(self, cancel: &AtomicBool) -> Result<Clip, Error> {
+        let movie = mp4::Movie::parse(&self.bytes, cancel)?;
         let pixels = usize::from(movie.width) * usize::from(movie.height);
         let video_size = (pixels + pixels / 2)
             .checked_mul(movie.video.len())
@@ -187,8 +194,8 @@ impl Clip {
         checkpoint(cancel)?;
         pcm.copy_within(movie.priming.., 0);
         pcm.truncate(movie.duration);
-        Ok(Self {
-            _permit: permit,
+        Ok(Clip {
+            _permit: self.permit,
             video,
             pcm,
             width: movie.width,
@@ -196,7 +203,9 @@ impl Clip {
             samples_per_frame: movie.samples_per_frame,
         })
     }
+}
 
+impl Clip {
     /// Frame size in pixels.
     pub fn dimensions(&self) -> (u16, u16) {
         (self.width, self.height)
