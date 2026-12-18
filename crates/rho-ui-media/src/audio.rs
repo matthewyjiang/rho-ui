@@ -243,6 +243,7 @@ impl Shared {
             let start = control.snapshot.sample;
             if start == pcm.len() || !control.playing {
                 control.snapshot.state = if start == pcm.len() {
+                    control.playing = false;
                     State::Ended
                 } else {
                     State::Paused

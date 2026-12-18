@@ -15,8 +15,10 @@ fn wait(player: &Playback, state: State) -> usize {
                 && !matches!(c.snapshot.state, State::Failed(_) | State::Closed)
         })
         .unwrap();
-    assert_eq!(control.snapshot.state, state);
-    control.snapshot.sample
+    let snapshot = control.snapshot;
+    drop(control);
+    assert_eq!(snapshot.state, state);
+    snapshot.sample
 }
 
 #[test]
@@ -56,7 +58,6 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
     })
     .unwrap();
     assert_eq!(wait(&player, State::Ended), 48_000);
-    player.pause();
     player.seek(42_137);
     assert_eq!(wait(&player, State::Paused), 42_137);
     player.resume();
