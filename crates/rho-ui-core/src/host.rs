@@ -27,14 +27,12 @@ use base64::Engine as _;
 use futures::channel::oneshot;
 #[cfg(local)]
 use rho_protocol::ClientEnvironment;
-#[cfg(not(target_family = "wasm"))]
-use rho_protocol::DaemonFeature;
 use rho_protocol::{
     methods::{self, Method},
-    Client, ClientError, FsIsFileParams, FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead,
-    FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, HostInfo, HostInfoParams, HostPath,
-    HostStreamCloseParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
-    FS_READ_INLINE_MAX_BYTES,
+    Client, ClientError, DaemonFeature, FsIsFileParams, FsLookParams, FsLookResponse,
+    FsMakeFolderParams, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, HostInfo,
+    HostInfoParams, HostPath, HostStreamCloseParams, HostStreamEnd, HostStreamId,
+    HostStreamReadParams, FS_READ_INLINE_MAX_BYTES,
 };
 
 use crate::{daemon::MACHINE_DEADLINE, exec, DaemonError};
@@ -155,7 +153,7 @@ impl WholeFile {
         match std::mem::replace(&mut self.rest, Rest::Done) {
             Rest::Inline(bytes) => Ok(Some(bytes)),
             Rest::Stream(mut pieces) => {
-                let piece = pieces.next().await?;
+                let piece = pieces.next(u64::MAX).await?;
                 if piece.is_some() {
                     self.rest = Rest::Stream(pieces);
                 }
@@ -358,23 +356,29 @@ impl Host {
     /// can't be read, or the connection is gone.
     pub async fn read(&self, folder: &Path, path: &str, limit: u64) -> Result<HostFile, HostError> {
         let read = self.fs_read(host_path(folder)?, path, limit).await?;
-        let (bytes, truncated) = match read {
+        let content = match read {
             FsRead::Gone => return Ok(HostFile::Gone),
-            FsRead::File { content, .. } => match content {
-                FsReadContent::Inline { data, truncated } => (decode(&data)?, truncated),
-                FsReadContent::Stream { stream } => {
-                    let Streamed { bytes, truncated } = self.read_stream(stream).await?;
-                    (bytes, truncated)
-                }
-                _ => return Err(HostError::Unknown),
-            },
+            FsRead::File { content, .. } => content,
             _ => return Err(HostError::Unknown),
         };
-        Ok(if truncated {
-            HostFile::TooLarge
-        } else {
-            HostFile::Bytes(bytes)
-        })
+        match content {
+            FsReadContent::Inline { data, truncated } => {
+                if truncated {
+                    return Ok(HostFile::TooLarge);
+                }
+                Ok(decode_within(&data, FS_READ_INLINE_MAX_BYTES, limit)?
+                    .map_or(HostFile::TooLarge, HostFile::Bytes))
+            }
+            FsReadContent::Stream { stream } => {
+                let file = self.pieces(stream).collect(limit).await?;
+                Ok(if file.truncated {
+                    HostFile::TooLarge
+                } else {
+                    HostFile::Bytes(file.bytes)
+                })
+            }
+            _ => Err(HostError::Unknown),
+        }
     }
 
     /// Opens the file at `path`, absolute, to read whole however big it
@@ -498,13 +502,16 @@ impl Host {
         let (answer, answered) = oneshot::channel();
         exec::spawn_io(async move {
             let result = client.request::<M>(&params).await;
-            if let Err(Ok(unheard)) = answer.send(result) {
-                if let Some(stream) = stream_of(&unheard) {
-                    close(&client, stream).await;
-                }
-            }
+            // A successful send can still be dropped before the caller polls again.
+            let guard = OpenStream {
+                stream: result.as_ref().ok().and_then(stream_of),
+                client,
+            };
+            let _ = answer.send((result, guard));
         });
-        answered.await.unwrap_or(Err(ClientError::Closed))
+        let (result, mut guard) = answered.await.map_err(|_| ClientError::Closed)?;
+        guard.stream = None;
+        result
     }
 
     /// Reads `stream` to its end. Dropping the future closes the stream,
@@ -515,15 +522,7 @@ impl Host {
     /// Fails with the daemon's words if the work feeding the stream
     /// failed, and if the connection is gone.
     async fn read_stream(&self, stream: HostStreamId) -> Result<Streamed, HostError> {
-        let mut pieces = self.pieces(stream);
-        let mut bytes = Vec::new();
-        while let Some(piece) = pieces.next().await? {
-            bytes.extend(piece);
-        }
-        Ok(Streamed {
-            bytes,
-            truncated: pieces.truncated,
-        })
+        self.pieces(stream).collect(u64::MAX).await
     }
 
     fn pieces(&self, stream: HostStreamId) -> Pieces {
@@ -548,24 +547,54 @@ struct Pieces {
 }
 
 impl Pieces {
+    async fn collect(mut self, limit: u64) -> Result<Streamed, HostError> {
+        let mut bytes = Vec::new();
+        while let Some(piece) = self.next(limit).await? {
+            bytes.extend(piece);
+        }
+        Ok(Streamed {
+            bytes,
+            truncated: self.truncated,
+        })
+    }
+
     /// The next piece, or `None` once the stream ended.
     ///
     /// # Errors
     ///
     /// Fails with the daemon's words if the work feeding the stream
     /// failed, and if the connection is gone.
-    async fn next(&mut self) -> Result<Option<Vec<u8>>, HostError> {
+    async fn next(&mut self, limit: u64) -> Result<Option<Vec<u8>>, HostError> {
         let Some(stream) = self.open.stream.clone() else {
             return Ok(None);
         };
-        let params = HostStreamReadParams::new(stream, self.offset, READ_BYTES);
+        let remaining = limit - self.offset;
+        // An exact fit may still need a final empty read carrying the end.
+        let ask = u32::try_from(remaining)
+            .unwrap_or(u32::MAX)
+            .clamp(1, READ_BYTES.get());
+        let params = HostStreamReadParams::new(
+            stream,
+            self.offset,
+            NonZeroU32::new(ask).expect("at least one byte"),
+        );
         let read = self
             .open
             .client
             .request::<methods::HostStreamRead>(&params)
             .await?;
-        let piece = decode(&read.data)?;
-        self.offset += u64::try_from(piece.len()).unwrap_or(u64::MAX);
+        let needs_offset = self
+            .open
+            .client
+            .daemon_features()
+            .contains(&DaemonFeature::HostStreamQueuedReads);
+        if read
+            .offset
+            .map_or(needs_offset, |offset| offset != self.offset)
+            || (read.data.is_empty() && read.end.is_none())
+        {
+            return Err(HostError::Unknown);
+        }
         if let Some(end) = read.end {
             // The daemon closed it with its last read.
             self.open.stream = None;
@@ -579,6 +608,11 @@ impl Pieces {
                 _ => return Err(HostError::Unknown),
             }
         }
+        let Some(piece) = decode_within(&read.data, READ_BYTES.get(), remaining)? else {
+            self.truncated = true;
+            return Ok(None);
+        };
+        self.offset += u64::try_from(piece.len()).map_err(|_| HostError::Unknown)?;
         Ok(Some(piece))
     }
 }
@@ -615,6 +649,31 @@ fn host_path(path: &Path) -> Result<HostPath, HostError> {
     path.to_str()
         .map(HostPath::new)
         .ok_or_else(|| HostError::Unnamable(path.to_path_buf()))
+}
+
+/// `None` for caller excess; a malformed reply is an error. Base64's
+/// decoded length estimate overcounts by up to two bytes of padding.
+fn decode_within(data: &str, max_bytes: u32, remaining: u64) -> Result<Option<Vec<u8>>, HostError> {
+    let cap = remaining.min(u64::from(max_bytes));
+    let excess = if remaining == cap {
+        Ok(None)
+    } else {
+        Err(HostError::Unknown)
+    };
+    let cap = usize::try_from(cap).map_err(|_| HostError::Unknown)?;
+    let estimate = base64::decoded_len_estimate(data.len());
+    if estimate.saturating_sub(2) > cap {
+        return excess;
+    }
+    let mut bytes = vec![0; estimate.min(cap)];
+    match base64::engine::general_purpose::STANDARD.decode_slice(data, &mut bytes) {
+        Ok(len) => {
+            bytes.truncate(len);
+            Ok(Some(bytes))
+        }
+        Err(base64::DecodeSliceError::OutputSliceTooSmall) => excess,
+        Err(base64::DecodeSliceError::DecodeError(_)) => Err(HostError::Unknown),
+    }
 }
 
 /// The bytes `data`, base64 on the wire, carries.

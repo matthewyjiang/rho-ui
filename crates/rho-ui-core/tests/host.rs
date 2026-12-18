@@ -15,7 +15,7 @@ use rho_ui_core::{
 };
 use smol::block_on;
 
-#[expect(dead_code, reason = "a shell's waits are `SHELL_WAIT`, not `WAIT`")]
+#[cfg_attr(not(unix), expect(dead_code, reason = "Unix tests use WAIT"))]
 mod support;
 #[cfg(unix)]
 use support::poll_until;
@@ -437,3 +437,7 @@ fn a_shell_ends_with_its_terminal_or_its_connection() {
         running(&fake, 0).await;
     });
 }
+
+#[cfg(unix)]
+#[path = "host/bounds.rs"]
+mod bounds;
