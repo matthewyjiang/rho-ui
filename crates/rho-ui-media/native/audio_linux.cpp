@@ -11,7 +11,7 @@ struct Loop; struct Context; struct Stream; struct Operation;
 struct SampleSpec { int format; uint32_t rate; uint8_t channels; };
 struct Buffer { uint32_t maximum, target, prebuffer, minimum, fragment; };
 constexpr int s16le = 3, context_ready = 4, stream_ready = 2;
-constexpr int no_autospawn = 1, dont_move = 0x200, adjust_latency = 0x2000;
+constexpr int no_autospawn = 1, adjust_latency = 0x2000;
 constexpr SampleSpec spec{s16le, 48000, 1};
 struct Pulse {
     void *lib = dlopen("/usr/lib/x86_64-linux-gnu/libpulse.so.0", RTLD_NOW | RTLD_LOCAL);
@@ -77,7 +77,7 @@ struct Output {
             static_cast<Output *>(data)->underflow = true;
         }, this);
         Buffer buffer{target, target, 1, UINT32_MAX, UINT32_MAX};
-        return api.stream_connect_playback(stream, nullptr, &buffer, dont_move | adjust_latency,
+        return api.stream_connect_playback(stream, nullptr, &buffer, adjust_latency,
                                             nullptr, nullptr) == 0;
     }
     static void timing(Stream *s, int success, void *data) {
