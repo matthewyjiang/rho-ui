@@ -153,7 +153,7 @@ impl WholeFile {
         match std::mem::replace(&mut self.rest, Rest::Done) {
             Rest::Inline(bytes) => Ok(Some(bytes)),
             Rest::Stream(mut pieces) => {
-                let piece = pieces.next(u64::MAX).await?;
+                let piece = pieces.next(ReadMode::KeepPrefix).await?;
                 if piece.is_some() {
                     self.rest = Rest::Stream(pieces);
                 }
@@ -370,7 +370,7 @@ impl Host {
                     .map_or(HostFile::TooLarge, HostFile::Bytes))
             }
             FsReadContent::Stream { stream } => {
-                let file = self.pieces(stream).collect(limit).await?;
+                let file = self.pieces(stream).collect(ReadMode::WholeWithin(limit)).await?;
                 Ok(if file.truncated {
                     HostFile::TooLarge
                 } else {
@@ -522,7 +522,7 @@ impl Host {
     /// Fails with the daemon's words if the work feeding the stream
     /// failed, and if the connection is gone.
     async fn read_stream(&self, stream: HostStreamId) -> Result<Streamed, HostError> {
-        self.pieces(stream).collect(u64::MAX).await
+        self.pieces(stream).collect(ReadMode::KeepPrefix).await
     }
 
     fn pieces(&self, stream: HostStreamId) -> Pieces {
@@ -546,10 +546,16 @@ struct Pieces {
     truncated: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ReadMode {
+    WholeWithin(u64),
+    KeepPrefix,
+}
+
 impl Pieces {
-    async fn collect(mut self, limit: u64) -> Result<Streamed, HostError> {
+    async fn collect(mut self, mode: ReadMode) -> Result<Streamed, HostError> {
         let mut bytes = Vec::new();
-        while let Some(piece) = self.next(limit).await? {
+        while let Some(piece) = self.next(mode).await? {
             bytes.extend(piece);
         }
         Ok(Streamed {
@@ -564,11 +570,14 @@ impl Pieces {
     ///
     /// Fails with the daemon's words if the work feeding the stream
     /// failed, and if the connection is gone.
-    async fn next(&mut self, limit: u64) -> Result<Option<Vec<u8>>, HostError> {
+    async fn next(&mut self, mode: ReadMode) -> Result<Option<Vec<u8>>, HostError> {
         let Some(stream) = self.open.stream.clone() else {
             return Ok(None);
         };
-        let remaining = limit - self.offset;
+        let remaining = match mode {
+            ReadMode::WholeWithin(limit) => limit,
+            ReadMode::KeepPrefix => u64::MAX,
+        } - self.offset;
         // An exact fit may still need a final empty read carrying the end.
         let ask = u32::try_from(remaining)
             .unwrap_or(u32::MAX)
@@ -600,7 +609,12 @@ impl Pieces {
             self.open.stream = None;
             match end {
                 HostStreamEnd::Done => {}
-                HostStreamEnd::Truncated => self.truncated = true,
+                HostStreamEnd::Truncated => {
+                    self.truncated = true;
+                    if matches!(mode, ReadMode::WholeWithin(_)) {
+                        return Ok(None);
+                    }
+                }
                 HostStreamEnd::Failed { message, .. } => {
                     return Err(DaemonError::Refused(message).into());
                 }
