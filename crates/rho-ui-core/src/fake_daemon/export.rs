@@ -3,7 +3,7 @@
 
 pub use rho_protocol::{
     ErrorCode, RpcError, SessionExportBeginParams, SessionWorkspaceDigest, TranscriptBytes,
-    TranscriptFailure, TranscriptFormat, TranscriptPart, TranscriptReceipt,
+    TranscriptFormat, TranscriptPart, TranscriptReceipt,
 };
 use tokio::sync::{mpsc, oneshot};
 

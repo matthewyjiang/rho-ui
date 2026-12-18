@@ -75,7 +75,7 @@ fn device_name(name: &str) -> bool {
 }
 
 /// Safe to display: never includes the picked path, bytes or OS diagnostic.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SaveError {
     /// No transcript download on this connection.
     #[error("Update Rho on the session’s machine to export conversations.")]
@@ -91,6 +91,12 @@ pub enum SaveError {
     /// The daemon is busy or stopping.
     #[error("The conversation is unavailable. Try again later.")]
     Unavailable,
+    /// The daemon refused the request shape or session identifier.
+    #[error("Rho rejected the export request. Check for updates.")]
+    InvalidRequest,
+    /// No actionable details were supplied.
+    #[error("Couldn’t export this conversation.")]
+    Failed,
     /// The daemon could not produce this document.
     #[error("Couldn’t export this conversation. Try another format.")]
     Render,

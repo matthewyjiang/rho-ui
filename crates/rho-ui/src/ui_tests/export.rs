@@ -5,8 +5,7 @@ use futures::channel::oneshot;
 use gpui_kit::component::{Theme, ThemeMode};
 use rho_ui_core::fake_daemon::export::{
     ErrorCode, Exports, Reply, RpcError, SessionExportBeginParams, SessionWorkspaceDigest,
-    TranscriptBytes, TranscriptFailure, TranscriptFormat as Format, TranscriptPart,
-    TranscriptReceipt,
+    TranscriptBytes, TranscriptFormat as Format, TranscriptPart, TranscriptReceipt,
 };
 use std::{fs, future::Future};
 
@@ -203,20 +202,15 @@ fn cancel_and_restart_do_not_publish_an_export() {
     ui.wait_until("ready", |w, _, _| is_usable(w, SAVE));
     assert!(ui.fake().take_export().is_none());
     ui.act(|w, _| assert!(!is_visible(w, "export-error")));
-    for failure in [
-        RpcError::new(ErrorCode::MethodNotFound, "private diagnostic"),
-        RpcError::new(ErrorCode::CapabilityRequired, "private diagnostic"),
-        TranscriptFailure::Interrupted.into(),
-    ] {
-        let (request, answer) = prompts.choose(&mut ui, &path);
-        assert_eq!(request.session.as_str(), "old");
-        assert_eq!(request.format, Format::Html);
-        assert!(request.include_images && !request.include_tools && !request.include_timestamps);
-        assert!(answer.try_send(Err(failure)).is_ok());
-        ui.wait_until("error", |w, _, _| {
-            is_usable(w, SAVE) && is_visible(w, "export-error")
-        });
-    }
+    let (request, answer) = prompts.choose(&mut ui, &path);
+    assert_eq!(request.session.as_str(), "old");
+    assert_eq!(request.format, Format::Html);
+    assert!(request.include_images && !request.include_tools && !request.include_timestamps);
+    let denied = RpcError::new(ErrorCode::CapabilityRequired, "private diagnostic");
+    assert!(answer.try_send(Err(denied)).is_ok());
+    ui.wait_until("error", |w, _, _| {
+        is_usable(w, SAVE) && is_visible(w, "export-error")
+    });
     let (_, answer) = prompts.choose(&mut ui, &path);
     deliver(
         &answer,

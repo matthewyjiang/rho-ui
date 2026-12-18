@@ -152,11 +152,13 @@ impl Export {
         let busy = matches!(self.phase, Phase::Saving { .. } | Phase::Publishing);
         let cancel = Button::new("export-cancel")
             .outline()
-            .disabled(matches!(self.phase, Phase::Publishing))
+            .disabled(!self.dismissible())
             .label("Cancel")
             .on_click(cx.listener(|form, _, w, cx| {
-                form.phase = Phase::Closed;
-                w.close_dialog(cx);
+                if form.dismissible() {
+                    form.phase = Phase::Closed;
+                    w.close_dialog(cx);
+                }
             }));
         let save = Button::new("export-save")
             .primary()

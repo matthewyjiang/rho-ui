@@ -113,7 +113,8 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                 });
                 let handle = form.downgrade();
                 let id = window.open_dialog(cx, move |dialog, window, cx| {
-                    let dismissible = !matches!(form.read(cx).phase, Phase::Publishing);
+                    let dismissible = form.read(cx).dismissible();
+                    let cancel = form.downgrade();
                     let content = form.clone();
                     let closing = form.downgrade();
                     dialog
@@ -124,6 +125,12 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                         .entrance(DialogEntrance::Fade)
                         .centered()
                         .w(window.rem_size() * 28.)
+                        .on_ok(|_, _, _| false)
+                        .on_cancel(move |_, _, cx| {
+                            cancel
+                                .upgrade()
+                                .is_none_or(|form| form.read(cx).dismissible())
+                        })
                         .on_close(move |_, _, cx| {
                             let _ = closing.update(cx, |form, _| form.phase = Phase::Closed);
                         })
@@ -152,6 +159,10 @@ struct Export {
 }
 
 impl Export {
+    fn dismissible(&self) -> bool {
+        !matches!(self.phase, Phase::Publishing)
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !matches!(self.phase, Phase::Ready(_)) {
             return;

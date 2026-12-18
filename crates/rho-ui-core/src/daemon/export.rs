@@ -141,6 +141,7 @@ fn failure(error: ClientError) -> SaveError {
         return SaveError::Interrupted;
     };
     match error.error_code() {
+        Some(ErrorCode::InvalidParams) => SaveError::InvalidRequest,
         Some(ErrorCode::MethodNotFound) => SaveError::Unsupported,
         Some(ErrorCode::CapabilityRequired | ErrorCode::NotForLinkedMachines) => SaveError::Denied,
         Some(ErrorCode::SessionNotFound) => SaveError::Missing,
@@ -168,8 +169,53 @@ fn failure(error: ClientError) -> SaveError {
             Some(TranscriptFailure::Unavailable) => SaveError::Unavailable,
             Some(TranscriptFailure::Interrupted) => SaveError::Interrupted,
             Some(TranscriptFailure::InvalidOffset) => SaveError::Incomplete,
-            _ => SaveError::Render,
+            Some(TranscriptFailure::Render) => SaveError::Render,
+            _ => SaveError::Failed,
         },
-        _ => SaveError::Render,
+        _ => SaveError::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rho_protocol::RpcError;
+
+    /// Only a rendering failure should suggest another format. Never relay
+    /// the daemon's raw diagnostic, even when its structured data is absent.
+    #[test]
+    fn recovery_depends_on_the_refusal() {
+        let rpc = |code| RpcError::new(code, "private diagnostic");
+        for (error, expected) in [
+            (rpc(ErrorCode::InvalidParams), SaveError::InvalidRequest),
+            (rpc(ErrorCode::MethodNotFound), SaveError::Unsupported),
+            (rpc(ErrorCode::CapabilityRequired), SaveError::Denied),
+            (rpc(ErrorCode::SessionExportFailed), SaveError::Failed),
+            (TranscriptFailure::Unknown.into(), SaveError::Failed),
+            (TranscriptFailure::Render.into(), SaveError::Render),
+            (
+                TranscriptFailure::Interrupted.into(),
+                SaveError::Interrupted,
+            ),
+            (
+                TranscriptFailure::Limit {
+                    budget: TranscriptBudget::Entries,
+                    asked: 4,
+                    limit: 3,
+                }
+                .into(),
+                SaveError::Limit {
+                    budget: "Entries",
+                    asked: 4,
+                    limit: 3,
+                },
+            ),
+        ] {
+            let failed = failure(ClientError::Rpc {
+                method: rho_protocol::SESSION_EXPORT_READ,
+                error,
+            });
+            assert_eq!(failed, expected);
+        }
     }
 }
