@@ -85,6 +85,8 @@ struct Control {
 struct Shared {
     control: Mutex<Control>,
     changed: Condvar,
+    #[cfg(test)]
+    observed: Condvar,
 }
 
 /// Nonblocking control of a single presentation. Dropping requests close.
@@ -130,6 +132,8 @@ impl Playback {
                 close: false,
             }),
             changed: Condvar::new(),
+            #[cfg(test)]
+            observed: Condvar::new(),
         });
         let owner = Arc::clone(&shared);
         thread::Builder::new()
@@ -143,6 +147,8 @@ impl Playback {
                 drop(admission);
                 owner.lock().snapshot.state =
                     outcome.map_or_else(State::Failed, |()| State::Closed);
+                #[cfg(test)]
+                owner.observed.notify_all();
             })
             .map_err(|_| AudioError::Worker)?;
         Ok(Self(shared))
@@ -241,6 +247,8 @@ impl Shared {
                 } else {
                     State::Paused
                 };
+                #[cfg(test)]
+                self.observed.notify_all();
                 drop(self.changed.wait(control).expect("audio control"));
                 continue;
             }

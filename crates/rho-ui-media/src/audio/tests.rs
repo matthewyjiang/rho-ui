@@ -7,26 +7,24 @@ use std::task::{Context, Poll, Wake, Waker};
 const WAIT: Duration = Duration::from_secs(10);
 
 fn wait(player: &Playback, state: State) -> usize {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let current = player.snapshot();
-        if current.state == state {
-            return current.sample;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "expected {state:?}, got {current:?}"
-        );
-        thread::park_timeout(TICK);
-    }
+    let (control, _) = player
+        .0
+        .observed
+        .wait_timeout_while(player.0.lock(), WAIT, |c| {
+            c.snapshot.state != state
+                && !matches!(c.snapshot.state, State::Failed(_) | State::Closed)
+        })
+        .unwrap();
+    assert_eq!(control.snapshot.state, state);
+    control.snapshot.sample
 }
 
 #[test]
 fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay() {
-    struct Notify(thread::Thread);
+    struct Notify(mpsc::Sender<()>);
     impl Wake for Notify {
         fn wake(self: Arc<Self>) {
-            self.0.unpark();
+            let _ = self.0.send(());
         }
     }
     let _slot = crate::TEST_SLOT.lock().unwrap();
@@ -34,9 +32,9 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
         .unwrap()
         .decode(include_bytes!("../../tests/bars.mp4").to_vec())
         .unwrap());
-    let waker = Waker::from(Arc::new(Notify(thread::current())));
+    let (notify, wake) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(notify)));
     let mut cx = Context::from_waker(&waker);
-    let deadline = Instant::now() + WAIT;
     let clip = loop {
         match std::future::Future::poll(decode.as_mut(), &mut cx) {
             Poll::Ready(Ok(clip)) => break clip,
@@ -45,10 +43,7 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
                 return;
             }
             Poll::Ready(Err(error)) => panic!("fixture decode failed: {error}"),
-            Poll::Pending => {
-                assert!(Instant::now() < deadline, "decoder stalled");
-                thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
-            }
+            Poll::Pending => wake.recv_timeout(WAIT).expect("no decoder completion wake"),
         }
     };
     let capture = Arc::new(Mutex::new(Vec::new()));

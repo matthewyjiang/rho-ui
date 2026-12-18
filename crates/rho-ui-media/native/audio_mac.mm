@@ -10,6 +10,10 @@ struct Fence {
     std::atomic<bool> invalid{false};
 };
 
+static AVAudioFormat *mono() {
+    return [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:1];
+}
+
 static AVAudioPCMBuffer *packet(AVAudioFormat *format, const int16_t *pcm, AVAudioFrameCount n) {
     AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:n];
     if (!buffer.floatChannelData) return nil;
@@ -22,7 +26,7 @@ static AVAudioPCMBuffer *packet(AVAudioFormat *format, const int16_t *pcm, AVAud
 struct Output {
     AVAudioEngine *engine = [AVAudioEngine new];
     AVAudioPlayerNode *player = [AVAudioPlayerNode new];
-    AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:1];
+    AVAudioFormat *format = mono();
     id observer = nil;
     std::shared_ptr<Fence> fence = std::make_shared<Fence>();
     size_t written = 0;
@@ -110,10 +114,10 @@ bool rho_audio_close(Output *out) {
 // Called only by the device-free native format test.
 extern "C" bool rho_audio_check_pcm() {
     @autoreleasepool {
-        AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:1];
+        AVAudioFormat *format = mono();
         const int16_t samples[] = {INT16_MIN, 0, INT16_MAX};
         AVAudioPCMBuffer *buffer = packet(format, samples, 3);
-        if (buffer.frameLength != 3) return false;
+        if (buffer.frameLength != 3 || buffer.format.sampleRate != 48000 || buffer.format.channelCount != 1) return false;
         auto data = buffer.floatChannelData[0];
         return data[0] == -1.f && data[1] == 0.f && data[2] == 32767.f / 32768.f;
     }
