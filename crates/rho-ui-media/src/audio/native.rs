@@ -111,7 +111,7 @@ fn native_pcm_format_matches_the_mono_timeline() {
     assert!(valid, "native PCM format or clock mismatch");
     writeln!(
         std::io::stderr(),
-        "Native PCM conversion verified without opening a device"
+        "Native PCM format checked without opening a device"
     )
     .unwrap();
 }

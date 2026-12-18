@@ -2,6 +2,7 @@
 #if defined(__x86_64__) && !defined(__ILP32__)
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <type_traits>
@@ -158,6 +159,8 @@ bool rho_audio_close(Output *out) {
 // Exercise the actual library without a context, server or output stream.
 extern "C" bool rho_audio_check_pcm() {
     Pulse api;
+    auto name = api.load<const char *(int)>("pa_sample_format_to_string");
+    if (!name || !name(spec.format) || strcmp(name(spec.format), "s16le")) return false;
     auto valid = api.load<int(const SampleSpec *)>("pa_sample_spec_valid");
     auto duration = api.load<uint64_t(uint64_t, const SampleSpec *)>("pa_bytes_to_usec");
     // PA_STREAM_CREATING has no channel. READY and FAILED are not pending.

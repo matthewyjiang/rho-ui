@@ -107,6 +107,10 @@ bool rho_audio_close(Output *out) {
 
 // WASAPI positions are device units, not frame counts or QPC timestamps.
 extern "C" bool rho_audio_check_pcm() {
+    auto format = pcm();
+    if (format.wFormatTag != WAVE_FORMAT_PCM || format.nChannels != 1 ||
+        format.wBitsPerSample != 16 || format.nBlockAlign != 2 || format.nSamplesPerSec != 48000)
+        return false;
     LARGE_INTEGER hz;
     if (!QueryPerformanceFrequency(&hz)) return false;
     auto rate = static_cast<UINT64>(hz.QuadPart);
