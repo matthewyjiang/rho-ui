@@ -41,10 +41,10 @@ impl SessionView {
             .accessibility_label("More")
             .tooltip("More")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                #[cfg(not(all(test, not(target_family = "wasm"))))]
+                #[cfg(target_family = "wasm")]
                 let _ = cx;
                 let menu = menu_items(menu, &view, &surfaces, dirs.clone());
-                #[cfg(all(test, not(target_family = "wasm")))]
+                #[cfg(not(target_family = "wasm"))]
                 let menu = crate::app::export::menu_item(menu, &view, cx);
                 menu
             });

@@ -1,20 +1,35 @@
-//! Real session menu and local filesystem, with the two external responses held by the test.
+//! Actual socket and local files. Only the platform picker response is intercepted.
 
 use super::*;
-use crate::app::export::{Failure, Includes, Mount, Payload, Request};
 use futures::channel::oneshot;
 use gpui_kit::component::{Theme, ThemeMode};
-use rho_ui_core::transcript_file::Format;
-use std::fs;
+use rho_ui_core::fake_daemon::export::{
+    ErrorCode, Exports, Reply, RpcError, SessionExportBeginParams, SessionWorkspaceDigest,
+    TranscriptBytes, TranscriptFailure, TranscriptFormat as Format, TranscriptPart,
+    TranscriptReceipt,
+};
+use std::{fs, future::Future};
 
 const MENU: &str = "Export conversation…";
 const SAVE: &str = "export-save";
 
-// SHA-256 of the three-byte test document "abc".
-fn payload() -> Payload {
-    Payload {
-        bytes: b"abc",
-        digest: [
+fn deliver(answer: &Reply, receipt: TranscriptReceipt) {
+    for bytes in [b"a".as_slice(), b"bc"] {
+        assert!(answer
+            .try_send(Ok(TranscriptPart::Data(
+                TranscriptBytes::new(bytes.to_vec()).expect("small")
+            )))
+            .is_ok());
+    }
+    assert!(answer
+        .try_send(Ok(TranscriptPart::Complete(receipt)))
+        .is_ok());
+}
+
+fn receipt() -> TranscriptReceipt {
+    TranscriptReceipt {
+        bytes: 3,
+        sha256: [
             0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
             0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
             0xf2, 0x00, 0x15, 0xad,
@@ -23,50 +38,58 @@ fn payload() -> Payload {
 }
 
 type Pick = (&'static str, oneshot::Sender<Option<PathBuf>>);
-type Reply = oneshot::Sender<Result<Payload, Failure>>;
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Prompts {
-    picker: RefCell<Option<Pick>>,
-    download: RefCell<Option<(Request, Reply)>>,
+    picker: Rc<RefCell<Option<Pick>>>,
+}
+impl gpui_kit::Global for Prompts {}
+
+pub(crate) fn intercept(
+    name: &'static str,
+    prompt: impl Future<Output = Option<Option<PathBuf>>> + 'static,
+    cx: &App,
+) -> impl Future<Output = Option<Option<PathBuf>>> + 'static {
+    let wait = cx.try_global::<Prompts>().map(|prompts| {
+        let (tx, rx) = oneshot::channel();
+        assert!(
+            prompts.picker.replace(Some((name, tx))).is_none(),
+            "one picker"
+        );
+        rx
+    });
+    async move {
+        match wait {
+            Some(rx) => rx.await.ok(),
+            None => prompt.await,
+        }
+    }
 }
 
 impl Prompts {
-    fn mount(ui: &mut Harness) -> Rc<Self> {
-        let answers = Rc::new(Self::default());
-        let picker = Rc::clone(&answers);
-        let download = Rc::clone(&answers);
-        ui.cx.update(|cx| {
-            cx.set_global(Mount {
-                app: ui.app.downgrade(),
-                byte_limit: u64::try_from(payload().bytes.len()).expect("fixture length fits u64"),
-                picker: Box::new(move |name| {
-                    let (tx, rx) = oneshot::channel();
-                    assert!(
-                        picker.picker.replace(Some((name, tx))).is_none(),
-                        "only one picker"
-                    );
-                    Box::pin(async move { rx.await.expect("picker reply") })
-                }),
-                download: Box::new(move |request| {
-                    let (tx, rx) = oneshot::channel();
-                    assert!(
-                        download.download.replace(Some((request, tx))).is_none(),
-                        "only one request"
-                    );
-                    Box::pin(async move { rx.await.expect("download reply") })
-                }),
-            });
-        });
+    fn mount(ui: &mut Harness) -> Self {
+        let answers = Self::default();
+        ui.cx.update(|cx| cx.set_global(answers.clone()));
         answers
     }
 
-    fn choose(&self, ui: &mut Harness, path: &Path) -> (Request, Reply) {
+    fn pick(&self, ui: &mut Harness, path: &Path) {
         ui.click(SAVE);
         let (name, send) = self.picker.take().expect("local picker");
         assert_eq!(Path::new(name).extension(), path.extension());
         send.send(Some(path.to_owned())).expect("picker open");
-        ui.wait_until("request", |_, _, _| self.download.borrow().is_some());
-        self.download.take().expect("requested")
+    }
+
+    fn choose(&self, ui: &mut Harness, path: &Path) -> (SessionExportBeginParams, Reply) {
+        self.pick(ui, path);
+        ui.wait_for_daemon("download", FakeDaemon::export_requested);
+        ui.fake().take_export().expect("requested")
+    }
+}
+
+fn script() -> Script {
+    Script {
+        exports: Exports::Held,
+        ..Script::default()
     }
 }
 
@@ -87,7 +110,7 @@ fn shoot(ui: &mut Harness, state: &str) {
 #[test]
 fn remote_export_keeps_the_selection_on_collision() {
     let local = FakeDaemon::start(Script::default());
-    let studio = FakeDaemon::start(Script::default());
+    let studio = FakeDaemon::start(script());
     studio.save_session(
         "gap",
         Path::new("/sample/chart"),
@@ -126,37 +149,21 @@ fn remote_export_keeps_the_selection_on_collision() {
     shoot(&mut ui, "custom");
     for file in ["taken.md", "fresh.md"] {
         let path = dir.path().join(file);
-        let (request, answer) = prompts.choose(&mut ui, &path);
+        prompts.pick(&mut ui, &path);
+        ui.wait_until("Studio download", |_, _, _| studio.export_requested());
+        let (request, answer) = studio.take_export().expect("requested");
+        assert_eq!(request.session.as_str(), "gap");
         assert_eq!(
-            request.session,
-            SessionKey::new(MachineId::remote("Studio"), SessionId::from("gap"))
+            request.workspace_sha256,
+            SessionWorkspaceDigest::of("/sample/chart")
         );
-        assert_eq!(request.workspace, "/sample/chart");
-        assert_eq!(
-            (request.format, request.include),
-            (
-                Format::Markdown,
-                Includes {
-                    images: true,
-                    tools_and_diffs: false,
-                    timestamps: true
-                }
-            )
-        );
-        ui.cx.update(|cx| {
-            assert!(ui
-                .app
-                .read(cx)
-                .active_session()
-                .expect("open")
-                .read(cx)
-                .daemon()
-                .is_same_connection(&request.daemon));
-        });
+        assert_eq!(request.format, Format::Markdown);
+        assert!(request.include_images && !request.include_tools && request.include_timestamps);
+        assert!(ui.fake().take_export().is_none());
         if file == "taken.md" {
             fs::write(&path, "original").expect("concurrent save");
         }
-        assert!(answer.send(Ok(payload())).is_ok());
+        deliver(&answer, receipt());
         if file == "taken.md" {
             ui.wait_until("retry", |w, _, _| {
                 is_usable(w, SAVE) && is_visible(w, "export-error")
@@ -181,7 +188,7 @@ fn cancel_and_restart_do_not_publish_an_export() {
         "export-local",
         Script {
             replay_turns: 20,
-            ..Script::default()
+            ..script()
         },
     );
     let prompts = Prompts::mount(&mut ui);
@@ -194,58 +201,54 @@ fn cancel_and_restart_do_not_publish_an_export() {
     assert_eq!(name, "Conversation.html");
     cancel.send(None).expect("cancel");
     ui.wait_until("ready", |w, _, _| is_usable(w, SAVE));
-    assert!(prompts.download.borrow().is_none());
+    assert!(ui.fake().take_export().is_none());
     ui.act(|w, _| assert!(!is_visible(w, "export-error")));
-    for failure in [Failure::Unsupported, Failure::Interrupted] {
+    for failure in [
+        RpcError::new(ErrorCode::MethodNotFound, "private diagnostic"),
+        RpcError::new(ErrorCode::CapabilityRequired, "private diagnostic"),
+        TranscriptFailure::Interrupted.into(),
+    ] {
         let (request, answer) = prompts.choose(&mut ui, &path);
-        assert_eq!(request.session, SessionKey::local("old"));
-        assert_eq!(
-            (request.format, request.include),
-            (
-                Format::Html,
-                Includes {
-                    images: true,
-                    tools_and_diffs: false,
-                    timestamps: false
-                }
-            )
-        );
-        assert!(answer.send(Err(failure)).is_ok());
+        assert_eq!(request.session.as_str(), "old");
+        assert_eq!(request.format, Format::Html);
+        assert!(request.include_images && !request.include_tools && !request.include_timestamps);
+        assert!(answer.try_send(Err(failure)).is_ok());
         ui.wait_until("error", |w, _, _| {
             is_usable(w, SAVE) && is_visible(w, "export-error")
         });
     }
     let (_, answer) = prompts.choose(&mut ui, &path);
+    deliver(
+        &answer,
+        TranscriptReceipt {
+            sha256: [0; 32],
+            ..receipt()
+        },
+    );
+    ui.wait_until("verification failure", |w, _, _| {
+        is_usable(w, SAVE) && is_visible(w, "export-error")
+    });
+    assert!(!path.exists());
+    let (_, answer) = prompts.choose(&mut ui, &path);
     ui.click("export-cancel");
-    ui.settle();
-    assert!(answer.send(Ok(payload())).is_err(), "download cancelled");
+    ui.wait_until("transfer closed", |_, _, _| answer.is_closed());
     select_full_by_keyboard(&mut ui);
     let (request, late) = prompts.choose(&mut ui, &path);
-    assert_eq!(
-        request.include,
-        Includes {
-            images: true,
-            tools_and_diffs: true,
-            timestamps: true
-        }
-    );
+    assert!(request.include_images && request.include_tools && request.include_timestamps);
     let app = ui.app.clone();
     ui.act(|window, cx| {
         app.update(cx, |app, cx| {
             crate::app::export::detached(
                 rho_ui_core::Detached::Restarting,
                 app,
-                &request.session,
+                &SessionKey::local("old"),
                 window,
                 cx,
             );
         });
     });
     ui.settle();
-    assert!(
-        late.send(Ok(payload())).is_err(),
-        "a terminal detach must cancel before the socket closes"
-    );
+    ui.wait_until("transfer closed before EOF", |_, _, _| late.is_closed());
     ui.fake().restart();
     ui.wait_for_daemon("reconnected", |fake| fake.attaches("old") >= 2);
     ui.settle();
@@ -264,18 +267,9 @@ fn cancel_and_restart_do_not_publish_an_export() {
     ui.click("Images");
     let file = dir.path().join("saved.json");
     let (request, answer) = prompts.choose(&mut ui, &file);
-    assert_eq!(
-        (request.format, request.include),
-        (
-            Format::Json,
-            Includes {
-                images: false,
-                tools_and_diffs: false,
-                timestamps: false
-            }
-        )
-    );
-    assert!(answer.send(Ok(payload())).is_ok());
+    assert_eq!(request.format, Format::Json);
+    assert!(!request.include_images && !request.include_tools && !request.include_timestamps);
+    deliver(&answer, receipt());
     ui.wait_until("saved on this computer", |_, _, _| file.exists());
     assert_eq!(fs::read(&file).expect("local file"), b"abc");
 }
@@ -283,7 +277,7 @@ fn cancel_and_restart_do_not_publish_an_export() {
 /// Starting from a draft consumes the attachment before the session view exists.
 #[test]
 fn export_new_conversation() {
-    let mut ui = Harness::start("export-new", Script::default());
+    let mut ui = Harness::start("export-new", script());
     let prompts = Prompts::mount(&mut ui);
     replied(&mut ui);
     open_from_menu(&mut ui, MENU);
@@ -301,13 +295,13 @@ fn export_new_conversation() {
     });
     ui.click("HTML");
     assert!(
-        prompts.download.borrow().is_none(),
+        ui.fake().take_export().is_none(),
         "no download for an invalid name"
     );
     let path = dir.path().join("new.html");
     let (request, answer) = prompts.choose(&mut ui, &path);
-    assert_eq!(&request.session.id, ui.session().id());
-    assert!(answer.send(Ok(payload())).is_ok());
+    assert_eq!(request.session.as_str(), ui.session().id().as_str());
+    deliver(&answer, receipt());
     ui.wait_until("saved", |_, _, _| path.exists());
     assert_eq!(fs::read(path).expect("local file"), b"abc");
 }
@@ -317,8 +311,7 @@ fn export_new_conversation() {
 #[cfg(unix)]
 #[test]
 fn export_after_a_stall() {
-    let (_home, remote, sshd, mut ui) =
-        reconnect::open_old_on_box("export-stall", Script::default());
+    let (_home, remote, sshd, mut ui) = reconnect::open_old_on_box("export-stall", script());
     let prompts = Prompts::mount(&mut ui);
     let dir = tempfile::tempdir().expect("folder");
     let path = dir.path().join("answer.html");
@@ -338,8 +331,10 @@ fn export_after_a_stall() {
     ui.act(|w, cx| w.press("escape", cx));
     ui.settle();
     open_from_menu(&mut ui, MENU);
-    let (_, answer) = prompts.choose(&mut ui, &path);
-    assert!(answer.send(Ok(payload())).is_ok());
+    prompts.pick(&mut ui, &path);
+    ui.wait_until("remote download", |_, _, _| remote.export_requested());
+    let (_, answer) = remote.take_export().expect("remote");
+    deliver(&answer, receipt());
     ui.wait_until("saved", |_, _, _| path.exists());
     assert_eq!(fs::read(path).expect("local file"), b"abc");
 }
@@ -351,7 +346,7 @@ fn export_waits_for_a_new_attachment() {
         "export-held",
         Script {
             replay_turns: 20,
-            ..Script::default()
+            ..script()
         },
     );
     let _prompts = Prompts::mount(&mut ui);
@@ -382,12 +377,37 @@ fn export_waits_for_a_new_attachment() {
     ui.click("export-cancel");
     ui.settle();
     let app = ui.app.clone();
+    let (arrived, release) = ui.fake().hold_delete();
+    let arrived = RefCell::new(arrived);
+    let key = SessionKey::local("old");
     ui.act(|window, cx| {
-        assert!(
-            !crate::app::export::offer_during_delete(&app, window, cx),
-            "deletion ends the attachment immediately"
-        );
+        app.update(cx, |app, cx| {
+            crate::app::export::delete(app, key.clone(), window, cx);
+        });
     });
+    ui.wait_until("delete pending", |_, _, _| {
+        arrived.borrow_mut().try_recv().is_ok()
+    });
+    ui.act(|window, cx| {
+        app.update(cx, |app, cx| {
+            crate::app::export::follow_again(app, &key, window, cx);
+        });
+    });
+    ui.wait_for_daemon("follow during deletion", |fake| fake.attaches("old") == 3);
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+    ui.click("session-menu");
+    ui.settle();
+    ui.act(|w, cx| {
+        let labels = menu_labels(w);
+        assert!(!labels.is_empty() && !labels.iter().any(|item| item == MENU));
+        w.press("escape", cx);
+    });
+    release.send(()).expect("delete held");
+    ui.wait_for_daemon("reattach after refusal", |fake| fake.attaches("old") == 4);
+    click_label(&mut ui, "Close");
+    ui.settle();
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+    open_from_menu(&mut ui, MENU);
 }
 
 fn select_full_by_keyboard(ui: &mut Harness) {
@@ -415,31 +435,30 @@ fn unload_cancels_before_the_next_reply() {
         "export-unload",
         Script {
             replay_turns: 20,
-            ..Script::default()
+            ..script()
         },
     );
     let prompts = Prompts::mount(&mut ui);
     ui.open_old_session();
     open_from_menu(&mut ui, MENU);
     let dir = tempfile::tempdir().expect("folder");
-    let (request, answer) = prompts.choose(&mut ui, &dir.path().join("file.html"));
+    let (_, answer) = prompts.choose(&mut ui, &dir.path().join("file.html"));
     let app = ui.app.clone();
     ui.act(|window, cx| {
         app.update(cx, |app, cx| {
             crate::app::export::detached(
                 rho_ui_core::Detached::Unloaded,
                 app,
-                &request.session,
+                &SessionKey::local("old"),
                 window,
                 cx,
             );
         });
     });
     ui.settle();
-    assert!(
-        answer.send(Ok(payload())).is_err(),
-        "unload cancels the held download"
-    );
+    ui.wait_until("unload cancels the held download", |_, _, _| {
+        answer.is_closed()
+    });
     ui.act(|w, _| assert!(is_visible(w, "export-error") && !is_usable(w, SAVE)));
     assert_eq!(fs::read_dir(dir.path()).expect("local folder").count(), 0);
 }

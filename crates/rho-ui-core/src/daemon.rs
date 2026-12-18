@@ -91,6 +91,8 @@ mod commands;
 mod config_files;
 mod configured;
 mod devices;
+#[cfg(local)]
+pub(crate) mod export;
 mod history;
 mod hooks_config;
 mod jobs;

@@ -1202,6 +1202,9 @@ impl Service for Fake {
     fn features(&self) -> BTreeSet<DaemonFeature> {
         let state = self.lock();
         let mut features = BTreeSet::new();
+        if matches!(state.exports, super::export::Exports::Held) {
+            features.insert(DaemonFeature::SessionExport);
+        }
         if state.says_how_it_ends {
             features.insert(DaemonFeature::StoppingNotice);
         }
@@ -2097,6 +2100,11 @@ impl Service for Fake {
         &self,
         params: SessionDeleteParams,
     ) -> Result<SessionDeleteResponse, RpcError> {
+        let gate = self.lock().delete_gate.take();
+        if let Some((arrived, wait)) = gate {
+            let _ = arrived.send(());
+            let _ = wait.await;
+        }
         let mut state = self.lock();
         let session = state.session(&params.session)?;
         let followed = session.publishers.iter().any(|client| !client.is_gone());

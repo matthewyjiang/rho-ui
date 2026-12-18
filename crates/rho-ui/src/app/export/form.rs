@@ -149,9 +149,10 @@ impl Export {
     }
 
     fn actions(&self, cx: &Context<'_, Self>) -> DialogFooter {
-        let busy = matches!(self.phase, Phase::Saving { .. });
+        let busy = matches!(self.phase, Phase::Saving { .. } | Phase::Publishing);
         let cancel = Button::new("export-cancel")
             .outline()
+            .disabled(matches!(self.phase, Phase::Publishing))
             .label("Cancel")
             .on_click(cx.listener(|form, _, w, cx| {
                 form.phase = Phase::Closed;

@@ -424,6 +424,7 @@ mod deferral;
 mod devices;
 mod ended;
 pub use ended::{AWAY_PROCESS, LOST_PROCESS};
+pub mod export;
 mod forge;
 mod git;
 mod history;
@@ -737,6 +738,8 @@ fn endpoint_of(rho_home: &Path) -> PathBuf {
 /// What the fake daemon holds when it starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Script {
+    /// Conversation downloads.
+    pub exports: export::Exports,
     /// Turns that attaching to "old" replays after its one message.
     pub replay_turns: usize,
     /// Whether [`TUI_SESSION`] exists, with a turn under way.
@@ -4060,6 +4063,12 @@ pub(crate) enum Holders {
 
 #[derive(Debug)]
 struct State {
+    exports: export::Exports,
+    pending_export: Option<(rho_protocol::SessionExportBeginParams, export::Reply)>,
+    delete_gate: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
     sessions: BTreeMap<String, FakeSession>,
     /// The subagent sessions whose runs the job list no longer lists, as
     /// rho drops a run some time after it ended.
@@ -4326,6 +4335,9 @@ impl State {
 
     fn new(script: Script) -> Self {
         let mut state = Self {
+            exports: script.exports,
+            pending_export: None,
+            delete_gate: None,
             sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
             session_lists: script.session_lists,

@@ -332,6 +332,8 @@ pub(crate) struct SessionView {
     /// doing, and a subagent's session its own runtime, kept up to date as
     /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
     /// Whether the sidebar lists a child of the session, which the ⋯ menu
     /// offers Agents for; see [`Self::sync_children`].
     has_children: bool,
@@ -526,6 +528,8 @@ impl SessionView {
             prs: None,
             machines: machines.clone(),
             session_list: None,
+            #[cfg(not(target_family = "wasm"))]
+            owner: None,
             has_children: false,
             origin: None,
             card: None,
@@ -923,7 +927,7 @@ impl SessionView {
         &self.daemon
     }
 
-    #[cfg(all(test, not(target_family = "wasm")))]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_attachment(&self) -> Option<(&str, u64)> {
         (self.link == Link::Following
             && !self.unloaded
@@ -1121,7 +1125,7 @@ impl SessionView {
         self.unloaded = true;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
-        #[cfg(all(test, not(target_family = "wasm")))]
+        #[cfg(not(target_family = "wasm"))]
         cx.notify();
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);

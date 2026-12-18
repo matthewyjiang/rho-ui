@@ -14,9 +14,9 @@ Sessions belong to the Rho daemon on their machine, not to Rho UI. Rho UI lists 
 
 ## Conversation exports
 
-Desktop export is in development. A conversation export saves the active branch on your computer, even when the session runs on another machine. Choose a new filename. Rho UI won't replace an existing file. If the session disconnects, reopen the export after it reconnects.
+On desktop, **⋯ → Export conversation** saves the active branch on your computer, even when the session runs on another machine. It includes only what Rho has saved so far. Choose a new filename. Rho UI won't replace an existing file. If the session disconnects, reopen the export after it reconnects.
 
-The default HTML file includes messages and embedded images. A full transcript also includes timestamps, tool calls and diffs. Check those for private information before sharing.
+The default HTML file includes messages and embedded images. Markdown and JSON are also available. A full transcript adds timestamps, tool calls and diffs. Check those for private information before sharing.
 
 ## More about sessions
 

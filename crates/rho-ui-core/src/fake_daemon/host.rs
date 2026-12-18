@@ -278,6 +278,17 @@ pub(super) fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(H
     reason = "the trait's methods return futures; a read of the state has nothing to await"
 )]
 impl HostService for Fake {
+    async fn export_session(
+        &self,
+        _: Caller,
+        params: rho_protocol::SessionExportBeginParams,
+    ) -> Result<rho_protocol::TranscriptStream, RpcError> {
+        // Two data parts and their receipt can be queued in the same UI turn.
+        let (reply, read) = tokio::sync::mpsc::channel(3);
+        self.lock().pending_export = Some((params, reply));
+        Ok(read)
+    }
+
     fn uploads(&self) -> &impl rho_protocol::UploadService {
         self
     }

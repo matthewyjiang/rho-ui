@@ -1,10 +1,9 @@
-//! Native export. Until the typed client ships, only headless tests mount it.
+//! The dialog owns the picker and download until the user cancels or the file commits.
 
 mod form;
 
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::rc::Rc;
 
-use futures::future::LocalBoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     dialog::{DialogEntrance, DialogId},
@@ -12,82 +11,17 @@ use gpui_kit::component::{
     Icon, WindowExt as _,
 };
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Global, ParentElement as _, Subscription, Task,
-    WeakEntity, Window,
+    App, AppContext as _, ClickEvent, Context, ParentElement as _, Subscription, Task, WeakEntity,
+    Window,
 };
 use rho_ui_core::{
     platform,
-    transcript_file::{Format, Verified},
+    transcript_file::{Download, Format, Includes, Verified},
     Daemon, SessionKey,
 };
 
 use super::{Pane, RhoApp, SessionView};
 use form::Preset;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Includes {
-    pub images: bool,
-    pub tools_and_diffs: bool,
-    pub timestamps: bool,
-}
-
-pub(crate) struct Request {
-    pub daemon: Daemon,
-    pub session: SessionKey,
-    pub workspace: String,
-    pub format: Format,
-    pub include: Includes,
-}
-
-pub(crate) enum Failure {
-    Unsupported,
-    Interrupted,
-}
-
-// Both boundaries are controlled by the headless test. The picker is local;
-// only Request crosses to the provider, never a local path.
-pub(crate) struct Mount {
-    pub app: WeakEntity<RhoApp>,
-    pub byte_limit: u64,
-    pub picker: Box<dyn Fn(&'static str) -> LocalBoxFuture<'static, Option<PathBuf>>>,
-    pub download: Box<dyn Fn(Request) -> LocalBoxFuture<'static, Result<Payload, Failure>>>,
-}
-impl Global for Mount {}
-
-pub(crate) struct Payload {
-    pub bytes: &'static [u8],
-    pub digest: [u8; 32],
-}
-
-/// Existing session rows can remain visible through a detach or deletion.
-/// A deletion owns a hold even if a concurrent follow answers first.
-#[derive(Default)]
-pub(super) struct Follow {
-    waiting: Cell<bool>,
-    deleting: std::cell::RefCell<std::rc::Weak<()>>,
-}
-
-impl Follow {
-    fn ready(&self) -> bool {
-        !self.waiting.get() && self.deleting.borrow().upgrade().is_none()
-    }
-    pub(super) fn wait(&self, cx: &mut Context<'_, RhoApp>) {
-        self.waiting.set(true);
-        cx.notify();
-    }
-    pub(super) fn deleting(&self, cx: &mut Context<'_, RhoApp>) -> Rc<()> {
-        self.wait(cx);
-        let token = self.deleting.take().upgrade().unwrap_or_default();
-        *self.deleting.borrow_mut() = Rc::downgrade(&token);
-        token
-    }
-    pub(super) fn attached(
-        &self,
-        answer: &Result<rho_ui_core::Attached, rho_ui_core::DaemonError>,
-    ) {
-        self.waiting.set(answer.is_err());
-    }
-}
 
 struct Binding {
     app: WeakEntity<RhoApp>,
@@ -101,12 +35,15 @@ struct Binding {
 
 impl Binding {
     fn capture(view: &WeakEntity<SessionView>, cx: &App) -> Option<Self> {
-        let app = cx.try_global::<Mount>()?.app.clone();
         let entity = view.upgrade()?;
         let source = entity.read(cx);
+        let app = source.owner.clone()?;
         let session = source.key();
         let (workspace, attachment) = source.export_attachment()?;
         let (daemon, epoch) = app.upgrade()?.read(cx).ready(&session.machine)?;
+        if !daemon.supports_export() {
+            return None;
+        }
         let binding = Self {
             app,
             view: view.clone(),
@@ -131,7 +68,10 @@ impl Binding {
                 .connection(&self.session.machine)
                 .is_some_and(|c| !c.export_ended)
             && app.opened(&self.session).is_some_and(|open| {
-                open.view == view && open.let_go.is_none() && open.export_follow.ready()
+                open.view == view
+                    && open.let_go.is_none()
+                    && open.follow.get()
+                    && Rc::strong_count(&open.deletion) == 1
             })
             && source.key() == self.session
             && source.export_attachment() == Some((&self.workspace, self.attachment))
@@ -172,11 +112,15 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                     phase: Phase::Ready(None),
                 });
                 let handle = form.downgrade();
-                let id = window.open_dialog(cx, move |dialog, window, _| {
+                let id = window.open_dialog(cx, move |dialog, window, cx| {
+                    let dismissible = !matches!(form.read(cx).phase, Phase::Publishing);
                     let content = form.clone();
                     let closing = form.downgrade();
                     dialog
                         .title("Export conversation")
+                        .close_button(dismissible)
+                        .overlay_closable(dismissible)
+                        .keyboard(dismissible)
                         .entrance(DialogEntrance::Fade)
                         .centered()
                         .w(window.rem_size() * 28.)
@@ -193,6 +137,7 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
 enum Phase {
     Ready(Option<String>),
     Saving { _task: Task<()> },
+    Publishing,
     Invalidated,
     Closed,
 }
@@ -224,19 +169,23 @@ impl Export {
         };
         let format = self.format;
         let name = format.suggested_name();
-        // HeadlessAppContext queues the local prompt but exposes no responder.
-        let _prompt = cx.prompt_for_new_path(&home, Some(name));
-        let picked = (cx.global::<Mount>().picker)(name);
-        let limit = cx.global::<Mount>().byte_limit;
+        let prompt = cx.prompt_for_new_path(&home, Some(name));
+        let picked = async move { prompt.await.ok().and_then(Result::ok) };
+        #[cfg(test)]
+        let picked = crate::ui_tests::export::intercept(name, picked, cx);
         let task = cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = picked.await else {
-                let _ = this.update(cx, |form, cx| form.done(None, cx));
-                return;
+            let path = match picked.await {
+                Some(Some(path)) => path,
+                other => {
+                    let error = other
+                        .is_none()
+                        .then(|| "Couldn’t open the save dialog. Try again.".into());
+                    let _ = this.update(cx, |form, cx| form.done(error, cx));
+                    return;
+                }
             };
             let stage = cx
-                .background_spawn(async move {
-                    rho_ui_core::transcript_file::Download::start(path, format, limit)
-                })
+                .background_spawn(async move { Download::prepare(path, format) })
                 .await;
             let stage = match stage {
                 Ok(stage) => stage,
@@ -245,23 +194,10 @@ impl Export {
                     return;
                 }
             };
-            let Ok(Some(download)) = this.update(cx, Self::begin) else {
+            let Ok(Some(download)) = this.update(cx, |form, cx| form.begin(stage, cx)) else {
                 return;
             };
-            let result = match download.await {
-                Ok(payload) => cx
-                    .background_spawn(async move {
-                        let size =
-                            u64::try_from(payload.bytes.len()).expect("fixture length fits u64");
-                        stage.append(payload.bytes)?.verify(size, payload.digest)
-                    })
-                    .await
-                    .map_err(|err| err.to_string()),
-                Err(Failure::Unsupported) => {
-                    Err("Update Rho on the session’s machine to export conversations.".into())
-                }
-                Err(Failure::Interrupted) => Err("Download interrupted. Try again.".into()),
-            };
+            let result = download.await;
             let _ = this.update_in(cx, |form, window, cx| form.finish(result, window, cx));
         });
         self.phase = Phase::Saving { _task: task };
@@ -270,17 +206,21 @@ impl Export {
 
     fn begin(
         &mut self,
+        file: Download,
         cx: &mut Context<'_, Self>,
-    ) -> Option<LocalBoxFuture<'static, Result<Payload, Failure>>> {
+    ) -> Option<Task<Result<Verified, String>>> {
         if !self.pending(cx) {
             return None;
         }
-        Some((cx.global::<Mount>().download)(Request {
-            daemon: self.binding.daemon.clone(),
-            session: self.binding.session.clone(),
-            workspace: self.binding.workspace.clone(),
-            format: self.format,
-            include: self.preset.fields(),
+        let daemon = self.binding.daemon.clone();
+        let session = self.binding.session.id.clone();
+        let workspace = self.binding.workspace.clone();
+        let include = self.preset.fields();
+        Some(cx.background_spawn(async move {
+            daemon
+                .export_session(&session, &workspace, include, file)
+                .await
+                .map_err(|err| err.to_string())
         }))
     }
 
@@ -323,20 +263,40 @@ impl Export {
         if !self.pending(cx) {
             return;
         }
-        // All writes and syncs are done. Claim the name in the same turn
-        // as the final binding check so cancellation cannot race a worker.
-        match result.and_then(|file| file.publish().map_err(|err| err.to_string())) {
-            Ok(()) => {
-                self.phase = Phase::Closed;
-                if let Some(id) = self.dialog {
-                    window.close_dialog_by_id(id, cx);
+        let file = match result {
+            Ok(file) => file,
+            Err(error) => return self.done(Some(error), cx),
+        };
+        // Irrevocable after the last binding check. Never block the window
+        // on the filesystem or cancel an already dispatched rename.
+        self.phase = Phase::Publishing;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move { file.publish() }).await;
+            let _ = this.update_in(cx, |form, window, cx| {
+                if !matches!(form.phase, Phase::Publishing) {
+                    return;
                 }
-            }
-            Err(error) => self.done(Some(error), cx),
-        }
+                match result {
+                    Ok(()) => {
+                        form.phase = Phase::Closed;
+                        if let Some(id) = form.dialog {
+                            window.close_dialog_by_id(id, cx);
+                        }
+                    }
+                    Err(err) => {
+                        form.phase = Phase::Ready(Some(err.to_string()));
+                        form.invalidate(cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 
+#[cfg(test)]
 /// Hold the old subscription's completion while the UI reopens its session.
 pub(crate) fn hold_detach(
     app: &mut RhoApp,
@@ -357,6 +317,7 @@ pub(crate) fn hold_detach(
     release
 }
 
+#[cfg(test)]
 /// Deliver a detach independently of any following socket closure.
 pub(crate) fn detached(
     reason: rho_ui_core::Detached,
@@ -376,14 +337,22 @@ pub(crate) fn detached(
     );
 }
 
-/// Probe the menu in the same event turn as deletion, before any daemon answer.
-pub(crate) fn offer_during_delete(
-    app: &gpui_kit::Entity<RhoApp>,
+#[cfg(test)]
+pub(crate) fn delete(
+    app: &mut RhoApp,
+    key: SessionKey,
     window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let view = app.read(cx).active_session().expect("session still open");
-    let key = view.read(cx).key();
-    app.update(cx, |app, cx| app.delete_session(key, window, cx));
-    Binding::capture(&view.downgrade(), cx).is_some()
+    cx: &mut Context<'_, RhoApp>,
+) {
+    app.delete_session(key, window, cx);
+}
+
+#[cfg(test)]
+pub(crate) fn follow_again(
+    app: &mut RhoApp,
+    key: &SessionKey,
+    window: &mut Window,
+    cx: &mut Context<'_, RhoApp>,
+) {
+    app.reattach(key, window, cx);
 }

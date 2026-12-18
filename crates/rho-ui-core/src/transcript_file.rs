@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use crate::daemon::export::Includes;
 use sha2::{Digest as _, Sha256};
 use tempfile::NamedTempFile;
 
@@ -76,6 +77,36 @@ fn device_name(name: &str) -> bool {
 /// Safe to display: never includes the picked path, bytes or OS diagnostic.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
+    /// No transcript download on this connection.
+    #[error("Update Rho on the session’s machine to export conversations.")]
+    Unsupported,
+    /// This client has no download permission.
+    #[error(
+        "This connection can’t export conversations. Connect directly to the session’s machine."
+    )]
+    Denied,
+    /// No unique saved session matches the attachment.
+    #[error("Couldn’t find the saved conversation. Reopen the session.")]
+    Missing,
+    /// The daemon is busy or stopping.
+    #[error("The conversation is unavailable. Try again later.")]
+    Unavailable,
+    /// The daemon could not produce this document.
+    #[error("Couldn’t export this conversation. Try another format.")]
+    Render,
+    /// The connection did not deliver a complete export.
+    #[error("Download interrupted. Try again.")]
+    Interrupted,
+    /// A measured server budget would be exceeded.
+    #[error("{budget}: {asked} exceeds the limit of {limit}.")]
+    Limit {
+        /// Resource being counted.
+        budget: &'static str,
+        /// Amount requested.
+        asked: u64,
+        /// Maximum allowed.
+        limit: u64,
+    },
     /// The destination name is taken.
     #[error("File exists. Choose another name.")]
     Exists,
@@ -103,7 +134,8 @@ pub struct Download {
     file: NamedTempFile,
     destination: PathBuf,
     limit: u64,
-    written: u64,
+    pub(crate) format: Format,
+    pub(crate) written: u64,
     hash: Sha256,
 }
 
@@ -114,12 +146,15 @@ impl fmt::Debug for Download {
 }
 
 impl Download {
-    /// Start in the folder the person picked. `limit` caps total bytes
-    /// on disk, not the size of an allocation.
+    /// Start in the folder the person picked.
     ///
     /// # Errors
     /// Rejects invalid names and folders where staging fails.
-    pub fn start(path: PathBuf, format: Format, limit: u64) -> Result<Self, SaveError> {
+    pub fn prepare(path: PathBuf, format: Format) -> Result<Self, SaveError> {
+        Self::start(path, format, rho_protocol::TRANSCRIPT_MAX_BYTES)
+    }
+
+    fn start(path: PathBuf, format: Format, limit: u64) -> Result<Self, SaveError> {
         if !format.accepts(&path) {
             return Err(SaveError::Name(format.suggested_name()));
         }
@@ -129,6 +164,7 @@ impl Download {
             file,
             destination: path,
             limit,
+            format,
             written: 0,
             hash: Sha256::new(),
         })
@@ -136,7 +172,7 @@ impl Download {
 
     /// # Errors
     /// Any overrun or write failure discards the whole download.
-    pub fn append(mut self, bytes: &[u8]) -> Result<Self, SaveError> {
+    pub(crate) fn append(mut self, bytes: &[u8]) -> Result<Self, SaveError> {
         let count = u64::try_from(bytes.len()).map_err(|_| SaveError::Incomplete)?;
         self.written = self
             .written
@@ -155,7 +191,7 @@ impl Download {
     ///
     /// # Errors
     /// Discards short, corrupt or unsynced output.
-    pub fn verify(self, bytes: u64, sha256: [u8; 32]) -> Result<Verified, SaveError> {
+    pub(crate) fn verify(self, bytes: u64, sha256: [u8; 32]) -> Result<Verified, SaveError> {
         if self.written != bytes || self.hash.finalize()[..] != sha256 {
             return Err(SaveError::Incomplete);
         }
