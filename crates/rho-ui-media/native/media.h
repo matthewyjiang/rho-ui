@@ -12,6 +12,9 @@ struct Track {
     size_t count;
     Packet config;
     Packet sps, pps;
+    const void *context;
+    bool (*cancelled)(const void *);
+    bool stopped() const { return cancelled(context); }
 };
 
 enum Status { ok, no_arch, no_library, no_avc, no_aac, no_mf, failed };
@@ -26,8 +29,8 @@ struct OutputError {
     const char *stage; // Static ASCII literal, never media-derived.
 };
 
-// All memory is borrowed until return. Zero packets preflight the selected
-// codec without input. Width zero selects audio (1024 signed samples per
+// All memory, including cancellation state, is borrowed until return.
+// Width zero selects audio (1024 signed samples per
 // packet); otherwise each packet yields one packed width x height NV12 frame.
 extern "C" int rho_media_decode(uint16_t width, uint16_t height, size_t period,
                                 Track track, void *output, OutputError *error);

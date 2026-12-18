@@ -1,6 +1,8 @@
 //! Flat ISO BMFF sample tables. Resolve packet slices here, so that native
 //! codecs never get a container, external reference or media source resolver.
 use crate::Error::{self, Invalid, Unsupported};
+use crate::{check, checkpoint, MAX_SAMPLES, SECONDS};
+use std::sync::atomic::AtomicBool;
 type Result<T> = std::result::Result<T, Error>;
 
 pub(super) struct Movie<'a> {
@@ -24,7 +26,8 @@ fn tail(bytes: &[u8], skip: usize) -> Result<&[u8]> {
     bytes.get(skip..).ok_or(Invalid)
 }
 
-fn next_box<'a>(bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
+fn next_box<'a>(cancel: &AtomicBool, bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
+    checkpoint(cancel)?;
     let size = word(bytes, 0)?;
     let (atom, rest) = bytes.split_at_checked(size).ok_or(Invalid)?;
     *bytes = rest;
@@ -35,10 +38,10 @@ fn next_box<'a>(bytes: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
     Ok((name, &atom[8..]))
 }
 
-fn child<'a>(mut bytes: &'a [u8], kind: &[u8]) -> Result<&'a [u8]> {
+fn child<'a>(cancel: &AtomicBool, mut bytes: &'a [u8], kind: &[u8]) -> Result<&'a [u8]> {
     let mut value = None;
     while !bytes.is_empty() {
-        let (name, body) = next_box(&mut bytes)?;
+        let (name, body) = next_box(cancel, &mut bytes)?;
         if name == kind && value.replace(body).is_some() {
             return Err(Unsupported);
         }
@@ -57,35 +60,35 @@ struct Track<'a> {
 }
 
 impl<'a> Track<'a> {
-    fn parse(bytes: &'a [u8]) -> Result<Self> {
+    fn parse(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         // We present both tracks, so both must be enabled and part of the movie.
-        let flags = word(child(bytes, b"tkhd")?, 0)?;
+        let flags = word(child(cancel, bytes, b"tkhd")?, 0)?;
         if flags & 0x03 != 0x03 {
             return Err(Unsupported);
         }
-        let edit = child(child(bytes, b"edts")?, b"elst")?;
+        let edit = child(cancel, child(cancel, bytes, b"edts")?, b"elst")?;
         if word(edit, 0)? != 0 || word(edit, 4)? != 1 || word(edit, 16)? != 65536 {
             return Err(Unsupported);
         }
-        let media = child(bytes, b"mdia")?;
-        let header = child(media, b"mdhd")?;
-        let info = child(media, b"minf")?;
-        let refs = child(child(info, b"dinf")?, b"dref")?;
+        let media = child(cancel, bytes, b"mdia")?;
+        let header = child(cancel, media, b"mdhd")?;
+        let info = child(cancel, media, b"minf")?;
+        let refs = child(cancel, child(cancel, info, b"dinf")?, b"dref")?;
         // One URL entry, self-contained flag set, no location payload.
         if word(refs, 4)? != 1
-            || child(tail(refs, 8)?, b"url ")? != 1_u32.to_be_bytes()
+            || child(cancel, tail(refs, 8)?, b"url ")? != 1_u32.to_be_bytes()
             || word(header, 0)? != 0
         {
             return Err(Unsupported);
         }
-        let table = child(info, b"stbl")?;
+        let table = child(cancel, info, b"stbl")?;
         let mut rest = table;
         while !rest.is_empty() {
-            if next_box(&mut rest)?.0 == b"ctts" {
+            if next_box(cancel, &mut rest)?.0 == b"ctts" {
                 return Err(Unsupported);
             }
         }
-        let description = child(table, b"stsd")?;
+        let description = child(cancel, table, b"stsd")?;
         if word(description, 4)? != 1 || description.get(22..24) != Some(&[0, 1]) {
             return Err(Unsupported);
         }
@@ -98,18 +101,26 @@ impl<'a> Track<'a> {
         })
     }
 
-    fn packets(&self, data: &'a [u8], base: usize) -> Result<Vec<&'a [u8]>> {
-        let sizes = child(self.table, b"stsz")?;
+    fn packets(
+        &self,
+        data: &'a [u8],
+        base: usize,
+        cancel: &AtomicBool,
+        limit: usize,
+    ) -> Result<Vec<&'a [u8]>> {
+        let sizes = child(cancel, self.table, b"stsz")?;
         if word(sizes, 4)? != 0 {
             return Err(Unsupported);
         }
         let mut sizes = rows(sizes, 8, 4)?;
-        let chunks = rows(child(self.table, b"stco")?, 4, 4)?;
-        let mut runs = rows(child(self.table, b"stsc")?, 4, 12)?.peekable();
-        let mut packets = Vec::new();
+        check("track packets", sizes.len(), limit)?;
+        let chunks = rows(child(cancel, self.table, b"stco")?, 4, 4)?;
+        let mut runs = rows(child(cancel, self.table, b"stsc")?, 4, 12)?.peekable();
+        let mut packets = Vec::with_capacity(sizes.len());
         let mut count = 0;
         let mut end = 0;
         for (i, offset) in chunks.enumerate() {
+            checkpoint(cancel)?;
             if let Some(run) = runs.peek() {
                 if word(run, 0)? == i + 1 {
                     count = word(run, 4)?;
@@ -197,8 +208,8 @@ fn video_config(record: &[u8]) -> Result<Avc<'_>> {
     Ok(Avc { record, sps, pps })
 }
 
-fn audio_config(entry: &[u8]) -> Result<&[u8]> {
-    let esds = child(tail(entry, 28)?, b"esds")?;
+fn audio_config<'a>(entry: &'a [u8], cancel: &AtomicBool) -> Result<&'a [u8]> {
+    let esds = child(cancel, tail(entry, 28)?, b"esds")?;
     let cookie = tail(esds, 4)?;
     let es = descriptor(cookie, 3)?;
     if es.get(2).ok_or(Invalid)? & 0xe0 != 0 {
@@ -219,25 +230,25 @@ fn audio_config(entry: &[u8]) -> Result<&[u8]> {
 }
 
 impl<'a> Movie<'a> {
-    pub(super) fn parse(bytes: &'a [u8]) -> Result<Self> {
+    pub(super) fn parse(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         if bytes.get(4..8) != Some(b"ftyp") {
             return Err(Unsupported);
         }
-        let data = child(bytes, b"mdat")?;
+        let data = child(cancel, bytes, b"mdat")?;
         let base = data.as_ptr().addr() - bytes.as_ptr().addr();
-        let mut movie = child(bytes, b"moov")?;
-        let header = child(movie, b"mvhd")?;
+        let mut movie = child(cancel, bytes, b"moov")?;
+        let header = child(cancel, movie, b"mvhd")?;
         let scale = word(header, 12)?;
         if scale == 0 || word(header, 0)? != 0 {
             return Err(Unsupported);
         }
         let (mut v, mut a) = (None, None);
         while !movie.is_empty() {
-            let (name, body) = next_box(&mut movie)?;
+            let (name, body) = next_box(cancel, &mut movie)?;
             if name != b"trak" {
                 continue;
             }
-            let track = Track::parse(body)?;
+            let track = Track::parse(body, cancel)?;
             let slot = match track.description.get(4..8) {
                 Some(b"avc1") => &mut v,
                 Some(b"mp4a") => &mut a,
@@ -249,18 +260,27 @@ impl<'a> Movie<'a> {
         }
         let video_track = v.ok_or(Unsupported)?;
         let audio_track = a.ok_or(Unsupported)?;
-        let video = video_track.packets(data, base)?;
-        let audio = audio_track.packets(data, base)?;
-        let entry = child(video_track.description, b"avc1")?;
-        let avcc = video_config(child(tail(entry, 78)?, b"avcC")?)?;
+        let video = video_track.packets(data, base, cancel, SECONDS * 60)?;
+        // One extra 1024-sample AAC packet covers encoder priming.
+        let audio = audio_track.packets(data, base, cancel, MAX_SAMPLES.div_ceil(1024) + 1)?;
+        let entry = child(cancel, video_track.description, b"avc1")?;
+        let avcc = video_config(child(cancel, tail(entry, 78)?, b"avcC")?)?;
         let width = u16::from_be_bytes([entry[24], entry[25]]);
         let height = u16::from_be_bytes([entry[26], entry[27]]);
         if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(Unsupported);
         }
-        let audio_config = audio_config(child(audio_track.description, b"mp4a")?)?;
-        let (samples_per_frame, duration) =
-            timeline(&video_track, &audio_track, scale, video.len(), audio.len())?;
+        check("long edge pixels", usize::from(width.max(height)), 1920)?;
+        check("short edge pixels", usize::from(width.min(height)), 1080)?;
+        let audio_config = audio_config(child(cancel, audio_track.description, b"mp4a")?, cancel)?;
+        let (samples_per_frame, duration) = timeline(
+            &video_track,
+            &audio_track,
+            scale,
+            video.len(),
+            audio.len(),
+            cancel,
+        )?;
         let priming = audio_track.start;
         Ok(Self {
             width,
@@ -282,12 +302,17 @@ fn timeline(
     scale: usize,
     frames: usize,
     packets: usize,
+    cancel: &AtomicBool,
 ) -> Result<(usize, usize)> {
-    let times = rows(child(audio_track.table, b"stts")?, 4, 8)?;
+    let times = rows(child(cancel, audio_track.table, b"stts")?, 4, 8)?;
     let mut remaining = packets;
     let mut samples = 0usize;
     for row in times {
+        checkpoint(cancel)?;
         let count = word(row, 0)?;
+        if count == 0 {
+            return Err(Invalid);
+        }
         let ticks = word(row, 4)?;
         remaining = remaining.checked_sub(count).ok_or(Invalid)?;
         samples = samples
@@ -300,7 +325,7 @@ fn timeline(
     if remaining != 0 {
         return Err(Invalid);
     }
-    let timing = child(video_track.table, b"stts")?;
+    let timing = child(cancel, video_track.table, b"stts")?;
     let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
     let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
     if samples_per_frame == 0
@@ -312,6 +337,7 @@ fn timeline(
         return Err(Unsupported);
     }
     let duration = samples_per_frame.checked_mul(frames).ok_or(Invalid)?;
+    check("presentation samples", duration, MAX_SAMPLES)?;
     let priming = audio_track.start;
     if audio_track.scale != 48000
         || audio_track.length != video_track.length

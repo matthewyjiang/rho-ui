@@ -20,17 +20,22 @@ void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBuffe
     if (status || !image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
         CVPixelBufferGetWidth(image) != picture.width || CVPixelBufferGetHeight(image) != picture.height ||
         CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
+    bool valid = CVPixelBufferGetPlaneCount(image) == 2;
     auto dest = picture.output;
-    for (size_t plane = 0; plane < 2; ++plane) {
+    for (size_t plane = 0; valid && plane < 2; ++plane) {
         auto *data = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
         size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
-        for (size_t y = 0; y < picture.height >> plane; ++y) {
+        const size_t rows = picture.height >> plane;
+        if (!data || stride < picture.width || CVPixelBufferGetHeightOfPlane(image, plane) != rows) {
+            valid = false;
+            break;
+        }
+        for (size_t y = 0; y < rows; ++y) {
             memcpy(dest, data + y * stride, picture.width);
             dest += picture.width;
         }
     }
-    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
-    picture.received = true;
+    picture.received = !CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly) && valid;
 }
 
 int pictures(Track track, DecodedImage &picture) {
@@ -50,12 +55,16 @@ int pictures(Track track, DecodedImage &picture) {
     CFDictionarySetValue(output.value, kCVPixelBufferPixelFormatTypeKey, pixel.value);
     CFDictionarySetValue(spec.value, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanFalse);
     VTDecompressionOutputCallbackRecord callback{receive, &picture};
-    Owned<VTDecompressionSessionRef> session;
+    struct Session : Owned<VTDecompressionSessionRef> {
+        ~Session() { if (value) VTDecompressionSessionInvalidate(value); }
+    } session;
+    if (track.stopped()) return failed;
     rc = VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session.value);
     if (rc) return rc;
     // Neither asynchronous nor temporal processing is enabled. The callback
     // and all uses of the borrowed packet finish inside DecodeFrame.
     for (size_t i = 0; i < track.count; ++i) {
+        if (track.stopped()) return failed;
         const Packet &packet = track.packets[i];
         Owned<CMBlockBufferRef> block;
         rc = CMBlockBufferCreateWithMemoryBlock(nullptr, const_cast<uint8_t *>(packet.data), packet.len,
@@ -64,6 +73,7 @@ int pictures(Track track, DecodedImage &picture) {
         Owned<CMSampleBufferRef> sample;
         rc = CMSampleBufferCreateReady(nullptr, block.value, format.value, 1, 0, nullptr, 1, &packet.len, &sample.value);
         if (rc) return rc;
+        if (track.stopped()) return failed;
         picture.received = false;
         rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, nullptr, nullptr);
         if (rc) return rc;
@@ -82,6 +92,7 @@ struct AudioInput {
 OSStatus provide(AudioConverterRef, UInt32 *count, AudioBufferList *buffers,
                  AudioStreamPacketDescription **description, void *context) {
     auto &input = *static_cast<AudioInput *>(context);
+    if (input.track.stopped()) { *count = 0; return failed; }
     if (input.next == input.track.count) { *count = 0; return noErr; }
     auto packet = input.track.packets[input.next++];
     *count = 1;
@@ -99,23 +110,24 @@ int sound(Track track, int16_t *pcm) {
     AudioConverterRef decoder = nullptr;
     OSStatus rc = AudioConverterNew(&aac, &raw, &decoder);
     if (rc) return rc;
-    rc = AudioConverterSetProperty(decoder, kAudioConverterDecompressionMagicCookie,
-                                   UInt32(track.config.len), track.config.data);
+    rc = track.stopped() ? failed : AudioConverterSetProperty(decoder,
+            kAudioConverterDecompressionMagicCookie, UInt32(track.config.len), track.config.data);
     AudioInput input{track};
     for (size_t i = 0; !rc && i < track.count; ++i) {
+        if (track.stopped()) { rc = failed; break; }
         UInt32 frames = 1024;
         AudioBufferList output{1, {{1, 2048, pcm + i * 1024}}};
         rc = AudioConverterFillComplexBuffer(decoder, provide, &input, &frames, &output, nullptr);
-        if (!rc && frames != 1024) rc = failed;
+        if (!rc && (frames != 1024 || output.mNumberBuffers != 1 ||
+                    output.mBuffers[0].mDataByteSize != 2048)) rc = failed;
     }
-    AudioConverterDispose(decoder);
-    return rc;
+    OSStatus cleanup = AudioConverterDispose(decoder);
+    return rc ? rc : cleanup;
 }
 }
 
-// The frameworks are part of macOS. Format/session errors are not absence.
 int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *output, OutputError *) {
-    if (!track.count) return ok;
+    if (track.stopped()) return failed;
     if (!w) return sound(track, static_cast<int16_t *>(output));
     DecodedImage picture{w, h, static_cast<uint8_t *>(output)};
     return pictures(track, picture);

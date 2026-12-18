@@ -1,6 +1,7 @@
-//! Bounded short-clip decoder for a desktop media worker. Accepts complete,
-//! trusted bytes only: decoding is synchronous, native and not sandboxed here.
-//! No file, network or audio device is part of this interface.
+//! One short, self-contained AVC + mono AAC clip at a time. Reserve on Play,
+//! read at most [`INPUT_LIMIT`] bytes, then await [`Permit::decode`]'s job.
+//! Only bytes cross the API: no path, URL resolution or audio output. Parsing
+//! and system codecs run off the caller's thread, **not** in a sandbox.
 //!
 //! Linux x86-64 dynamically resolves the system `FFmpeg` 6.1 or 4.4 ABI
 //! pair. Neither development headers nor a player executable are required.
@@ -8,31 +9,52 @@
 
 mod mp4;
 mod native;
-pub use native::check_support;
+mod supervisor;
 
-/// Byte limits supplied by the worker, independent of container metadata.
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
-    /// Maximum complete compressed file.
-    pub input: usize,
-    /// Maximum combined NV12 and PCM storage, including codec padding.
-    pub decoded: usize,
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+pub use supervisor::{reserve, Decode, Permit};
+
+/// Compressed file limit in bytes, also the caller's host read limit.
+/// A 30 s high-motion synthetic clip at 12 Mbit/s took 45.2 MB.
+pub const INPUT_LIMIT: usize = 48 * 1024 * 1024;
+
+// Two seconds of 1080p24 used 149.5 MB including padded AAC. These caps
+// bound our allocations, not codec scratch, process RSS or execution time.
+const DECODED_LIMIT: usize = 160 * 1024 * 1024;
+const SECONDS: usize = 30;
+const MAX_SAMPLES: usize = SECONDS * 48_000;
+
+fn checkpoint(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Why a clip could not be decoded. No partial output is returned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    /// Another read, decode or retained clip already holds the slot.
+    Busy,
+    /// The owner revoked this decode before accepting its result.
+    Cancelled,
+    /// A worker could not start or unwound unexpectedly.
+    Worker,
+    /// Memory for the decoded clip could not be reserved.
+    Allocation,
     /// Truncated or inconsistent container.
     Invalid,
     /// Not the supported self-contained AVC + AAC profile.
     Unsupported,
-    /// A caller-supplied byte budget was exceeded.
+    /// A clip budget was exceeded.
     Budget {
         /// Which payload was over budget.
         payload: &'static str,
-        /// Requested bytes.
+        /// Requested amount.
         requested: usize,
-        /// Maximum bytes permitted.
+        /// Maximum amount permitted.
         limit: usize,
     },
     /// Missing OS component, distinct from a decoder rejecting the input.
@@ -66,6 +88,29 @@ pub enum Error {
     Decode(i32),
 }
 
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("another clip is still in use"),
+            Self::Cancelled => f.write_str("decoding cancelled"),
+            Self::Worker => f.write_str("decoder thread failed"),
+            Self::Allocation => f.write_str("not enough memory for this clip"),
+            Self::Invalid => f.write_str("invalid or incomplete MP4"),
+            Self::Unsupported => f.write_str("unsupported clip format"),
+            Self::Budget {
+                payload,
+                requested,
+                limit,
+            } => write!(f, "{payload}: requested {requested}, limit {limit}"),
+            Self::Unavailable(component) => write!(f, "{component} unavailable"),
+            Self::Output { stage, stream, .. } => write!(f, "{stream} decoder failed at {stage}"),
+            Self::Decode(code) => write!(f, "system decoder failed ({code})"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 fn check(payload: &'static str, requested: usize, limit: usize) -> Result<(), Error> {
     if requested > limit {
         return Err(Error::Budget {
@@ -78,17 +123,16 @@ fn check(payload: &'static str, requested: usize, limit: usize) -> Result<(), Er
 }
 
 /// One contiguous 48 kHz mono timeline, with constant-rate video.
-#[derive(Debug)]
 pub struct Clip {
     video: Vec<u8>,
     pcm: Vec<i16>,
     width: u16,
     height: u16,
     samples_per_frame: usize,
+    _permit: Permit,
 }
 
 /// Borrowed outputs at the same presentation instant.
-#[derive(Debug)]
 pub struct Position<'a> {
     /// Packed NV12 (full Y plane followed by interleaved half-resolution UV).
     pub nv12: &'a [u8],
@@ -96,33 +140,82 @@ pub struct Position<'a> {
     pub pcm: &'a [i16],
 }
 
-impl Clip {
-    /// Decode a self-contained, non-fragmented MP4 in memory. Currently only
-    /// AVC with no composition offsets and mono 48 kHz AAC-LC are supported.
-    ///
-    /// # Errors
-    /// Fails on unsupported formats, malformed input, budget violations,
-    /// absent system codecs or any incomplete decode.
-    pub fn decode(bytes: &[u8], limits: Limits) -> Result<Self, Error> {
-        check("input", bytes.len(), limits.input)?;
-        let movie = mp4::Movie::parse(bytes)?;
+impl fmt::Debug for Clip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Clip")
+            .field("dimensions", &self.dimensions())
+            .field("samples", &self.pcm.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Position<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Position")
+            .field("remaining", &self.pcm.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn storage(pixels: usize, frames: usize, aac_packets: usize) -> Result<(usize, usize), Error> {
+    let video_size = (pixels + pixels / 2)
+        .checked_mul(frames)
+        .ok_or(Error::Invalid)?;
+    let audio_samples = aac_packets.checked_mul(1024).ok_or(Error::Invalid)?;
+    let size = audio_samples
+        .checked_mul(2)
+        .and_then(|n| video_size.checked_add(n))
+        .ok_or(Error::Invalid)?;
+    check("decoded bytes", size, DECODED_LIMIT)?;
+    Ok((video_size, audio_samples))
+}
+
+/// At 24 fps this 2.25 s picture sequence fits alone, but the decoder also
+/// needs space for the AAC priming and final padded block.
+#[test]
+fn charges_padded_audio_against_the_same_budget_as_video() {
+    assert_eq!(
+        storage(1920 * 1078, 54, 107),
+        Err(Error::Budget {
+            payload: "decoded bytes",
+            requested: 167_650_560 + 107 * 2048,
+            limit: 160 * 1024 * 1024,
+        })
+    );
+}
+
+// Drop order matters even on a failed spawn or decode: release the compressed
+// storage before admitting another host read. Success moves the permit to Clip.
+struct Request {
+    bytes: Vec<u8>,
+    permit: Permit,
+}
+
+impl Request {
+    fn decode(self, cancel: &AtomicBool) -> Result<Clip, Error> {
+        let movie = mp4::Movie::parse(&self.bytes, cancel)?;
         let pixels = usize::from(movie.width) * usize::from(movie.height);
-        let video_size = (pixels + pixels / 2)
-            .checked_mul(movie.video.len())
-            .ok_or(Error::Invalid)?;
-        let audio_samples = movie.audio.len().checked_mul(1024).ok_or(Error::Invalid)?;
-        let size = audio_samples
-            .checked_mul(2)
-            .and_then(|n| video_size.checked_add(n))
-            .ok_or(Error::Invalid)?;
-        check("decoded", size, limits.decoded)?;
-        let mut video = vec![0; video_size];
-        let mut pcm = vec![0; audio_samples];
-        native::video(&movie, &mut video)?;
-        native::audio(&movie, &mut pcm)?;
+        let (video_size, audio_samples) = storage(pixels, movie.video.len(), movie.audio.len())?;
+        checkpoint(cancel)?;
+        let mut video = Vec::new();
+        video
+            .try_reserve_exact(video_size)
+            .map_err(|_| Error::Allocation)?;
+        video.resize(video_size, 0);
+        checkpoint(cancel)?;
+        native::video(&movie, &mut video, cancel)?;
+        checkpoint(cancel)?;
+        let mut pcm = Vec::new();
+        pcm.try_reserve_exact(audio_samples)
+            .map_err(|_| Error::Allocation)?;
+        pcm.resize(audio_samples, 0);
+        checkpoint(cancel)?;
+        native::audio(&movie, &mut pcm, cancel)?;
+        checkpoint(cancel)?;
         pcm.copy_within(movie.priming.., 0);
         pcm.truncate(movie.duration);
-        Ok(Self {
+        Ok(Clip {
+            _permit: self.permit,
             video,
             pcm,
             width: movie.width,
@@ -130,7 +223,9 @@ impl Clip {
             samples_per_frame: movie.samples_per_frame,
         })
     }
+}
 
+impl Clip {
     /// Frame size in pixels.
     pub fn dimensions(&self) -> (u16, u16) {
         (self.width, self.height)
