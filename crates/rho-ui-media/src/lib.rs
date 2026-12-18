@@ -157,6 +157,33 @@ impl fmt::Debug for Position<'_> {
     }
 }
 
+fn storage(pixels: usize, frames: usize, aac_packets: usize) -> Result<(usize, usize), Error> {
+    let video_size = (pixels + pixels / 2)
+        .checked_mul(frames)
+        .ok_or(Error::Invalid)?;
+    let audio_samples = aac_packets.checked_mul(1024).ok_or(Error::Invalid)?;
+    let size = audio_samples
+        .checked_mul(2)
+        .and_then(|n| video_size.checked_add(n))
+        .ok_or(Error::Invalid)?;
+    check("decoded bytes", size, DECODED_LIMIT)?;
+    Ok((video_size, audio_samples))
+}
+
+/// At 24 fps this 2.25 s picture sequence fits alone, but the decoder also
+/// needs space for the AAC priming and final padded block.
+#[test]
+fn charges_padded_audio_against_the_same_budget_as_video() {
+    assert_eq!(
+        storage(1920 * 1078, 54, 107),
+        Err(Error::Budget {
+            payload: "decoded bytes",
+            requested: 167_650_560 + 107 * 2048,
+            limit: 160 * 1024 * 1024,
+        })
+    );
+}
+
 // Drop order matters even on a failed spawn or decode: release the compressed
 // storage before admitting another host read. Success moves the permit to Clip.
 struct Request {
@@ -168,15 +195,7 @@ impl Request {
     fn decode(self, cancel: &AtomicBool) -> Result<Clip, Error> {
         let movie = mp4::Movie::parse(&self.bytes, cancel)?;
         let pixels = usize::from(movie.width) * usize::from(movie.height);
-        let video_size = (pixels + pixels / 2)
-            .checked_mul(movie.video.len())
-            .ok_or(Error::Invalid)?;
-        let audio_samples = movie.audio.len().checked_mul(1024).ok_or(Error::Invalid)?;
-        let size = audio_samples
-            .checked_mul(2)
-            .and_then(|n| video_size.checked_add(n))
-            .ok_or(Error::Invalid)?;
-        check("decoded bytes", size, DECODED_LIMIT)?;
+        let (video_size, audio_samples) = storage(pixels, movie.video.len(), movie.audio.len())?;
         checkpoint(cancel)?;
         let mut video = Vec::new();
         video

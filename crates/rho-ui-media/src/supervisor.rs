@@ -35,7 +35,10 @@ impl Permit {
     /// # Errors
     /// Rejects oversized input before spawning, or failure to start the thread.
     pub fn decode(self, bytes: Vec<u8>) -> Result<Decode, Error> {
-        let request = Request { bytes, permit: self };
+        let request = Request {
+            bytes,
+            permit: self,
+        };
         crate::check("input bytes", request.bytes.len(), crate::INPUT_LIMIT)?;
         Decode::start(move |cancel| request.decode(cancel))
     }

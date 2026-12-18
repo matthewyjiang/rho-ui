@@ -58,6 +58,7 @@ int pictures(Track track, DecodedImage &picture) {
     struct Session : Owned<VTDecompressionSessionRef> {
         ~Session() { if (value) VTDecompressionSessionInvalidate(value); }
     } session;
+    if (track.stopped()) return failed;
     rc = VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session.value);
     if (rc) return rc;
     // Neither asynchronous nor temporal processing is enabled. The callback
@@ -72,6 +73,7 @@ int pictures(Track track, DecodedImage &picture) {
         Owned<CMSampleBufferRef> sample;
         rc = CMSampleBufferCreateReady(nullptr, block.value, format.value, 1, 0, nullptr, 1, &packet.len, &sample.value);
         if (rc) return rc;
+        if (track.stopped()) return failed;
         picture.received = false;
         rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, nullptr, nullptr);
         if (rc) return rc;

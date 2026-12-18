@@ -57,7 +57,7 @@ bool annex_b(Packet src, const Track &track, bool first, BYTE *dest, DWORD &writ
     };
     size_t start = 0;
     for (size_t i = 0; i < src.len;) {
-        if (src.len - i < 4) return false;
+        if (track.stopped() || src.len - i < 4) return false;
         auto *p = src.data + i;
         size_t n = (size_t(p[0]) << 24) | (size_t(p[1]) << 16) | (size_t(p[2]) << 8) | p[3];
         i += 4;
@@ -181,11 +181,12 @@ struct Decoder {
         if (time == 0) TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
         TRY(sample->SetSampleTime(time));
         TRY(sample->SetSampleDuration(duration));
+        if (track.stopped()) return E_ABORT;
         error->stage = "ProcessInput";
         return transform->ProcessInput(0, sample.Get(), 0);
     }
 
-    HRESULT pull(bool draining) {
+    HRESULT pull(bool draining, const Track &track) {
         error->stage = "output buffer";
         MFT_OUTPUT_STREAM_INFO info{};
         TRY(transform->GetOutputStreamInfo(0, &info));
@@ -205,6 +206,7 @@ struct Decoder {
         }
         DWORD status;
         error->stage = draining ? "ProcessOutput (drain)" : "ProcessOutput";
+        if (track.stopped()) return E_ABORT;
         HRESULT rc = transform->ProcessOutput(0, 1, &output, &status);
         ComPtr<IMFCollection> events;
         events.Attach(output.pEvents);
@@ -253,13 +255,14 @@ struct Decoder {
             } else {
                 error->stage = "end of stream";
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
+                if (track.stopped()) return E_ABORT;
                 error->stage = "drain";
                 TRY(transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
             }
             bool changed = false;
             for (;;) {
                 if (track.stopped()) return E_ABORT;
-                HRESULT rc = pull(i == track.count);
+                HRESULT rc = pull(i == track.count, track);
                 if (rc == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
                 if (rc == S_FALSE) continue; // Consumed events, no sample.
                 if (rc == MF_E_TRANSFORM_STREAM_CHANGE) {
@@ -269,6 +272,7 @@ struct Decoder {
                     error->stage = "format change";
                     changed = true;
                     ++error->changes;
+                    if (track.stopped()) return E_ABORT;
                     TRY(output_type());
                     continue;
                 }

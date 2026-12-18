@@ -95,12 +95,12 @@ template<unsigned Major> struct Decoder {
         if (data) memcpy(data, src.data, src.len);
         return data;
     }
-    int send(Packet src) {
+    int send(Packet src, const Track &track) {
         auto *data = padded(src);
         if (!data) return failed;
         int rc = api.av_packet_from_data(packet, data, int(src.len));
         if (rc < 0) { api.av_free(data); return rc; }
-        rc = api.avcodec_send_packet(context, packet);
+        rc = track.stopped() ? failed : api.avcodec_send_packet(context, packet);
         api.av_packet_unref(packet);
         return rc;
     }
@@ -127,14 +127,18 @@ template<unsigned Major> struct Decoder {
         auto *bytes = reinterpret_cast<uint8_t *>(context);
         memcpy(bytes + offsetof(ContextPrefix, extradata), &extra, sizeof extra);
         memcpy(bytes + offsetof(ContextPrefix, extradata_size), &len, sizeof len);
+        if (track.stopped()) return failed;
         int rc = api.avcodec_open2(context, codec, nullptr);
         if (rc < 0) return rc;
         size_t out = 0;
         for (size_t i = 0; i <= track.count; ++i) {
             if (track.stopped()) return failed;
-            rc = i == track.count ? api.avcodec_send_packet(context, nullptr) : send(track.packets[i]);
+            rc = i == track.count ? api.avcodec_send_packet(context, nullptr) : send(track.packets[i], track);
             if (rc != 0) return rc;
-            while ((rc = api.avcodec_receive_frame(context, frame)) == 0) {
+            for (;;) {
+                if (track.stopped()) return failed;
+                rc = api.avcodec_receive_frame(context, frame);
+                if (rc != 0) break;
                 if (track.stopped() || out >= track.count || !write(w, h, dest, out++)) return failed;
             }
             if (rc != (i == track.count ? end_of_file : -EAGAIN)) return failed;
