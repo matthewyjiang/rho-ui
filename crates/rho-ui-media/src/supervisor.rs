@@ -134,6 +134,10 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::task::Wake;
+    use std::time::Duration;
+
+    // Test tripwire, as in rho-ui-core/tests/support. No product deadline.
+    const WAIT: Duration = Duration::from_secs(10);
 
     struct Notify(mpsc::Sender<()>);
 
@@ -153,7 +157,7 @@ mod tests {
         let (observed, cancelled) = mpsc::channel();
         let mut job = Decode::start(move |cancel| {
             entered.send(thread::current().id()).unwrap();
-            held.recv().unwrap();
+            held.recv_timeout(WAIT).expect("worker release within 10 s");
             observed.send(cancel.load(Ordering::Relaxed)).unwrap();
             Ok(Clip {
                 video: vec![0; 6],
@@ -165,7 +169,8 @@ mod tests {
             })
         })
         .unwrap();
-        assert_ne!(ready.recv().unwrap(), thread::current().id());
+        let worker = ready.recv_timeout(WAIT).expect("worker entry within 10 s");
+        assert_ne!(worker, thread::current().id());
         job.cancel();
         let (wake, notified) = mpsc::channel();
         let waker = Waker::from(Arc::new(Notify(wake)));
@@ -173,8 +178,10 @@ mod tests {
         assert!(Pin::new(&mut job).poll(&mut cx).is_pending());
         assert_eq!(reserve().unwrap_err(), Error::Busy);
         release.send(()).unwrap();
-        notified.recv().unwrap();
-        assert!(cancelled.recv().unwrap());
+        notified
+            .recv_timeout(WAIT)
+            .expect("completion wake within 10 s");
+        assert!(cancelled.try_recv().unwrap());
         assert!(matches!(
             Pin::new(&mut job).poll(&mut cx),
             Poll::Ready(Err(Error::Cancelled))

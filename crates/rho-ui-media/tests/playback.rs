@@ -5,27 +5,31 @@
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use rho_ui_media::{reserve, Clip, Error, INPUT_LIMIT};
 use std::io::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::thread;
+use std::time::Duration;
 
 const BARS: &[u8] = include_bytes!("bars.mp4");
 static PLAYBACK: Mutex<()> = Mutex::new(());
 
 fn decode(bytes: &[u8]) -> Result<Arc<Clip>, Error> {
-    struct Caller(thread::Thread);
+    struct Caller(mpsc::Sender<()>);
     impl std::task::Wake for Caller {
         fn wake(self: Arc<Self>) {
-            self.0.unpark();
+            let _ = self.0.send(());
         }
     }
     let mut job = std::pin::pin!(reserve()?.decode(bytes.to_vec())?);
-    let waker = Waker::from(Arc::new(Caller(thread::current())));
+    let (notify, wake) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Caller(notify)));
     let mut cx = Context::from_waker(&waker);
     loop {
         match std::future::Future::poll(job.as_mut(), &mut cx) {
             Poll::Ready(result) => return result,
-            Poll::Pending => thread::park(),
+            // Match the core test tripwire; decoding all local fixtures took 40 ms.
+            Poll::Pending => wake
+                .recv_timeout(Duration::from_secs(10))
+                .expect("no decoder completion wake in 10 s"),
         }
     }
 }
