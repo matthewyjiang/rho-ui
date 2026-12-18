@@ -264,7 +264,7 @@ impl Shared {
                 control.close || !control.playing || control.seek.is_some() || written == pcm.len();
             drop(control);
             if draining && written == presented {
-                return output.retire();
+                break;
             }
             let end = if draining {
                 written
@@ -291,7 +291,7 @@ impl Shared {
                 control.snapshot.state = State::Playing;
             }
             if presented == pcm.len() || (draining && presented == written) {
-                return output.retire();
+                break;
             }
             drop(
                 self.changed
@@ -299,6 +299,7 @@ impl Shared {
                     .expect("audio control"),
             );
         }
+        output.retire()
     }
 }
 

@@ -145,8 +145,13 @@ bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool drai
     return true;
 }
 
+static bool connecting(int state) { return state < stream_ready; }
+
 bool rho_audio_close(Output *out) {
-    bool ok = !out->stream || out->api.stream_disconnect(out->stream) == 0;
+    // Creating streams have no server channel to disconnect. Closing their
+    // context cancels the pending connection instead.
+    bool ok = !out->stream || connecting(out->api.stream_get_state(out->stream)) ||
+              out->api.stream_disconnect(out->stream) == 0;
     delete out;
     return ok;
 }
@@ -155,6 +160,8 @@ extern "C" bool rho_audio_check_pcm() {
     Pulse api;
     auto valid = api.load<int(const SampleSpec *)>("pa_sample_spec_valid");
     auto duration = api.load<uint64_t(uint64_t, const SampleSpec *)>("pa_bytes_to_usec");
+    // PA_STREAM_CREATING has no channel. READY and FAILED are not pending.
+    if (!connecting(1) || connecting(2) || connecting(3)) return false;
     return api.ready() && valid && duration && valid(&spec) && duration(12000, &spec) == 125000;
 }
 #else

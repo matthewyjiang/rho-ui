@@ -166,7 +166,7 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
 /// failed teardown must not be reported as a successful end.
 #[test]
 fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
-    struct Full(usize);
+    struct Full(usize, mpsc::Sender<()>, mpsc::Receiver<()>);
     impl Output for Full {
         fn step(&mut self, offer: Option<&[i16]>) -> Result<(usize, usize), AudioError> {
             self.0 += 1;
@@ -178,6 +178,8 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
             }
         }
         fn retire(self) -> Result<(), AudioError> {
+            self.1.send(()).unwrap();
+            self.2.recv_timeout(WAIT).unwrap();
             Err(AudioError::Interrupted)
         }
     }
@@ -190,7 +192,18 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
         samples_per_frame: AHEAD + 1,
         _permit: crate::reserve().unwrap(),
     });
-    let player = Playback::start(clip, |_| Ok(Full(0))).unwrap();
+    let (entered, retiring) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let mut device = Some(Full(0, entered, held));
+    let player = Playback::start(clip, move |_| device.take().ok_or(AudioError::Worker)).unwrap();
+    retiring.recv_timeout(WAIT).unwrap();
+    assert!(
+        player.0.control.try_lock().is_ok(),
+        "device held the control lock"
+    );
+    assert_eq!(player.snapshot().sample, AHEAD + 1);
+    player.seek(0);
+    release.send(()).unwrap();
     assert_eq!(
         wait(&player, State::Failed(AudioError::Interrupted)),
         AHEAD + 1
