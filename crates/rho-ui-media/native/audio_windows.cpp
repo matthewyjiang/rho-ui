@@ -57,7 +57,7 @@ struct Output {
 
 };
 
-Output *rho_audio_open(size_t ahead) {
+Output *rho_audio_open(size_t ahead, Latency *) {
     std::unique_ptr<Output> out(new(std::nothrow) Output);
     return out && out->open(ahead) ? out.release() : nullptr;
 }

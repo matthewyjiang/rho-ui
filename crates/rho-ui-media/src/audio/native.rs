@@ -2,8 +2,15 @@ use super::AudioError;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
+#[derive(Default)]
+#[repr(C)]
+struct Latency {
+    requested: usize,
+    limit: usize,
+}
+
 unsafe extern "C" {
-    fn rho_audio_open(ahead: usize) -> *mut c_void;
+    fn rho_audio_open(ahead: usize, budget: *mut Latency) -> *mut c_void;
     fn rho_audio_step(
         output: *mut c_void,
         samples: *const i16,
@@ -22,14 +29,22 @@ pub(super) struct Output {
 
 impl Output {
     pub(super) fn open() -> Result<Self, AudioError> {
+        let mut budget = Latency::default();
         // SAFETY: the calling thread owns the adapter until Drop, including
         // partially initialized streams; null means no ownership transferred.
-        NonNull::new(unsafe { rho_audio_open(super::AHEAD) })
+        NonNull::new(unsafe { rho_audio_open(super::AHEAD, &raw mut budget) })
             .map(|handle| Self {
                 handle,
                 started: false,
             })
-            .ok_or(AudioError::Unavailable)
+            .ok_or(if budget.requested > budget.limit {
+                AudioError::Latency {
+                    requested: budget.requested,
+                    limit: budget.limit,
+                }
+            } else {
+                AudioError::Unavailable
+            })
     }
 }
 

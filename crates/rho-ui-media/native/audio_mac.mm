@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include "audio.h"
 
 // Blocks may outlive stop. They retain only their own stream's fence, never
@@ -27,8 +28,11 @@ constexpr size_t packetFrames = 48000 / 60;
 
 // Keep one packet for the first played-back fence and one for the owner's
 // refill after it arrives. Never prime an incompatible route with audible PCM.
-static bool canRefill(size_t ahead, double latency) {
-    return latency >= 0 && latency * 48000 + 2 * packetFrames <= ahead;
+static bool canRefill(size_t ahead, double latency, Latency *budget) {
+    double frames = std::ceil(latency * 48000);
+    if (!(frames >= 0 && frames < static_cast<double>(SIZE_MAX)) || ahead < 2 * packetFrames) return false;
+    *budget = {static_cast<size_t>(frames), ahead - 2 * packetFrames};
+    return budget->requested <= budget->limit;
 }
 
 struct Output {
@@ -39,7 +43,7 @@ struct Output {
     std::shared_ptr<Fence> fence = std::make_shared<Fence>();
     size_t written = 0;
 
-    bool open(size_t ahead) {
+    bool open(size_t ahead, Latency *budget) {
         if (!engine || !player || !format) return false;
         auto state = fence;
         observer = [[NSNotificationCenter defaultCenter]
@@ -49,7 +53,7 @@ struct Output {
         [engine connect:player to:engine.mainMixerNode format:format];
         if (![engine startAndReturnError:nullptr]) return false;
         return canRefill(ahead, std::max(player.outputPresentationLatency,
-                                         engine.outputNode.presentationLatency));
+                                         engine.outputNode.presentationLatency), budget);
     }
 
     bool enqueue(const int16_t *pcm, size_t count) {
@@ -90,12 +94,12 @@ struct Output {
     }
 };
 
-Output *rho_audio_open(size_t ahead) {
+Output *rho_audio_open(size_t ahead, Latency *budget) {
     @autoreleasepool {
         try {
             @try {
                 auto out = std::make_unique<Output>();
-                return out->open(ahead) ? out.release() : nullptr;
+                return out->open(ahead, budget) ? out.release() : nullptr;
             } @catch (NSException *) { return nullptr; }
         } catch (const std::bad_alloc &) { return nullptr; }
     }
@@ -125,7 +129,9 @@ bool rho_audio_close(Output *out) {
 extern "C" bool rho_audio_check_pcm() {
     @autoreleasepool {
         AVAudioFormat *format = mono();
-        if (canRefill(3200, 0.060) || !canRefill(3200, 0.010)) return false;
+        Latency budget{};
+        if (canRefill(3200, 0.060, &budget) || budget.requested != 2880 || budget.limit != 1600 ||
+            !canRefill(3200, 0.010, &budget)) return false;
         const int16_t samples[] = {INT16_MIN, 0, INT16_MAX};
         AVAudioPCMBuffer *buffer = packet(format, samples, 3);
         if (buffer.frameLength != 3 || buffer.format.sampleRate != 48000 || buffer.format.channelCount != 1) return false;

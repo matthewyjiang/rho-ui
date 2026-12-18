@@ -20,6 +20,13 @@ pub enum AudioError {
     Worker,
     /// No compatible system output is available.
     Unavailable,
+    /// The reported route latency exceeds the available playout window.
+    Latency {
+        /// Reported downstream latency in 48 kHz samples (rounded up).
+        requested: usize,
+        /// Maximum latency in the same units.
+        limit: usize,
+    },
     /// The output was lost or stopped reporting a usable playback clock.
     Interrupted,
     /// A responsive endpoint reported no new presentation boundary.
@@ -37,6 +44,10 @@ impl std::fmt::Display for AudioError {
             Self::Busy => f.write_str("another player is active"),
             Self::Worker => f.write_str("audio thread failed"),
             Self::Unavailable => f.write_str("sound output unavailable"),
+            Self::Latency { requested, limit } => write!(
+                f,
+                "output latency: {requested} samples, limit {limit} at 48 kHz"
+            ),
             Self::Interrupted => f.write_str("sound output interrupted"),
             Self::Stalled { elapsed, limit } => {
                 write!(f, "sound output stalled for {elapsed:?} (limit {limit:?})")
@@ -266,11 +277,11 @@ impl Shared {
         let mut written = 0;
         let mut presented = 0;
         let mut progress = Instant::now();
-        let mut draining = false;
+        let mut revoked = false;
         loop {
             let control = self.lock();
-            draining |=
-                control.close || !control.playing || control.seek.is_some() || written == pcm.len();
+            revoked |= control.close || !control.playing || control.seek.is_some();
+            let draining = revoked || written == pcm.len();
             drop(control);
             if draining && written == presented {
                 break;
@@ -296,7 +307,12 @@ impl Shared {
             presented = position;
             let mut control = self.lock();
             control.snapshot.sample = start + presented;
-            if !control.close && control.playing && control.seek.is_none() && presented != 0 {
+            if !revoked
+                && !control.close
+                && control.playing
+                && control.seek.is_none()
+                && presented != 0
+            {
                 control.snapshot.state = State::Playing;
             }
             if presented == pcm.len() || (draining && presented == written) {

@@ -104,7 +104,7 @@ struct Output {
     }
 };
 
-Output *rho_audio_open(size_t ahead) {
+Output *rho_audio_open(size_t ahead, Latency *) {
     std::unique_ptr<Output> out(new(std::nothrow) Output);
     return out && out->open(ahead) ? out.release() : nullptr;
 }
@@ -168,7 +168,7 @@ extern "C" bool rho_audio_check_pcm() {
     return api.ready() && valid && duration && valid(&spec) && duration(12000, &spec) == 125000;
 }
 #else
-Output *rho_audio_open(size_t) { return nullptr; }
+Output *rho_audio_open(size_t, Latency *) { return nullptr; }
 bool rho_audio_step(Output *, const int16_t *, size_t, bool, size_t *, size_t *) { return false; }
 bool rho_audio_close(Output *) { return false; }
 #endif
