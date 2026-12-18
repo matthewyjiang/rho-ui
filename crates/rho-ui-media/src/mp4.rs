@@ -58,6 +58,11 @@ struct Track<'a> {
 
 impl<'a> Track<'a> {
     fn parse(bytes: &'a [u8]) -> Result<Self> {
+        // We present both tracks, so both must be enabled and part of the movie.
+        let flags = word(child(bytes, b"tkhd")?, 0)?;
+        if flags & 0x03 != 0x03 {
+            return Err(Unsupported);
+        }
         let edit = child(child(bytes, b"edts")?, b"elst")?;
         if word(edit, 0)? != 0 || word(edit, 4)? != 1 || word(edit, 16)? != 65536 {
             return Err(Unsupported);

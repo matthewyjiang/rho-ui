@@ -166,3 +166,24 @@ fn refuses_fragmented_media_even_with_a_flat_lead_in() {
         Err(Error::Unsupported)
     ));
 }
+
+/// Excluded tracks must not become visible or audible just because they decode.
+#[test]
+fn rejects_disabled_or_non_movie_tracks() {
+    let headers: Vec<_> = BARS
+        .windows(4)
+        .enumerate()
+        .filter_map(|(i, name)| (name == b"tkhd").then_some(i))
+        .collect();
+    assert_eq!(headers.len(), 2);
+    for header in headers {
+        for flag in [1, 2] {
+            let mut bytes = BARS.to_vec();
+            bytes[header + 7] &= !flag;
+            assert!(
+                matches!(Clip::decode(&bytes, LIMITS), Err(Error::Unsupported)),
+                "accepted track at {header} without flag {flag}"
+            );
+        }
+    }
+}
