@@ -1383,23 +1383,23 @@ impl RhoApp {
             }
             DaemonEvent::Detached { session, reason } => {
                 let session = key(session);
+                let open = self.opened(&session);
+                if let Some(open) = open {
+                    open.follow.set(FollowState::Detached);
+                    cx.notify();
+                }
                 match reason {
                     // Unless the app let it go meanwhile.
-                    Detached::Behind => {
-                        if let Some(open) =
-                            self.opened(&session).filter(|open| open.let_go.is_none())
-                        {
-                            open.follow.set(FollowState::Detached);
-                            cx.notify();
-                            self.reattach(&session, window, cx);
-                        }
+                    Detached::Behind if open.is_some_and(|open| open.let_go.is_none()) => {
+                        self.reattach(&session, window, cx);
                     }
+                    Detached::Behind => {}
                     Detached::Deleted => self.session_deleted(&session, window, cx),
                     // A daemon that says how it ends says so next.
                     Detached::Restarting => self.expect_restart(machine),
                     Detached::Stopping => self.daemon_stopping(machine, cx),
                     Detached::Unloaded => {
-                        if let Some(open) = self.opened(&session) {
+                        if let Some(open) = open {
                             open.view.update(cx, SessionView::unload);
                         }
                     }
