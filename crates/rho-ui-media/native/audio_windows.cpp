@@ -1,0 +1,98 @@
+#define NOMINMAX
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include "audio.h"
+using Microsoft::WRL::ComPtr;
+
+static WAVEFORMATEX pcm() { return {WAVE_FORMAT_PCM, 1, 48000, 96000, 2, 16, 0}; }
+
+static size_t frames(UINT64 ticks, UINT64 frequency) {
+    return static_cast<size_t>(ticks * pcm().nSamplesPerSec / frequency);
+}
+
+struct Output {
+    struct Apartment {
+        HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+    } apartment;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> render;
+    ComPtr<IAudioClock> clock;
+    UINT32 capacity = 0;
+    UINT64 frequency = 0;
+    size_t written = 0, position = 0;
+
+    bool open(size_t ahead) {
+        ComPtr<IMMDeviceEnumerator> devices;
+        ComPtr<IMMDevice> device;
+        auto format = pcm();
+        return SUCCEEDED(apartment.result) &&
+            SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&devices))) &&
+            SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, &device)) &&
+            SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
+                                        reinterpret_cast<void **>(client.GetAddressOf()))) &&
+            SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+                                          ahead * 10000000 / 48000, 0, &format, nullptr)) &&
+            SUCCEEDED(client->GetBufferSize(&capacity)) && capacity &&
+            SUCCEEDED(client->GetService(IID_PPV_ARGS(&render))) &&
+            SUCCEEDED(client->GetService(IID_PPV_ARGS(&clock))) &&
+            SUCCEEDED(clock->GetFrequency(&frequency)) && frequency;
+    }
+    ~Output() {
+        if (written) {
+            client->Stop();
+            client->Reset();
+        }
+    }
+};
+
+Output *rho_audio_open(size_t ahead) {
+    std::unique_ptr<Output> out(new(std::nothrow) Output);
+    return out && out->open(ahead) ? out.release() : nullptr;
+}
+
+bool rho_audio_step(Output *out, const int16_t *samples, size_t count, bool draining,
+                    size_t *accepted, size_t *presented) {
+    UINT32 padding;
+    if (FAILED(out->client->GetCurrentPadding(&padding)) || padding > out->capacity) return false;
+    if (out->written) {
+        // Empty before the tail means the clock may include an underrun gap.
+        if (!padding && !draining) return false;
+        UINT64 ticks;
+        HRESULT hr = out->clock->GetPosition(&ticks, nullptr);
+        if (FAILED(hr)) return false;
+        if (hr == S_OK) {
+            if (ticks > UINT64_MAX / 48000) return false;
+            size_t now = frames(ticks, out->frequency);
+            if (!draining && now > out->written) return false;
+            out->position = std::min(now, out->written);
+        }
+    }
+    *presented = out->position;
+    UINT32 frames = static_cast<UINT32>(std::min<size_t>(count, out->capacity - padding));
+    if (frames) {
+        BYTE *buffer;
+        if (FAILED(out->render->GetBuffer(frames, &buffer))) return false;
+        memcpy(buffer, samples, frames * sizeof(int16_t));
+        if (FAILED(out->render->ReleaseBuffer(frames, 0))) return false;
+        if (!out->written && FAILED(out->client->Start())) return false;
+        *accepted = frames;
+        out->written += frames;
+    }
+    return true;
+}
+
+void rho_audio_close(Output *out) { delete out; }
+
+// WASAPI positions are device units, not frame counts or QPC timestamps.
+extern "C" bool rho_audio_check_pcm() {
+    LARGE_INTEGER hz;
+    if (!QueryPerformanceFrequency(&hz)) return false;
+    auto rate = static_cast<UINT64>(hz.QuadPart);
+    return frames(rate, rate) * sizeof(int16_t) == pcm().nAvgBytesPerSec &&
+           frames(1249999, 10000000) == 5999 && frames(1250000, 10000000) == 6000;
+}

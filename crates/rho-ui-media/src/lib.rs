@@ -1,15 +1,20 @@
 //! One short, self-contained AVC + mono AAC clip at a time. Reserve on Play,
 //! read at most [`INPUT_LIMIT`] bytes, then await [`Permit::decode`]'s job.
-//! Only bytes cross the API: no path, URL resolution or audio output. Parsing
+//! Start [`audio::Playback`] explicitly with the resulting shared clip.
+//! No paths or URLs cross the media boundary. Parsing
 //! and system codecs run off the caller's thread, **not** in a sandbox.
 //!
 //! Linux x86-64 dynamically resolves the system `FFmpeg` 6.1 or 4.4 ABI
 //! pair. Neither development headers nor a player executable are required.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
+pub mod audio;
 mod mp4;
 mod native;
 mod supervisor;
+
+#[cfg(test)]
+static TEST_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};

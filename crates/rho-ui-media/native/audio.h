@@ -1,0 +1,13 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <new>
+
+struct Output;
+extern "C" {
+Output *rho_audio_open(size_t ahead);
+bool rho_audio_step(Output *, const int16_t *samples, size_t count, bool draining,
+                    size_t *accepted, size_t *presented);
+void rho_audio_close(Output *);
+}

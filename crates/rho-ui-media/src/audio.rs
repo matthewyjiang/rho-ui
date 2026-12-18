@@ -1,0 +1,273 @@
+//! Local output for a supervised clip. Playback owns the device on a dedicated
+//! thread. Redraw from the confirmed sample, not from time since the click.
+
+mod native;
+#[cfg(any(test, feature = "test-support"))]
+mod offline;
+
+use crate::Clip;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Failure to start or continue a presentation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioError {
+    /// This clip already has a playback owner.
+    Busy,
+    /// The audio thread failed.
+    Worker,
+    /// No compatible system output is available.
+    Unavailable,
+    /// The output was lost or stopped reporting a usable playback clock.
+    Interrupted,
+}
+
+/// Only `Closed` and `Failed` release the player's clip reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    /// Opening, or retiring submitted audio before applying a control.
+    Preparing,
+    /// The sample follows output presentation, including while draining.
+    Playing,
+    /// All previously submitted samples have finished playing.
+    Paused,
+    /// The final sample played or the user sought to the end.
+    Ended,
+    /// Output and clip ownership have retired.
+    Closed,
+    /// Playback stopped and retired; never fall back to silent playback.
+    Failed(AudioError),
+}
+
+/// Read state and position together, once per repaint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Snapshot {
+    /// Absolute 48 kHz sample boundary. Clamp to the last sample for the end still.
+    pub sample: usize,
+    /// Transport state at this boundary.
+    pub state: State,
+}
+
+#[derive(Debug)]
+struct Control {
+    snapshot: Snapshot,
+    seek: Option<usize>,
+    playing: bool,
+    close: bool,
+}
+
+#[derive(Debug)]
+struct Shared {
+    control: Mutex<Control>,
+    changed: Condvar,
+}
+
+/// Nonblocking control of a single presentation. Dropping requests close.
+#[derive(Debug)]
+pub struct Playback(Arc<Shared>);
+
+// The decoder's reservation excludes other clips, but not a second player
+// using another Arc to the same clip.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+struct Admission;
+impl Drop for Admission {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+impl Playback {
+    /// Open local system output on the audio thread after explicit Play.
+    ///
+    /// # Errors
+    /// Fails for concurrent playback or a thread start failure. Device errors
+    /// arrive asynchronously as [`State::Failed`].
+    pub fn play(clip: Arc<Clip>) -> Result<Self, AudioError> {
+        Self::start(clip, |_| native::Output::open())
+    }
+
+    fn start<O: Output>(
+        clip: Arc<Clip>,
+        open: impl FnMut(usize) -> Result<O, AudioError> + Send + 'static,
+    ) -> Result<Self, AudioError> {
+        if ACTIVE.swap(true, Ordering::Acquire) {
+            return Err(AudioError::Busy);
+        }
+        let admission = Admission;
+        let shared = Arc::new(Shared {
+            control: Mutex::new(Control {
+                snapshot: Snapshot {
+                    sample: 0,
+                    state: State::Preparing,
+                },
+                seek: None,
+                playing: true,
+                close: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let owner = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("media-output".into())
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    owner.run(&clip.pcm, open)
+                }))
+                .unwrap_or(Err(AudioError::Worker));
+                drop(clip);
+                drop(admission);
+                owner.lock().snapshot.state =
+                    outcome.map_or_else(State::Failed, |()| State::Closed);
+            })
+            .map_err(|_| AudioError::Worker)?;
+        Ok(Self(shared))
+    }
+
+    /// Latest confirmed position. No device call or wait for a worker.
+    pub fn snapshot(&self) -> Snapshot {
+        self.0.lock().snapshot
+    }
+
+    fn request(&self, update: impl FnOnce(&mut Control)) {
+        let mut control = self.0.lock();
+        if control.close || matches!(control.snapshot.state, State::Closed | State::Failed(_)) {
+            return;
+        }
+        update(&mut control);
+        control.snapshot.state = State::Preparing;
+        self.0.changed.notify_one();
+    }
+
+    /// Stop feeding the device. Observe [`State::Paused`] before assuming quiet.
+    pub fn pause(&self) {
+        self.request(|c| c.playing = false);
+    }
+
+    /// Continue at the paused boundary. Use [`Self::replay`] at end.
+    pub fn resume(&self) {
+        self.request(|c| c.playing = true);
+    }
+
+    /// Seek without changing play/pause intent. Beyond the last sample means end.
+    pub fn seek(&self, sample: usize) {
+        self.request(|c| c.seek = Some(sample));
+    }
+
+    /// Play from the start without another read or decode.
+    pub fn replay(&self) {
+        self.request(|c| {
+            c.seek = Some(0);
+            c.playing = true;
+        });
+    }
+
+    /// Revoke further playback. Wait for Closed or Failed before replacing.
+    pub fn close(&self) {
+        self.request(|c| c.close = true);
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+// Two 33 ms gaps (worst observed headless sink stall), rounded up to a
+// whole 60 Hz picture count. Also bounds the media tail on pause or seek.
+const AHEAD: usize = 4 * 800;
+const TICK: Duration = Duration::from_micros(1_000_000 / (60 * 4));
+
+trait Output {
+    // None means drain, Some(empty) means wait for room. Return the accepted
+    // prefix length and the stream-relative presentation clock.
+    fn step(&mut self, samples: Option<&[i16]>) -> Result<(usize, usize), AudioError>;
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Control> {
+        self.control.lock().expect("audio control")
+    }
+
+    fn run<O: Output>(
+        &self,
+        pcm: &[i16],
+        mut open: impl FnMut(usize) -> Result<O, AudioError>,
+    ) -> Result<(), AudioError> {
+        loop {
+            let mut control = self.lock();
+            if control.close {
+                return Ok(());
+            }
+            if let Some(sample) = control.seek.take() {
+                control.snapshot.sample = sample.min(pcm.len());
+            }
+            let start = control.snapshot.sample;
+            if start == pcm.len() || !control.playing {
+                control.snapshot.state = if start == pcm.len() {
+                    State::Ended
+                } else {
+                    State::Paused
+                };
+                drop(self.changed.wait(control).expect("audio control"));
+                continue;
+            }
+            drop(control);
+            self.stream(&pcm[start..], start, open(start)?)?;
+        }
+    }
+
+    fn stream(&self, pcm: &[i16], start: usize, mut output: impl Output) -> Result<(), AudioError> {
+        let mut written = 0;
+        let mut presented = 0;
+        let mut progress = Instant::now();
+        let stall =
+            Duration::from_secs(u64::try_from(crate::SECONDS).expect("clip duration fits u64"));
+        let mut draining = false;
+        loop {
+            let control = self.lock();
+            draining |=
+                control.close || !control.playing || control.seek.is_some() || written == pcm.len();
+            drop(control);
+            if draining && written == presented {
+                return Ok(());
+            }
+            let end = if draining {
+                written
+            } else {
+                pcm.len().min(presented + AHEAD)
+            };
+            let (accepted, position) = output.step((!draining).then_some(&pcm[written..end]))?;
+            if accepted > end - written || position < presented || position > written + accepted {
+                return Err(AudioError::Interrupted);
+            }
+            written += accepted;
+            if position > presented {
+                progress = Instant::now();
+            } else if progress.elapsed() >= stall {
+                // A responsive backend that hasn't advanced in a whole maximum
+                // clip is unusable. A wedged native call is not interruptible.
+                return Err(AudioError::Interrupted);
+            }
+            presented = position;
+            let mut control = self.lock();
+            control.snapshot.sample = start + presented;
+            if !control.close && control.playing && control.seek.is_none() && presented != 0 {
+                control.snapshot.state = State::Playing;
+            }
+            if presented == pcm.len() || (draining && presented == written) {
+                return Ok(());
+            }
+            drop(
+                self.changed
+                    .wait_timeout(control, TICK)
+                    .expect("audio control"),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

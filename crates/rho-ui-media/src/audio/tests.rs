@@ -1,0 +1,155 @@
+use super::*;
+use std::io::Write as _;
+use std::sync::mpsc;
+use std::task::{Context, Poll, Wake, Waker};
+
+// Same hang tripwire as the supervisor tests, not an audio timing assertion.
+const WAIT: Duration = Duration::from_secs(10);
+
+fn wait(player: &Playback, state: State) -> usize {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let current = player.snapshot();
+        if current.state == state {
+            return current.sample;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected {state:?}, got {current:?}"
+        );
+        thread::park_timeout(TICK);
+    }
+}
+
+#[test]
+fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay() {
+    struct Notify(thread::Thread);
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let _slot = crate::TEST_SLOT.lock().unwrap();
+    let mut decode = std::pin::pin!(crate::reserve()
+        .unwrap()
+        .decode(include_bytes!("../../tests/bars.mp4").to_vec())
+        .unwrap());
+    let waker = Waker::from(Arc::new(Notify(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + WAIT;
+    let clip = loop {
+        match std::future::Future::poll(decode.as_mut(), &mut cx) {
+            Poll::Ready(Ok(clip)) => break clip,
+            Poll::Ready(Err(error @ crate::Error::Unavailable(_))) => {
+                writeln!(std::io::stderr(), "Offline AVC/AAC NOT PLAYED: {error}").unwrap();
+                return;
+            }
+            Poll::Ready(Err(error)) => panic!("fixture decode failed: {error}"),
+            Poll::Pending => {
+                assert!(Instant::now() < deadline, "decoder stalled");
+                thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
+            }
+        }
+    };
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let samples = Arc::clone(&capture);
+    let player = Playback::offline(Arc::clone(&clip), move |first, pcm| {
+        samples
+            .lock()
+            .unwrap()
+            .extend((first..).zip(pcm.iter().copied()));
+    })
+    .unwrap();
+    assert_eq!(wait(&player, State::Ended), 48_000);
+    player.pause();
+    player.seek(42_137);
+    assert_eq!(wait(&player, State::Paused), 42_137);
+    player.resume();
+    assert_eq!(wait(&player, State::Ended), 48_000);
+    player.replay();
+    assert_eq!(wait(&player, State::Ended), 48_000);
+    let captured = capture.lock().unwrap();
+    assert!(captured.iter().copied().eq((0..48_000)
+        .chain(42_137..48_000)
+        .chain(0..48_000)
+        .map(|i| (i, clip.pcm[i]))));
+    drop(captured);
+    drop(clip);
+    assert_eq!(crate::reserve().unwrap_err(), crate::Error::Busy);
+    player.close();
+    assert_eq!(wait(&player, State::Closed), 48_000);
+    assert!(crate::reserve().is_ok());
+    writeln!(
+        std::io::stderr(),
+        "Offline AVC/AAC: 48000 samples, seek 42137, replay and retirement verified"
+    )
+    .unwrap();
+}
+
+/// Hold accepted data behind a device fence: neither a write nor a close
+/// request may publish playback or let a new read race pending samples.
+#[test]
+fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
+    struct Device {
+        write: mpsc::Sender<Vec<i16>>,
+        clock: mpsc::Receiver<Result<usize, AudioError>>,
+    }
+    impl Output for Device {
+        fn step(&mut self, offer: Option<&[i16]>) -> Result<(usize, usize), AudioError> {
+            let samples = offer.unwrap_or_default();
+            let n = samples.len().min(2);
+            self.write.send(samples[..n].to_vec()).unwrap();
+            Ok((n, self.clock.recv_timeout(WAIT).unwrap()?))
+        }
+    }
+    let _slot = crate::TEST_SLOT.lock().unwrap();
+    let clip = Arc::new(Clip {
+        video: vec![0; 6],
+        pcm: vec![1, 2, 3, 4],
+        width: 2,
+        height: 2,
+        samples_per_frame: 4,
+        _permit: crate::reserve().unwrap(),
+    });
+    let (send, opens) = mpsc::channel();
+    let player = Playback::start(Arc::clone(&clip), move |_| {
+        let (write, writes) = mpsc::channel();
+        let (advance, clock) = mpsc::channel();
+        send.send((writes, advance)).unwrap();
+        Ok(Device { write, clock })
+    })
+    .unwrap();
+    assert_eq!(
+        Playback::offline(Arc::clone(&clip), |_, _| {}).unwrap_err(),
+        AudioError::Busy
+    );
+    let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), [1, 2]);
+    player.pause();
+    advance.send(Ok(0)).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), []);
+    assert_eq!(
+        player.snapshot(),
+        Snapshot {
+            state: State::Preparing,
+            sample: 0
+        }
+    );
+    advance.send(Ok(2)).unwrap();
+    assert_eq!(wait(&player, State::Paused), 2);
+    player.resume();
+    let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), [3, 4]);
+    player.seek(1);
+    advance.send(Ok(2)).unwrap();
+    let (writes, advance) = opens.recv_timeout(WAIT).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), [2, 3]);
+    drop(clip);
+    player.close();
+    advance.send(Ok(0)).unwrap();
+    assert_eq!(writes.recv_timeout(WAIT).unwrap(), []);
+    assert_eq!(crate::reserve().unwrap_err(), crate::Error::Busy);
+    advance.send(Err(AudioError::Interrupted)).unwrap();
+    assert_eq!(wait(&player, State::Failed(AudioError::Interrupted)), 1);
+    assert!(crate::reserve().is_ok());
+}
