@@ -101,7 +101,8 @@ const STACKED_DOTS: usize = 4;
 /// rest as "other": three keep the line short in the mockup's measure.
 const TALLY_KINDS: usize = 3;
 
-/// The group a card's hover shows its chevron and its links through.
+/// The group a card's hover shows its chevron, its links and its time
+/// through.
 const CARD_GROUP: &str = "rail-card";
 
 /// The group a fold row's hover shows its time through.
