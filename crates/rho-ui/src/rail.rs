@@ -81,8 +81,8 @@ const FOLD_AT_LEAST: usize = 2;
 const GUTTER: f32 = 24.;
 /// The rail's distance from the gutter's left edge.
 const RAIL_X: f32 = 7.;
-/// A row's line height; its dot centers on it.
-const ROW_HEIGHT: f32 = 22.;
+/// A row grows past this minimum with its text and controls.
+const MIN_ROW_HEIGHT: f32 = 22.;
 /// The padding at each end of a row, which its hover shows. A row reaches
 /// this far past the measure on both sides, so its time ends at the
 /// measure's edge, where a reply's does.
@@ -532,13 +532,13 @@ impl CardRows<'_> {
             mut moves,
             versions,
         } = self;
-        let (toggle, mut detail) = match body {
+        let (toggle, detail) = match body {
             Body::None => (Toggle::None, None),
             Body::Shut(on_toggle) => (Toggle::Shut(on_toggle), None),
             Body::Open(on_toggle, detail) => (Toggle::Open(on_toggle), Some(detail)),
         };
         let count = card.lines.len();
-        let mut rows = Vec::with_capacity(count);
+        let mut rows = Vec::with_capacity(count + usize::from(detail.is_some()));
         for (n, line) in card.lines.iter().enumerate() {
             let first = n == 0;
             let last = n + 1 == count;
@@ -548,25 +548,27 @@ impl CardRows<'_> {
                 first: ends.first && first,
                 last: ends.last && last,
             };
-            let content = v_flex().flex_1().min_w_0().child(row).children(
-                if last { detail.take() } else { None }.map(|detail| {
-                    v_flex()
-                        .id(SharedString::from(format!("{}-detail", card.key)))
-                        .test_support()
-                        .mt_0p5()
-                        .mb_1p5()
-                        .px_2p5()
-                        .py_1p5()
-                        .border_l_2()
-                        .border_color(cx.theme().border)
-                        .rounded_r(cx.theme().radius)
-                        .bg(cx.theme().muted.opacity(0.3))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(detail)
-                }),
-            );
-            rows.push(on_rail(Dot::of(line, cx), line_ends, cx).child(content));
+            let content = v_flex().flex_1().min_w_0().child(row);
+            rows.push(on_rail(Some(Dot::of(line, cx)), line_ends, cx).child(content));
+        }
+        if let Some(detail) = detail {
+            let body = v_flex()
+                .id(SharedString::from(format!("{}-detail", card.key)))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .mt_0p5()
+                .mb_1p5()
+                .px_2p5()
+                .py_1p5()
+                .border_l_2()
+                .border_color(cx.theme().border)
+                .rounded_r(cx.theme().radius)
+                .bg(cx.theme().muted.opacity(0.3))
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(detail);
+            rows.push(on_rail(None, ends, cx).child(body));
         }
         v_flex()
             .id(card.key.clone())
@@ -783,7 +785,7 @@ pub(crate) fn fold_row(
         .child(stack)
         .child(div().min_w_0().truncate().child(label))
         .child(clock(format!("rail-fold-{key}-time"), last, cx));
-    on_rail(Dot::Folded, ends, cx)
+    on_rail(Some(Dot::Folded), ends, cx)
         .child(div().flex_1().min_w_0().child(row))
         .into_any_element()
 }
@@ -857,7 +859,7 @@ fn outcome_words(outcome: NotificationOutcome) -> Option<&'static str> {
 )]
 fn row_frame(cx: &App) -> Div {
     h_flex()
-        .min_h(px(ROW_HEIGHT))
+        .min_h(px(MIN_ROW_HEIGHT))
         .gap_2()
         .px(px(ROW_PAD))
         .ml(px(-ROW_PAD))
@@ -961,33 +963,29 @@ fn dot(kind: Dot, diameter: f32, ring: f32, cx: &App) -> Div {
     }
 }
 
-/// A row on the rail: the gutter with its stretch of line and its dot,
-/// then whatever the caller adds beside it.
+/// Equal stretches of rail center the dot on the line beside it. An open
+/// card's detail gets its own stretch down to the next card, without a dot.
 #[expect(
     clippy::disallowed_methods,
     reason = "the rail is drawn in pixels: its gutter, line, dots and rows"
 )]
-fn on_rail(kind: Dot, ends: Ends, cx: &App) -> Div {
-    let line = cx.theme().border;
-    let center = ROW_HEIGHT / 2.;
-    let stretch = || div().absolute().left(px(RAIL_X)).w(px(1.)).bg(line);
-    let gutter = div()
-        .relative()
+fn on_rail(kind: Option<Dot>, ends: Ends, cx: &App) -> Div {
+    let stretch = |visible| {
+        div()
+            .flex_1()
+            .ml(px(RAIL_X))
+            .w(px(1.))
+            .when(visible, |line| line.bg(cx.theme().border))
+    };
+    let gutter = v_flex()
         .flex_none()
         .w(px(GUTTER))
-        // Up to the dot from the row above, and on down to the next.
-        .when(!ends.first, |gutter| {
-            gutter.child(stretch().top_0().h(px(center)))
+        .when_some(kind, |gutter, kind| {
+            gutter
+                .child(stretch(!ends.first))
+                .child(dot(kind, DOT, DOT_RING, cx).ml(px(RAIL_X + 0.5 - DOT / 2.)))
         })
-        .when(!ends.last, |gutter| {
-            gutter.child(stretch().top(px(center)).bottom_0())
-        })
-        .child(
-            dot(kind, DOT, DOT_RING, cx)
-                .absolute()
-                .left(px(RAIL_X + 0.5 - DOT / 2.))
-                .top(px(center - DOT / 2.)),
-        );
+        .child(stretch(!ends.last));
     h_flex().w_full().items_stretch().child(gutter)
 }
 
