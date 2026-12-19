@@ -2,7 +2,8 @@ use rho_ui_core::{
     fake_daemon::{
         FakeDaemon, LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId, Script,
     },
-    LimitsError, LimitsFailure, LimitsOrigin, LimitsSample, LimitsWindow,
+    LimitsError, LimitsFailure, LimitsOrigin, LimitsProxyProvider, LimitsProxyWindow, LimitsSample,
+    LimitsWindow,
 };
 
 use super::{block_on, connect};
@@ -31,6 +32,10 @@ fn provider_limits_follow_the_returned_source() {
     );
     observed.partial = true;
     first.sample = Some(observed.clone());
+    first.sample.as_mut().unwrap().windows[0].proxy = Some(LimitsProxyWindow::new(
+        LimitsProxyProvider::Codex,
+        std::num::NonZeroUsize::MIN,
+    ));
     let id = LimitsSectionId::new("a:opaque / 2".into());
     let mut second = LimitsSection::new(id.clone(), first.label.clone());
     second.refreshable = true;

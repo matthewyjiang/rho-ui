@@ -2,6 +2,7 @@
 //! to one machine and one original section underneath it.
 
 mod groups;
+mod subscriptions;
 
 use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as Lucide;
@@ -349,6 +350,14 @@ impl groups::Block<'_> {
         let group = v_flex().gap_1();
         let count = self.machine_count();
         if count < 2 {
+            if let (Some(plan), Some(sample)) = (
+                &self.first.source.subscriptions,
+                self.first.source.row.sample(),
+            ) {
+                return group
+                    .child(self.first.header(layout, cx))
+                    .child(plan.render(&self.first, &sample.windows, layout, window, cx));
+            }
             return self
                 .first
                 .add_meters(group.child(self.first.header(layout, cx)), layout, cx);
@@ -470,13 +479,7 @@ fn status(row: &ProviderLimit, layout: Layout) -> String {
     status
 }
 
-fn meter(
-    id: String,
-    window: &LimitsWindow,
-    layout: Layout,
-    cx: &App,
-) -> impl gpui_kit::IntoElement {
-    let compact = layout == Layout::Compact;
+fn window_times(window: &LimitsWindow) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(at) = window.observed_at_unix.and_then(date) {
         notes.push(format!("Observed {at}"));
@@ -484,14 +487,18 @@ fn meter(
     if let Some(at) = window.resets_at_unix.and_then(date) {
         notes.push(format!("Resets {at}"));
     }
+    notes
+}
+
+fn window_text(
+    window: &LimitsWindow,
+    mut notes: Vec<String>,
+    percentage: impl FnOnce(f64) -> String,
+) -> (String, String) {
     let amount = match window.remaining_percent {
         Some(left) => {
             notes.extend(window.note.clone());
-            if left > 0. && left < 1. {
-                "<1% left".to_owned()
-            } else {
-                format!("{left:.0}% left")
-            }
+            percentage(left)
         }
         None => match window.note.as_deref() {
             None | Some("unknown") => "Unknown".to_owned(),
@@ -499,7 +506,23 @@ fn meter(
             Some(note) => note.to_owned(),
         },
     };
-    let notes = notes.join(" · ");
+    (amount, notes.join(" · "))
+}
+
+fn meter(
+    id: String,
+    window: &LimitsWindow,
+    layout: Layout,
+    cx: &App,
+) -> impl gpui_kit::IntoElement {
+    let compact = layout == Layout::Compact;
+    let (amount, notes) = window_text(window, window_times(window), |left| {
+        if left > 0. && left < 1. {
+            "<1% left".to_owned()
+        } else {
+            format!("{left:.0}% left")
+        }
+    });
     let name = SharedString::from(window.label.clone());
     let meter_id = gpui_kit::hash(&(&id, &name, &amount));
     h_flex()

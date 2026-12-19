@@ -263,7 +263,10 @@ pub use rho_protocol::{
     McpProbeOutcome, McpServerEntry,
 };
 /// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
-pub use rho_protocol::{LimitsFailure, LimitsOrigin, LimitsSample, LimitsWindow};
+pub use rho_protocol::{
+    LimitsFailure, LimitsOrigin, LimitsProxyKind, LimitsProxyProvider, LimitsProxyWindow,
+    LimitsSample, LimitsWindow,
+};
 /// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
 /// [`Daemon::reload_mcp_servers`] reloads them, and
 /// what they offer, as [`Daemon::mcp_catalog`] lists it, as rho-protocol

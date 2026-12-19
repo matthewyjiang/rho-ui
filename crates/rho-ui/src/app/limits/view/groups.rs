@@ -122,14 +122,15 @@ fn complete(sample: &LimitsSample) -> Option<Vec<&LimitsWindow>> {
         if let Some(at) = window.observed_at_unix {
             DateTime::from_timestamp(at, 0)?;
         }
-        // Anonymous account numbers are local to one reading. They cannot
+        // Anonymous and subscription account numbers are local to one reading. They cannot
         // establish that another machine is reporting the same window.
         let anonymous = window.label.strip_prefix("Account ").is_some_and(|rest| {
             rest.split(" / ")
                 .next()
                 .is_some_and(|n| n.parse::<u32>().is_ok())
         });
-        if anonymous
+        if window.proxy.is_some()
+            || anonymous
             || window.label.trim().is_empty()
             || !window.remaining_percent?.is_finite()
             || !matches!(
@@ -205,7 +206,13 @@ mod tests {
         window.remaining_percent = Some(0.);
         window.resets_at_unix = Some(1000);
         let sample = LimitsSample::new(LimitsOrigin::Live, 500, vec![window]);
-        let changes: [fn(&mut LimitsSample); 8] = [
+        let changes: [fn(&mut LimitsSample); 9] = [
+            |s| {
+                s.windows[0].proxy = Some(rho_ui_core::LimitsProxyWindow::new(
+                    rho_ui_core::LimitsProxyProvider::Codex,
+                    std::num::NonZeroUsize::MIN,
+                ));
+            },
             |s| s.windows[0].label = "Account 1 / Window 1".into(),
             |s| s.partial = true,
             |s| s.origin = LimitsOrigin::Unknown,

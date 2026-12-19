@@ -1,6 +1,7 @@
 //! One visit to Limits. The session or draft remains alive behind it, but is
 //! not on screen for marking messages seen. The visit owns all reads.
 
+mod subscriptions;
 mod usage;
 mod view;
 
@@ -40,6 +41,7 @@ enum State {
 }
 
 struct Source {
+    subscriptions: Option<subscriptions::Summary>,
     instance: u64,
     row: Rc<ProviderLimit>,
     refresh: Option<Task<()>>,
@@ -52,6 +54,9 @@ impl Source {
         // index must not inherit a click begun on an older reading.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            subscriptions: row
+                .sample()
+                .and_then(|sample| subscriptions::Summary::new(&sample.windows)),
             instance: NEXT.fetch_add(1, Ordering::Relaxed),
             row: Rc::new(row),
             refresh: None,

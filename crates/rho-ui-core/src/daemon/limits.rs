@@ -56,8 +56,12 @@ impl std::fmt::Debug for ProviderLimit {
 
 impl ProviderLimit {
     fn from_section(daemon: &Daemon, mut section: LimitsSection) -> Self {
+        let monitor = is_monitor(&section);
         if let Some(sample) = &mut section.sample {
             for window in &mut sample.windows {
+                if !monitor {
+                    window.proxy = None;
+                }
                 if window
                     .remaining_percent
                     .is_some_and(|p| !(0.0..=100.0).contains(&p))
@@ -310,10 +314,11 @@ fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
         && row.id.as_str() != "monitor-unavailable"
         && row.sample.as_ref().is_none_or(|sample| {
             sample.windows.iter().all(|window| {
-                if window
-                    .note
-                    .as_deref()
-                    .is_some_and(|note| !monitor_status(note))
+                if window.proxy.is_some()
+                    || window
+                        .note
+                        .as_deref()
+                        .is_some_and(|note| !monitor_status(note))
                 {
                     return false;
                 }
