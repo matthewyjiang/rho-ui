@@ -781,7 +781,6 @@ pub(crate) fn fold_row(
     let row = row_frame(cx)
         .id(SharedString::from(format!("rail-fold-{key}")))
         .test_support()
-        .group(FOLD_GROUP)
         .aria_label(SharedString::from(label.clone()))
         .text_color(faint(cx))
         .cursor_pointer()
@@ -791,6 +790,7 @@ pub(crate) fn fold_row(
         .child(div().min_w_0().truncate().child(label))
         .child(clock(format!("rail-fold-{key}-time"), last, FOLD_GROUP, cx));
     on_rail(Some(Dot::Folded), ends, cx)
+        .group(FOLD_GROUP)
         .child(div().flex_1().min_w_0().child(row))
         .into_any_element()
 }
