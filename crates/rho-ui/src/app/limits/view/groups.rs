@@ -211,7 +211,7 @@ mod tests {
                 s.windows[0].proxy = Some(rho_ui_core::LimitsProxyWindow::new(
                     rho_ui_core::LimitsProxyProvider::Codex,
                     std::num::NonZeroUsize::MIN,
-                ))
+                ));
             },
             |s| s.windows[0].label = "Account 1 / Window 1".into(),
             |s| s.partial = true,
