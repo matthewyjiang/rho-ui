@@ -61,6 +61,32 @@ fn link_after_first_list(ui: &mut Harness, old: &SessionKey) -> PullRequestId {
     pr
 }
 
+/// The rail's times show only while the pointer is on their row: with it
+/// off the rail, neither a card's nor the fold's shows, and on the card's
+/// row, its time does, which says `failed`, the card's time, in full, to
+/// the second rho saved, on its own hover.
+fn times_show_on_hover(ui: &mut Harness, failed: chrono::DateTime<chrono::Utc>) {
+    ui.act(|window, _| {
+        for time in ["card-n-test-time", "rail-fold-card-n-pr-102-time"] {
+            assert!(!is_visible(window, time), "{time} shows off hover");
+        }
+    });
+    ui.act(|window, cx| {
+        let row = window.find(line("card-n-test", 0)).bounds().center();
+        window.pointer_move(row, None, cx);
+    });
+    ui.frame();
+    ui.act(|window, cx| {
+        assert!(
+            is_visible(window, "card-n-test-time"),
+            "the row shows its time"
+        );
+        let time = window.find("card-n-test-time");
+        assert_eq!(time.label(), Some(time::stamp(failed).as_str()));
+        window.pointer_move(time.bounds().center(), None, cx);
+    });
+}
+
 /// A conversation opened again shows its cards as rho saved them: each at
 /// the time it happened, to the second, as rho's file keeps it; one row
 /// for each event a card tells of, each as urgent and in the tone rho gives
@@ -132,7 +158,7 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
                 .iter()
                 .all(|card| (0..card.items.len()).all(|n| is_visible(window, line(&key(card), n))))
     });
-    ui.act(|window, cx| {
+    ui.act(|window, _| {
         for card in &shown {
             let past = line(&key(card), card.items.len());
             assert!(
@@ -148,12 +174,9 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
                 card.id
             );
         }
-        // Its time says it in full, to the second rho saved, on hover.
-        let time = window.find("card-n-test-time");
-        let failed = cards[0].1.arrived().expect("a replayed time");
-        assert_eq!(time.label(), Some(time::stamp(failed).as_str()));
-        window.pointer_move(time.bounds().center(), None, cx);
     });
+    let failed = cards[0].1.arrived().expect("a replayed time");
+    times_show_on_hover(&mut ui, failed);
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.frame();
     ui.shot("replayed");

@@ -101,8 +101,12 @@ const STACKED_DOTS: usize = 4;
 /// rest as "other": three keep the line short in the mockup's measure.
 const TALLY_KINDS: usize = 3;
 
-/// The group a card's hover shows its chevron and its links through.
+/// The group a card's hover shows its chevron, its links and its time
+/// through.
 const CARD_GROUP: &str = "rail-card";
+
+/// The group a fold row's hover shows its time through.
+const FOLD_GROUP: &str = "rail-fold";
 
 /// What sits on the rail: a card rho sent, or a user message the person
 /// didn't write.
@@ -677,7 +681,7 @@ fn line_row(
         }))
         .children(chevron)
         .when(n == 0, |row| {
-            row.child(clock(format!("{key}-time"), card.arrived, cx))
+            row.child(clock(format!("{key}-time"), card.arrived, CARD_GROUP, cx))
         })
         .when_some(toggle.on_toggle(), |row, on_toggle| {
             row.cursor_pointer()
@@ -784,8 +788,9 @@ pub(crate) fn fold_row(
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(stack)
         .child(div().min_w_0().truncate().child(label))
-        .child(clock(format!("rail-fold-{key}-time"), last, cx));
+        .child(clock(format!("rail-fold-{key}-time"), last, FOLD_GROUP, cx));
     on_rail(Some(Dot::Folded), ends, cx)
+        .group(FOLD_GROUP)
         .child(div().flex_1().min_w_0().child(row))
         .into_any_element()
 }
@@ -873,17 +878,21 @@ fn hovered(cx: &App) -> Hsla {
     cx.theme().muted.opacity(0.5)
 }
 
-/// A time as the rail and the messages show it, small and faint, which
-/// says it in full on hover, and to a screen reader; nothing for an entry
-/// with no time. `id` is the element's, which its tooltip needs.
+/// A time as the rail and the messages show it, small and faint, shown
+/// only while the pointer is on its `group`; it says it in full on its own
+/// hover, and to a screen reader. Nothing for an entry with no time. `id`
+/// is the element's, which its tooltip needs.
 pub(crate) fn clock(
     id: impl Into<SharedString>,
     at: Option<DateTime<Utc>>,
+    group: &'static str,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     div()
         .id(id.into())
         .test_support()
+        .opacity(0.)
+        .group_hover(group, |style| style.opacity(1.))
         .flex_none()
         .ml_auto()
         .pl_2()
