@@ -2179,16 +2179,10 @@ impl SidebarView {
 
     /// What isn't right with each machine, then why any remote machine's
     /// repositories couldn't be read, then what each rho needs, then
-    /// Settings, Limits and the local Rho's version.
+    /// Settings and Limits.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let line = IconLine::of(rems(0.75), window, cx);
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let muted = cx.theme().muted_foreground;
         let machines = self.machines.read(cx);
-        let version = match machines.status(&MachineId::local()) {
-            Some(MachineStatus::Ready { version, .. }) => Some(format!("Rho {version}")),
-            _ => None,
-        };
         let offers = self.render_offers(cx);
         let mut troubles: Vec<AnyElement> = Vec::new();
         for (machine, status, refused) in machines.troubles() {
@@ -2241,16 +2235,7 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
-                    .child(self.limits_button(cx))
-                    .child(div().flex_1())
-                    .children(version.map(|version| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(muted)
-                            .on_icon_line(line)
-                            .child(version)
-                    })),
+                    .child(self.limits_button(cx)),
             )
     }
 }
