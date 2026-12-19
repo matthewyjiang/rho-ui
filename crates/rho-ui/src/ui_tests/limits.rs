@@ -382,6 +382,10 @@ mod subscriptions {
         next.failure = Some(rho_ui_core::LimitsFailure::Unavailable);
         ui.fake().answer_limits(vec![next]);
         ui.click("limits-local-0-Codex");
+        ui.wait_until("open before refresh", |w, _, _| {
+            w.find("limits-local-0-Codex").expanded() == Some(true)
+                && is_visible(w, "limits-local-0-original-4")
+        });
         ui.click("limits-refresh");
         ui.wait_until("replacement from the monitor", |w, _, _| {
             w.find("limits-local-0-Codex").expanded() == Some(false)

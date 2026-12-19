@@ -29,11 +29,11 @@ fn provider(id: LimitsProxyProvider) -> Option<Provider> {
     }
 }
 
-fn recognized(id: LimitsProxyKind) -> Option<Kind> {
-    match id {
-        LimitsProxyKind::Weekly => Some(Kind::Weekly),
-        LimitsProxyKind::WeeklyFable => Some(Kind::WeeklyFable),
-        LimitsProxyKind::FiveHour => Some(Kind::FiveHour),
+fn comparable(service: Provider, scope: Option<LimitsProxyKind>) -> Option<Kind> {
+    match (service, scope?) {
+        (Provider::Claude | Provider::Codex, LimitsProxyKind::Weekly) => Some(Kind::Weekly),
+        (Provider::Claude | Provider::Codex, LimitsProxyKind::FiveHour) => Some(Kind::FiveHour),
+        (Provider::Claude, LimitsProxyKind::WeeklyFable) => Some(Kind::WeeklyFable),
         _ => None,
     }
 }
@@ -88,7 +88,8 @@ impl Summary {
                     .enumerate()
                     .filter_map(|(i, w)| {
                         let proxy = w.proxy?;
-                        (provider(proxy.provider) == Some(service)).then_some((i, proxy))
+                        (provider(proxy.provider) == Some(service))
+                            .then(|| (i, proxy, comparable(service, proxy.kind)))
                     })
                     .collect();
                 groups.push(Group::new(service, &entries, windows));
@@ -104,16 +105,16 @@ impl Summary {
 impl Group {
     fn new(
         provider: Provider,
-        entries: &[(usize, LimitsProxyWindow)],
+        entries: &[(usize, LimitsProxyWindow, Option<Kind>)],
         windows: &[LimitsWindow],
     ) -> Self {
         let mut accounts = HashSet::new();
         // A duplicate on one account makes that whole kind ambiguous.
         let mut seen = HashSet::new();
         let mut ambiguous = HashSet::new();
-        for (_, entry) in entries {
+        for &(_, entry, scope) in entries {
             accounts.insert(entry.account);
-            if let Some(kind) = entry.kind.and_then(recognized) {
+            if let Some(kind) = scope {
                 if !seen.insert((entry.account, kind)) {
                     ambiguous.insert(kind);
                 }
@@ -121,12 +122,8 @@ impl Group {
         }
         let mut rows = Vec::new();
         let mut emitted = HashSet::new();
-        for &(index, entry) in entries {
-            let Some(kind) = entry
-                .kind
-                .and_then(recognized)
-                .filter(|k| !ambiguous.contains(k))
-            else {
+        for &(index, _, scope) in entries {
+            let Some(kind) = scope.filter(|k| !ambiguous.contains(k)) else {
                 rows.push(Row::Individual(index));
                 continue;
             };
@@ -135,8 +132,8 @@ impl Group {
             }
             let originals: Vec<_> = entries
                 .iter()
-                .filter(|(_, e)| e.kind.and_then(recognized) == Some(kind))
-                .map(|&(index, e)| Original {
+                .filter(|(_, _, k)| *k == Some(kind))
+                .map(|&(index, e, _)| Original {
                     index,
                     weight: e.estimated_weight,
                 })
@@ -210,8 +207,11 @@ mod tests {
     /// kind individual while preserving untyped rows and independent kinds.
     #[test]
     fn ambiguous_windows() {
-        let mut future = reading(3, Weekly, Some(10.), 1);
-        future.proxy.as_mut().unwrap().provider = LimitsProxyProvider::Unknown;
+        let other = |service, scope| {
+            let mut window = reading(3, scope, Some(10.), 1);
+            window.proxy.as_mut().unwrap().provider = service;
+            window
+        };
         let windows = [
             reading(1, Weekly, Some(10.), 1),
             LimitsWindow::new("Claude 1 / Weekly".into()),
@@ -219,11 +219,17 @@ mod tests {
             reading(1, Weekly, Some(10.), 1),
             reading(2, FiveHour, Some(10.), 1),
             reading(1, LimitsProxyKind::Unknown, Some(10.), 1),
-            future,
+            other(LimitsProxyProvider::Unknown, Weekly),
+            other(LimitsProxyProvider::Mistral, Weekly),
+            other(LimitsProxyProvider::Codex, WeeklyFable),
         ];
         let result = Summary::new(&windows).expect("known subscriptions");
         assert_eq!(result.ungrouped, [1, 6]);
-        let group = &result.groups[0];
+        let [group, mistral, codex] = result.groups.as_slice() else {
+            panic!("three recognized providers")
+        };
+        assert!(matches!(mistral.rows.as_slice(), [Row::Individual(7)]));
+        assert!(matches!(codex.rows.as_slice(), [Row::Individual(8)]));
         assert_eq!(group.accounts, 2);
         assert!(matches!(
             &group.rows[..],
