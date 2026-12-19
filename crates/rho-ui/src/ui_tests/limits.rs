@@ -267,3 +267,148 @@ fn late_refresh_after_leaving() {
     });
     ui.act(|w, _| assert!(!is_usable(w, "limits-refresh")));
 }
+
+mod subscriptions {
+    use super::*;
+    use rho_ui_core::{
+        LimitsProxyKind as Kind, LimitsProxyProvider as Provider, LimitsProxyWindow,
+    };
+    use std::num::{NonZeroU8, NonZeroUsize};
+
+    fn monitor(claude: [u8; 2], codex: [u8; 2]) -> LimitsSection {
+        use Kind::{FiveHour, Weekly, WeeklyFable};
+        use Provider::{Claude, Codex, Mistral};
+        let weekly = Some(Weekly);
+        let fable = Some(WeeklyFable);
+        let windows = [
+            (Claude, 1, weekly, claude[0], "Claude 1 / Weekly", 99., 8685),
+            (Claude, 1, fable, 0, "Claude 1 / Weekly Fable", 100., 8745),
+            (Claude, 2, weekly, claude[1], "Claude 2 / Weekly", 95., 6045),
+            (Claude, 2, fable, 0, "Claude 2 / Weekly Fable", 91., 6105),
+            (Codex, 3, weekly, codex[0], "Codex 3 / Weekly", 0., 1455),
+            (Codex, 4, weekly, codex[1], "Codex 4 / Weekly", 29., 7485),
+            (Codex, 4, Some(FiveHour), 0, "Codex 4 / 5-hour", 74., 225),
+            (Mistral, 5, None, 0, "Mistral 5 / Monthly", 99., 19605),
+            (Mistral, 5, None, 0, "Mistral 5 / Monthly (2)", 100., 20085),
+        ]
+        .into_iter()
+        .map(|(provider, number, kind, factor, label, left, minutes)| {
+            let mut window = LimitsWindow::new(label.to_owned());
+            window.remaining_percent = Some(left);
+            window.resets_at_unix = Some(1_797_585_300 + 60 * minutes);
+            let mut proxy =
+                LimitsProxyWindow::new(provider, NonZeroUsize::new(number).expect("account"));
+            proxy.kind = kind;
+            proxy.estimated_weight = NonZeroU8::new(factor);
+            window.proxy = Some(proxy);
+            window
+        })
+        .collect();
+        let mut reading = anonymous();
+        reading.refreshable = true;
+        reading.sample = Some(LimitsSample::new(
+            LimitsOrigin::Cached,
+            1_797_585_300,
+            windows,
+        ));
+        reading
+    }
+
+    fn different_plans() -> (Harness, FakeDaemon, LimitsSectionId) {
+        let local = FakeDaemon::start(Script::default());
+        let remote = FakeDaemon::start(Script::default());
+        let row = monitor([5, 10], [10, 1]);
+        local.answer_limits(vec![row.clone()]);
+        remote.answer_limits(vec![monitor([0, 0], [1, 5])]);
+        let DaemonTarget::Socket(socket) = remote.target() else {
+            unreachable!()
+        };
+        let mut machines = Machines::default();
+        machines
+            .settings
+            .machines
+            .push(RemoteMachine::new("Studio"));
+        machines.remote_sockets.push(("Studio".into(), socket));
+        let mut ui = Harness::open_with("plans", local.target(), Some(local), machines);
+        ui.act(|w, cx| Theme::change(ThemeMode::Light, Some(w), cx));
+        ui.click("open-limits");
+        (ui, remote, row.id)
+    }
+
+    /// Matching percentages alone cannot collapse two monitors whose plans
+    /// differ, or let a replacement inherit an open disclosure.
+    #[test]
+    fn weights_belong_to_the_reading() {
+        let (mut ui, remote, monitor_id) = different_plans();
+        ui.wait_until("separate monitors", |w, _, _| {
+            is_visible(w, "limits-local-0-summary-4") && is_visible(w, "limits-Studio-0-summary-4")
+        });
+        ui.shot("both");
+        ui.click("limits-filter");
+        click_menu_item(&mut ui, "local");
+        ui.wait_until("only local windows", |w, _, _| {
+            is_visible(w, "limits-local-0-summary-6") && !is_visible(w, "limits-Studio-0-summary-4")
+        });
+        ui.shot("wide");
+        ui.click("limits-local-0-Codex");
+        ui.wait_until("original", |w, _, _| {
+            is_visible(w, "limits-local-0-original-4")
+        });
+        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.shot("expanded");
+        ui.click("limits-local-0-Claude");
+        ui.click("limits-local-0-Mistral");
+        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.shot("all");
+        ui.click("limits-local-0-Claude");
+        ui.click("limits-local-0-Mistral");
+        scale_window(&mut ui, 100, (720., 640.));
+        ui.act(|w, cx| Theme::change(ThemeMode::Dark, Some(w), cx));
+        ui.settle();
+        ui.toggle_pane("toggle-sidebar");
+        ui.shot("narrow-open");
+        ui.click("limits-local-0-Codex");
+        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.shot("narrow");
+        let snapshot = LimitsReadParams::snapshot(LimitsScope::Stored);
+        for f in [ui.fake(), &remote] {
+            assert_eq!(f.limits_reads(), std::slice::from_ref(&snapshot));
+        }
+        let mut next = monitor([0, 0], [1, 0]);
+        let sample = next.sample.as_mut().expect("sample");
+        sample.windows[0].remaining_percent = None;
+        sample.windows[0].note = Some("unknown".into());
+        sample.partial = true;
+        next.failure = Some(rho_ui_core::LimitsFailure::Unavailable);
+        ui.fake().answer_limits(vec![next]);
+        ui.click("limits-local-0-Codex");
+        ui.click("limits-refresh");
+        ui.wait_until("replacement from the monitor", |w, _, _| {
+            w.find("limits-local-0-Codex").expanded() == Some(false)
+        });
+        ui.click("limits-local-0-Codex");
+        ui.wait_until(
+            "both original readings despite missing weight",
+            |w, _, _| {
+                is_visible(w, "limits-local-0-original-4")
+                    && is_visible(w, "limits-local-0-original-5")
+            },
+        );
+        ui.act(|w, cx| w.hover("source-limits-local-0", cx));
+        ui.shot("missing");
+        ui.click("limits-local-0-Codex");
+        ui.click("limits-local-0-Claude");
+        ui.wait_until("unknown account stays visible", |w, _, _| {
+            is_visible(w, "limits-local-0-original-0")
+        });
+        ui.shot("partial");
+        assert_eq!(
+            ui.fake().limits_reads(),
+            [
+                snapshot.clone(),
+                LimitsReadParams::refresh(LimitsScope::Stored, monitor_id)
+            ]
+        );
+        assert_eq!(remote.limits_reads(), [snapshot]);
+    }
+}

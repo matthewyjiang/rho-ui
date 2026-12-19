@@ -34,7 +34,8 @@ const ACCOUNT: &str = "bridge-token/devbox";
 fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
     use rho_ui_core::{
         fake_daemon::{LimitsSection, LimitsSectionId},
-        LimitsError, LimitsOrigin, LimitsSample, LimitsWindow,
+        LimitsError, LimitsOrigin, LimitsProxyProvider, LimitsProxyWindow, LimitsSample,
+        LimitsWindow,
     };
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::set_up(&fake, TOKEN);
@@ -91,6 +92,19 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
                 assert_eq!(answer.unwrap_err(), LimitsError::Denied);
             }
         }
+        let mut named = LimitsWindow::new("Account 1 / Window 1".into());
+        named.proxy = Some(LimitsProxyWindow::new(
+            LimitsProxyProvider::Codex,
+            std::num::NonZeroUsize::MIN,
+        ));
+        proxy.sample = Some(LimitsSample::new(LimitsOrigin::Cached, 10, vec![named]));
+        fake.answer_limits(vec![proxy]);
+        assert_eq!(row.refresh().await.unwrap_err(), LimitsError::Denied);
+        assert!(relay
+            .cliproxyapi_limits()
+            .await
+            .expect("no quota")
+            .is_none());
         fake.answer_limits(vec![]);
         assert!(row.refresh().await.expect("access lost").is_none());
     });
