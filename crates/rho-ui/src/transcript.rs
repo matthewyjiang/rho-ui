@@ -2116,9 +2116,7 @@ fn hover_time(
     at: chrono::DateTime<chrono::Utc>,
     cx: &App,
 ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
-    rail::clock(format!("{kind}-{ix}-time"), Some(at), cx)
-        .opacity(0.)
-        .group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
+    rail::clock(format!("{kind}-{ix}-time"), Some(at), MESSAGE_GROUP, cx)
 }
 
 /// A wake no card above explains ([`Transcript::is_explained_wake`]),
