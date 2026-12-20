@@ -16,7 +16,7 @@ use gpui_kit::component::{
     text::{
         markdown_ast as mdast, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextViewState,
     },
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
@@ -436,6 +436,7 @@ impl Render for Viewer {
                     .child(
                         h_flex().w_full().child(
                             button("video-play", "Play", Lucide::Play)
+                                .disabled(!self.connected(cx))
                                 .max_w_full()
                                 .label(format!(
                                     "Play {}",
