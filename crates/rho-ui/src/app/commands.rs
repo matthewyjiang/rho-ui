@@ -21,7 +21,15 @@ impl RhoApp {
     pub(super) fn has_prompt(&self, cx: &App) -> bool {
         self.limits.is_none()
             && match &self.pane {
-                Pane::Draft(view) => view.read(cx).has_prompt(),
+                Pane::Draft(view) => {
+                    let draft = view.read(cx);
+                    draft.has_prompt()
+                        && self
+                            .onboarding
+                            .read(cx)
+                            .journey(&draft.cwd().machine)
+                            .is_none()
+                }
                 Pane::Session(view) => view.read(cx).has_prompt(),
                 Pane::Empty => false,
             }

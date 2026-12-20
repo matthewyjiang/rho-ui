@@ -286,6 +286,7 @@ gpui_kit::assets::icon_assets!(
         Bell,
         // The right panel's Context surface.
         Gauge,
+        Keyboard,
         // The transcript's handoff notice.
         ArrowRightLeft,
         // Settings → Plugins.

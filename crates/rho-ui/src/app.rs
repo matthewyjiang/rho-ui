@@ -3858,20 +3858,6 @@ impl RhoApp {
             .key_context("RhoApp")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &crate::NewLead, window, cx| this.new_lead(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &crate::ShowCommands, window, cx| {
-                this.show_commands(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
-                this.filter_sessions(window, cx);
-            }))
-            .when(self.has_prompt(cx), |root| {
-                root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
-                    this.focus_pane(window, cx);
-                }))
-            })
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
@@ -3913,6 +3899,21 @@ impl Render for RhoApp {
         if let Some(onboarding) = self.render_window_onboarding(window, cx) {
             return root.child(onboarding).into_any_element();
         }
+        let root = root
+            .on_action(
+                cx.listener(|this, _: &crate::NewLead, window, cx| this.new_lead(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::ShowCommands, window, cx| {
+                this.show_commands(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
+                this.filter_sessions(window, cx);
+            }))
+            .when(self.has_prompt(cx), |root| {
+                root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
+                    this.focus_pane(window, cx);
+                }))
+            });
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();
         let rem = f32::from(window.rem_size());
         let row = f32::from(window.viewport_size().width) / rem;
