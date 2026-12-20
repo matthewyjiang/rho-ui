@@ -89,7 +89,7 @@ fn split_from(text: &str, mut starts: Vec<usize>) -> Vec<&str> {
     let mut list: Option<usize> = None;
     let mut after_blank = false;
     // Whether a part starts at the first line of the block being read.
-    let mut starts_part = false;
+    let mut starts_part = resume != 0;
     // The line of text before the one being read.
     let mut above = "";
     // Whether an HTML block has started, after which no part does.
@@ -684,6 +684,13 @@ mod tests {
 
     #[test]
     fn streaming_keeps_the_same_breaks_as_opening_the_reply() {
+        // The next chunk turns the final line into another list item
+        // and underlines it, undoing both breaks at once.
+        let long = paragraph(PART_BYTES);
+        let before = format!("{long}\n\n- ```\n  {long}\n\n1");
+        let after = format!("{before}. Item\n---\n");
+        assert_eq!(resplit(&after, split(&before).into_iter()), split(&after));
+
         let prefix = reply(&["First ", "See [docs] ", "Third "]);
         let endings = blocks_with_blank_lines()
             .into_iter()
