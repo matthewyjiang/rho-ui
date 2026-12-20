@@ -279,6 +279,10 @@ impl Selection {
         }
     }
 
+    pub(crate) fn same_pr(&self, other: &Self) -> bool {
+        same(self.id(), other.id())
+    }
+
     pub(crate) fn which(&self) -> Which {
         match self {
             Self::Branch(_) => Which::Branch,
@@ -706,11 +710,20 @@ impl PullRequests {
             self.show.again();
         }
         let machine = shown.session.machine.clone();
+        // The branch route can now name a different PR than the one that
+        // armed the timer, even in the same session.
+        let missing = self
+            .summary(&shown)
+            .is_some_and(|pr| self.detail(&machine, &pr.id).is_none());
         self.shown = Some(shown);
         // Who comments on it.
         self.forges
             .update(cx, |forges, cx| forges.ensure_checked(&machine, cx));
-        self.show_when_due(cx);
+        if missing {
+            self.show_now(cx);
+        } else {
+            self.show_when_due(cx);
+        }
         cx.notify();
     }
 

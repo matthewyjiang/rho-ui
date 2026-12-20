@@ -7884,6 +7884,19 @@ fn a_pull_request_conversation_takes_a_comment() {
     ui.click("pull-request-comment-box");
     ui.act(|window, cx| window.input("Thanks!", cx));
     ui.shot("written");
+    let branch = ui.fake().pull_requests(&key.id).branch;
+    ui.fake().edit_pull_requests(&key.id, |set| {
+        set.branch.as_mut().unwrap().lookup = BranchLookup::Looking;
+    });
+    ui.wait_until("rediscovering the branch", |window, _, _| {
+        !is_visible(window, "pull-request-title")
+    });
+    ui.fake()
+        .edit_pull_requests(&key.id, |set| set.branch = branch);
+    ui.wait_until("the same PR", |window, _, _| {
+        shows_pr(window, "Add widgets")
+    });
+    ui.act(to_the_end);
     let fresh = fresh_shows(ui.fake(), &key);
     ui.click("pull-request-comment");
     ui.wait_for_daemon("the comment", |fake| last_action(fake).is_some());

@@ -85,7 +85,9 @@ impl PullRequests {
                     (None, Some(why)) => Seen::Nothing(why),
                     (None, None) => Seen::Looking,
                 };
-                let link = set.branch_pull_request().and_then(|pr| set.link(&pr.id));
+                let link = set
+                    .branch_pull_request()
+                    .and_then(|pr| set.linked.iter().find(|link| super::same(&pr.id, &link.id)));
                 (seen, branch.trouble.as_ref(), link)
             }
             Which::Linked(id) => {

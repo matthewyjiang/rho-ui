@@ -61,6 +61,7 @@ fn linked_prs_open_by_identity_and_back_keeps_the_search() {
         menu_labels(window).contains(&"Open".to_owned())
     });
     ui.shot("menu");
+    check_agent_filter(&mut ui);
     click_menu_item(&mut ui, "Open");
     ui.click("pr-layout");
     ui.wait_until("only open PRs", |window, _, _| {
@@ -168,4 +169,17 @@ fn add_links(ui: &Harness, key: &SessionKey) -> PullRequestId {
         ];
     });
     id
+}
+
+fn check_agent_filter(ui: &mut Harness) {
+    click_menu_item(ui, "In progress");
+    ui.wait_until("only agent links", |window, _, _| {
+        is_visible(window, OTHER) && !is_visible(window, WIDGET)
+    });
+    ui.click("pr-filter");
+    click_menu_item(ui, "Clear filters");
+    ui.wait_until("manual link restored", |window, _, _| {
+        is_visible(window, WIDGET)
+    });
+    ui.click("pr-filter");
 }

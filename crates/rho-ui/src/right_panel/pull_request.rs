@@ -182,19 +182,30 @@ impl PullRequestSurface {
             return;
         };
         let prs = self.prs.read(cx);
-        if prs.of(&self.session).is_some() {
-            self.select(prs.target(&self.session, selected.id()), cx);
+        let Some(set) = prs.of(&self.session) else {
+            return;
+        };
+        if matches!(selected, Selection::Branch(_))
+            && set
+                .branch
+                .as_ref()
+                .is_none_or(|branch| matches!(branch.lookup, rho_ui_core::BranchLookup::Looking))
+        {
+            return;
         }
+        self.select(prs.target(&self.session, selected.id()), cx);
     }
 
     fn select(&mut self, target: Option<Selection>, cx: &mut Context<'_, Self>) {
         if target == self.selected {
             return;
         }
+        if !matches!((&self.selected, &target), (Some(old), Some(new)) if old.same_pr(new)) {
+            self.link_form = None;
+            self.pr = PrState::default();
+            self.page = PageScroll::new(cx.entity_id(), cx);
+        }
         self.selected = target;
-        self.link_form = None;
-        self.pr = PrState::default();
-        self.page = PageScroll::new(cx.entity_id(), cx);
         self.watch(cx);
     }
 

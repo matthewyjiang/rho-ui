@@ -3342,11 +3342,10 @@ impl SessionView {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
                 let key = self.key();
-                let set = self.prs.as_ref().and_then(|(prs, _)| prs.read(cx).of(&key));
-                let linked = set.is_some_and(|set| {
-                    set.link(&id).is_some()
-                        || set.branch_pull_request().is_some_and(|pr| pr.id == id)
-                });
+                let linked = self
+                    .prs
+                    .as_ref()
+                    .is_some_and(|(prs, _)| prs.read(cx).target(&key, &id).is_some());
                 if !linked {
                     cx.open_url(&url);
                     return;

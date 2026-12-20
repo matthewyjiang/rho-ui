@@ -135,7 +135,7 @@ impl Overview {
         window.focus(&self.search.focus_handle(cx), cx);
     }
 
-    fn new(window: &mut Window, cx: &mut Context<'_, PullRequestSurface>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<'_, PullRequestSurface>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a linked PR"));
         let events = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {

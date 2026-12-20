@@ -111,9 +111,9 @@ pub(super) fn toolbar(
                 .tooltip("Back to pull requests")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.back(cx);
-                    if let Some(overview) = &this.overview {
-                        overview.focus(window, cx);
-                    }
+                    this.overview
+                        .get_or_insert_with(|| super::overview::Overview::new(window, cx))
+                        .focus(window, cx);
                 })),
         )
         .pr_3()
