@@ -1,8 +1,10 @@
 //! The Agents surface's view: it reads the sidebar's rows and the PRs each
 //! time it draws, and keeps its folded part's state.
 
+mod lead;
+
 use super::parts::{header_type, part, part_header, row};
-use super::{sections, Agent, Part, Stage};
+use super::{Agent, Part, Stage};
 use crate::right_panel::{message, Surface};
 use rho_ui_core::Kind;
 
@@ -39,6 +41,19 @@ struct Rows {
     finished_count: usize,
 }
 
+impl Rows {
+    fn push(&mut self, stage: Stage, row: AnyElement) {
+        match stage {
+            Stage::NeedsYou => self.needs_you.push(row),
+            Stage::InProgress => self.in_progress.push(row),
+            Stage::Finished => {
+                self.finished_count += 1;
+                self.finished.push(row);
+            }
+        }
+    }
+}
+
 /// Whether a folded part shows its rows, and its header, a Tab stop. It
 /// lives as long as its tab: the panel keeps a session's tabs while the app
 /// runs, unless the user closes one.
@@ -65,6 +80,8 @@ pub(in crate::right_panel) struct AgentsSurface {
     sidebar: Entity<SidebarView>,
     prs: Entity<PullRequests>,
     finished: Folded,
+    filters: lead::Filters,
+    board: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -86,6 +103,8 @@ impl AgentsSurface {
             sidebar,
             prs,
             finished: Folded::new(cx),
+            filters: lead::Filters::default(),
+            board: false,
             _subscriptions: subscriptions,
         }
     }
@@ -119,6 +138,15 @@ impl AgentsSurface {
         self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx));
     }
 
+    fn agent_state(agent: &Agent, row_id: &SharedString, cx: &App) -> Option<AnyElement> {
+        match agent.pr {
+            Some(pr) => Some(sidebar::rollup_line(row_id, pr.rollup, cx.theme())),
+            None => agent
+                .status
+                .map(|status| sidebar::status_mark(row_id, status, cx.theme())),
+        }
+    }
+
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
     /// is doing, as a child's row in the sidebar says them. It opens the
     /// agent.
@@ -129,12 +157,7 @@ impl AgentsSurface {
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
-        let state = match agent.pr {
-            Some(pr) => Some(sidebar::rollup_line(&row_id, pr.rollup, cx.theme())),
-            None => agent
-                .status
-                .map(|status| sidebar::status_mark(&row_id, status, cx.theme())),
-        };
+        let state = Self::agent_state(agent, &row_id, cx);
         let id = agent.id.clone();
         row(&row_id, ends, agent.title.clone(), marks, state, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
@@ -150,42 +173,58 @@ impl AgentsSurface {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
         let mut rows = Rows::default();
-        let tree = (self.kind == Kind::Lead)
-            .then(|| list.lead_tree(&self.session))
-            .flatten();
-        let mut agents: Vec<Agent> = list
-            .agents_of(&self.session)
-            .filter_map(|row| Agent::of(row, prs))
-            .collect();
+        let lead = self.kind == Kind::Lead;
+        let tree = lead.then(|| list.lead_tree(&self.session)).flatten();
         if let Some(tree) = &tree {
-            agents.retain(|agent| agent.child.is_delegated());
             rows.needs_you.extend(
                 tree.asks
                     .iter()
+                    .filter(|line| {
+                        !self.filters.active()
+                            || Agent::of(list.row_at(line.row), prs)
+                                .is_some_and(|agent| self.filters.matches(&agent, prs))
+                    })
                     .map(|&line| Self::render_ask(list, line, cx)),
             );
-            let streams = |streams: &[Stream]| -> Vec<AnyElement> {
-                streams
-                    .iter()
-                    .flat_map(|stream| Self::stream_rows(list, stream, prs, cx))
-                    .collect()
-            };
-            rows.workstreams = streams(&tree.active);
-            rows.finished = streams(&tree.done);
-            rows.finished_count = tree.done.len();
-        }
-        for section in sections(&agents) {
-            let shown = section
-                .agents
-                .iter()
-                .map(|agent| Self::render_agent(agent, cx));
-            match section.stage {
-                Stage::NeedsYou => rows.needs_you.extend(shown),
-                Stage::InProgress => rows.in_progress.extend(shown),
-                Stage::Finished => {
-                    rows.finished_count += section.agents.len();
-                    rows.finished.extend(shown);
+            for stream in tree.active.iter().chain(&tree.done) {
+                let head = list.row_at(stream.row);
+                if self.board {
+                    for (row, parent) in std::iter::once((head, None)).chain(
+                        stream
+                            .workers
+                            .iter()
+                            .map(|&ix| (list.row_at(ix), Some(head))),
+                    ) {
+                        if let Some(agent) =
+                            Agent::of(row, prs).filter(|agent| self.filters.matches(agent, prs))
+                        {
+                            rows.push(agent.stage(), Self::card(&agent, parent, cx));
+                        }
+                    }
+                } else {
+                    let items = self.stream_rows(list, stream, prs, cx);
+                    if head.finished() && !items.is_empty() && !self.filters.active() {
+                        rows.finished_count += 1;
+                        rows.finished.extend(items);
+                    } else {
+                        rows.workstreams.extend(items);
+                    }
                 }
+            }
+        }
+        for row in list.agents_of(&self.session) {
+            if tree.is_some() && !row.is_delegated() {
+                continue;
+            }
+            if let Some(agent) =
+                Agent::of(row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
+            {
+                let item = if lead && self.board {
+                    Self::card(&agent, None, cx)
+                } else {
+                    Self::render_agent(&agent, cx)
+                };
+                rows.push(agent.stage(), item);
             }
         }
         rows
@@ -236,6 +275,7 @@ impl AgentsSurface {
     /// `stream`'s row, its rollup at its right, then its workers' rows, set
     /// in under it, each with its PR's number and what it comes to.
     fn stream_rows(
+        &self,
         list: &SessionList,
         stream: &Stream,
         prs: &PullRequests,
@@ -243,11 +283,36 @@ impl AgentsSurface {
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let head = list.row_at(stream.row);
-        let rollup = list.linked_rollup(stream, |id| prs.of(id));
-        let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
-        let head_row = Self::tree_row(head, glyph, rollup, cx);
-        let workers = stream.workers.iter().map(|&ix| {
-            let worker = list.row_at(ix);
+        let matches = |row| {
+            !self.filters.active()
+                || Agent::of(row, prs).is_some_and(|agent| self.filters.matches(&agent, prs))
+        };
+        let mut workers = stream
+            .workers
+            .iter()
+            .map(|&ix| list.row_at(ix))
+            .filter(|row| matches(row))
+            .peekable();
+        let head_row = if matches(head) {
+            let rollup = if self.filters.active() {
+                head.rollup(sidebar::pr_state(prs, &head.id))
+            } else {
+                list.linked_rollup(stream, |id| prs.of(id))
+            };
+            let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
+            Self::tree_row(head, glyph, rollup, cx)
+        } else if workers.peek().is_some() {
+            div()
+                .px_2()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(SharedString::from(head.display_title()))
+                .into_any_element()
+        } else {
+            return Vec::new();
+        };
+        let workers = workers.map(|worker| {
             let (lead, pr) = match prs.mark(&worker.id) {
                 Some(mark) => (
                     state_icon(&mark, theme).into_any_element(),
@@ -344,10 +409,32 @@ impl AgentsSurface {
     }
 }
 
-impl Render for AgentsSurface {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (window, cx) = (&*window, &*cx);
+impl AgentsSurface {
+    fn content(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let rows = self.rows(cx);
+        let lead = self.kind == Kind::Lead;
+        let filtered = lead && self.filters.active();
+        if rows.needs_you.is_empty()
+            && rows.workstreams.is_empty()
+            && rows.in_progress.is_empty()
+            && rows.finished.is_empty()
+        {
+            return message(
+                if filtered {
+                    "No matching agents."
+                } else {
+                    "No agents yet."
+                },
+                None,
+            );
+        }
+        if lead && self.board {
+            return div()
+                .size_full()
+                .overflow_y_scrollbar()
+                .child(lead::board(rows, cx))
+                .into_any_element();
+        }
         let open = [
             (Part::NeedsYou, rows.needs_you),
             (Part::Workstreams, rows.workstreams),
@@ -361,10 +448,13 @@ impl Render for AgentsSurface {
         });
         let mut parts: Vec<AnyElement> = open.collect();
         if rows.finished_count > 0 {
-            parts.push(self.render_folded(rows.finished_count, rows.finished, window, cx));
-        }
-        if parts.is_empty() {
-            return message("No agents yet.", None);
+            if filtered {
+                let id = Part::Finished.id();
+                let header = part_header(id, Part::Finished.label(), cx);
+                parts.push(part(id, header, Disclosure::Open, |_, _| rows.finished));
+            } else {
+                parts.push(self.render_folded(rows.finished_count, rows.finished, window, cx));
+            }
         }
         // Kit's scrollbar takes the scrolled element's ID: the list's, which
         // UI tests find, goes inside it.
@@ -379,6 +469,20 @@ impl Render for AgentsSurface {
             .size_full()
             .overflow_y_scrollbar()
             .child(list)
+            .into_any_element()
+    }
+}
+
+impl Render for AgentsSurface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let content = self.content(window, cx);
+        if self.kind != Kind::Lead {
+            return content;
+        }
+        v_flex()
+            .size_full()
+            .child(self.controls(cx))
+            .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }
 }
