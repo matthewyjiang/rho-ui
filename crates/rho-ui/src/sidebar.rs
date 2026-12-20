@@ -2235,6 +2235,9 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
+                    .when(!cfg!(target_family = "wasm"), |row| {
+                        row.child(commands_button())
+                    })
                     .child(self.limits_button(cx)),
             )
     }
@@ -2450,7 +2453,7 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
         .with_size(TOOL)
         .w_full()
         .icon(IconName::Search)
-        .label(format!("Search conversations for “{query}”"))
+        .label("Search conversations")
         .tooltip_with_action("Search sessions", &crate::SearchSessions, Some("RhoApp"))
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(SidebarEvent::SearchSessions {
@@ -2518,6 +2521,16 @@ fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {
         .accessibility_label("New lead")
         .tooltip("New lead")
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewLead)))
+}
+
+fn commands_button() -> Button {
+    Button::new("show-commands")
+        .ghost()
+        .with_size(CHROME)
+        .icon(Lucide::Keyboard)
+        .accessibility_label("Command palette")
+        .tooltip_with_action("Command palette", &crate::ShowCommands, Some("RhoApp"))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ShowCommands), cx))
 }
 
 fn settings_button(cx: &Context<'_, SidebarView>) -> Button {

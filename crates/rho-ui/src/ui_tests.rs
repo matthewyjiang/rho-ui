@@ -4297,6 +4297,57 @@ fn find_scrolls_to_a_match_deep_in_an_output() {
     ui.shot("found");
 }
 
+/// Commands take the keyboard from the prompt and give it back without
+/// losing text, whether dismissed or used to move to the sidebar.
+#[test]
+fn commands_return_to_the_unfinished_prompt() {
+    let mut ui = Harness::start(
+        "commands",
+        Script {
+            replay_turns: 3,
+            ..Script::default()
+        },
+    );
+    ui.open_old_session();
+    ui.type_in("Fix the permissions check");
+    ui.act(|window, cx| window.press("secondary-shift-p", cx));
+    ui.wait_until("commands", |window, _, _| {
+        is_visible(window, IndexPath::new(0))
+    });
+    ui.settle();
+    shots(&mut ui, "palette");
+    ui.act(|window, cx| window.press("secondary-l", cx));
+    ui.act(|window, cx| window.input("filter", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("filter", |window, cx, app| {
+        app.sidebar_search(cx).is_focused(window)
+    });
+    ui.act(|window, cx| window.input("permissions-check-for-production-machines", cx));
+    ui.wait_until("search", |window, _, _| {
+        is_visible(window, "search-sessions")
+    });
+    ui.shot("filtered");
+    ui.act(|window, cx| window.press("secondary-l", cx));
+    ui.act(|window, cx| window.input(" today", cx));
+    assert_eq!(ui.composer_text(), "Fix the permissions check today");
+    shots(&mut ui, "focused");
+    ui.toggle_pane("toggle-sidebar");
+    ui.wait_until("rail", |window, _, _| {
+        !is_visible(window, "search-sessions")
+    });
+    ui.click("show-commands");
+    ui.wait_until("commands", |window, _, _| {
+        is_visible(window, IndexPath::new(0))
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.input("!", cx));
+    assert_eq!(ui.composer_text(), "Fix the permissions check today!");
+    ui.act(|window, cx| window.press("secondary-p", cx));
+    ui.wait_until("filter reopened", |window, cx, app| {
+        app.sidebar_search(cx).is_focused(window) && is_visible(window, "search-sessions")
+    });
+}
+
 /// The sidebar's search, which matches titles, hands its query on to the
 /// search of every saved session's conversation, which follows what is
 /// typed in it. Opening a hit opens its session with the find bar on the

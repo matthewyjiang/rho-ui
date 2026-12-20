@@ -962,7 +962,7 @@ pub(crate) enum ComposerMode {
 
 impl ComposerMode {
     /// Whether the box takes what the user types and attaches.
-    fn takes_input(self) -> bool {
+    pub(crate) fn takes_input(self) -> bool {
         !matches!(self, ComposerMode::Starting | ComposerMode::Closed(_))
     }
 
@@ -1336,7 +1336,7 @@ fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, c
 }
 
 impl RenderOnce for Composer {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quotes = self.render_quotes(cx);
         let attachments = self.render_attachments(cx);
         let refusal = self.render_refusal(cx);
@@ -1390,7 +1390,13 @@ impl RenderOnce for Composer {
             .pb_2()
             .rounded(theme.radius_2xl())
             .border_1()
-            .border_color(theme.input)
+            .border_color(
+                if takes_input && self.state.read(cx).focus_handle(cx).is_focused(window) {
+                    theme.ring
+                } else {
+                    theme.input
+                },
+            )
             .bg(theme.secondary)
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
