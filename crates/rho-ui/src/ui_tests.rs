@@ -4331,10 +4331,9 @@ fn commands_return_to_the_unfinished_prompt() {
     ui.act(|window, cx| window.input(" today", cx));
     assert_eq!(ui.composer_text(), "Fix the permissions check today");
     shots(&mut ui, "focused");
-    ui.toggle_pane("toggle-sidebar");
-    ui.wait_until("rail", |window, _, _| {
-        !is_visible(window, "search-sessions")
-    });
+    ui.act(|window, cx| window.press("secondary-b", cx));
+    ui.settle();
+    ui.wait_until("rail", |window, _, _| is_visible(window, "sidebar-rail"));
     ui.click("show-commands");
     ui.wait_until("commands", |window, _, _| {
         is_visible(window, IndexPath::new(0))
