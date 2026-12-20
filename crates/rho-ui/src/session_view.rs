@@ -1270,6 +1270,10 @@ impl SessionView {
         }
     }
 
+    pub(crate) fn has_prompt(&self) -> bool {
+        self.takes_messages() && self.composer_mode().takes_input()
+    }
+
     fn is_busy(&self) -> bool {
         self.outgoing.is_some() || self.session.state().is_busy()
     }

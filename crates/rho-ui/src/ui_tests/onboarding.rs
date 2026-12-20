@@ -302,6 +302,7 @@ fn a_remote_machine_sets_up_from_a_draft_with_a_key() {
     click_label(&mut ui, "API key");
     shoot_at(&mut ui, "onboarding-key", "key");
     ui.click("onboarding-key");
+    ui.act(|window, cx| window.press("secondary-l", cx));
     ui.act(|window, cx| window.input(REFUSED_KEY, cx));
     next(&mut ui);
     shoot_at(&mut ui, "onboarding-problem", "key-refused");

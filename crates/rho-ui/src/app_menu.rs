@@ -7,8 +7,8 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::{
-    FindInTranscript, NewSession, OpenSettings, Quit, SearchSessions, ToggleRightPanel,
-    ToggleSidebar,
+    FilterSessions, FindInTranscript, FocusPrompt, NewLead, NewSession, OpenSettings, Quit,
+    SearchSessions, ShowCommands, ToggleRightPanel, ToggleSidebar,
 };
 
 gpui_kit::actions!(
@@ -62,7 +62,10 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit Rho", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("New Session", NewSession)]),
+        Menu::new("File").items([
+            MenuItem::action("New Session", NewSession),
+            MenuItem::action("New Lead", NewLead),
+        ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),
@@ -76,6 +79,10 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Search Sessions…", SearchSessions),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Command Palette…", ShowCommands),
+            MenuItem::action("Focus Prompt", FocusPrompt),
+            MenuItem::action("Filter Sessions", FilterSessions),
+            MenuItem::separator(),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Right Panel", ToggleRightPanel),
         ]),

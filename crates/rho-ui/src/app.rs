@@ -44,9 +44,10 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, AsyncWindowContext, Context, DragMoveEvent,
-    Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, rems, AnyElement, App, AppContext as _, AsyncWindowContext,
+    Context, DragMoveEvent, Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
@@ -55,6 +56,7 @@ use rho_ui_core::{
 };
 
 mod attention;
+mod commands;
 mod daemon_control;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod export;
@@ -2408,6 +2410,10 @@ impl RhoApp {
             view.update(cx, |view, cx| view.open_find(window, cx));
             return;
         }
+        self.filter_sessions(window, cx);
+    }
+
+    fn filter_sessions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.sidebar.read(cx).is_collapsed() {
             self.toggle_sidebar(window, cx);
         }
@@ -3845,9 +3851,9 @@ impl RhoApp {
     }
 }
 
-impl Render for RhoApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let root = div()
+impl RhoApp {
+    fn action_root(&self, cx: &mut Context<'_, Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        div()
             .id("rho-app")
             .key_context("RhoApp")
             .track_focus(&self.focus_handle)
@@ -3873,6 +3879,13 @@ impl Render for RhoApp {
                     this.terminal_shortcut(*shortcut, window, cx);
                 }),
             )
+    }
+}
+
+impl Render for RhoApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let root = self
+            .action_root(cx)
             .relative()
             .size_full()
             .bg(cx.theme().background)
@@ -3886,6 +3899,21 @@ impl Render for RhoApp {
         if let Some(onboarding) = self.render_window_onboarding(window, cx) {
             return root.child(onboarding).into_any_element();
         }
+        let root = root
+            .on_action(
+                cx.listener(|this, _: &crate::NewLead, window, cx| this.new_lead(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::ShowCommands, window, cx| {
+                this.show_commands(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
+                this.filter_sessions(window, cx);
+            }))
+            .when(self.has_prompt(cx), |root| {
+                root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
+                    this.focus_pane(window, cx);
+                }))
+            });
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();
         let rem = f32::from(window.rem_size());
         let row = f32::from(window.viewport_size().width) / rem;

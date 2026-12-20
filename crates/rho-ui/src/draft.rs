@@ -1197,16 +1197,21 @@ fn let_go(state: SessionState, cx: &mut App) {
     }
 }
 
+impl DraftView {
+    pub(crate) fn has_prompt(&self) -> bool {
+        self.queued.is_none()
+            && self.launching.is_none()
+            && !matches!(self.state, SessionState::Started)
+    }
+}
+
 impl Render for DraftView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let mode = if self.queued.is_some()
-            || self.launching.is_some()
-            || matches!(self.state, SessionState::Started)
-        {
-            ComposerMode::Starting
-        } else {
+        let mode = if self.has_prompt() {
             ComposerMode::Send
+        } else {
+            ComposerMode::Starting
         };
         let (settings, sign_in) = match &self.state {
             SessionState::Open {

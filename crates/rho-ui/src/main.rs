@@ -140,11 +140,46 @@ use crate::{
     store::StateDb,
 };
 
+fn bind_app_keys(cx: &mut App) {
+    #[cfg(not(target_family = "wasm"))]
+    cx.bind_keys([
+        shortcut("secondary-k", ShowCommands, Some("RhoApp"), cx),
+        shortcut("secondary-p", FilterSessions, Some("RhoApp"), cx),
+        shortcut("secondary-l", FocusPrompt, Some("RhoApp"), cx),
+    ]);
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+    for context in ["Terminal", BROWSER_KEY_CONTEXT] {
+        cx.bind_keys(
+            ["ctrl-k", "ctrl-p", "ctrl-l"].map(|key| KeyBinding::new(key, NoAction, Some(context))),
+        );
+    }
+    // `secondary` is Cmd on macOS and Ctrl elsewhere.
+    cx.bind_keys([
+        shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
+        // Ctrl+Shift+N once chose the project first, as Ctrl+N does now.
+        shortcut("secondary-shift-n", NewSession, Some("RhoApp"), cx),
+        shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
+        shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
+        shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
+        shortcut("secondary-q", Quit, None, cx),
+        shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
+        shortcut("secondary-shift-f", SearchSessions, Some("RhoApp"), cx),
+    ]);
+}
+
 gpui_kit::actions!(
     rho_ui,
     [
         /// Start a session, choosing its project in the project window.
         NewSession,
+        /// Start a lead.
+        NewLead,
+        /// Choose an app command.
+        ShowCommands,
+        /// Filter sessions by title or name.
+        FilterSessions,
+        /// Return to the main prompt.
+        FocusPrompt,
         /// Stop the running turn in the focused session.
         StopTurn,
         /// Cycle output streaming without saving.
@@ -250,6 +285,7 @@ gpui_kit::assets::icon_assets!(
         Bell,
         // The right panel's Context surface.
         Gauge,
+        Keyboard,
         // The transcript's handoff notice.
         ArrowRightLeft,
         // Settings → Plugins.
@@ -567,18 +603,7 @@ fn init(cx: &mut App, db: &StateDb) {
     #[cfg(not(target_family = "wasm"))]
     cx.set_global(machines::ClientId::load(db));
     cx.on_action(|_: &Quit, cx| cx.quit());
-    // `secondary` is Cmd on macOS and Ctrl elsewhere.
-    cx.bind_keys([
-        shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
-        // Ctrl+Shift+N once chose the project first, as Ctrl+N does now.
-        shortcut("secondary-shift-n", NewSession, Some("RhoApp"), cx),
-        shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
-        shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
-        shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
-        shortcut("secondary-q", Quit, None, cx),
-        shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
-        shortcut("secondary-shift-f", SearchSessions, Some("RhoApp"), cx),
-    ]);
+    bind_app_keys(cx);
     cx.bind_keys([
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
         // Option+S types ß on macOS, including in a browser.
