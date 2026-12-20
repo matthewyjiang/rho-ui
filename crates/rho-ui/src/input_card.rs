@@ -238,9 +238,7 @@ impl InputCard {
                         }
                         // The next question starts at the top.
                         QuestionnaireEvent::CurrentItemChanged { .. } => {
-                            if let Body::Questions { last_answer, .. } = &mut this.body {
-                                *last_answer = None;
-                            }
+                            this.remember_answer(None);
                             this.middle.scroll.set_offset(Point::default());
                             cx.notify();
                         }
@@ -249,9 +247,7 @@ impl InputCard {
                 ));
                 for (control, focus) in answer_focus(&state, questions, cx) {
                     subscriptions.push(cx.on_focus(&focus, window, move |this, window, cx| {
-                        if let Body::Questions { last_answer, .. } = &mut this.body {
-                            *last_answer = window.focused(cx);
-                        }
+                        this.remember_answer(window.focused(cx));
                         if this.middle.reveal(&control) {
                             cx.notify();
                         }
@@ -367,17 +363,19 @@ impl InputCard {
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         let state = match &self.body {
             Body::Questions {
-                minimized: true, ..
-            } => {
-                window.focus(&self.default_focus, cx);
-                return;
-            }
-            Body::Questions { state, .. } => state,
+                state,
+                minimized: false,
+                ..
+            } => state,
             Body::Secret { value, .. } => {
                 value.update(cx, |value, cx| value.focus(window, cx));
                 return;
             }
-            Body::Choices { .. } | Body::Unsupported => {
+            Body::Questions {
+                minimized: true, ..
+            }
+            | Body::Choices { .. }
+            | Body::Unsupported => {
                 window.focus(&self.default_focus, cx);
                 return;
             }
@@ -522,6 +520,12 @@ impl InputCard {
         }
     }
 
+    fn remember_answer(&mut self, focus: Option<FocusHandle>) {
+        if let Body::Questions { last_answer, .. } = &mut self.body {
+            *last_answer = focus;
+        }
+    }
+
     fn toggle_questions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Body::Questions {
             minimized,
@@ -540,6 +544,50 @@ impl InputCard {
             self.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn minimized(&self) -> bool {
+        matches!(
+            self.body,
+            Body::Questions {
+                minimized: true,
+                ..
+            }
+        )
+    }
+
+    fn question_toggle(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let minimized = self.minimized();
+        let (icon, label) = if minimized {
+            (Lucide::ChevronUp, "Restore questionnaire")
+        } else {
+            (Lucide::ChevronDown, "Minimize questionnaire")
+        };
+        let button = Button::new("questions-toggle")
+            .ghost()
+            .with_size(TOOL)
+            .icon(icon)
+            .accessibility_label(label)
+            .tooltip(label)
+            .aria_expanded(!minimized)
+            .track_focus(&self.default_focus)
+            .on_click(cx.listener(|this, event, window, cx| {
+                if !matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
+                    this.toggle_questions(window, cx);
+                }
+            }));
+        // Kit's click waits for release. Holding on press can remove the
+        // countdown and move the button out from under the pointer.
+        div()
+            .flex_shrink_0()
+            .capture_any_mouse_down(cx.listener(
+                |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if event.button == gpui_kit::MouseButton::Left {
+                        this.toggle_questions(window, cx);
+                    }
+                },
+            ))
+            .child(button)
     }
 
     /// The title, then icons for who asks and what waits behind it, each
@@ -588,26 +636,7 @@ impl InputCard {
                 None,
             ),
         };
-        let toggle = if let Body::Questions { minimized, .. } = &self.body {
-            let (icon, label) = if *minimized {
-                (Lucide::ChevronUp, "Restore questionnaire")
-            } else {
-                (Lucide::ChevronDown, "Minimize questionnaire")
-            };
-            Some(
-                Button::new("questions-toggle")
-                    .ghost()
-                    .with_size(TOOL)
-                    .icon(icon)
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .aria_expanded(!*minimized)
-                    .track_focus(&self.default_focus)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_questions(window, cx))),
-            )
-        } else {
-            None
-        };
+        let toggle = questions.map(|_| self.question_toggle(cx));
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
             .map(|state| {
@@ -629,7 +658,7 @@ impl InputCard {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title)
-                    .when(questions.is_some(), |this| this.truncate())
+                    .when(self.minimized(), gpui_kit::Styled::truncate)
                     .child(self.request.title().to_owned()),
             )
             .children(progress)
@@ -1077,17 +1106,12 @@ enum Emphasis {
 
 impl Render for InputCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let minimized = matches!(
-            self.body,
-            Body::Questions {
-                minimized: true,
-                ..
-            }
-        );
+        let minimized = self.minimized();
         let (questions, actions) = match &self.body {
             Body::Questions {
                 minimized: true, ..
-            } => (None, None),
+            }
+            | Body::Unsupported => (None, None),
             Body::Questions { state, decline, .. } => (
                 self.render_questions(state, window, cx),
                 Some(self.render_question_actions(state, decline, cx)),
@@ -1148,7 +1172,6 @@ impl Render for InputCard {
                 let answer = v_flex().gap(space::PART).child(row).children(refusal);
                 (None, Some(answer.into_any_element()))
             }
-            Body::Unsupported => (None, None),
         };
         let parts = (!minimized)
             .then(|| self.render_reason(window, cx))

@@ -1889,8 +1889,10 @@ fn a_timed_question_holds_on_the_first_key() {
             .is_some_and(|view| !view.read(cx).composer_focus_handle(cx).is_focused(window))
     });
     ui.act(|window, _| window.activate_window());
-    ui.act(|window, cx| window.press("down", cx));
-    ui.act(|window, cx| window.press("shift-tab", cx));
+    ui.act(|window, cx| {
+        window.press("down", cx);
+        window.press("shift-tab", cx);
+    });
     ui.shot("tab");
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("minimized without answering", |window, _, _| {
@@ -1911,6 +1913,34 @@ fn a_timed_question_holds_on_the_first_key() {
         session.state() == &RunState::Idle
     });
     assert_eq!(last_reply(&mut ui), "you declined");
+}
+
+/// Holding on mouse-down removes the countdown, moving the header before
+/// mouse-up. The same press must still minimize the pending question.
+#[test]
+fn minimizing_a_questionnaire_while_the_countdown_disappears() {
+    use gpui_kit::MouseButton;
+
+    let mut ui = Harness::start("minimize-timeout", Script::default());
+    new_session_with(&mut ui, "questions timeout");
+    ui.wait_until("the countdown", |window, _, _| {
+        is_visible(window, "input-timeout")
+    });
+    let mut position = gpui_kit::Point::default();
+    ui.act(|window, cx| {
+        position = window.find("questions-toggle").bounds().center();
+        window.pointer_move(position, None, cx);
+        window.pointer_down(position, MouseButton::Left, cx);
+    });
+    ui.wait_until("the countdown gone", |window, _, _| {
+        !is_visible(window, "input-timeout")
+    });
+    ui.act(|window, cx| window.pointer_up(position, MouseButton::Left, cx));
+    ui.act(|window, _| {
+        assert!(is_visible(window, "questions-toggle"));
+        assert!(!is_visible(window, "input-card-body"));
+    });
+    assert!(ui.session().inputs()[0].timeout().is_none());
 }
 
 /// A question nobody started on by its deadline goes away, and the agent
