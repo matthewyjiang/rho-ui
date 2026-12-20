@@ -350,19 +350,7 @@ fn a_queued_session_says_where_it_waits() {
 #[test]
 fn lead_filters_follow_workers_between_layouts() {
     let (mut ui, _home) = start_lead("agents-filter");
-    let fake = ui.fake();
-    fake.start_session("new-2", "parser", "Write the parser", Started::Working);
-    fake.start_session("parser", "lexer", "Write the lexer", Started::Working);
-    fake.start_session("parser", "tests", LONG_TITLE, Started::Working);
-    fake.start_session("new-2", "docs", "Publish docs", Started::Idle);
-    for (id, number, state) in [
-        ("lexer", 13, PullRequestState::Open),
-        ("docs", 14, PullRequestState::Merged),
-    ] {
-        let mut pr = linked_pr("github.com", number, id, PullRequestLinkOrigin::Agent);
-        pr.summary.as_mut().expect("a read link").state = state;
-        fake.edit_pull_requests(&SessionKey::local(id).id, |set| set.linked.push(pr));
-    }
+    start_workers(&ui);
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
@@ -436,7 +424,19 @@ fn lead_filters_follow_workers_between_layouts() {
         "all workers",
         &[agent_row("tests"), agent_row("lexer"), agent_row("docs")],
     );
-    ui.click("agents-item-local-lexer");
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "No PR");
+    ui.act(|window, _| {
+        assert!(is_visible(window, agent_row("parser")));
+        assert!(
+            !is_visible(window, agent_row("tests")),
+            "an unread PR is still linked"
+        );
+    });
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Open");
+    tab_to(&mut ui, "agents-item-local-lexer");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_session("the worker", |session| session.id().as_str() == "lexer");
 }
 
@@ -453,4 +453,25 @@ fn tab_to(ui: &mut Harness, id: &'static str) {
         ui.act(|window, cx| window.press("tab", cx));
     }
     panic!("Tab never reached {id}");
+}
+
+fn start_workers(ui: &Harness) {
+    let fake = ui.fake();
+    fake.start_session("new-2", "parser", "Write the parser", Started::Working);
+    fake.start_session("parser", "lexer", "Write the lexer", Started::Working);
+    fake.start_session("parser", "tests", LONG_TITLE, Started::Working);
+    fake.start_session("new-2", "docs", "Publish docs", Started::Idle);
+    let mut unread = linked_pr("github.com", 15, "Tests", PullRequestLinkOrigin::Agent);
+    unread.summary = None;
+    fake.edit_pull_requests(&SessionKey::local("tests").id, |set| {
+        set.linked.push(unread);
+    });
+    for (id, number, state) in [
+        ("lexer", 13, PullRequestState::Open),
+        ("docs", 14, PullRequestState::Merged),
+    ] {
+        let mut pr = linked_pr("github.com", number, id, PullRequestLinkOrigin::Agent);
+        pr.summary.as_mut().expect("a read link").state = state;
+        fake.edit_pull_requests(&SessionKey::local(id).id, |set| set.linked.push(pr));
+    }
 }

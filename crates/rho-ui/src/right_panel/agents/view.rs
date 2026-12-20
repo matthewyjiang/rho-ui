@@ -4,7 +4,7 @@
 mod lead;
 
 use super::parts::{header_type, part, part_header, row};
-use super::{sections, Agent, Part, Stage};
+use super::{Agent, Part, Stage};
 use crate::right_panel::{message, Surface};
 use rho_ui_core::Kind;
 
@@ -175,22 +175,14 @@ impl AgentsSurface {
         let mut rows = Rows::default();
         let lead = self.kind == Kind::Lead;
         let tree = lead.then(|| list.lead_tree(&self.session)).flatten();
-        let mut agents: Vec<Agent> = list
-            .agents_of(&self.session)
-            .filter_map(|row| Agent::of(row, prs))
-            .collect();
-        if lead {
-            agents.retain(|agent| self.filters.matches(agent));
-        }
         if let Some(tree) = &tree {
-            agents.retain(|agent| agent.child.is_delegated());
             rows.needs_you.extend(
                 tree.asks
                     .iter()
                     .filter(|line| {
                         !self.filters.active()
                             || Agent::of(list.row_at(line.row), prs)
-                                .is_some_and(|agent| self.filters.matches(&agent))
+                                .is_some_and(|agent| self.filters.matches(&agent, prs))
                     })
                     .map(|&line| Self::render_ask(list, line, cx)),
             );
@@ -204,7 +196,7 @@ impl AgentsSurface {
                             .map(|&ix| (list.row_at(ix), Some(head))),
                     ) {
                         if let Some(agent) =
-                            Agent::of(row, prs).filter(|agent| self.filters.matches(agent))
+                            Agent::of(row, prs).filter(|agent| self.filters.matches(agent, prs))
                         {
                             rows.push(agent.stage(), Self::card(&agent, parent, cx));
                         }
@@ -220,14 +212,19 @@ impl AgentsSurface {
                 }
             }
         }
-        for section in sections(&agents) {
-            for agent in section.agents {
+        for row in list.agents_of(&self.session) {
+            if tree.is_some() && !row.is_delegated() {
+                continue;
+            }
+            if let Some(agent) =
+                Agent::of(row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
+            {
                 let item = if lead && self.board {
-                    Self::card(agent, None, cx)
+                    Self::card(&agent, None, cx)
                 } else {
-                    Self::render_agent(agent, cx)
+                    Self::render_agent(&agent, cx)
                 };
-                rows.push(section.stage, item);
+                rows.push(agent.stage(), item);
             }
         }
         rows
@@ -288,7 +285,7 @@ impl AgentsSurface {
         let head = list.row_at(stream.row);
         let matches = |row| {
             !self.filters.active()
-                || Agent::of(row, prs).is_some_and(|agent| self.filters.matches(&agent))
+                || Agent::of(row, prs).is_some_and(|agent| self.filters.matches(&agent, prs))
         };
         let mut workers = stream
             .workers
@@ -297,7 +294,11 @@ impl AgentsSurface {
             .filter(|row| matches(row))
             .peekable();
         let head_row = if matches(head) {
-            let rollup = list.linked_rollup(stream, |id| prs.of(id));
+            let rollup = if self.filters.active() {
+                head.rollup(sidebar::pr_state(prs, &head.id))
+            } else {
+                list.linked_rollup(stream, |id| prs.of(id))
+            };
             let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
             Self::tree_row(head, glyph, rollup, cx)
         } else if workers.peek().is_some() {

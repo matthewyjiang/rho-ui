@@ -4,7 +4,6 @@
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     Selectable as _,
 };
@@ -33,11 +32,15 @@ impl Filters {
         self != Self::default()
     }
 
-    pub(super) fn matches(self, agent: &Agent) -> bool {
+    pub(super) fn matches(self, agent: &Agent, prs: &PullRequests) -> bool {
         self.stage.is_none_or(|stage| stage == agent.stage())
             && match self.pr {
                 PrFilter::Any => true,
-                PrFilter::Without => agent.pr.is_none(),
+                PrFilter::Without => {
+                    agent.child.is_delegated()
+                        || (agent.pr.is_none()
+                            && prs.of(&agent.id).is_none_or(|set| set.linked.is_empty()))
+                }
                 PrFilter::State(state) => agent.pr.is_some_and(|pr| pr.state == state),
             }
     }
@@ -133,21 +136,10 @@ impl AgentsSurface {
         let row_id: SharedString = format!("agents-item-{}", agent.id).into();
         let id = agent.id.clone();
         let state = Self::agent_state(agent, &row_id, cx);
-        let detail = h_flex()
+        Button::new(row_id)
+            .ghost()
+            .h_auto()
             .w_full()
-            .justify_between()
-            .gap_2()
-            .min_w_0()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .children(parent.map(|row| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(row.display_title()))
-            }))
-            .children(state);
-        ListItem::new(row_id)
             .accessibility_label(agent.title.clone())
             .px_2()
             .py_2()
@@ -159,10 +151,14 @@ impl AgentsSurface {
                     .min_w_0()
                     .gap_1()
                     .child(div().text_sm().truncate().child(agent.title.clone()))
-                    .when(
-                        parent.is_some() || agent.status.is_some() || agent.pr.is_some(),
-                        |this| this.child(detail),
-                    ),
+                    .children(parent.map(|row| {
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(row.display_title()))
+                    }))
+                    .children(state),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
             .into_any_element()

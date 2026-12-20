@@ -9,8 +9,7 @@
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A
-//! row opens its session, as a sidebar row does. Every row is one line, as
-//! tall as the others. It redraws as the sidebar's list and the PRs change.
+//! row opens its session, as a sidebar row does. A lead can also filter individual agents or group them by stage on a board. It redraws as the sidebar's list and the PRs change.
 
 mod parts;
 mod view;
@@ -145,26 +144,4 @@ impl Agent {
 /// Whether a PR in `state` is done with.
 fn ended(state: PullRequestState) -> bool {
     matches!(state, PullRequestState::Merged | PullRequestState::Closed)
-}
-
-/// The agents of one stage.
-#[derive(Debug, PartialEq, Eq)]
-struct Section<'a> {
-    stage: Stage,
-    agents: Vec<&'a Agent>,
-}
-
-/// The parts `agents` fall in, each in the sidebar's order; a part with no
-/// rows is left out.
-fn sections(agents: &[Agent]) -> Vec<Section<'_>> {
-    Stage::ALL
-        .into_iter()
-        .filter_map(|stage| {
-            let agents: Vec<&Agent> = agents
-                .iter()
-                .filter(|agent| agent.stage() == stage)
-                .collect();
-            (!agents.is_empty()).then_some(Section { stage, agents })
-        })
-        .collect()
 }
