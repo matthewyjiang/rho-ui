@@ -40,8 +40,7 @@ const PART_BYTES: usize = 2048;
 /// paragraph gap apart whatever is around them, which leaves out a heading
 /// or a rule on either side: Kit spaces those by their neighbors. Nothing
 /// splits from an HTML block on, which may hold blank lines this doesn't
-/// follow. A reply stays whole if it has a link's or a footnote's
-/// definition, which any part could refer to, or a carriage return that
+/// follow. A reply stays whole if it has a carriage return that
 /// ends a line by itself, which this doesn't read as a line's end.
 ///
 /// As a reply streams in, the parts before its last only grow. The line
@@ -50,8 +49,9 @@ const PART_BYTES: usize = 2048;
 /// a line that turns out a rule, or the line under a heading, joins its
 /// part to the one before. So a line of `-` or `=` still being written
 /// counts as text; a reply that ends in one, with no line end, has it a
-/// few pixels closer to the text above than it would be whole. Only a
-/// definition joins every part again.
+/// few pixels closer to the text above than it would be whole. A link or
+/// footnote definition joins the parts from the first possible reference
+/// on, leaving earlier list items in place.
 pub(crate) fn split(text: &str) -> Vec<&str> {
     // Where each part after the first starts.
     let mut starts: Vec<usize> = Vec::new();
@@ -89,7 +89,12 @@ pub(crate) fn split(text: &str) -> Vec<&str> {
             continue;
         }
         if is_definition(inner(line)) {
-            return vec![text];
+            // Only a part containing `[` can refer to a definition. Keep
+            // that part and everything after it in one Markdown document.
+            if let Some(first) = text.find('[') {
+                starts.retain(|&start| start <= first);
+            }
+            break;
         }
         in_html |= unindented(line).is_some_and(|rest| rest.starts_with('<'));
         let written = at + line.len() < text.len();
@@ -465,11 +470,10 @@ mod tests {
         ]
     }
 
-    /// Replies of long paragraphs that stay whole.
-    fn whole_replies() -> Vec<String> {
+    /// Replies with a definition after a long paragraph.
+    fn definitions() -> Vec<String> {
         let long = paragraph(PART_BYTES);
         vec![
-            // A definition: any part may refer to it.
             format!("{long}\n\nSee [the docs][docs].\n\n{long}\n\n[docs]: https://example.com"),
             format!("{long}\n\nA note.[^1]\n\n{long}\n\n[^1]: The note."),
             format!("{long}\n\nSee [1].\n\n{long}\n\n- [1]: https://example.com"),
@@ -477,8 +481,6 @@ mod tests {
             format!(
                 "{long}\n\nSee [the docs][docs]. {long}\n\n<br>\n\n[docs]: https://example.com"
             ),
-            // A carriage return alone ends a line: here it opens a fence.
-            format!("Intro\r```\r{long}\n\nstill code\n```\n\nAfter.\n"),
         ]
     }
 
@@ -542,15 +544,19 @@ mod tests {
 
     #[test]
     fn a_reply_this_cannot_follow_stops_splitting() {
-        for whole in whole_replies() {
-            assert_eq!(split(&whole), [whole.as_str()]);
-        }
+        let long = paragraph(PART_BYTES);
+        // A carriage return alone ends a line: here it opens a fence.
+        let whole = format!("Intro\r```\r{long}\n\nstill code\n```\n\nAfter.\n");
+        assert_eq!(split(&whole), [whole.as_str()]);
         assert_eq!(first_lines(&html_reply()).len(), 2);
+        for text in definitions() {
+            assert_eq!(split(&text)[0], format!("{long}\n\n"));
+        }
     }
 
     /// The parts start where Kit's parser starts a top-level block, with
     /// no heading or rule beside the split and no HTML block before it, and
-    /// a reply the parser finds a definition in is whole.
+    /// any references in the same part as their definitions.
     #[test]
     fn a_reply_splits_where_the_parser_starts_a_block() {
         let after = |blocks: Vec<String>| {
@@ -562,7 +568,7 @@ mod tests {
             .into_iter()
             .chain(after(blocks_with_blank_lines()))
             .chain(after(headings_and_rules()))
-            .chain(whole_replies());
+            .chain(definitions());
         let mut splits = 0;
         for text in samples {
             let root = markdown::to_mdast(&text, &parse_options()).expect("Markdown parses");
@@ -575,7 +581,14 @@ mod tests {
                 nodes.extend(node.children().into_iter().flatten());
             }
             let parts = split(&text);
-            assert!(!defines || parts.len() == 1, "a definition: {text:?}");
+            if defines {
+                assert!(
+                    !parts[..parts.len() - 1]
+                        .iter()
+                        .any(|part| part.contains('[')),
+                    "split a reference from its definition: {text:?}"
+                );
+            }
             let mut at = 0;
             for part in &parts[..parts.len() - 1] {
                 at += part.len();
