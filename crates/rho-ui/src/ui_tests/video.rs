@@ -211,10 +211,18 @@ fn video_on_a_bridge() {
     }
     let attached = remote.attaches("motion");
     remote.restart();
-    ui.wait_until("reconnected, no old player", |w, _, _| {
-        remote.attaches("motion") > attached && is_visible(w, "video-play")
+    remote.hold(Answers::Attaches);
+    ui.wait_until("play disabled during reattach", |w, _, _| {
+        remote.waiting(Answers::Attaches) == 1
+            && is_visible(w, "video-play")
+            && w.find("video-play").disabled() == Some(true)
     });
     released(&mut ui);
+    ui.shot("reattaching");
+    remote.release(Answers::Attaches);
+    ui.wait_until("ready on the replacement connection", |w, _, _| {
+        remote.attaches("motion") > attached && is_usable(w, "video-play")
+    });
     assert_eq!(bridge.asked("rho/fs/read"), 1);
     ui.click("video-play");
     ui.wait_until("new read on the replacement connection", |w, _, _| {
