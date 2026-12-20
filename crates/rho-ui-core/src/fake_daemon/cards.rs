@@ -136,9 +136,9 @@ pub const CARDS: [FakeCard; 8] = [
     },
     FakeCard {
         id: "n-pr-103",
-        title: "New comments, stopped watching (comment loop) · matthewyjiang/rho-ui#103",
+        title: "New comments, stopped watching (comment loop) · example/distributed-notification-delivery-service-integration-tests#103",
         subject: FakeSubject::PullRequest {
-            repo: "matthewyjiang/rho-ui",
+            repo: "example/distributed-notification-delivery-service-integration-tests",
             number: 103,
         },
         items: &[
