@@ -52,7 +52,9 @@ impl RhoApp {
             commands.push(("Focus prompt", &FocusPrompt));
         }
         commands.push(("Toggle sidebar", &ToggleSidebar));
-        commands.push(("Toggle right panel", &ToggleRightPanel));
+        if self.limits.is_none() {
+            commands.push(("Toggle right panel", &ToggleRightPanel));
+        }
         commands.push(("Settings", &OpenSettings));
         let root = self.focus_handle.clone();
         let state = cx.new(|cx| CommandState::new(window, cx));
