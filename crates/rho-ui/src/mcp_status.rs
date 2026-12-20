@@ -19,6 +19,8 @@
 //! While they are still starting it reads again every [`STARTUP_POLL`]
 //! until they settle.
 
+use std::ops::Range;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -36,7 +38,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AsyncApp, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Daemon, DaemonError, SessionId, SessionMcpInventoryAnswer, SessionMcpReloadAnswer,
@@ -57,6 +59,8 @@ mod keys;
 /// small request, so the mark goes within a second of the last server
 /// coming up.
 const STARTUP_POLL: Duration = Duration::from_secs(1);
+
+const LIST_WIDTH: gpui_kit::Rems = rems(22.);
 
 /// Why Reload waits: the daemon reloads a session's servers only between
 /// its turns.
@@ -454,6 +458,25 @@ fn reload_said(outcome: &SessionMcpReloadOutcome) -> SharedString {
     }
 }
 
+/// Rho marks names and commands with single backticks. Keep unmatched
+/// ticks literal, including when another line in the detail has one.
+fn reason(text: &str) -> (SharedString, Vec<Range<usize>>) {
+    static CODE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"`[^`\r\n]+`").expect("valid inline code pattern"));
+    let mut plain = String::with_capacity(text.len());
+    let mut code = Vec::new();
+    let mut end = 0;
+    for span in CODE.find_iter(text) {
+        plain.push_str(&text[end..span.start()]);
+        let start = plain.len();
+        plain.push_str(span.as_str().trim_matches('`'));
+        code.push(start..plain.len());
+        end = span.end();
+    }
+    plain.push_str(&text[end..]);
+    (plain.into(), code)
+}
+
 /// One server: its name, tool count and status, and for one that failed
 /// or needs a key, why: a field for each secret it waits for, or the
 /// daemon's error, or from a daemon that sends none, the start of its lines
@@ -470,27 +493,43 @@ fn render_server(
     let theme = cx.theme();
     let server = &server.server;
     let ((label, look), need) = need(server.status);
-    let detail = SharedString::from(server.detail.clone());
+    let (detail, spans) = reason(&server.detail);
     let why = (keys.is_empty() && matches!(need, Need::Fix | Need::Key)).then(|| {
         // The detail is for showing, not parsing: without the error, it
         // says why wherever the daemon put it (rho puts it second).
-        let why = server
+        let (why, code) = server
             .error
-            .clone()
-            .map_or(detail.clone(), SharedString::from);
+            .as_deref()
+            .map_or_else(|| (detail.clone(), spans), reason);
+        // Kit has no mixed-font label. Highlights split the inherited style
+        // into runs so the font overrides apply only to the code.
+        let label = StyledText::new(why.clone())
+            .with_highlights(
+                code.iter()
+                    .cloned()
+                    .map(|span| (span, gpui_kit::HighlightStyle::default())),
+            )
+            .with_font_family_overrides(
+                code.into_iter()
+                    .map(|span| (span, theme.mono_font_family.clone())),
+            );
         div()
             .id(SharedString::from(format!("mcp-server-{ix}-why")))
             .test_support()
-            .aria_label(why.clone())
+            .aria_label(why)
             .text_color(theme.muted_foreground)
             .line_clamp(2)
-            .child(why)
+            .child(label)
     });
     v_flex()
         .id(SharedString::from(format!("mcp-server-{ix}")))
         .test_support()
         .aria_label(format!("{}: {label}", server.identity))
-        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        .tooltip(move |window, cx| {
+            Tooltip::new(detail.clone())
+                .max_w(LIST_WIDTH)
+                .build(window, cx)
+        })
         .gap(space::PART)
         .child(
             h_flex()
@@ -605,7 +644,7 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
         .id("mcp-status-servers")
         .test_support()
         .track_focus(&status.focus)
-        .w(rems(22.))
+        .w(LIST_WIDTH)
         .child(list)
         .into_any_element()
 }
@@ -657,4 +696,12 @@ impl Render for McpStatus {
             .content(move |_, _, cx| render_list(&this, cx))
             .into_any_element()
     }
+}
+
+#[test]
+fn mcp_reason_marks_only_paired_code_on_the_same_line() {
+    let (plain, code) = reason("clé `署名`; run `rho mcp` or `\n`url");
+    assert_eq!(plain.as_ref(), "clé 署名; run rho mcp or `\n`url");
+    let marked: Vec<_> = code.into_iter().map(|span| &plain[span]).collect();
+    assert_eq!(marked, ["署名", "rho mcp"]);
 }
