@@ -10,7 +10,7 @@ On desktop, type part of a command in the palette, then use the arrows and <kbd>
 
 | Key | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Command palette |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name, even with a session open |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt without changing the draft |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New session |

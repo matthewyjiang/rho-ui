@@ -143,15 +143,14 @@ use crate::{
 fn bind_app_keys(cx: &mut App) {
     #[cfg(not(target_family = "wasm"))]
     cx.bind_keys([
-        shortcut("secondary-shift-p", ShowCommands, Some("RhoApp"), cx),
+        shortcut("secondary-k", ShowCommands, Some("RhoApp"), cx),
         shortcut("secondary-p", FilterSessions, Some("RhoApp"), cx),
         shortcut("secondary-l", FocusPrompt, Some("RhoApp"), cx),
     ]);
     #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
     for context in ["Terminal", BROWSER_KEY_CONTEXT] {
         cx.bind_keys(
-            ["ctrl-shift-p", "ctrl-p", "ctrl-l"]
-                .map(|key| KeyBinding::new(key, NoAction, Some(context))),
+            ["ctrl-k", "ctrl-p", "ctrl-l"].map(|key| KeyBinding::new(key, NoAction, Some(context))),
         );
     }
     // `secondary` is Cmd on macOS and Ctrl elsewhere.

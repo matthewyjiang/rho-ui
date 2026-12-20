@@ -4309,8 +4309,18 @@ fn commands_return_to_the_unfinished_prompt() {
         },
     );
     ui.open_old_session();
-    ui.type_in("Fix the permissions check");
-    ui.act(|window, cx| window.press("secondary-shift-p", cx));
+    ui.type_in("Fix the permissions chexk");
+    ui.act(|window, cx| window.press("left", cx));
+    ui.act(|window, cx| window.press("shift-left", cx));
+    ui.act(|window, cx| window.press("secondary-k", cx));
+    ui.wait_until("commands", |window, _, _| {
+        is_visible(window, IndexPath::new(0))
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.input("c", cx));
+    assert_eq!(ui.composer_text(), "Fix the permissions check");
+    ui.act(|window, cx| window.press("right", cx));
+    ui.act(|window, cx| window.press("secondary-k", cx));
     ui.wait_until("commands", |window, _, _| {
         is_visible(window, IndexPath::new(0))
     });
