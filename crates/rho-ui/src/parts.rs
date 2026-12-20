@@ -181,7 +181,16 @@ fn after_marker(line: &str) -> Option<&str> {
 /// How far the text of the list item `line` starts is indented: past its
 /// marker and up to four spaces after it. `None` if `line` starts none.
 fn item_indent(line: &str) -> Option<usize> {
-    let after = after_marker(unindented(line)?)?;
+    let rest = unindented(line)?;
+    let after = after_marker(rest)?;
+    // A thematic break like `- - -` doesn't put the next fence in a list.
+    if rest.starts_with(['-', '*']) {
+        let mark = rest.as_bytes()[0];
+        let mut marks = rest.bytes().filter(|byte| !matches!(byte, b' ' | b'\t'));
+        if marks.by_ref().take(3).eq([mark; 3]) && marks.all(|byte| byte == mark) {
+            return None;
+        }
+    }
     let spaces = after.len() - after.trim_start_matches(' ').len();
     Some(line.len() - after.len() + spaces.clamp(1, 4))
 }
@@ -449,6 +458,9 @@ mod tests {
             // Fences, closed only by one as long of their own character.
             format!("```rust\n{long}\n\nfn main() {{}}\n~~~\n\nstill code\n```"),
             format!("~~~~\n{long}\n\n~~~\n\nstill code\n~~~~"),
+            format!(
+                "- - -\n  ```markdown\n{long}\n\nSee [docs].\n\n[docs]: https://example.com\n  ```"
+            ),
             format!("$$\n{long}\n\nx = 1\n$$"),
             // A list's items, and what an item holds.
             format!("- {long}\n\n- next\n\n  more of it\n\n1. numbered"),
@@ -474,7 +486,9 @@ mod tests {
     fn definitions() -> Vec<String> {
         let long = paragraph(PART_BYTES);
         vec![
-            format!("{long}\n\nSee [the docs][docs].\n\n{long}\n\n[docs]: https://example.com"),
+            format!(
+                "{long}\n\nSee [the docs][docs]. {long}\n\n{long}\n\n[docs]: https://example.com"
+            ),
             format!("{long}\n\nA note.[^1]\n\n{long}\n\n[^1]: The note."),
             format!("{long}\n\nSee [1].\n\n{long}\n\n- [1]: https://example.com"),
             // One after HTML too, where nothing starts a part.
