@@ -166,10 +166,23 @@ impl DiffView {
         let rem = theme.font_size;
         // As Kit's diff sizes its rows (gpui-component diff/mod.rs).
         let row = rem * (f32::from(theme.mono_font_size) / 16.) * 1.6;
+        let state = self.state.read(cx);
+        let height = if self.headers
+            && state
+                .files()
+                .iter()
+                .all(|file| state.is_file_collapsed(file.path()))
+        {
+            let headers = u16::try_from(state.files().len()).unwrap_or(u16::MAX);
+            // Kit's file bars take about two rem each, plus the dividers and frame.
+            rem * 2.125 * f32::from(headers)
+        } else {
+            row * self.rows
+        };
         Diff::new(&self.state)
             .header_visible(self.headers)
             .w_full()
-            .h((row * self.rows).min(rem * MAX_DETAILS_REMS))
+            .h(height.min(rem * MAX_DETAILS_REMS))
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
