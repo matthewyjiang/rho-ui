@@ -130,6 +130,8 @@ enum Body {
     },
     Questions {
         state: Entity<QuestionnaireState>,
+        minimized: bool,
+        last_answer: Option<FocusHandle>,
         decline: InputChoice,
         /// Why the agent asks, parsed once as Markdown.
         reason: Option<Entity<TextViewState>>,
@@ -184,7 +186,7 @@ pub(crate) struct InputCard {
     middle: Middle,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
     focus_handle: FocusHandle,
-    /// Tracked by the default button.
+    /// Tracked by the default answer or the questionnaire toggle.
     default_focus: FocusHandle,
     /// An answer is on its way to the daemon.
     sending: bool,
@@ -236,6 +238,9 @@ impl InputCard {
                         }
                         // The next question starts at the top.
                         QuestionnaireEvent::CurrentItemChanged { .. } => {
+                            if let Body::Questions { last_answer, .. } = &mut this.body {
+                                *last_answer = None;
+                            }
                             this.middle.scroll.set_offset(Point::default());
                             cx.notify();
                         }
@@ -243,7 +248,10 @@ impl InputCard {
                     },
                 ));
                 for (control, focus) in answer_focus(&state, questions, cx) {
-                    subscriptions.push(cx.on_focus(&focus, window, move |this, _, cx| {
+                    subscriptions.push(cx.on_focus(&focus, window, move |this, window, cx| {
+                        if let Body::Questions { last_answer, .. } = &mut this.body {
+                            *last_answer = window.focused(cx);
+                        }
                         if this.middle.reveal(&control) {
                             cx.notify();
                         }
@@ -252,6 +260,8 @@ impl InputCard {
                 let reason = questions.reason.as_deref();
                 Body::Questions {
                     state,
+                    minimized: false,
+                    last_answer: None,
                     decline: questions.decline.clone(),
                     reason: reason.map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
@@ -356,6 +366,12 @@ impl InputCard {
     /// answer.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         let state = match &self.body {
+            Body::Questions {
+                minimized: true, ..
+            } => {
+                window.focus(&self.default_focus, cx);
+                return;
+            }
             Body::Questions { state, .. } => state,
             Body::Secret { value, .. } => {
                 value.update(cx, |value, cx| value.focus(window, cx));
@@ -506,11 +522,31 @@ impl InputCard {
         }
     }
 
+    fn toggle_questions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Body::Questions {
+            minimized,
+            last_answer,
+            ..
+        } = &mut self.body
+        else {
+            return;
+        };
+        *minimized = !*minimized;
+        if *minimized {
+            window.focus(&self.default_focus, cx);
+        } else if let Some(answer) = last_answer {
+            window.focus(answer, cx);
+        } else {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The title, then icons for who asks and what waits behind it, each
     /// named by its tooltip. Questions are no warning, and their title only
     /// names the subject of the question under it, so both are quiet; of
     /// several, it says which one shows.
-    fn render_header(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let queue = (self.queue.behind > 0).then(|| {
             let more = format!("{} more waiting", self.queue.behind);
             let left = self
@@ -552,6 +588,26 @@ impl InputCard {
                 None,
             ),
         };
+        let toggle = if let Body::Questions { minimized, .. } = &self.body {
+            let (icon, label) = if *minimized {
+                (Lucide::ChevronUp, "Restore questionnaire")
+            } else {
+                (Lucide::ChevronDown, "Minimize questionnaire")
+            };
+            Some(
+                Button::new("questions-toggle")
+                    .ghost()
+                    .with_size(TOOL)
+                    .icon(icon)
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .aria_expanded(!*minimized)
+                    .track_focus(&self.default_focus)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_questions(window, cx))),
+            )
+        } else {
+            None
+        };
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
             .map(|state| {
@@ -573,6 +629,7 @@ impl InputCard {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title)
+                    .when(questions.is_some(), |this| this.truncate())
                     .child(self.request.title().to_owned()),
             )
             .children(progress)
@@ -585,6 +642,7 @@ impl InputCard {
                 )
             })
             .children(queue)
+            .children(toggle)
     }
 
     /// The countdown to the agent carrying on with its fallback answer,
@@ -1019,7 +1077,17 @@ enum Emphasis {
 
 impl Render for InputCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let minimized = matches!(
+            self.body,
+            Body::Questions {
+                minimized: true,
+                ..
+            }
+        );
         let (questions, actions) = match &self.body {
+            Body::Questions {
+                minimized: true, ..
+            } => (None, None),
             Body::Questions { state, decline, .. } => (
                 self.render_questions(state, window, cx),
                 Some(self.render_question_actions(state, decline, cx)),
@@ -1082,8 +1150,9 @@ impl Render for InputCard {
             }
             Body::Unsupported => (None, None),
         };
-        let parts = self
-            .render_reason(window, cx)
+        let parts = (!minimized)
+            .then(|| self.render_reason(window, cx))
+            .flatten()
             .into_iter()
             .chain(self.render_description(cx))
             .chain(questions)
@@ -1105,7 +1174,7 @@ impl Render for InputCard {
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
             .gap(space::SIBLING)
-            .py_3()
+            .map(|this| if minimized { this.py_1() } else { this.py_3() })
             .rounded(cx.theme().radius_lg)
             .border_1()
             // The composer's frame, which the card sits on.
