@@ -1736,6 +1736,90 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
     }
 }
 
+/// The transcript scrolls where the question was. Reopening it returns
+/// the keyboard to the answer without moving the reader or losing edits.
+#[test]
+fn reading_behind_a_minimized_questionnaire() {
+    use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
+
+    let mut ui = Harness::start(
+        "minimize",
+        Script {
+            replay_turns: 20,
+            ..Script::default()
+        },
+    );
+    ui.open_old_session();
+    ui.send("questions");
+    ui.wait_until("the first question", |window, _, _| {
+        is_visible(window, "question-lang-other")
+    });
+    let request = ui.session().inputs()[0].id();
+    ui.act(|window, _| window.activate_window());
+    let mut position = point(px(0.), px(0.));
+    ui.act(|window, cx| {
+        position = window.find("input-card-body").bounds().center();
+        window.click("question-lang-other", cx);
+        window.input("Zi", cx);
+    });
+    ui.shot("typing");
+    ui.click("questions-toggle");
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "input-card-body"));
+        assert!(!is_visible(window, "approval-decline"));
+        assert!(window.find("questions-toggle").bounds().top() > position.y);
+        window.pointer_move(position, None, cx);
+    });
+    let app = ui.app.clone();
+    let top = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            app.read(cx)
+                .active_session()
+                .expect("a session is open")
+                .read(cx)
+                .scroll_top(cx)
+        })
+    };
+    let bottom = top(&mut ui);
+    ui.act(|window, cx| {
+        window.dispatch_event(
+            ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(400.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    let reading = top(&mut ui);
+    assert!(
+        reading < bottom,
+        "scrolled back from {bottom:?} to {reading:?}"
+    );
+    assert_eq!(ui.session().inputs()[0].id(), request);
+    ui.shot("reading");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the restored question", |window, _, _| {
+        is_visible(window, "question-lang-other")
+    });
+    assert_eq!(top(&mut ui), reading);
+    ui.shot("restored");
+    ui.act(|window, cx| window.input("g", cx));
+    ui.click("questions-next");
+    ui.click("question-checks-fmt");
+    ui.click("questions-toggle");
+    ui.click("questions-toggle");
+    ui.click("questions-submit");
+    ui.wait_for_session("the answered turn", |session| {
+        session.state() == &RunState::Idle && session.inputs().is_empty()
+    });
+    assert_eq!(
+        last_reply(&mut ui),
+        "you answered checks=fmt,test; lang=Zig"
+    );
+}
+
 /// An answer the daemon refuses leaves the card as the user filled it in,
 /// ready to answer again.
 #[test]
@@ -1804,9 +1888,15 @@ fn a_timed_question_holds_on_the_first_key() {
         app.active_session()
             .is_some_and(|view| !view.read(cx).composer_focus_handle(cx).is_focused(window))
     });
+    ui.act(|window, _| window.activate_window());
     ui.act(|window, cx| {
         window.press("down", cx);
-        window.press("down", cx);
+        window.press("shift-tab", cx);
+    });
+    ui.shot("tab");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("minimized without answering", |window, _, _| {
+        is_visible(window, "questions-toggle") && !is_visible(window, "input-card-body")
     });
     ui.wait_until("the hold", |window, cx, app| {
         let held = app.active_session().is_some_and(|view| {
@@ -1817,12 +1907,40 @@ fn a_timed_question_holds_on_the_first_key() {
     });
     assert_eq!(ui.fake().session_holds(), 1, "a request is held once");
     ui.shot("held");
-
+    ui.act(|window, cx| window.press("enter", cx));
     ui.click("approval-decline");
     ui.wait_for_session("the declined turn", |session| {
         session.state() == &RunState::Idle
     });
     assert_eq!(last_reply(&mut ui), "you declined");
+}
+
+/// Holding on mouse-down removes the countdown, moving the header before
+/// mouse-up. The same press must still minimize the pending question.
+#[test]
+fn minimizing_a_questionnaire_while_the_countdown_disappears() {
+    use gpui_kit::MouseButton;
+
+    let mut ui = Harness::start("minimize-timeout", Script::default());
+    new_session_with(&mut ui, "questions timeout");
+    ui.wait_until("the countdown", |window, _, _| {
+        is_visible(window, "input-timeout")
+    });
+    let mut position = gpui_kit::Point::default();
+    ui.act(|window, cx| {
+        position = window.find("questions-toggle").bounds().center();
+        window.pointer_move(position, None, cx);
+        window.pointer_down(position, MouseButton::Left, cx);
+    });
+    ui.wait_until("the countdown gone", |window, _, _| {
+        !is_visible(window, "input-timeout")
+    });
+    ui.act(|window, cx| window.pointer_up(position, MouseButton::Left, cx));
+    ui.act(|window, _| {
+        assert!(is_visible(window, "questions-toggle"));
+        assert!(!is_visible(window, "input-card-body"));
+    });
+    assert!(ui.session().inputs()[0].timeout().is_none());
 }
 
 /// A question nobody started on by its deadline goes away, and the agent

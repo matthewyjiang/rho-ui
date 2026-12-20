@@ -950,7 +950,10 @@ pub(crate) fn turn_header(
         .when(running, StyledExt::font_medium)
         .child(Separator::horizontal().flex_1())
         .when(fold.is_some(), |this| {
-            this.on_click(move |_, window, cx| on_click(window, cx))
+            this.w_auto()
+                .mx(-space::SIBLING)
+                .px(space::SIBLING)
+                .on_click(move |_, window, cx| on_click(window, cx))
         })
         .into_any_element()
 }

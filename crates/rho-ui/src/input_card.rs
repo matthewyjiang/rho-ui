@@ -130,6 +130,8 @@ enum Body {
     },
     Questions {
         state: Entity<QuestionnaireState>,
+        minimized: bool,
+        last_answer: Option<FocusHandle>,
         decline: InputChoice,
         /// Why the agent asks, parsed once as Markdown.
         reason: Option<Entity<TextViewState>>,
@@ -184,7 +186,7 @@ pub(crate) struct InputCard {
     middle: Middle,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
     focus_handle: FocusHandle,
-    /// Tracked by the default button.
+    /// Tracked by the default answer or the questionnaire toggle.
     default_focus: FocusHandle,
     /// An answer is on its way to the daemon.
     sending: bool,
@@ -236,6 +238,7 @@ impl InputCard {
                         }
                         // The next question starts at the top.
                         QuestionnaireEvent::CurrentItemChanged { .. } => {
+                            this.remember_answer(None);
                             this.middle.scroll.set_offset(Point::default());
                             cx.notify();
                         }
@@ -243,7 +246,8 @@ impl InputCard {
                     },
                 ));
                 for (control, focus) in answer_focus(&state, questions, cx) {
-                    subscriptions.push(cx.on_focus(&focus, window, move |this, _, cx| {
+                    subscriptions.push(cx.on_focus(&focus, window, move |this, window, cx| {
+                        this.remember_answer(window.focused(cx));
                         if this.middle.reveal(&control) {
                             cx.notify();
                         }
@@ -252,6 +256,8 @@ impl InputCard {
                 let reason = questions.reason.as_deref();
                 Body::Questions {
                     state,
+                    minimized: false,
+                    last_answer: None,
                     decline: questions.decline.clone(),
                     reason: reason.map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
@@ -356,12 +362,20 @@ impl InputCard {
     /// answer.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         let state = match &self.body {
-            Body::Questions { state, .. } => state,
+            Body::Questions {
+                state,
+                minimized: false,
+                ..
+            } => state,
             Body::Secret { value, .. } => {
                 value.update(cx, |value, cx| value.focus(window, cx));
                 return;
             }
-            Body::Choices { .. } | Body::Unsupported => {
+            Body::Questions {
+                minimized: true, ..
+            }
+            | Body::Choices { .. }
+            | Body::Unsupported => {
                 window.focus(&self.default_focus, cx);
                 return;
             }
@@ -506,11 +520,81 @@ impl InputCard {
         }
     }
 
+    fn remember_answer(&mut self, focus: Option<FocusHandle>) {
+        if let Body::Questions { last_answer, .. } = &mut self.body {
+            *last_answer = focus;
+        }
+    }
+
+    fn toggle_questions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Body::Questions {
+            minimized,
+            last_answer,
+            ..
+        } = &mut self.body
+        else {
+            return;
+        };
+        *minimized = !*minimized;
+        if *minimized {
+            window.focus(&self.default_focus, cx);
+        } else if let Some(answer) = last_answer {
+            window.focus(answer, cx);
+        } else {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn minimized(&self) -> bool {
+        matches!(
+            self.body,
+            Body::Questions {
+                minimized: true,
+                ..
+            }
+        )
+    }
+
+    fn question_toggle(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let minimized = self.minimized();
+        let (icon, label) = if minimized {
+            (Lucide::ChevronUp, "Restore questionnaire")
+        } else {
+            (Lucide::ChevronDown, "Minimize questionnaire")
+        };
+        let button = Button::new("questions-toggle")
+            .ghost()
+            .with_size(TOOL)
+            .icon(icon)
+            .accessibility_label(label)
+            .tooltip(label)
+            .aria_expanded(!minimized)
+            .track_focus(&self.default_focus)
+            .on_click(cx.listener(|this, event, window, cx| {
+                if !matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
+                    this.toggle_questions(window, cx);
+                }
+            }));
+        // Kit's click waits for release. Holding on press can remove the
+        // countdown and move the button out from under the pointer.
+        div()
+            .flex_shrink_0()
+            .capture_any_mouse_down(cx.listener(
+                |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if event.button == gpui_kit::MouseButton::Left {
+                        this.toggle_questions(window, cx);
+                    }
+                },
+            ))
+            .child(button)
+    }
+
     /// The title, then icons for who asks and what waits behind it, each
     /// named by its tooltip. Questions are no warning, and their title only
     /// names the subject of the question under it, so both are quiet; of
     /// several, it says which one shows.
-    fn render_header(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let queue = (self.queue.behind > 0).then(|| {
             let more = format!("{} more waiting", self.queue.behind);
             let left = self
@@ -552,6 +636,7 @@ impl InputCard {
                 None,
             ),
         };
+        let toggle = questions.map(|_| self.question_toggle(cx));
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
             .map(|state| {
@@ -573,6 +658,7 @@ impl InputCard {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title)
+                    .when(self.minimized(), gpui_kit::Styled::truncate)
                     .child(self.request.title().to_owned()),
             )
             .children(progress)
@@ -585,6 +671,7 @@ impl InputCard {
                 )
             })
             .children(queue)
+            .children(toggle)
     }
 
     /// The countdown to the agent carrying on with its fallback answer,
@@ -1019,7 +1106,12 @@ enum Emphasis {
 
 impl Render for InputCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let minimized = self.minimized();
         let (questions, actions) = match &self.body {
+            Body::Questions {
+                minimized: true, ..
+            }
+            | Body::Unsupported => (None, None),
             Body::Questions { state, decline, .. } => (
                 self.render_questions(state, window, cx),
                 Some(self.render_question_actions(state, decline, cx)),
@@ -1080,10 +1172,10 @@ impl Render for InputCard {
                 let answer = v_flex().gap(space::PART).child(row).children(refusal);
                 (None, Some(answer.into_any_element()))
             }
-            Body::Unsupported => (None, None),
         };
-        let parts = self
-            .render_reason(window, cx)
+        let parts = (!minimized)
+            .then(|| self.render_reason(window, cx))
+            .flatten()
             .into_iter()
             .chain(self.render_description(cx))
             .chain(questions)
@@ -1105,7 +1197,7 @@ impl Render for InputCard {
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
             .gap(space::SIBLING)
-            .py_3()
+            .map(|this| if minimized { this.py_1() } else { this.py_3() })
             .rounded(cx.theme().radius_lg)
             .border_1()
             // The composer's frame, which the card sits on.
