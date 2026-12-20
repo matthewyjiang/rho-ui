@@ -408,7 +408,7 @@ fn board(rows: &[&Choice<'_>], cx: &Context<'_, PullRequestSurface>) -> AnyEleme
         .id("pr-board")
         .test_support()
         .flex_wrap()
-        .items_start()
+        .items_stretch()
         .px_3()
         .pb_3()
         .gap_3()
