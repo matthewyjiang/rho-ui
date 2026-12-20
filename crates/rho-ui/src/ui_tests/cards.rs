@@ -202,7 +202,21 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
         fake.pull_requests_shown(&old).last() == Some(&Some(pr.clone()))
     });
 
+    check_narrow_rail(&mut ui);
+}
+
+/// Beside the PR panel, even a long repository leaves room for news,
+/// and a question's session can still be opened.
+fn check_narrow_rail(ui: &mut Harness) {
+    super::scale_window(ui, 100, (900., 800.));
     ui.act(|window, cx| {
+        let comments = window.find(line("card-n-pr-103", 0)).bounds();
+        let repo = window.find("card-n-pr-103-chip-0").bounds();
+        assert!(
+            repo.right() <= comments.center().x,
+            "the long repo leaves room for the event"
+        );
+
         let row = window.find(line("card-n-question", 0)).bounds().center();
         window.pointer_move(row, None, cx);
     });

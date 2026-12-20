@@ -702,20 +702,28 @@ fn chip(
 ) -> ObservedElement<Stateful<Div>> {
     let theme = cx.theme();
     let label = marks.text(label.to_owned(), cx);
-    let tag = Tag::secondary().pill(theme).flex_none();
+    let tag = Tag::secondary().pill(theme).min_w_0();
     // A sender is a name, marked as a message's; a pull request, a ref.
     let (tag, target) = match &line.speaker {
         Some(Speaker::Session { id, .. }) => (
             tag.child(
                 h_flex()
+                    .min_w_0()
                     .gap_1()
                     .child(Icon::new(Lucide::MessageSquare).xsmall())
-                    .child(label),
+                    .child(div().min_w_0().truncate().child(label)),
             ),
             Some(Link::Session(id.clone())),
         ),
         _ => (
-            tag.font_family(theme.mono_font_family.clone()).child(label),
+            tag.font_family(theme.mono_font_family.clone()).child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start()
+                    .child(label),
+            ),
             line.link.clone(),
         ),
     };
@@ -724,6 +732,7 @@ fn chip(
         .id(SharedString::from(id))
         .test_support()
         .flex_none()
+        .max_w(gpui_kit::relative(0.5))
         .child(tag);
     match target {
         Some(target) => {
