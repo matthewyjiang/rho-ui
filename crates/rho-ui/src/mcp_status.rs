@@ -461,12 +461,17 @@ fn reload_said(outcome: &SessionMcpReloadOutcome) -> SharedString {
 /// Rho marks names and commands with single backticks. Keep unmatched
 /// ticks literal, including when another line in the detail has one.
 fn reason(text: &str) -> (SharedString, Vec<Range<usize>>) {
-    static CODE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"`[^`\r\n]+`").expect("valid inline code pattern"));
+    static CODE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"``+|`[^`\r\n]+`+").expect("valid inline code pattern")
+    });
     let mut plain = String::with_capacity(text.len());
     let mut code = Vec::new();
     let mut end = 0;
     for span in CODE.find_iter(text) {
+        // Consume repeated ticks as a whole so none opens or closes a span.
+        if span.as_str().ends_with("``") {
+            continue;
+        }
         plain.push_str(&text[end..span.start()]);
         let start = plain.len();
         plain.push_str(span.as_str().trim_matches('`'));
@@ -700,8 +705,11 @@ impl Render for McpStatus {
 
 #[test]
 fn mcp_reason_marks_only_paired_code_on_the_same_line() {
-    let (plain, code) = reason("clé `署名`; run `rho mcp` or `\n`url");
-    assert_eq!(plain.as_ref(), "clé 署名; run rho mcp or `\n`url");
+    let (plain, code) = reason("clé `署名`; ``name``; empty ``; run `rho mcp` or `\n`url");
+    assert_eq!(
+        plain.as_ref(),
+        "clé 署名; ``name``; empty ``; run rho mcp or `\n`url"
+    );
     let marked: Vec<_> = code.into_iter().map(|span| &plain[span]).collect();
     assert_eq!(marked, ["署名", "rho mcp"]);
 }
