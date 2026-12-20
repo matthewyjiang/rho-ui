@@ -74,6 +74,7 @@ impl RhoApp {
                     let palette = Command::new(&state)
                         .bordered(false)
                         .placeholder("Search commands")
+                        .max_h(gpui_kit::rems(21.))
                         .items(items);
                     let commands = commands.clone();
                     content.child(palette.on_confirm(move |index, window, cx| {

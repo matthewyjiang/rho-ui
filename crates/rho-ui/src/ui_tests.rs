@@ -4340,6 +4340,7 @@ fn commands_return_to_the_unfinished_prompt() {
         is_visible(window, IndexPath::new(0))
     });
     ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
     ui.act(|window, cx| window.input("!", cx));
     assert_eq!(ui.composer_text(), "Fix the permissions check today!");
     ui.act(|window, cx| window.press("secondary-p", cx));
