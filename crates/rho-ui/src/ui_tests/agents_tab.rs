@@ -74,6 +74,10 @@ fn a_sessions_agents_open_with_its_first_agent() {
     let parent = ui.session().id().clone();
     let rows = [agent_row("sub-1"), agent_row(AGENTS_SESSION)];
     wait_for_rows(&mut ui, "both agents", &rows);
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "agents-filter"));
+        assert!(!is_visible(window, "agents-layout"));
+    });
     let app = ui.app.clone();
     ui.act(|_, cx| assert_eq!(app.read(cx).panel_tabs(cx), [Surface::Agents]));
     assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 2"));
@@ -339,4 +343,114 @@ fn a_queued_session_says_where_it_waits() {
     ui.wait_until("its row working", |window, _, _| {
         is_visible(window, working.clone()) && !is_visible(window, queued)
     });
+}
+
+/// Filtering a stream keeps just its matching workers, including when the
+/// board groups them by their own status instead of by stream.
+#[test]
+fn lead_filters_follow_workers_between_layouts() {
+    let (mut ui, _home) = start_lead("agents-filter");
+    let fake = ui.fake();
+    fake.start_session("new-2", "parser", "Write the parser", Started::Working);
+    fake.start_session("parser", "lexer", "Write the lexer", Started::Working);
+    fake.start_session("parser", "tests", LONG_TITLE, Started::Working);
+    fake.start_session("new-2", "docs", "Publish docs", Started::Idle);
+    for (id, number, state) in [
+        ("lexer", 13, PullRequestState::Open),
+        ("docs", 14, PullRequestState::Merged),
+    ] {
+        let mut pr = linked_pr("github.com", number, id, PullRequestLinkOrigin::Agent);
+        pr.summary.as_mut().expect("a read link").state = state;
+        fake.edit_pull_requests(&SessionKey::local(id).id, |set| set.linked.push(pr));
+    }
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the lead's turn", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.toggle_panel_key();
+    wait_for_rows(
+        &mut ui,
+        "the stream",
+        &[agent_row("tests"), agent_row("lexer")],
+    );
+    ui.wait_for_label("agents-filter", "Filter agents");
+    ui.wait_for_label("agents-layout", "Switch to board view");
+    ui.act(|window, cx| window.hover("agents-layout", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("list");
+    tab_to(&mut ui, "agents-layout");
+    ui.act(|window, cx| window.press("space", cx));
+    ui.wait_for_label("agents-layout", "Switch to list view");
+    ui.wait_until("two lanes", |window, _, _| {
+        is_visible(window, "agents-in-progress") && is_visible(window, "agents-finished")
+    });
+    ui.shot("board");
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
+        window.drag(from, gpui_kit::point(px(0.), from.y), cx);
+    });
+    ui.frame();
+    ui.shot("wide");
+    ui.act(|window, _| {
+        let first = window.find("agents-in-progress").bounds();
+        let last = window.find("agents-finished").bounds();
+        assert!(first.right() <= last.left(), "{first:?} and {last:?}");
+    });
+    ui.act(|window, cx| window.press("shift-tab", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("both filters", |window, _, _| {
+        menu_labels(window).contains(&"Open".to_owned())
+    });
+    click_menu_item(&mut ui, "In progress");
+    ui.wait_for_label("agents-filter", "Filter agents (active)");
+    ui.click("agents-filter");
+    ui.shot("menu");
+    click_menu_item(&mut ui, "Open");
+    for target in ["Switch to board view", "Switch to list view"] {
+        ui.click("agents-layout");
+        ui.wait_for_label("agents-layout", target);
+        ui.act(|window, _| {
+            assert!(is_visible(window, agent_row("lexer")));
+            for id in ["parser", "tests", "docs"] {
+                assert!(!is_visible(window, agent_row(id)), "{id}");
+            }
+        });
+    }
+    ui.act(|window, cx| window.hover("agents-filter", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("filtered");
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Merged");
+    ui.wait_until("no merged agent in progress", |window, _, _| {
+        !is_visible(window, "agents-board")
+    });
+    ui.shot("empty");
+    ui.click("agents-filter");
+    click_menu_item(&mut ui, "Clear filters");
+    wait_for_rows(
+        &mut ui,
+        "all workers",
+        &[agent_row("tests"), agent_row("lexer"), agent_row("docs")],
+    );
+    ui.click("agents-item-local-lexer");
+    ui.wait_for_session("the worker", |session| session.id().as_str() == "lexer");
+}
+
+fn tab_to(ui: &mut Harness, id: &'static str) {
+    for _ in 0..40 {
+        if ui
+            .cx
+            .update_window(ui.window, |_, window, _| window.find(id).focused())
+            .expect("open window")
+            == Some(true)
+        {
+            return;
+        }
+        ui.act(|window, cx| window.press("tab", cx));
+    }
+    panic!("Tab never reached {id}");
 }
