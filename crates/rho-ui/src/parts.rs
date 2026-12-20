@@ -53,8 +53,35 @@ const PART_BYTES: usize = 2048;
 /// footnote definition joins the parts from the first possible reference
 /// on, leaving earlier list items in place.
 pub(crate) fn split(text: &str) -> Vec<&str> {
-    // Where each part after the first starts.
-    let mut starts: Vec<usize> = Vec::new();
+    split_from(text, Vec::new())
+}
+
+/// Split again after an append. Revisit the last two parts because the
+/// line being written can move between them. Keep the earlier starts,
+/// not the parts themselves: a definition can still join them.
+pub(crate) fn resplit<'a>(
+    text: &str,
+    previous: impl ExactSizeIterator<Item = &'a str>,
+) -> Vec<&str> {
+    let keep = previous.len().saturating_sub(2);
+    let mut starts = Vec::with_capacity(keep);
+    let mut rest = text;
+    for part in previous {
+        let Some(after) = rest.strip_prefix(part) else {
+            return split(text);
+        };
+        rest = after;
+        if starts.len() < keep {
+            starts.push(text.len() - rest.len());
+        }
+    }
+    split_from(text, starts)
+}
+
+// Each start is a top-level block after a blank line, outside any fence
+// and before any HTML. Its first line establishes its own list indent.
+fn split_from(text: &str, mut starts: Vec<usize>) -> Vec<&str> {
+    let resume = starts.last().copied().unwrap_or(0);
     let mut fence: Option<Fence> = None;
     // How far the text of the last top-level block's item is indented, if
     // the block is a list. A blank line and another item continue a list,
@@ -67,7 +94,8 @@ pub(crate) fn split(text: &str) -> Vec<&str> {
     let mut above = "";
     // Whether an HTML block has started, after which no part does.
     let mut in_html = false;
-    for (at, line) in lines(text) {
+    for (offset, line) in lines(&text[resume..]) {
+        let at = resume + offset;
         if line.contains('\r') {
             return vec![text];
         }
@@ -639,7 +667,8 @@ mod tests {
         let text = mixed_reply();
         let mut before: Vec<&str> = Vec::new();
         for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
-            let parts = split(&text[..end]);
+            let parts = resplit(&text[..end], before.iter().copied());
+            assert_eq!(parts, split(&text[..end]), "the first {end} bytes");
             let settled = before.len().saturating_sub(1);
             assert!(parts.len() >= settled, "the first {end} bytes");
             for (part, was) in parts.iter().zip(&before[..settled]) {
@@ -651,6 +680,24 @@ mod tests {
             before = parts;
         }
         assert_eq!(before.len(), 9, "it split at each long block");
+    }
+
+    #[test]
+    fn streaming_keeps_the_same_breaks_as_opening_the_reply() {
+        let prefix = reply(&["First ", "See [docs] ", "Third "]);
+        let endings = blocks_with_blank_lines()
+            .into_iter()
+            .chain(headings_and_rules())
+            .chain(definitions())
+            .chain([html_reply(), "Привет\r\n\nmore\rhere".to_owned()]);
+        for ending in endings {
+            let text = format!("{prefix}\n\n{ending}\n\nAfter.");
+            let mut parts = split(&prefix);
+            for end in (prefix.len()..=text.len()).filter(|end| text.is_char_boundary(*end)) {
+                parts = resplit(&text[..end], parts.iter().copied());
+                assert_eq!(parts, split(&text[..end]), "{ending:?} at {end}");
+            }
+        }
     }
 
     #[test]

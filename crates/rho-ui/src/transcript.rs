@@ -777,7 +777,7 @@ impl Transcript {
         let settled = self.is_settled(ix, entries);
         match entries.get(ix) {
             Some(entry @ (Entry::User(_) | Entry::Agent(_) | Entry::Handoff(_))) if settled => {
-                let parts = markdown_parts(entry, ix, self.release.as_ref());
+                let parts = markdown_parts(entry, ix, self.release.as_ref(), &[]);
                 self.links
                     .update(cx, |links, cx| links.scan(ix, &parts, cx));
             }
@@ -795,7 +795,8 @@ impl Transcript {
     /// find searches, which can't mark text in a link, as Kit draws a link
     /// whole.
     fn shown_parts(&self, ix: usize, entry: &Entry, cx: &App) -> Vec<String> {
-        let sources = markdown_parts(entry, ix, self.release.as_ref());
+        let previous = self.markdown.get(ix).map_or(&[][..], Vec::as_slice);
+        let sources = markdown_parts(entry, ix, self.release.as_ref(), previous);
         if self.find_count() != find::Count::NoQuery {
             return sources.into_iter().map(str::to_owned).collect();
         }
@@ -1920,9 +1921,25 @@ struct Shown<'a> {
 /// The Markdown `entry` shows, each part to draw as an item of its own: a
 /// reply's text in the parts [`parts::split`] gives, a user message's text
 /// or a notice's detail whole, in its bubble or card.
-fn markdown_parts<'a>(entry: &'a Entry, ix: usize, release: Option<&Release>) -> Vec<&'a str> {
+fn markdown_parts<'a>(
+    entry: &'a Entry,
+    ix: usize,
+    release: Option<&Release>,
+    previous: &[Markdown],
+) -> Vec<&'a str> {
     let whole = match entry {
-        Entry::Agent(message) => return parts::split(Release::shown(release, ix, message.text())),
+        Entry::Agent(message) => {
+            let text = Release::shown(release, ix, message.text());
+            // A view with projected links does not hold a raw Markdown part.
+            if previous.len() <= 2
+                || previous
+                    .iter()
+                    .any(|part| part.shown.contains(path_links::mention::SCHEME))
+            {
+                return parts::split(text);
+            }
+            return parts::resplit(text, previous.iter().map(|part| part.shown.as_str()));
+        }
         Entry::User(message) => Some(message.text()).filter(|text| !text.is_empty()),
         Entry::Notice(notice) => notice.description(),
         // Only a handoff that completed shows its summary.
