@@ -1,7 +1,7 @@
 //! Linking PRs to a session by hand, for those the branch doesn't find: a
 //! fork's, one from another branch, or one in another repository. The
 //! session's daemon keeps each link, the agent's too, until it is
-//! unlinked, and the surface's toolbar switches between them. Unlinking is
+//! unlinked, and the overview lists them. Unlinking is
 //! the toolbar's alone: closing the tab never unlinks. A refusal shows on
 //! the surface.
 
@@ -116,7 +116,7 @@ impl PullRequestSurface {
                 match result {
                     Ok(id) => {
                         this.link_form = None;
-                        this.pick(id, cx);
+                        this.pick(&id, cx);
                     }
                     Err(why) => {
                         if let Some(form) = &mut this.link_form {
@@ -136,7 +136,7 @@ impl PullRequestSurface {
     }
 
     /// Asks the session's daemon to unlink the PR it shows, after which
-    /// another of the session's shows; a refusal shows as its trouble.
+    /// the overview returns; a refusal shows as its trouble.
     pub(super) fn unlink(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.linked().cloned() else {
             return;

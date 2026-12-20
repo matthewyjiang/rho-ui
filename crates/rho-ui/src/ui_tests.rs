@@ -123,6 +123,7 @@ mod panel_focus;
 mod panel_room;
 mod path_links;
 mod plugins;
+mod pr_overview;
 mod pr_scroll;
 mod project_icons;
 mod provider_mark;
@@ -7262,7 +7263,11 @@ fn open_pr_surface_with(
 ) -> (Harness, SessionKey) {
     let (mut ui, key) = open_pr_session(name, gh, open);
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Pull request");
+    ui.click("open-surface-pull-request");
+    ui.wait_until("the branch row", |window, _, _| {
+        is_visible(window, "pr-github.com/acme/widgets#12")
+    });
+    ui.click("pr-github.com/acme/widgets#12");
     ui.wait_until("the PR and its checks", |window, _, _| {
         is_visible(window, "pull-request-check-1")
     });
@@ -7622,18 +7627,11 @@ fn shows_pr(window: &Window, title: &str) -> bool {
         .is_some_and(|shown| shown.label() == Some(title))
 }
 
-/// Picks the session's PR whose menu item says `label` from the Pull
-/// request surface's menu.
-fn pick_pr(ui: &mut Harness, label: &str) {
-    ui.click("pull-request-pick");
-    click_menu_item(ui, label);
-}
-
 /// Links go to the daemon, and the one Pull request tab follows them: what
 /// names no PR shows the daemon's refusal; a PR linked by hand shows at
-/// once, in that tab; its menu switches between the session's PRs, the
+/// once, in that tab; Back returns to the session's PRs, the
 /// agent's too, which never takes the tab from the one shown; Unlink
-/// unlinks the one shown and shows the branch's again.
+/// unlinks only the one shown.
 #[test]
 fn pull_requests_link_by_hand() {
     let (mut ui, key) = open_pr_surface("pull-request-link", None);
@@ -7661,7 +7659,6 @@ fn pull_requests_link_by_hand() {
         !is_visible(window, "pull-request-link-input")
     });
     assert_eq!(linked(&ui), [12]);
-    ui.act(|window, _| assert!(!is_visible(window, "pull-request-pick")));
 
     link(&mut ui, "#13");
     ui.wait_until("#13 in the same tab", |window, _, _| {
@@ -7673,7 +7670,7 @@ fn pull_requests_link_by_hand() {
     let tabs = ui.cx.update(|cx| ui.app.read(cx).panel_tabs(cx));
     assert_eq!(tabs, [Surface::PullRequest], "one tab for every PR");
 
-    // The agent links and watches a PR: it joins the menu, and the tab
+    // The agent links and watches a PR: it joins the overview, and the tab
     // stays on the PR the user chose.
     let mut agents = linked_pr(
         "github.com",
@@ -7690,7 +7687,8 @@ fn pull_requests_link_by_hand() {
         prs.of(&key).is_some_and(|set| set.link(&id).is_some())
     });
     assert_eq!(pr_tab_label(&mut ui).as_deref(), Some("#13"));
-    pick_pr(&mut ui, "acme/widgets#14  Agent's widgets");
+    ui.click("pr-back");
+    ui.click("pr-github.com/acme/widgets#14");
     ui.wait_until("the agent's PR", |window, _, _| {
         shows_pr(window, "Agent's widgets")
     });
@@ -7698,21 +7696,21 @@ fn pull_requests_link_by_hand() {
     ui.shot("watched");
 
     ui.click("pull-request-unlink");
-    ui.wait_until("the branch's PR again", |window, _, _| {
-        shows_pr(window, "Add widgets")
+    ui.wait_until("the remaining PRs", |window, _, _| {
+        is_visible(window, "pr-github.com/acme/widgets#12")
+            && !is_visible(window, "pr-github.com/acme/widgets#14")
     });
-    assert_eq!(pr_tab_label(&mut ui).as_deref(), Some("#12"));
     assert_eq!(linked(&ui), [12, 13]);
 }
 
 /// A session whose branch has no PR but which links some, as an agent's
-/// watches leave behind, opens one Pull request tab on the PR linked last,
+/// watches leave behind, opens one overview,
 /// not an empty tab beside a tab per link. The title bar's mark shows its
 /// PR in that tab, asking the daemon for that PR alone, not first for the
 /// one the tab showed. Closing the tab closes just it, and unlinks
 /// nothing.
 #[test]
-fn a_branch_without_a_pr_shows_the_pr_linked_last() {
+fn the_title_mark_targets_the_last_link_without_a_branch_pr() {
     let mut ui = Harness::start_with("pull-request-no-branch-pr", Script::default(), &["s1"]);
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
@@ -7731,16 +7729,11 @@ fn a_branch_without_a_pr_shows_the_pr_linked_last() {
     });
 
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Pull request");
-    ui.wait_until("the PR linked last", |window, _, _| {
-        shows_pr(window, "New widgets")
+    ui.click("open-surface-pull-request");
+    ui.wait_until("both links", |window, _, _| {
+        is_visible(window, "pr-github.com/acme/widgets#14")
     });
-    assert_eq!(pr_tab_label(&mut ui).as_deref(), Some("#14"));
-    let tabs = ui.cx.update(|cx| ui.app.read(cx).panel_tabs(cx));
-    assert_eq!(tabs, [Surface::PullRequest], "one tab for every PR");
-    ui.click("pull-request-pick");
-    ui.shot("menu");
-    click_menu_item(&mut ui, "acme/widgets#13  Old widgets");
+    ui.click("pr-github.com/acme/widgets#13");
     ui.wait_until("the other PR", |window, _, _| {
         shows_pr(window, "Old widgets")
     });
@@ -7792,10 +7785,11 @@ fn a_refused_unlink_shows_on_its_pr() {
     );
     ui.fake()
         .edit_pull_requests(&key.id, |set| set.linked.push(elsewhere));
-    ui.wait_until("the menu of PRs", |window, _, _| {
-        is_visible(window, "pull-request-pick")
+    ui.click("pr-back");
+    ui.wait_until("the enterprise PR", |window, _, _| {
+        is_visible(window, "pr-ghe.acme.com/acme/widgets#15")
     });
-    pick_pr(&mut ui, "ghe.acme.com/acme/widgets#15  Widgets elsewhere");
+    ui.click("pr-ghe.acme.com/acme/widgets#15");
     ui.wait_until("its PR", |window, _, _| {
         shows_pr(window, "Widgets elsewhere")
     });
@@ -7825,7 +7819,10 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     let second = active_key(&mut ui);
     assert_ne!(first, second);
     ui.fake().open_pull_request(&second.id, &serve_pictures());
-    open_from_menu(&mut ui, "Pull request");
+    ui.wait_until("the second PR pill", |window, _, _| {
+        is_visible(window, "title-pr")
+    });
+    ui.click_into_panel("title-pr");
     ui.wait_until("the second session's PR", |window, _, _| {
         is_visible(window, "pull-request-check-1")
     });
@@ -7887,6 +7884,19 @@ fn a_pull_request_conversation_takes_a_comment() {
     ui.click("pull-request-comment-box");
     ui.act(|window, cx| window.input("Thanks!", cx));
     ui.shot("written");
+    let branch = ui.fake().pull_requests(&key.id).branch;
+    ui.fake().edit_pull_requests(&key.id, |set| {
+        set.branch.as_mut().unwrap().lookup = BranchLookup::Looking;
+    });
+    ui.wait_until("rediscovering the branch", |window, _, _| {
+        !is_visible(window, "pull-request-title")
+    });
+    ui.fake()
+        .edit_pull_requests(&key.id, |set| set.branch = branch);
+    ui.wait_until("the same PR", |window, _, _| {
+        shows_pr(window, "Add widgets")
+    });
+    ui.act(to_the_end);
     let fresh = fresh_shows(ui.fake(), &key);
     ui.click("pull-request-comment");
     ui.wait_for_daemon("the comment", |fake| last_action(fake).is_some());
@@ -7986,7 +7996,7 @@ fn an_older_daemon_serves_no_pull_requests() {
     ui.click("session-local-old");
     ui.wait_for_session("old", |_| true);
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Pull request");
+    ui.click("open-surface-pull-request");
     ui.wait_until("the advice to update rho", |window, _, _| {
         is_visible(window, "pull-request-unserved")
     });

@@ -172,9 +172,9 @@ impl Surface {
         Surface::Files,
         Surface::Browser,
         Surface::Diff,
+        Surface::PullRequest,
         Surface::Terminal,
         Surface::SideChat,
-        Surface::PullRequest,
         Surface::Background,
         Surface::Context,
         Surface::History,
@@ -193,13 +193,12 @@ impl Surface {
             Surface::Files
             | Surface::Browser
             | Surface::Diff
+            | Surface::PullRequest
             | Surface::Terminal
             | Surface::SideChat => Some(Home::Work),
-            Surface::Agents
-            | Surface::PullRequest
-            | Surface::Background
-            | Surface::History
-            | Surface::Hooks => Some(Home::Menu),
+            Surface::Agents | Surface::Background | Surface::History | Surface::Hooks => {
+                Some(Home::Menu)
+            }
         }
     }
 
@@ -234,7 +233,7 @@ impl Surface {
             Surface::Background => "Background work",
             Surface::Diff => "Changes",
             Surface::Files => "Files",
-            Surface::PullRequest => "Pull request",
+            Surface::PullRequest => "Pull requests",
             Surface::Terminal => "Terminal",
             Surface::Browser => "Browser",
             Surface::SideChat => "Side chat",
@@ -997,6 +996,9 @@ impl RightPanel {
             return None;
         }
         let key = self.tab_for(surface, window, cx)?;
+        if let Some(Tab::PullRequest { view, .. }) = self.tab(key) {
+            view.update(cx, PullRequestSurface::back);
+        }
         self.show(key, cx);
         Some(key)
     }
@@ -1050,8 +1052,7 @@ impl RightPanel {
             return;
         };
         if let Some(Tab::PullRequest { view, .. }) = self.tab(key) {
-            view.clone()
-                .update(cx, |view, cx| view.pick(id.clone(), cx));
+            view.clone().update(cx, |view, cx| view.pick(id, cx));
         }
         self.show(key, cx);
     }
@@ -1151,7 +1152,9 @@ impl RightPanel {
             Surface::Files => Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, cx))),
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
-                let view = cx.new(|cx| PullRequestSurface::new(prs, workspaces, session, cx));
+                let view = cx.new(|cx| {
+                    PullRequestSurface::new(prs, workspaces, self.sidebar.clone(), session, cx)
+                });
                 Tab::PullRequest {
                     // Its label, the PR's number, comes once the PR is found.
                     _redraw: cx.observe(&view, |_, _, cx| cx.notify()),

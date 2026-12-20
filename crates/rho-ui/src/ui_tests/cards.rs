@@ -53,8 +53,8 @@ fn link_after_first_list(ui: &mut Harness, old: &SessionKey) -> PullRequestId {
         is_visible(window, "session-local-old") && app.pull_requests().read(cx).of(old).is_some()
     });
     // rho tells of the PRs its agent watches, which links them.
-    let pr = PullRequestId::new("github.com", "matthewyjiang", "rho-ui", 99);
-    let url = "https://github.com/matthewyjiang/rho-ui/pull/99";
+    let pr = PullRequestId::new("github.com", "matthewyjiang", "Rho-UI", 99);
+    let url = "https://github.com/matthewyjiang/Rho-UI/pull/99";
     let link = LinkedPullRequest::new(pr.clone(), url, PullRequestLinkOrigin::Agent, 1_767_258_000);
     ui.fake()
         .edit_pull_requests(&old.id, |set| set.linked.push(link));
@@ -202,6 +202,9 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
         fake.pull_requests_shown(&old).last() == Some(&Some(pr.clone()))
     });
 
+    ui.click("pr-back");
+    ui.act(|window, cx| window.input("missing", cx));
+    ui.wait_for_label("pr-no-match", "No matching pull requests");
     check_narrow_rail(&mut ui);
 }
 

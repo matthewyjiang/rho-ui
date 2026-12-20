@@ -265,32 +265,43 @@ fn unserved(machine: &MachineId) -> SharedString {
     format!("Update rho on {on} to see its pull requests here.").into()
 }
 
-/// [`PullRequests::which`] of a session whose set is `set`, if known.
-fn next_which(set: Option<&SessionPullRequests>, shown: &Which) -> Which {
-    let Some(set) = set else {
-        return shown.clone();
-    };
-    let branch = set.branch_pull_request().map(|pr| &pr.id);
-    match shown {
-        Which::Linked(id) if Some(id) == branch => return Which::Branch,
-        Which::Linked(id) if set.link(id).is_some() => return shown.clone(),
-        Which::Linked(_) | Which::Branch => {}
+/// The identity stays pinned even if the workspace changes branches.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Selection {
+    Branch(PullRequestId),
+    Linked(PullRequestId),
+}
+
+impl Selection {
+    pub(crate) fn id(&self) -> &PullRequestId {
+        match self {
+            Self::Branch(id) | Self::Linked(id) => id,
+        }
     }
-    // A lookup that can't finish (gh missing or signed out) has a
-    // trouble: it finds nothing.
-    let looking = set.branch.as_ref().is_none_or(|branch| {
-        matches!(branch.lookup, BranchLookup::Looking) && branch.trouble.is_none()
-    });
-    if branch.is_some() || looking {
-        return Which::Branch;
+
+    pub(crate) fn same_pr(&self, other: &Self) -> bool {
+        same(self.id(), other.id())
     }
-    let read = set
-        .linked
-        .iter()
-        .rev()
-        .find(|linked| linked.summary.is_some());
-    read.or(set.linked.last())
-        .map_or(Which::Branch, |linked| Which::Linked(linked.id.clone()))
+
+    pub(crate) fn which(&self) -> Which {
+        match self {
+            Self::Branch(_) => Which::Branch,
+            Self::Linked(id) => Which::Linked(id.clone()),
+        }
+    }
+}
+
+pub(crate) struct Choice<'a> {
+    pub(crate) id: &'a PullRequestId,
+    pub(crate) summary: Option<&'a PullRequestSummary>,
+    pub(crate) link: Option<&'a rho_ui_core::LinkedPullRequest>,
+}
+
+fn same(a: &PullRequestId, b: &PullRequestId) -> bool {
+    a.number == b.number
+        && a.host.eq_ignore_ascii_case(&b.host)
+        && a.owner.eq_ignore_ascii_case(&b.owner)
+        && a.name.eq_ignore_ascii_case(&b.name)
 }
 
 /// What is said of a machine that isn't connected.
@@ -699,11 +710,20 @@ impl PullRequests {
             self.show.again();
         }
         let machine = shown.session.machine.clone();
+        // The branch route can now name a different PR than the one that
+        // armed the timer, even in the same session.
+        let missing = self
+            .summary(&shown)
+            .is_some_and(|pr| self.detail(&machine, &pr.id).is_none());
         self.shown = Some(shown);
         // Who comments on it.
         self.forges
             .update(cx, |forges, cx| forges.ensure_checked(&machine, cx));
-        self.show_when_due(cx);
+        if missing {
+            self.show_now(cx);
+        } else {
+            self.show_when_due(cx);
+        }
         cx.notify();
     }
 
@@ -833,23 +853,18 @@ impl PullRequests {
             .collect()
     }
 
-    /// Which of `session`'s PRs its Pull request surface shows next, as
-    /// it shows `shown`: the same PR while the session still has it, so a
-    /// PR the agent links never takes the tab; the branch's when `shown`
-    /// is the branch's PR as a link. Else, as when it was unlinked or the
-    /// branch's lookup found nothing: the branch's PR, while it has one
-    /// or is still being looked up; else the PR linked last, read if one
-    /// is ([`Self::mark`]'s); else the branch's empty state, which offers
-    /// to link one. While the session's set isn't known, as while its
-    /// machine reconnects, `shown` stays.
-    pub(crate) fn which(&self, session: &SessionKey, shown: &Which) -> Which {
-        next_which(self.of(session), shown)
+    /// Resolve a specific target to its daemon spelling and read route.
+    pub(crate) fn target(&self, session: &SessionKey, id: &PullRequestId) -> Option<Selection> {
+        let set = self.of(session)?;
+        if let Some(pr) = set.branch_pull_request().filter(|pr| same(&pr.id, id)) {
+            return Some(Selection::Branch(pr.id.clone()));
+        }
+        let link = set.linked.iter().find(|link| same(&link.id, id))?;
+        Some(Selection::Linked(link.id.clone()))
     }
 
-    /// The PRs the Pull request surface can switch between: the branch's,
-    /// then the rest linked, in the order linked, each with its title once
-    /// read.
-    pub(crate) fn choices(&self, session: &SessionKey) -> Vec<(&PullRequestId, Option<&str>)> {
+    /// Branch first, then links in the order linked, including unread ones.
+    pub(crate) fn choices(&self, session: &SessionKey) -> Vec<Choice<'_>> {
         let Some(set) = self.of(session) else {
             return Vec::new();
         };
@@ -857,13 +872,18 @@ impl PullRequests {
         let linked = set
             .linked
             .iter()
-            .filter(|linked| branch.is_none_or(|pr| pr.id != linked.id))
-            .map(|linked| {
-                let title = linked.summary.as_ref().map(|pr| pr.title.as_str());
-                (&linked.id, title)
+            .filter(|link| branch.is_none_or(|pr| !same(&pr.id, &link.id)))
+            .map(|link| Choice {
+                id: &link.id,
+                summary: link.summary.as_ref(),
+                link: Some(link),
             });
         branch
-            .map(|pr| (&pr.id, Some(pr.title.as_str())))
+            .map(|pr| Choice {
+                id: &pr.id,
+                summary: Some(pr),
+                link: set.linked.iter().find(|link| same(&pr.id, &link.id)),
+            })
             .into_iter()
             .chain(linked)
             .collect()
@@ -1217,7 +1237,7 @@ impl PullRequests {
 
     /// Lists `machine`'s listed sessions now, or once the list under way
     /// ends.
-    fn list_now(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    pub(crate) fn list_now(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let sessions: Vec<SessionId> = self
             .listed
             .iter()
@@ -1312,127 +1332,5 @@ impl PullRequests {
             });
         })
         .detach();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use rho_ui_core::{
-        BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestId, PullRequestLinkOrigin,
-        PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble,
-        SessionPullRequests,
-    };
-
-    use super::{next_which, Which};
-
-    fn id(number: u32) -> PullRequestId {
-        PullRequestId::new("github.com", "acme", "widgets", number)
-    }
-
-    fn summary(number: u32) -> PullRequestSummary {
-        PullRequestSummary::new(
-            id(number),
-            "Widgets",
-            format!("https://github.com/acme/widgets/pull/{number}"),
-            PullRequestState::Open,
-            PullRequestRollup::Passing,
-            "abc",
-            "2026-11-16T00:00:00Z",
-        )
-    }
-
-    /// A link to PR `number`, not read yet.
-    fn unread(number: u32) -> LinkedPullRequest {
-        let url = format!("https://github.com/acme/widgets/pull/{number}");
-        LinkedPullRequest::new(id(number), url, PullRequestLinkOrigin::Agent, 1_767_312_100)
-    }
-
-    /// A link to PR `number`, read.
-    fn link(number: u32) -> LinkedPullRequest {
-        let mut link = unread(number);
-        link.summary = Some(summary(number));
-        link
-    }
-
-    /// A set whose branch's lookup is `lookup`, with `trouble`, linking
-    /// `linked`.
-    fn set(
-        lookup: BranchLookup,
-        trouble: Option<PullRequestTrouble>,
-        linked: Vec<LinkedPullRequest>,
-    ) -> SessionPullRequests {
-        let branch = BranchPullRequest::new(Some("feature".to_owned()), lookup, trouble);
-        SessionPullRequests::new(Some(branch), linked)
-    }
-
-    fn found(number: u32) -> BranchLookup {
-        BranchLookup::Found {
-            pull_request: Box::new(summary(number)),
-        }
-    }
-
-    /// The surface keeps what it shows until the user or an unlink moves
-    /// it, never flashing to another PR on a passing state; and falls back
-    /// to the PR the user most likely wants.
-    #[test]
-    fn the_pr_shown_stays_until_it_goes() {
-        let linked = Which::Linked(id(13));
-        let cases = [
-            (
-                "a machine reconnecting keeps the PR",
-                None,
-                linked.clone(),
-                linked.clone(),
-            ),
-            (
-                "the agent linking another keeps the PR",
-                Some(set(BranchLookup::None, None, vec![link(13), link(14)])),
-                linked.clone(),
-                linked.clone(),
-            ),
-            (
-                "the branch's PR picked as a link is the branch's",
-                Some(set(found(12), None, vec![link(12)])),
-                Which::Linked(id(12)),
-                Which::Branch,
-            ),
-            (
-                "the branch's PR stays the branch's while it is looked up again",
-                Some(set(BranchLookup::Looking, None, vec![link(12)])),
-                Which::Branch,
-                Which::Branch,
-            ),
-            (
-                "unlinked, the branch's PR shows",
-                Some(set(found(12), None, vec![])),
-                linked.clone(),
-                Which::Branch,
-            ),
-            (
-                "with no branch PR, the last link read shows",
-                Some(set(BranchLookup::None, None, vec![link(13), unread(14)])),
-                Which::Branch,
-                linked.clone(),
-            ),
-            (
-                "a lookup that can't finish finds nothing",
-                Some(set(
-                    BranchLookup::Looking,
-                    Some(PullRequestTrouble::NotInstalled),
-                    vec![link(13)],
-                )),
-                Which::Branch,
-                linked,
-            ),
-            (
-                "with nothing linked, the branch's empty state shows",
-                Some(set(BranchLookup::None, None, vec![])),
-                Which::Branch,
-                Which::Branch,
-            ),
-        ];
-        for (case, set, shown, next) in cases {
-            assert_eq!(next_which(set.as_ref(), &shown), next, "{case}");
-        }
     }
 }

@@ -290,7 +290,7 @@ fn antigravity_models_appear_after_its_first_turn() {
     ui.shot("panel");
     ui.click("session-menu");
     ui.wait_until("the ⋯ menu", |window, _, _| {
-        menu_labels(window).contains(&"Pull request".to_owned())
+        !menu_labels(window).is_empty()
     });
     ui.act(|window, _| {
         let labels = menu_labels(window);
