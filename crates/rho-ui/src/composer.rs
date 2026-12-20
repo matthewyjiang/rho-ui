@@ -49,9 +49,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
-    deferred, div, rems, Action, AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem,
-    Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, RenderOnce, ScrollHandle, SharedString,
+    deferred, div, relative, rems, Action, AnyElement, App, AppContext as _, ClipboardEntry,
+    ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
@@ -1250,6 +1250,7 @@ impl Composer {
                 .collect(),
         };
         let muted = cx.theme().muted_foreground;
+        let secondary = || div().min_w_0().truncate().text_color(muted);
         let rows = rows.into_iter().enumerate().map(|(ix, row)| {
             let state = self.state.clone();
             ListItem::new(SharedString::from(menu.choices.id(ix)))
@@ -1267,19 +1268,18 @@ impl Composer {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_shrink_0().child(row.name))
-                        .children(
-                            row.hint
-                                .map(|hint| div().flex_shrink_0().text_color(muted).child(hint)),
-                        )
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(muted)
-                                .child(row.detail),
-                        ),
+                                .text_ellipsis_middle()
+                                .child(row.name),
+                        )
+                        .children(
+                            row.hint
+                                .map(|hint| secondary().max_w(relative(0.5)).child(hint)),
+                        )
+                        .child(secondary().flex_1().child(row.detail)),
                 )
         });
         let label = menu.choices.label();
