@@ -110,7 +110,7 @@ impl Tab {
                 .read(cx)
                 .program(cx)
                 .unwrap_or_else(|| Surface::Terminal.label().into()),
-            Tab::PullRequest { view, .. } => view.read(cx).label(cx),
+            Tab::PullRequest { view, .. } => view.read(cx).label(),
             Tab::Agents(agents) => agents.read(cx).label(cx),
             Tab::SideChat { number: 1, .. } => Surface::SideChat.label().into(),
             Tab::SideChat { number, .. } => {

@@ -6,14 +6,13 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
     tag::Tag,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{
     LinkedPullRequest, PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary,
@@ -38,15 +37,10 @@ fn unlink_tooltip(link: Option<&LinkedPullRequest>) -> &'static str {
     }
 }
 
-/// The strip above the PR the surface shows, by its `reading`: the PR's
-/// repository and number, a menu of the session's other PRs (`choices`,
-/// [`PullRequests::choices`]) when it has others, and the buttons to open
-/// it on the forge, to link another, to unlink one linked, and to read it
-/// again. While the daemon can't be asked, it offers nothing that asks it.
+/// Back to the session's PRs, the current identity and its actions.
 pub(super) fn toolbar(
     reading: &Reading<'_>,
     which: &Which,
-    choices: &[(&PullRequestId, Option<&str>)],
     line: IconLine,
     cx: &Context<'_, PullRequestSurface>,
 ) -> impl IntoElement {
@@ -64,15 +58,7 @@ pub(super) fn toolbar(
     let id: Option<&PullRequestId> = pr.map(|pr| &pr.id).or(linked);
     let watched = reading.link.is_some_and(|link| link.watched);
     let asks = reading.seen.asks();
-    let others = choices.iter().any(|(choice, _)| Some(*choice) != id);
-    // Beside the menu, whose label is Kit's and stays put, the text after
-    // it stays on the label's line.
-    let raised = (!others).then_some(line);
-    let name = if others {
-        Some(pr_menu(id, choices, cx))
-    } else {
-        id.map(|id| pr_name(id, line, cx))
-    };
+    let name = id.map(|id| pr_name(id, line, cx));
     let tools = h_flex()
         .flex_shrink_0()
         .gap(space::PART)
@@ -115,9 +101,21 @@ pub(super) fn toolbar(
         .flex_shrink_0()
         .h_8()
         .gap(space::SIBLING)
-        // The menu's small button pads its label by `px_2`, which with
-        // `pl_2` puts it on the surface's `pl_4` text edge.
-        .map(|bar| if others { bar.pl_2() } else { bar.pl_4() })
+        .pl_2()
+        .child(
+            Button::new("pr-back")
+                .ghost()
+                .with_size(TOOL)
+                .icon(Lucide::ArrowLeft)
+                .accessibility_label("Back to pull requests")
+                .tooltip("Back to pull requests")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.back(cx);
+                    if let Some(overview) = &this.overview {
+                        overview.focus(window, cx);
+                    }
+                })),
+        )
         .pr_3()
         .border_b_1()
         .border_color(theme.border)
@@ -129,20 +127,15 @@ pub(super) fn toolbar(
                 .min_w_0()
                 .gap(space::PART)
                 .children(name)
-                .when(linked.is_some(), |this| {
-                    this.child(suffix("· linked", raised))
-                })
-                .when(watched, |this| this.child(suffix("· watched", raised))),
+                .when(watched || linked.is_some(), |this| {
+                    this.child(div().flex_shrink_0().on_icon_line(line).child(if watched {
+                        "· watched"
+                    } else {
+                        "· linked"
+                    }))
+                }),
         )
         .child(tools)
-}
-
-/// `text` after the PR's name, raised onto the icons' line when it has one.
-fn suffix(text: &'static str, line: Option<IconLine>) -> Div {
-    div()
-        .flex_shrink_0()
-        .when_some(line, OnIconLine::on_icon_line)
-        .child(text)
 }
 
 /// The PR `id` names: its repository, then its number.
@@ -155,7 +148,11 @@ fn pr_name(id: &PullRequestId, line: IconLine, cx: &Context<'_, PullRequestSurfa
             div()
                 .min_w_0()
                 .truncate()
-                .child(format!("{}/{}", id.owner, id.name)),
+                .child(if id.host.eq_ignore_ascii_case("github.com") {
+                    format!("{}/{}", id.owner, id.name)
+                } else {
+                    format!("{}/{}/{}", id.host, id.owner, id.name)
+                }),
         )
         .child(
             div()
@@ -164,59 +161,6 @@ fn pr_name(id: &PullRequestId, line: IconLine, cx: &Context<'_, PullRequestSurfa
                 .child(format!("#{}", id.number)),
         )
         .into_any_element()
-}
-
-/// The PR `id` names, as a menu of the session's PRs (`choices`), which
-/// shows the one picked.
-fn pr_menu(
-    id: Option<&PullRequestId>,
-    choices: &[(&PullRequestId, Option<&str>)],
-    cx: &Context<'_, PullRequestSurface>,
-) -> AnyElement {
-    let label = id.map_or_else(
-        || "Pull requests".to_owned(),
-        |id| format!("{}/{} #{}", id.owner, id.name, id.number),
-    );
-    let shown = id.cloned();
-    let choices: Vec<(PullRequestId, String)> = choices
-        .iter()
-        .map(|(choice, title)| {
-            let name = format!("{}/{}#{}", choice.owner, choice.name, choice.number);
-            let name = if choice.host == "github.com" {
-                name
-            } else {
-                format!("{}/{name}", choice.host)
-            };
-            let label = title.map_or_else(|| name.clone(), |title| format!("{name}  {title}"));
-            ((*choice).clone(), label)
-        })
-        .collect();
-    let surface = cx.entity().downgrade();
-    let button = Button::new("pull-request-pick")
-        .ghost()
-        .with_size(TOOL)
-        .min_w_0()
-        .flex_shrink(1.)
-        .label(label)
-        .dropdown_caret(true)
-        .accessibility_label("Pull requests of this session")
-        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-            choices.iter().fold(menu, |menu, (choice, label)| {
-                let (surface, choice) = (surface.clone(), choice.clone());
-                menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(shown.as_ref() == Some(&choice))
-                        .on_click(move |_, _, cx| {
-                            let _ = surface.update(cx, |this, cx| this.pick(choice.clone(), cx));
-                        }),
-                )
-            })
-        });
-    // It gives way before the tools at the strip's end: its label cuts short
-    // rather than push them out of the panel.
-    // A block, not a row: the menu's trigger fills it, so the button's
-    // label is what gives way.
-    div().min_w_0().child(button).into_any_element()
 }
 
 /// The title, then its state, author and branches, then its size and

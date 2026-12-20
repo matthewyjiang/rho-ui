@@ -1,8 +1,5 @@
-//! The Pull request surface: one of a session's PRs at a time, as its
-//! machine's rho daemon reads it ([`PullRequests`]): the one whose head is
-//! its branch, or one linked to the session, by hand ([`link`]) or by its
-//! agent. Its toolbar switches between them ([`Which`],
-//! [`PullRequests::which`]). It shows what the PR is ([`header`]), its
+//! A session's PR overview and the selected PR's detail. Only the latter
+//! watches a PR. It shows what the PR is ([`header`]), its
 //! checks ([`checks`]), its description, and its threads on the code and
 //! conversation, with a box to comment in ([`conversation`]); the images
 //! in its text show as a message's do ([`pictures`]), fetched from the
@@ -18,6 +15,7 @@ mod conversation;
 mod diagrams;
 mod header;
 mod link;
+mod overview;
 mod scroll;
 
 pub(crate) use self::scroll::bind_pull_request_keys;
@@ -57,7 +55,7 @@ use crate::{
     design::IconLine,
     machines::SessionKey,
     pictures::{self, PictureRead, Pictures},
-    pull_requests::{every_post, PullRequests, Seen, Shown, Which},
+    pull_requests::{every_post, PullRequests, Seen, Selection, Shown, Which},
     time, web_link,
     workspaces::Workspaces,
 };
@@ -68,9 +66,10 @@ pub(super) struct PullRequestSurface {
     prs: Entity<PullRequests>,
     /// Its session.
     session: SessionKey,
-    /// What it shows, kept by [`PullRequests::which`] as the session's
-    /// PRs change.
-    which: Which,
+    sidebar: Entity<super::SidebarView>,
+    overview: Option<overview::Overview>,
+    /// Pin the identity even for a branch, which can change under us.
+    selected: Option<Selection>,
     /// Whether it is on screen: the tab shown in a panel that shows.
     visibility: Visibility,
     /// The Markdown of the PR on screen, parsed once per text it has: its
@@ -87,7 +86,7 @@ pub(super) struct PullRequestSurface {
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
     page: PageScroll,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// What the user has under way on the one PR on screen, which the next PR
@@ -110,11 +109,13 @@ impl PullRequestSurface {
     pub(super) fn new(
         prs: Entity<PullRequests>,
         workspaces: Entity<Workspaces>,
+        sidebar: Entity<super::SidebarView>,
         session: SessionKey,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let pictures = cx.new(|_| Pictures::web(session.machine.clone(), workspaces));
         let subscriptions = [
+            cx.observe(&sidebar, |_, _, cx| cx.notify()),
             cx.observe(&prs, |this, _, cx| {
                 this.sync_which(cx);
                 this.sync_texts(cx);
@@ -134,11 +135,12 @@ impl PullRequestSurface {
             this.prs.update(cx, |prs, cx| prs.hide(surface, cx));
         })
         .detach();
-        let which = prs.read(cx).which(&session, &Which::Branch);
-        let mut this = Self {
+        Self {
             prs,
             session,
-            which,
+            sidebar,
+            overview: None,
+            selected: None,
             visibility: Visibility::Hidden,
             texts: HashMap::new(),
             diagrams: DiagramState::new(),
@@ -148,14 +150,12 @@ impl PullRequestSurface {
             link_form: None,
             page: PageScroll::new(cx.entity_id(), cx),
             _subscriptions: subscriptions,
-        };
-        this.watch(cx);
-        this
+        }
     }
 
     /// Reads the PR again as the session's turn ended, if it shows.
     pub(super) fn turn_ended(&mut self, cx: &mut Context<'_, Self>) {
-        if self.visibility == Visibility::Shown {
+        if self.visibility == Visibility::Shown && self.selected.is_some() {
             self.prs.update(cx, PullRequests::show_fresh);
         }
     }
@@ -169,60 +169,54 @@ impl PullRequestSurface {
     }
 
     /// Shows PR `id` of the session's: its branch's or a linked one.
-    pub(super) fn pick(&mut self, id: PullRequestId, cx: &mut Context<'_, Self>) {
-        self.show(&Which::Linked(id), cx);
+    pub(super) fn pick(&mut self, id: &PullRequestId, cx: &mut Context<'_, Self>) {
+        self.select(self.prs.read(cx).target(&self.session, id), cx);
     }
 
-    /// Follows [`PullRequests::which`] as the session's PRs change: a PR
-    /// unlinked falls back to another, and the branch's lookup finding
-    /// none shows the PR linked last.
+    pub(super) fn back(&mut self, cx: &mut Context<'_, Self>) {
+        self.select(None, cx);
+    }
+
     fn sync_which(&mut self, cx: &mut Context<'_, Self>) {
-        self.show(&self.which.clone(), cx);
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let prs = self.prs.read(cx);
+        if prs.of(&self.session).is_some() {
+            self.select(prs.target(&self.session, selected.id()), cx);
+        }
     }
 
-    /// Shows `which`, as [`PullRequests::which`] has it. What was under
-    /// way on the PR it showed is dropped, so a comment or merge meant for
-    /// it can't land on the next.
-    fn show(&mut self, which: &Which, cx: &mut Context<'_, Self>) {
-        let which = self.prs.read(cx).which(&self.session, which);
-        if which == self.which {
+    fn select(&mut self, target: Option<Selection>, cx: &mut Context<'_, Self>) {
+        if target == self.selected {
             return;
         }
-        self.which = which;
+        self.selected = target;
+        self.link_form = None;
         self.pr = PrState::default();
+        self.page = PageScroll::new(cx.entity_id(), cx);
         self.watch(cx);
     }
 
-    /// The linked PR that it shows, if it shows one.
     fn linked(&self) -> Option<&PullRequestId> {
-        match &self.which {
-            Which::Branch => None,
-            Which::Linked(id) => Some(id),
+        match self.selected.as_ref()? {
+            Selection::Branch(_) => None,
+            Selection::Linked(id) => Some(id),
         }
     }
 
-    /// What its tab says: the PR's number, once its branch's is found.
-    pub(super) fn label(&self, cx: &App) -> SharedString {
-        let number = match &self.which {
-            Which::Linked(id) => Some(id.number),
-            Which::Branch => self
-                .prs
-                .read(cx)
-                .summary(&self.shown())
-                .map(|summary| summary.id.number),
-        };
-        number.map_or_else(
-            || "Pull request".into(),
-            |number| format!("#{number}").into(),
+    pub(super) fn label(&self) -> SharedString {
+        self.selected.as_ref().map_or_else(
+            || "Pull requests".into(),
+            |selection| format!("#{}", selection.id().number).into(),
         )
     }
 
-    /// What the surface shows, as [`PullRequests`] names it.
-    fn shown(&self) -> Shown {
-        Shown {
+    fn shown(&self) -> Option<Shown> {
+        Some(Shown {
             session: self.session.clone(),
-            which: self.which.clone(),
-        }
+            which: self.selected.as_ref()?.which(),
+        })
     }
 
     /// Tells [`PullRequests`] whether this surface is on screen, so the
@@ -231,9 +225,9 @@ impl PullRequestSurface {
         let surface = cx.entity_id();
         let shown = self.shown();
         let visibility = self.visibility;
-        self.prs.update(cx, |prs, cx| match visibility {
-            Visibility::Shown => prs.show(surface, shown, cx),
-            Visibility::Hidden => prs.hide(surface, cx),
+        self.prs.update(cx, |prs, cx| match (visibility, shown) {
+            (Visibility::Shown, Some(shown)) => prs.show(surface, shown, cx),
+            _ => prs.hide(surface, cx),
         });
         self.sync_texts(cx);
         self.sync_pictures(cx);
@@ -249,7 +243,8 @@ impl PullRequestSurface {
             self.pictures_of = shown;
             self.pictures.update(cx, |pictures, cx| pictures.clear(cx));
         }
-        let site = self.prs.read(cx).picture_site(&self.shown(), cx);
+        let Some(target) = self.shown() else { return };
+        let site = self.prs.read(cx).picture_site(&target, cx);
         self.pictures
             .update(cx, |pictures, cx| pictures.set_site(site, cx));
     }
@@ -257,13 +252,13 @@ impl PullRequestSurface {
     /// The PR on screen, if one is.
     fn shown_pr(&self, cx: &App) -> Option<PullRequestId> {
         let prs = self.prs.read(cx);
-        Some(prs.summary(&self.shown())?.id.clone())
+        Some(prs.summary(&self.shown()?)?.id.clone())
     }
 
     /// The whole PR on screen, once the daemon read it.
     fn shown_detail<'a>(&self, cx: &'a App) -> Option<&'a PullRequestDetail> {
         let prs = self.prs.read(cx);
-        let summary = prs.summary(&self.shown())?;
+        let summary = prs.summary(&self.shown()?)?;
         prs.detail(&self.session.machine, &summary.id)
     }
 
@@ -454,11 +449,14 @@ fn section(
 
 impl Render for PullRequestSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let Some(shown) = self.shown() else {
+            return self.overview(window, cx);
+        };
         self.ensure_comment_box(window, cx);
         let back_to_top = self.page.back_to_top(window, cx);
         let cx = &*cx;
         let prs = self.prs.read(cx);
-        let reading = prs.reading(&self.shown());
+        let reading = prs.reading(&shown);
         // Why what shows may be stale: what this surface was just refused
         // first, then what the reading says.
         let trouble = match &reading.seen {
@@ -503,8 +501,7 @@ impl Render for PullRequestSurface {
             .size_full()
             .child(toolbar(
                 &reading,
-                &self.which,
-                &prs.choices(&self.session),
+                &shown.which,
                 IconLine::of(rems(0.75), window, cx),
                 cx,
             ))

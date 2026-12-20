@@ -6,19 +6,19 @@ use super::*;
 use crate::right_panel::Surface;
 
 /// The surfaces the panel lists for a plain session, top to bottom.
-const WORK: [&str; 5] = [
+const WORK: [&str; 6] = [
     "open-surface-files",
     "open-surface-browser",
     "open-surface-diff",
+    "open-surface-pull-request",
     "open-surface-terminal",
     "open-surface-side-chat",
 ];
 
 /// Those the ⋯ menu or the composer's context ring opens instead, as the
 /// panel never lists them.
-const UNLISTED: [&str; 6] = [
+const UNLISTED: [&str; 5] = [
     "open-surface-agents",
-    "open-surface-pull-request",
     "open-surface-background",
     "open-surface-context",
     "open-surface-history",
@@ -75,7 +75,7 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
         let tops = row_tops(window, &WORK);
         assert!(
             tops.is_sorted(),
-            "Files, Browser, Changes, Terminal, Side chat"
+            "Files, Browser, Changes, Pull requests, Terminal, Side chat"
         );
         for moved in UNLISTED.into_iter().chain(["open-surface-brief"]) {
             assert!(!is_visible(window, moved), "{moved} isn't listed");
@@ -87,10 +87,7 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(
-            menu_labels(window),
-            ["Pull request", "History", "Hooks", "Add directories"]
-        );
+        assert_eq!(menu_labels(window), ["History", "Hooks", "Add directories"]);
     });
     ui.shot("menu");
     ui.act(|window, cx| window.press("escape", cx));
@@ -98,13 +95,11 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
         menu_labels(window).is_empty()
     });
 
-    // Down to the second item, History, and Enter opens it.
+    // Down to the first item, History, and Enter opens it.
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, cx| {
-        for _ in 0..2 {
-            window.press("down", cx);
-        }
+        window.press("down", cx);
         window.press("enter", cx);
     });
     ui.wait_until("History's tab", |window, cx, app| {
@@ -175,10 +170,7 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(
-            menu_labels(window),
-            ["Pull request", "History", "Hooks", "2 projects"]
-        );
+        assert_eq!(menu_labels(window), ["History", "Hooks", "2 projects"]);
     });
     ui.shot("menu");
 }
@@ -199,7 +191,6 @@ fn the_header_menu_offers_background_work_while_it_runs() {
         assert_eq!(
             menu_labels(window),
             [
-                "Pull request",
                 "Background work · 1 running",
                 "History",
                 "Hooks",

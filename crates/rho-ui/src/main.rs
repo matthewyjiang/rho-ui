@@ -203,6 +203,7 @@ gpui_kit::actions!(
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        ArrowLeft,
         ArrowLeftRight,
         Webhook,
         GitBranch,
