@@ -45,6 +45,6 @@ In **More → Share session**, enter your actual origin including the port, for 
 caddy run --config Guest.Caddyfile --adapter caddyfile
 ```
 
-An excluded device shouldn't connect. From the guest device, open the origin plus `/guest` without a key. Expect a request for the original link, not session text. Then send the complete copied link privately, including everything after `#`.
+An excluded device shouldn't connect. From the guest device, open the origin plus `/guest` without a key. Expect a request for the original link, not session text. Then [verify the full guest link](./guest-links#verify-the-link) with the guest.
 
 Press Ctrl+C to stop Caddy, revoke the link and remove temporary network access.

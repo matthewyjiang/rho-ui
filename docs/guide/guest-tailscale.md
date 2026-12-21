@@ -29,6 +29,6 @@ Use a desktop with no existing Serve or Funnel configuration and a free tailnet 
    ```
 
 3. Check that Serve reports the same HTTPS address, available only within your tailnet. From the allowed device, open that address with `/guest` appended, without a key. Expect a request for the original link, not session text. An excluded device shouldn't connect.
-4. Send the full [guest link](./guest-links) privately, including the `#` and key. Tailnet access alone doesn't grant session access.
+4. [Verify the full guest link](./guest-links#verify-the-link) with the guest. Tailnet access alone doesn't grant session access.
 
 Press Ctrl+C to stop Serve and revoke the link in Rho UI. Check `tailscale serve status` again and remove any temporary grant.

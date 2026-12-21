@@ -22,6 +22,6 @@ Use a domain on Cloudflare DNS, a Zero Trust account and a login method your gue
 
 Open `https://guests.example.com/guest` in a signed-out browser. Expect Access login. An unlisted account must not get through. After an allowed login, the page should ask for the original link, not show session text.
 
-Send the full [guest link](./guest-links) privately. If login loses the `#` and key or Access expires, sign in again at `/guest`, then reopen the original link in a new tab.
+Have each guest sign in at `/guest` **without the key** before you send the link. Login redirects can expose the key. Then [verify the full guest link](./guest-links#verify-the-link) in a new tab in the same browser. Repeat this sequence if Access expires.
 
 When done, stop the dedicated connector, revoke sharing and remove the route and its DNS record before removing Access. Remove the dedicated tunnel and connector service if no longer needed.
