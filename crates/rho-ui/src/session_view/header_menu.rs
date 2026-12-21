@@ -38,16 +38,39 @@ impl SessionView {
             .ghost()
             .with_size(CHROME)
             .icon(IconName::Ellipsis)
-            .accessibility_label("More")
-            .tooltip("More")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                #[cfg(target_family = "wasm")]
-                let _ = cx;
-                let menu = menu_items(menu, &view, &surfaces, dirs.clone());
-                #[cfg(not(target_family = "wasm"))]
-                let menu = crate::app::export::menu_item(menu, &view, cx);
-                menu
-            });
+            .accessibility_label("More");
+        #[cfg(unix)]
+        let button = if let Some(live) = self.share.active() {
+            button
+                .primary()
+                .icon(Lucide::Link)
+                .tooltip(format!("Sharing until {}", live.expires().format("%H:%M")))
+        } else {
+            button.tooltip("More")
+        };
+        #[cfg(not(unix))]
+        let button = button.tooltip("More");
+        #[cfg(unix)]
+        let share = self.is_listed() && self.holds();
+        let button = button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            #[cfg(target_family = "wasm")]
+            let _ = cx;
+            let menu = menu_items(menu, &view, &surfaces, dirs.clone());
+            #[cfg(not(target_family = "wasm"))]
+            let menu = crate::app::export::menu_item(menu, &view, cx);
+            #[cfg(unix)]
+            if share {
+                let view = view.clone();
+                return menu.item(
+                    PopupMenuItem::new("Share session…")
+                        .icon(Icon::new(Lucide::Share2))
+                        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| this.open_share(window, cx));
+                        }),
+                );
+            }
+            menu
+        });
         div()
             .relative()
             .child(button)

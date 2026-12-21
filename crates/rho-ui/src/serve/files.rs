@@ -107,6 +107,31 @@ pub(crate) fn serve(web: Web) -> MethodRouter {
     })
 }
 
+/// Only the guest entry point and the files it loads. In particular, don't
+/// expose the owner entry point at `/` or fall back to arbitrary disk files.
+pub(crate) fn guest_files(web: Web) -> MethodRouter {
+    get(move |uri: Uri| {
+        let web = web.clone();
+        async move {
+            let path = match uri.path() {
+                "/guest" => "/index.html",
+                "/rho-ui.js"
+                | "/rho-ui_bg.wasm"
+                | "/fonts/NotoSans-Regular.ttf"
+                | "/fonts/NotoSans-Bold.ttf"
+                | "/fonts/NotoSans-Italic.ttf"
+                | "/fonts/NotoSans-BoldItalic.ttf"
+                | "/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+                | "/fonts/JetBrainsMonoNerdFont-Bold.ttf"
+                | "/fonts/JetBrainsMonoNerdFont-Italic.ttf"
+                | "/fonts/JetBrainsMonoNerdFont-BoldItalic.ttf" => uri.path(),
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            file(&web, path).await
+        }
+    })
+}
+
 async fn file(web: &Web, path: &str) -> Response {
     let relative = match path.trim_start_matches('/') {
         "" => "index.html",

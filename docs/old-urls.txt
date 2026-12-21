@@ -18,6 +18,8 @@
 /rho-ui/guide/machines.html
 /rho-ui/guide/panel
 /rho-ui/guide/panel.html
+/rho-ui/guide/guest-links
+/rho-ui/guide/guest-links.html
 /rho-ui/guide/sessions
 /rho-ui/guide/sessions.html
 /rho-ui/guide/settings

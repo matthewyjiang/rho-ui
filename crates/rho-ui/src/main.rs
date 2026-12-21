@@ -36,6 +36,8 @@ mod fold;
 mod folder_chooser;
 mod folders;
 mod forge;
+#[cfg(any(unix, target_family = "wasm", test))]
+mod guest;
 mod input_card;
 mod kinetic;
 mod lightbox;

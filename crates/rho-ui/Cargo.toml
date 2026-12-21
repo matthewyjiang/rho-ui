@@ -76,7 +76,7 @@ js-sys = "0.3"
 log = "0.4"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["History", "Location", "Response", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["Headers", "History", "Location", "RequestInit", "RequestMode", "RequestRedirect", "Response", "Storage", "Window"] }
 # rusqlite's SQLite in a browser: this feature gives it the clock, sleep
 # and randomness it links against, from the page.
 sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
@@ -111,10 +111,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # `rho-ui serve` (src/serve.rs): HTTP and its WebSockets for the page, the
 # token, and the runtime it all runs on. `query` reads `/socket?path=`.
 [target.'cfg(unix)'.dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 # `fs` reads the page's files, `net` listens and reaches the daemon's
 # socket, `process` runs scripts.
-tokio = { version = "1.36", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal"] }
+tokio = { version = "1.36", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 # The web build `cargo xtask dist` builds in, with the `web` feature.
 rust-embed = { version = "8", features = ["interpolate-folder-path"], optional = true }
 

@@ -2927,6 +2927,10 @@ impl RhoApp {
                 .into_iter()
                 .partition(|open| which(open, cx));
         self.sessions = kept;
+        #[cfg(unix)]
+        for open in &dropped {
+            open.view.update(cx, SessionView::stop_sharing);
+        }
         let dropped: Vec<Entity<SessionView>> = dropped.into_iter().map(|open| open.view).collect();
         self.panel
             .update(cx, |panel, cx| panel.close_side_chats(&dropped, cx));
@@ -3053,6 +3057,12 @@ impl RhoApp {
             Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
         };
+        #[cfg(unix)]
+        if let Pane::Session(view) = &self.pane {
+            if Some(view) != session.as_ref() {
+                view.update(cx, SessionView::stop_sharing);
+            }
+        }
         // A subagent's session marks the row of the session it is nested in.
         let active = session
             .as_ref()
