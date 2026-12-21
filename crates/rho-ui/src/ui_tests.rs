@@ -110,6 +110,7 @@ mod machine_graph;
 mod machine_links;
 mod machine_mcp;
 mod machines;
+mod main_sessions;
 mod mcp;
 mod mcp_sessions;
 mod mcp_sign_in;

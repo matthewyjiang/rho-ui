@@ -2,11 +2,12 @@
 title: Notifications
 ---
 
-While Rho UI's window doesn't have the focus, a session sends a desktop notification when it starts to need you, for a question or an approval, and when its turn ends. Nothing is sent while the window has the focus.
+While Rho UI's window doesn't have the focus, a main session, one listed directly in the sidebar, sends a desktop notification when it starts to need you, for a question or an approval, and when its turn ends. Nothing is sent while the window has the focus.
 
+- The sessions an agent starts, such as a lead's orchestrators and workers, don't notify when they finish, even if you prompted one yourself. When one needs you, its main session notifies, and clicking opens the session that asks. A [question its starter can answer](./child-session-questions) waits until it passes to you.
 - Sessions that notify within two seconds of each other share one notification. Clicking it opens the session, the ones that need you first.
 - Sessions on remote machines notify the same way.
-- The window's title counts the sessions that need you or are Done, as `(2) Rho`, so a taskbar or window switcher shows it. On macOS the count also shows on the Dock icon, and the icon bounces once with each notification. On X11 the window is marked urgent until you focus it.
+- The window's title counts the main sessions that need you or are Done, as `(2) Rho`, so a taskbar or window switcher shows it. On macOS the count also shows on the Dock icon, and the icon bounces once with each notification. On Windows the taskbar button flashes, and on X11 the window is marked urgent until you focus it.
 - **Settings → Notifications** turns them off, or keeps them to sessions that need you.
 
 ## What each OS allows
