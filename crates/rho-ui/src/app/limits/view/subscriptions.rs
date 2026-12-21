@@ -155,6 +155,10 @@ impl Group {
                         Remaining::Unknown => (None, "Unknown".into()),
                         Remaining::Direct(left) => (Some(*left), format!("{left}% left")),
                         Remaining::WeightUnavailable => (None, "Plan weight unavailable".into()),
+                        Remaining::AccountAverage(left) => (
+                            Some(*left),
+                            format!("Account avg. {}% left", estimate(*left)),
+                        ),
                         Remaining::Estimate(left) => {
                             (Some(*left), format!("Est. {}% left", estimate(*left)))
                         }

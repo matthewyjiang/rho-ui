@@ -10,7 +10,9 @@ Percentages are what’s **left** in each window. Reset times and reading times 
 
 In **All machines**, identical complete readings for a provider share one set of bars. Expand the group to compare when each machine took its reading. A match doesn’t tell you whether the machines share an account or allowance. Don’t add their readings together.
 
-CLIProxyAPI subscriptions stay separate per monitor. Account numbers apply to one reading. An estimate (**Est.**) weights each percentage by the plan’s relative allowance for that window. It’s not guaranteed capacity. Zero counts, but missing percentages don’t. One report stands alone. If several accounts report and any weight is unknown, compare individual readings instead.
+CLIProxyAPI subscriptions stay separate per monitor. Account numbers apply to one reading. Each window counts zero but skips missing percentages. One report stands alone.
+
+With multiple reports, **Est.** weights each percentage by the plan’s relative allowance for that window. If any reporting account’s weight is unknown, Claude’s **Account avg.** counts each reporting account equally. It’s not an estimate of combined capacity. For other providers, compare individual readings instead.
 
 A paired device can see only the [anonymous monitor readings](./providers#cliproxyapi-quota) that machine shares with it. Rho UI never combines anonymous accounts or windows.
 

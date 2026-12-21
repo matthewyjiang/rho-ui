@@ -281,10 +281,18 @@ mod subscriptions {
         let weekly = Some(Weekly);
         let fable = Some(WeeklyFable);
         let windows = [
-            (Claude, 1, weekly, claude[0], "Claude 1 / Weekly", 99., 8685),
+            (
+                Claude,
+                1,
+                weekly,
+                claude[0],
+                "Claude 1 / Weekly",
+                100.,
+                8685,
+            ),
             (Claude, 1, fable, 0, "Claude 1 / Weekly Fable", 100., 8745),
-            (Claude, 2, weekly, claude[1], "Claude 2 / Weekly", 95., 6045),
-            (Claude, 2, fable, 0, "Claude 2 / Weekly Fable", 91., 6105),
+            (Claude, 2, weekly, claude[1], "Claude 2 / Weekly", 90., 6045),
+            (Claude, 2, fable, 0, "Claude 2 / Weekly Fable", 82., 6105),
             (Codex, 3, weekly, codex[0], "Codex 3 / Weekly", 0., 1455),
             (Codex, 4, weekly, codex[1], "Codex 4 / Weekly", 29., 7485),
             (Codex, 4, Some(FiveHour), 0, "Codex 4 / 5-hour", 74., 225),
