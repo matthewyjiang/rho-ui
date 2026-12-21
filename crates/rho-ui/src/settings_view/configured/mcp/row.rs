@@ -160,18 +160,14 @@ pub(super) fn server_item(
         // controls outgrow their `CONTROL_REMS` column and push its switch
         // out of line with the other rows' (the `configured-mcp-seen`
         // shots).
-        let action = edit.clone().map(|edit| {
-            let button = match standing.waits_for {
-                Some(waits_for) => fix_button(edit, waits_for, &identity),
-                None => Button::new(id("edit"))
-                    .ghost()
-                    .icon(Lucide::Pencil)
-                    .accessibility_label(format!("Edit {identity}"))
-                    .tooltip("Edit server")
-                    .on_click(move |_, window, cx| edit.open(window, cx)),
-            };
-            button.with_size(options.size()).disabled(held)
-        });
+        let fix = edit
+            .clone()
+            .zip(standing.waits_for)
+            .map(|(edit, waits_for)| {
+                fix_button(edit, waits_for, &identity)
+                    .with_size(options.size())
+                    .disabled(held)
+            });
         let toggle = toggles.then(|| {
             let target = target.clone();
             Switch::new(id("enabled"))
@@ -193,13 +189,7 @@ pub(super) fn server_item(
                 .ghost()
                 .with_size(options.size())
                 .disabled(held);
-            menu(
-                button,
-                &identity,
-                &target,
-                &removal,
-                standing.waits_for.and(edit.clone()),
-            )
+            menu(button, &identity, &target, &removal, edit.clone())
         });
         h_flex()
             .w(rems(CONTROL_REMS))
@@ -209,7 +199,7 @@ pub(super) fn server_item(
                 h_flex()
                     .flex_shrink_0()
                     .gap(space::PART)
-                    .children(action)
+                    .children(fix)
                     .children(toggle)
                     .children(menu),
             )
@@ -248,7 +238,7 @@ fn fix_button(edit: Edit, waits_for: WaitsFor, identity: &str) -> Button {
 }
 
 /// `button` as a row's … menu: Test connection, which waits while the
-/// server tests; Edit… when recovery occupies the edit slot; and Remove….
+/// server tests; Edit…, when its entry loads; and Remove….
 fn menu(
     button: Button,
     identity: &str,

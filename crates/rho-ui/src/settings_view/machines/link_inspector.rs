@@ -40,7 +40,7 @@ use super::graph::{chip_words, clock, item_label, Item};
 use super::links::{Kept, Linked, Mesh, MODES};
 use super::list;
 use super::rows::{section, Row};
-use super::SettingsView;
+use super::{SettingsView, HIDE_ROOM};
 use crate::design::space;
 use crate::machines::{MachineId, Presence};
 use crate::settings::Settings;
@@ -687,7 +687,7 @@ fn head(link: &Linked, mesh: &Mesh, labels: &[SharedString; 2], cx: &App) -> Any
         .child(state);
     v_flex()
         .id("link-head")
-        .pr_8()
+        .pr(HIDE_ROOM)
         .gap(space::PART)
         .child(names)
         .child(state)

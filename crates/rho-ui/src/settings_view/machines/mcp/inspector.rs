@@ -25,7 +25,7 @@ use super::super::link_inspector::element_key;
 use super::super::links::{machine_ids, Mesh};
 use super::super::rows::{section, Row};
 use super::super::words::listed;
-use super::super::{list, Inspected, SettingsView};
+use super::super::{list, Inspected, SettingsView, HIDE_ROOM};
 use super::{ago, client_name, client_of, reach, seen, status_dot, tag_line, McpFields};
 use crate::{design::space, machines::MachineId, status_mark::StatusMark, time};
 
@@ -521,7 +521,7 @@ fn client_head(key: &str, token: &McpServeToken, server: &str, cx: &App) -> AnyE
     .join(" · ");
     let who = h_flex()
         .w_full()
-        .pr_8()
+        .pr(HIDE_ROOM)
         .gap_3()
         .child(
             div()

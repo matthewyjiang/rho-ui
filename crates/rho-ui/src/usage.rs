@@ -4,18 +4,19 @@
 //! ring to fill, so the cost shows as text instead. A click on either opens
 //! the session's context in the right panel, if the view gives it
 //! somewhere to open it, and while there is neither, as before the first
-//! report, an empty ring stands in, as the only way to open it.
+//! report, a gauge stands in, as the only way to open it.
 
 use std::rc::Rc;
 
 use crate::design;
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     hover_card::HoverCard,
     progress::ProgressCircle,
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -106,7 +107,9 @@ impl RenderOnce for UsageRing {
                 return trigger(self.on_click, cost, text.into_any_element(), cx);
             }
             if self.on_click.is_some() {
-                return trigger(self.on_click, "Context".to_owned(), ring(0), cx);
+                let gauge = Icon::new(Lucide::Gauge).small().text_color(muted);
+                let label = "Context".to_owned();
+                return trigger(self.on_click, label, gauge.into_any_element(), cx);
             }
             // Hidden so a flex row with a gap reserves nothing for it.
             return div().hidden().into_any_element();

@@ -174,7 +174,7 @@ impl Rows<'_> {
                 (configured.clone(), spot.clone(), on.clone(), home.clone());
             h_flex().gap_2().children(update).child(
                 Button::new("plugins-add")
-                    .primary()
+                    .outline()
                     .with_size(options.size())
                     .icon(Lucide::Plus)
                     .label("Add plugin…")

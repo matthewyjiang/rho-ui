@@ -261,6 +261,10 @@ const VISIBLE_ROWS: usize = 4;
 /// box's 1 rem padding either side.
 const INSPECTOR_LEAST: Rems = rems(CONTROL_REMS + 7.);
 
+/// What an inspector's title line leaves free at its end for Hide, about
+/// 47 px wide (measured in the UI tests' shots), and a gap.
+const HIDE_ROOM: Rems = rems(3.5);
+
 /// Beside the view, between the dialog's sides, 224 pixels, as measured:
 /// the page list and the page's padding ([`PAGE_PADDING`]) either side.
 /// The graph's UI test fails when it drifts.
@@ -650,8 +654,9 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The inspector on what `inspected` says, with its close button;
-    /// none while there is nothing to say, as of a link not read yet.
+    /// The inspector on what `inspected` says, with a Hide button level with
+    /// its title: a ✕ would read as the one that closes Settings. None while
+    /// there is nothing to say, as of a link not read yet.
     fn inspector(
         &mut self,
         inspected: Inspected,
@@ -674,8 +679,7 @@ impl SettingsView {
         let close = Button::new("machine-inspector-close")
             .ghost()
             .small()
-            .icon(Lucide::X)
-            .accessibility_label("Close")
+            .label("Hide")
             .on_click(move |_, _, cx| {
                 let _ = entity.update(cx, |this, cx| this.inspect(None, cx));
             });
@@ -685,7 +689,7 @@ impl SettingsView {
             .relative()
             .gap_4()
             .children(sections)
-            .child(div().absolute().top_2().right_2().child(close));
+            .child(div().absolute().top_0().right_0().child(close));
         Some(inspector)
     }
 

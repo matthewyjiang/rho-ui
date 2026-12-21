@@ -4718,7 +4718,7 @@ fn a_long_reply_streams_in_as_parts() {
         .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
         .expect("the selection was copied");
     assert!(
-        copied.contains("could not reach.") && copied.ends_with("first of 5"),
+        copied.contains("reach.\n\n") && copied.ends_with("first of 5"),
         "the end of one part and the start of the next: {copied:?}"
     );
 
@@ -8803,8 +8803,8 @@ fn emoji_draw_in_color_in_the_terminal() {
 }
 
 /// Before the daemon reports usage, as while a new session's first turn
-/// waits on an approval, an empty ring stands in, and opens the context:
-/// the ring is the only way to it.
+/// waits on an approval, a gauge stands in for the ring, and opens the
+/// context: it is the only way to it.
 #[test]
 fn the_context_ring_opens_the_context_before_any_usage() {
     let mut ui = Harness::start("context-unreported", Script::default());

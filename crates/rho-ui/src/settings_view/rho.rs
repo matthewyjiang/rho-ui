@@ -15,7 +15,6 @@
 //! reached says so instead of showing settings.
 
 use crate::settings_view::{Destination, Section};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     input::{Input, InputEvent, InputState, NumberInput},
@@ -39,6 +38,7 @@ use rho_ui_core::{
 use super::model_picker::ModelPickers;
 use super::{machine_picker, PickedMachine, SettingsView, CONTROL_REMS};
 use crate::{
+    brand,
     machines::{unreachable_note, MachineId, Machines},
     rho_settings::{Loaded, RhoSettings},
 };
@@ -556,7 +556,7 @@ fn file_notes(
 
 /// The rho settings page, before its groups.
 fn rho_page() -> Destination {
-    Destination::new("Rho", Lucide::Bot)
+    Destination::new("Rho", brand::mark())
 }
 
 /// Whether this app has a control for settings of `kind`.

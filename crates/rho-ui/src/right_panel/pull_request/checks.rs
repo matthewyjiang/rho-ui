@@ -61,7 +61,7 @@ pub(super) fn status_look(status: PullRequestCheckStatus, cx: &App) -> (Lucide, 
     match status {
         PullRequestCheckStatus::Failed => (Lucide::CircleX, theme.danger),
         PullRequestCheckStatus::Running => (Lucide::LoaderCircle, theme.warning),
-        PullRequestCheckStatus::Pending => (Lucide::CircleDashed, theme.muted_foreground),
+        PullRequestCheckStatus::Pending => (Lucide::Hourglass, theme.muted_foreground),
         PullRequestCheckStatus::Cancelled => (Lucide::CircleSlash, theme.muted_foreground),
         PullRequestCheckStatus::Passed => (Lucide::CircleCheck, theme.success),
         PullRequestCheckStatus::Neutral | PullRequestCheckStatus::Skipped => {

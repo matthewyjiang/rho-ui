@@ -684,13 +684,14 @@ fn status_mark(
         .id(id)
         .test_support()
         .aria_label(label.into())
+        .min_w_0()
         .gap(space::PART)
         .text_sm()
         .text_color(color)
         .when_some(mark.icon(), |this, icon| {
             this.child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         })
-        .child(text.into())
+        .child(div().min_w_0().truncate().child(text.into()))
 }
 
 /// `item`, with `description` under its title if there is one. Kit gives

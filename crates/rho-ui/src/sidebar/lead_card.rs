@@ -9,17 +9,18 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
 };
 use rho_ui_core::{InputRequest, PullRequestState};
 
 use super::{
-    inbox::Lines, project_line, status, surface, title_line, Clock, SidebarEvent, SidebarView,
+    inbox::row_height, project_line, status, surface, title_line, Clock, SidebarEvent, SidebarView,
     LINE_REMS, MACHINE_LABEL_REMS,
 };
 use crate::design::space;
 use crate::machines::{MachineTag, SessionKey};
 use crate::pr_mark::state_shown;
+use crate::project_stack::stacked_width;
 use crate::pull_requests::PullRequests;
 use crate::session_list::{LeadSummary, Phase, PrState, Progress, Rollup, Row, StreamKind};
 
@@ -36,47 +37,75 @@ impl SidebarView {
         let theme = cx.theme();
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
         let state = self.row_state(row);
+        let summary = self.lead_summaries.get(&ix);
+        let placed = self.lead_placed(row, cx);
+        let actions = state
+            .hovered
+            .then(|| self.render_actions(row, cx))
+            .flatten();
+        // At the end of the line under the title, as a session's, for the
+        // ages to line up; the actions take the title's end on hover.
+        let status = || {
+            h_flex()
+                .flex_shrink_0()
+                .text_xs()
+                .child(status(row, self.asked(row), clock, theme))
+        };
+        let resting = actions.is_none();
         let title = self.rename_box(row, cx).unwrap_or_else(|| {
-            let right = state
-                .hovered
-                .then(|| self.render_actions(row, cx))
-                .flatten()
-                .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
-            title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
+            title_line(&row.element_id, row.title().into(), row.runtime, cx)
                 .child(div().flex_1())
-                .child(h_flex().flex_shrink_0().text_xs().child(right))
+                .children(actions.map(|actions| h_flex().flex_shrink_0().text_xs().child(actions)))
+                .when(resting && !placed && summary.is_none(), |line| {
+                    line.child(status())
+                })
                 .into_any_element()
         });
-        let metadata = project_line(&row.element_id, projects, surface(state, theme), theme)
-            .when_some(
-                machine.filter(|_| !row.id.machine.is_local()),
-                |line, tag| {
-                    line.child(tag.element(
-                        format!("{}-machine", row.element_id).into(),
-                        Some(rems(MACHINE_LABEL_REMS)),
-                        theme,
-                    ))
-                },
-            );
-        let summary = self.lead_summaries.get(&ix);
+        let metadata = placed.then(|| {
+            project_line(&row.element_id, projects, surface(state, theme), theme)
+                .when_some(
+                    machine.filter(|_| !row.id.machine.is_local()),
+                    |line, tag| {
+                        line.child(tag.element(
+                            format!("{}-machine", row.element_id).into(),
+                            Some(rems(MACHINE_LABEL_REMS)),
+                            theme,
+                        ))
+                    },
+                )
+                .when(resting, |line| line.child(status()))
+        });
+        let activity = summary.map(|summary| {
+            h_flex()
+                .justify_between()
+                .child(activity(row, summary, projects.len(), cx))
+                .when(resting && !placed, |line| line.child(status()))
+        });
         let inner = v_flex()
             .id(SharedString::from(&row.element_id))
             .test_support()
             .gap(space::PART)
             .py(space::SIBLING)
             .child(title)
-            .child(metadata)
-            .children(summary.map(|summary| activity(row, summary, cx)));
-        Self::row_frame(self.lead_lines(ix).height(), row, state, inner, view, cx)
-            .into_any_element()
+            .children(metadata)
+            .children(activity);
+        Self::row_frame(self.lead_height(ix, cx), row, state, inner, view, cx).into_any_element()
     }
 
-    pub(super) fn lead_lines(&self, ix: usize) -> Lines {
-        if self.lead_summaries.contains_key(&ix) {
-            Lines::Detail
-        } else {
-            Lines::Compact
-        }
+    /// Whether `lead`'s row has a line for where it works: it is in a
+    /// project, or on another machine.
+    fn lead_placed(&self, lead: &Row, cx: &App) -> bool {
+        !lead.id.machine.is_local()
+            || !self
+                .projects_of(lead.kind, Some(lead.workspace), &lead.added, cx)
+                .is_empty()
+    }
+
+    /// Shared by the virtual list and the row, as [`Self::inbox_layout`].
+    pub(super) fn lead_height(&self, ix: usize, cx: &App) -> Rems {
+        let placed = self.lead_placed(self.list.row_at(ix), cx);
+        let summed = self.lead_summaries.contains_key(&ix);
+        row_height(f32::from(placed) + f32::from(summed))
     }
 
     pub(super) fn refresh_lead_summaries(&mut self, cx: &App) {
@@ -93,7 +122,15 @@ impl SidebarView {
     }
 }
 
-fn activity(row: &Row, summary: &LeadSummary, cx: &Context<'_, SidebarView>) -> AnyElement {
+/// What `row`'s workstreams come to, as a button. Its icon sits under the
+/// first of the row's `projects` badges and its text under their names; the
+/// button's own padding hangs outside them.
+fn activity(
+    row: &Row,
+    summary: &LeadSummary,
+    projects: usize,
+    cx: &Context<'_, SidebarView>,
+) -> AnyElement {
     let theme = cx.theme();
     let (icon, color, text) = if summary.waiting > 0 {
         let text = match summary.waiting {
@@ -144,10 +181,20 @@ fn activity(row: &Row, summary: &LeadSummary, cx: &Context<'_, SidebarView>) -> 
         })
         .child(
             h_flex()
-                .gap(space::PART)
+                .gap(space::SIBLING)
                 .text_xs()
                 .text_color(color)
-                .child(Icon::new(icon).xsmall())
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .w(stacked_width(projects, rems(LINE_REMS)))
+                        .child(
+                            h_flex()
+                                .w(rems(LINE_REMS))
+                                .justify_center()
+                                .child(Icon::new(icon).xsmall()),
+                        ),
+                )
                 .child(h_flex().child(text).when_some(progress, |line, progress| {
                     line.child(div().text_color(theme.muted_foreground).child(progress))
                 })),
@@ -158,7 +205,11 @@ fn activity(row: &Row, summary: &LeadSummary, cx: &Context<'_, SidebarView>) -> 
                 cx.emit(SidebarEvent::Agents(id.clone()));
             }
         }));
-    h_flex().h(rems(LINE_REMS)).child(button).into_any_element()
+    h_flex()
+        .h(rems(LINE_REMS))
+        .ml(-space::PART)
+        .child(button)
+        .into_any_element()
 }
 
 /// `request`'s question on one line of plain text. rho titles an approval
