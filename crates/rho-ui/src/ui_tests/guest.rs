@@ -13,14 +13,19 @@ use rho_ui_core::{
 use super::{is_visible, last_reply, Harness, WAIT};
 use crate::guest::{Role, Snapshot};
 
-const ORIGIN: &str = "http://127.0.0.1:8788";
+const ORIGIN: &str = "http://127.0.0.1:0";
 
-fn feed(ui: &mut Harness, token: &str, prompt: Option<&str>) -> Snapshot {
+fn feed(
+    ui: &mut Harness,
+    address: std::net::SocketAddr,
+    token: &str,
+    prompt: Option<&str>,
+) -> Snapshot {
     let body = serde_json::json!({"token":token, "prompt":prompt}).to_string();
     let request = thread::spawn(move || {
-        let mut socket = TcpStream::connect("127.0.0.1:8788").unwrap();
+        let mut socket = TcpStream::connect(address).unwrap();
         socket.set_read_timeout(Some(WAIT)).unwrap();
-        write!(socket, "POST /guest/feed HTTP/1.1\r\nHost: 127.0.0.1:8788\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        write!(socket, "POST /guest/feed HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         assert!(
@@ -73,13 +78,18 @@ fn guest_shares_only_the_open_conversation() {
     let link = ui
         .cx
         .update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
-    let token = link.strip_prefix("http://127.0.0.1:8788/guest#").unwrap();
-    let history = feed(&mut ui, token, None);
+    let (host, token) = link
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once("/guest#")
+        .unwrap();
+    let address = host.parse().unwrap();
+    let history = feed(&mut ui, address, token, None);
     assert!(history.writable);
     assert_eq!(history.messages.len(), 2);
     assert_eq!(history.messages[1].text, "public answer");
     ui.act(|window, cx| window.press("escape", cx));
-    feed(&mut ui, token, Some("/compact"));
+    feed(&mut ui, address, token, Some("/compact"));
     ui.wait_until("owner alone gets the approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
@@ -91,11 +101,10 @@ fn guest_shares_only_the_open_conversation() {
         .any(|entry| matches!(entry,Entry::User(message) if message.text()=="Guest: /compact")));
     ui.click("approval-allow-once");
     ui.wait_for_session("guest prompt answered", |s| s.state() == &RunState::Idle);
-    let updated = feed(&mut ui, token, None);
+    let updated = feed(&mut ui, address, token, None);
     assert_eq!(updated.messages[2].text, "Guest: /compact");
     assert_eq!(updated.messages.last().unwrap().role, Role::Assistant);
     assert_eq!(updated.messages.last().unwrap().text, last_reply(&mut ui));
-    ui.click("session-local-s1");
-    ui.wait_for_session("other session", |s| s.id().as_str() == "s1");
-    assert!(TcpStream::connect("127.0.0.1:8788").is_err());
+    ui.click("open-limits");
+    assert!(TcpStream::connect(address).is_err());
 }

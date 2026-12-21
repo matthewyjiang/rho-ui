@@ -33,7 +33,7 @@ impl Guest {
             ORIGIN,
             access,
             send,
-            Instant::now() + lifetime,
+            Deadline::after(lifetime),
         )
         .unwrap();
         Self {

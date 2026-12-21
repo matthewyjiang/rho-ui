@@ -35,7 +35,7 @@ pub(crate) fn open(token: Option<String>, cx: &mut App) {
         };
         let Some(token) = token else {
             guest.update(cx, |guest, cx| {
-                guest.close("Reopen the original guest link.", cx);
+                guest.close("Open the original guest link in a new tab.", cx);
             });
             return;
         };
@@ -49,6 +49,7 @@ pub(crate) fn open(token: Option<String>, cx: &mut App) {
                         guest.show(snapshot, window, cx);
                         true
                     }
+                    Err(409) if !sending => true,
                     Err(status @ (409 | 413)) if sending => {
                         guest.reject(
                             if status == 409 {
@@ -64,8 +65,8 @@ pub(crate) fn open(token: Option<String>, cx: &mut App) {
                         guest.close(
                             match status {
                                 403 => "This guest link is no longer active.",
-                                _ if sending => "Delivery unknown. Reopen the link to check.",
-                                _ => "Disconnected. Reopen the original guest link.",
+                                _ if sending => "Delivery unknown. Open the original link in a new tab to check.",
+                                _ => "Disconnected. Open the original guest link in a new tab.",
                             },
                             cx,
                         );

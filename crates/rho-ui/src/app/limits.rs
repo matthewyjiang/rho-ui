@@ -76,7 +76,7 @@ impl RhoApp {
             return;
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        self.leave_videos(cx);
+        self.leave_session(cx);
         self.limits = Some(Limits {
             usage: usage::Usage::default(),
             filter: None,

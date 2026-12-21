@@ -1,7 +1,12 @@
 //! A share owns a server, including the executor running its connections.
 //! Dropping just axum's accept loop would leave existing HTTP tasks alive.
 
-use std::{net::TcpListener, sync::Arc, thread, time::Instant};
+use std::{
+    net::TcpListener,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
 
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, State},
@@ -19,11 +24,46 @@ use crate::serve::{guest_files, Token, Web};
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(test))]
 const ADDRESS: &str = "127.0.0.1:8788";
+#[cfg(test)]
+const ADDRESS: &str = "127.0.0.1:0";
+
+#[derive(Clone, Copy)]
+struct Deadline {
+    wall: SystemTime,
+    monotonic: Instant,
+}
+
+impl Deadline {
+    fn after(lifetime: Duration) -> Self {
+        Self {
+            wall: SystemTime::now() + lifetime,
+            monotonic: Instant::now() + lifetime,
+        }
+    }
+
+    fn passed(self) -> bool {
+        Instant::now() >= self.monotonic || SystemTime::now() >= self.wall
+    }
+
+    async fn wait(self) {
+        // Monotonic time can pause during suspend. Check wall time even
+        // without traffic, at the same cadence as a guest poll.
+        while !self.passed() {
+            tokio::time::sleep(
+                self.monotonic
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1)),
+            )
+            .await;
+        }
+    }
+}
 
 pub(crate) struct Listener {
     url: String,
-    expires: Instant,
+    expires: Deadline,
     revoke: watch::Sender<bool>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -52,13 +92,15 @@ impl Listener {
         let web = web?;
         let socket = TcpListener::bind(ADDRESS)
             .map_err(|error| format!("Can't listen on {ADDRESS}: {error}"))?;
+        #[cfg(test)]
+        let origin = &format!("http://{}", socket.local_addr().unwrap());
         Self::listen(
             socket,
             web,
             origin,
             access,
             requests,
-            Instant::now() + LIFETIME,
+            Deadline::after(LIFETIME),
         )
         .map_err(|error| format!("Can't start guest server: {error}"))
     }
@@ -69,7 +111,7 @@ impl Listener {
         origin: &str,
         access: Access,
         requests: mpsc::Sender<Request>,
-        expires: Instant,
+        expires: Deadline,
     ) -> std::io::Result<Self> {
         socket.set_nonblocking(true)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -104,7 +146,7 @@ impl Listener {
                 tokio::select! {
                     biased;
                     _ = revoked.changed() => (),
-                    () = tokio::time::sleep_until(expires.into()) => (),
+                    () = expires.wait() => (),
                     _ = axum::serve(socket, app) => (),
                 }
             });
@@ -123,8 +165,12 @@ impl Listener {
         &self.url
     }
 
+    pub(crate) fn expires(&self) -> chrono::DateTime<chrono::Local> {
+        self.expires.wall.into()
+    }
+
     pub(crate) fn active(&self) -> bool {
-        Instant::now() < self.expires && !self.revoke.is_closed()
+        !self.expires.passed() && !self.revoke.is_closed()
     }
 }
 
@@ -142,13 +188,13 @@ struct Share {
     token: Token,
     access: Access,
     requests: mpsc::Sender<Request>,
-    expires: Instant,
+    expires: Deadline,
     revoked: watch::Receiver<bool>,
 }
 
 impl Share {
     fn closed(&self) -> bool {
-        *self.revoked.borrow() || Instant::now() >= self.expires
+        *self.revoked.borrow() || self.expires.passed()
     }
 }
 
@@ -197,6 +243,7 @@ async fn feed(
         })?;
     let snapshot = match answer.await {
         Ok(Ok(snapshot)) => snapshot,
+        Ok(Err(Rejected::Unknown)) => return Err(StatusCode::BAD_GATEWAY),
         Ok(Err(Rejected::Busy)) => return Err(StatusCode::CONFLICT),
         Ok(Err(Rejected::Closed)) | Err(_) => return Err(StatusCode::FORBIDDEN),
     };

@@ -80,7 +80,10 @@ async fn feed(
         daemon
             .prompt(&id, &attributed, &PromptKey::generate())
             .await
-            .map_err(|_| Rejected::Busy)?;
+            .map_err(|error| match error {
+                rho_ui_core::DaemonError::Busy(_) => Rejected::Busy,
+                _ => Rejected::Unknown,
+            })?;
     }
     view.update(cx, |view, _| {
         Ok(view.grant()?.snapshot(view.session.entries()))

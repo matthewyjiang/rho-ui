@@ -87,7 +87,16 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(menu_labels(window), ["History", "Hooks", "Add directories"]);
+        assert_eq!(
+            menu_labels(window),
+            [
+                "History",
+                "Hooks",
+                "Add directories",
+                #[cfg(unix)]
+                "Share session…"
+            ]
+        );
     });
     ui.shot("menu");
     ui.act(|window, cx| window.press("escape", cx));
@@ -170,7 +179,16 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(menu_labels(window), ["History", "Hooks", "2 projects"]);
+        assert_eq!(
+            menu_labels(window),
+            [
+                "History",
+                "Hooks",
+                "2 projects",
+                #[cfg(unix)]
+                "Share session…"
+            ]
+        );
     });
     ui.shot("menu");
 }
@@ -194,7 +212,9 @@ fn the_header_menu_offers_background_work_while_it_runs() {
                 "Background work · 1 running",
                 "History",
                 "Hooks",
-                "Add directories"
+                "Add directories",
+                #[cfg(unix)]
+                "Share session…"
             ]
         );
     });

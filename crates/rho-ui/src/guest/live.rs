@@ -22,6 +22,7 @@ pub(crate) enum Access {
 pub(crate) enum Rejected {
     Closed,
     Busy,
+    Unknown,
 }
 
 pub(crate) struct Request {
@@ -32,7 +33,6 @@ pub(crate) struct Request {
 pub(crate) struct Live {
     listener: Listener,
     access: Access,
-    expires: DateTime<Local>,
     _pump: Task<()>,
 }
 
@@ -47,7 +47,6 @@ impl Live {
         Ok(Self {
             listener,
             access,
-            expires: Local::now() + LIFETIME,
             _pump: pump(receive),
         })
     }
@@ -59,7 +58,7 @@ impl Live {
         self.access
     }
     pub(crate) fn expires(&self) -> DateTime<Local> {
-        self.expires
+        self.listener.expires()
     }
     pub(crate) fn active(&self) -> bool {
         self.listener.active()

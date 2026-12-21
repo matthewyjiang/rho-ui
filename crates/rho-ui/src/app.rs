@@ -3039,9 +3039,13 @@ impl RhoApp {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    fn leave_videos(&self, cx: &mut Context<'_, Self>) {
+    fn leave_session(&self, cx: &mut Context<'_, Self>) {
         if let Pane::Session(view) = &self.pane {
-            view.update(cx, |view, cx| view.leave_videos(cx));
+            view.update(cx, |view, cx| {
+                #[cfg(unix)]
+                view.stop_sharing(cx);
+                view.leave_videos(cx);
+            });
         }
     }
 
@@ -3057,19 +3061,13 @@ impl RhoApp {
             Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
         };
-        #[cfg(unix)]
-        if let Pane::Session(view) = &self.pane {
-            if Some(view) != session.as_ref() {
-                view.update(cx, SessionView::stop_sharing);
-            }
-        }
         // A subagent's session marks the row of the session it is nested in.
         let active = session
             .as_ref()
             .and_then(|view| view.read(cx).visible_root(cx));
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if !matches!(&self.pane, Pane::Session(view) if Some(view) == session.as_ref()) {
-            self.leave_videos(cx);
+            self.leave_session(cx);
         }
         let left = std::mem::replace(&mut self.pane, pane);
         #[cfg(not(target_family = "wasm"))]
