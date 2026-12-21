@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use a2ui::{
-    resolve_path, ChildRef, Expr, MessageProcessor, Pointer, Property, Resolved, ResolvedComponent,
-    Scope,
+    resolve_path, Action, ChildRef, Expr, MessageProcessor, Pointer, Property, Resolved,
+    ResolvedComponent, Scope,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
@@ -291,9 +291,28 @@ impl Builder<'_> {
             target,
             label,
             variant: properties.choice_or_default("variant"),
+            sends_input: action
+                .as_ref()
+                .is_some_and(|action| self.sends_input(action)),
             action,
             failures,
         })
+    }
+
+    /// Whether `action` sends an event that can hold what the user entered:
+    /// one with a binding or a call in it, or any event of a surface that
+    /// sends its whole data model.
+    fn sends_input(&self, action: &Action) -> bool {
+        let Action::Event(event) = action else {
+            return false;
+        };
+        let is_dynamic = |expr: &Expr| !matches!(expr, Expr::Literal(_));
+        is_dynamic(&event.context)
+            || event.user_message.as_ref().is_some_and(is_dynamic)
+            || self
+                .processor
+                .surface(self.surface)
+                .is_some_and(a2ui::Surface::sends_data_model)
     }
 
     fn tabs(&mut self, resolved: &ResolvedComponent, depth: usize) -> Vec<Tab> {

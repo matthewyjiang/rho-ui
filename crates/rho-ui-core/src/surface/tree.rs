@@ -312,6 +312,9 @@ pub struct Button {
     /// What pressing it runs; `None` while one of its checks blocks it,
     /// or when it has no action.
     pub action: Option<Action>,
+    /// Whether what pressing it sends can hold what the user entered. A
+    /// Cancel's event usually holds none.
+    pub sends_input: bool,
     /// Its checks that fail.
     pub failures: Vec<Failure>,
 }

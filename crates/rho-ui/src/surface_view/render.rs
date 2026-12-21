@@ -23,9 +23,9 @@ use gpui_kit::{
     SharedString, Styled as _,
 };
 use rho_ui_core::surface::{
-    Action, Align, Axis, Button as SurfaceButton, ButtonVariant, Card, CheckBox, Child,
-    ChoiceStyle, Choices, Failure, Field, Justify, Node, Placeholder, Problem, Slider, Stack, Tabs,
-    Target, Text, TextStyle,
+    Align, Axis, Button as SurfaceButton, ButtonVariant, Card, CheckBox, Child, ChoiceStyle,
+    Choices, Failure, Field, Justify, Node, Placeholder, Problem, Slider, Stack, Tabs, Target,
+    Text, TextStyle,
 };
 use serde_json::Value;
 
@@ -214,12 +214,14 @@ impl SurfacePanel {
             Some(failure) => kit.tooltip(failure.message.clone()),
             None => kit,
         };
-        // An event waits while a field shows what it keeps out of the data
-        // model, which would otherwise send the value before it.
-        let action = button.action.as_ref().filter(|action| match action {
-            Action::Event(_) => !self.has_problem(),
-            Action::Call(_) => true,
-        });
+        // An event that sends what the user entered waits while a field
+        // shows what it keeps out of the data model, which would otherwise
+        // send the value before it. One that sends none, such as a
+        // Cancel's, doesn't wait.
+        let action = button
+            .action
+            .as_ref()
+            .filter(|_| !(button.sends_input && self.has_problem()));
         let pressed = action.map(|action| (button.target.clone(), action.clone()));
         let panel = panel.clone();
         kit.disabled(pressed.is_none() || self.stale.is_some() || self.sending)

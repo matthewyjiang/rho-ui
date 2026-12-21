@@ -115,8 +115,9 @@ impl FieldControl {
 }
 
 impl SurfacePanel {
-    /// Whether any input shows what it keeps out of the data model: the
-    /// surface's events wait until it doesn't, so none sends a stale value.
+    /// Whether any input shows what it keeps out of the data model: events
+    /// that send what the user entered wait until it doesn't, so none sends
+    /// a stale value.
     pub(super) fn has_problem(&self) -> bool {
         self.fields.values().any(
             |field| matches!(&field.control, FieldControl::Text(text) if text.problem.is_some()),
