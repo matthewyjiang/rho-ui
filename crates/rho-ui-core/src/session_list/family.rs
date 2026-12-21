@@ -44,14 +44,18 @@ pub struct FamilyMarks {
     rank: Rank,
     /// Any session of it is busy, which keeps it active.
     pub busy: bool,
-    /// Any session of it needs the user, but one settled or snoozed apart
-    /// from it.
-    pub asks: bool,
     /// Where it is when none of it is busy: by its starter's mark and its
     /// newest activity, or for an MCP holder by its sessions' shelves.
     pub(super) rest: Shelf,
     /// The starter has a saved session to move, its own or a holder's child.
     movable: bool,
+}
+
+impl FamilyMarks {
+    /// Whether any session of the family needs the user.
+    pub fn asks(&self) -> bool {
+        self.rank.attention == Attention::Asks
+    }
 }
 
 /// What the agents represented by a session are doing.
@@ -233,14 +237,13 @@ impl Families {
             .fold(starter.updated, i64::max);
         let busy = !starter.activity.is_idle() || members().any(|row| !row.activity.is_idle());
         let rest = shelf::shelf(starter.mark, updated, now);
-        let pressing = members()
+        let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
-            .map(Row::attention)
-            .fold(starter.attention(), Ord::min);
-        let asks = pressing == Attention::Asks;
+            .map(Row::attention);
         let (attention, ranked) = match starter.kind {
-            Kind::Session => (pressing, updated),
+            Kind::Session => (pressing.fold(starter.attention(), Ord::min), updated),
             Kind::Lead => {
+                let asks = pressing.any(|pressed| pressed == Attention::Asks);
                 let own = match starter.attention() {
                     Attention::Runs => Attention::Rests,
                     own => own,
@@ -254,7 +257,6 @@ impl Families {
                 attention,
             },
             busy,
-            asks,
             rest,
             movable: starter.saved,
         }
@@ -264,11 +266,11 @@ impl Families {
 impl SessionList {
     /// The main session of session `id`, listed directly in the sidebar:
     /// the top-most listed one that started it, else itself. `None` if the
-    /// list doesn't hold `id`.
+    /// list doesn't hold `id` or hides it ([`Family::Hidden`]).
     pub fn main_session(&self, id: &SessionKey) -> Option<&Row> {
         let ix = self.rows.iter().position(|row| row.id == *id)?;
         let top = Families::of(&self.rows).starter(ix);
-        Some(&self.rows[top.unwrap_or(ix)])
+        Some(&self.rows[top.unwrap_or(ix)]).filter(|row| row.listed())
     }
 
     /// Puts session `id` on screen, or none.

@@ -80,7 +80,8 @@ fn only_a_main_sessions_finished_turn_calls() {
 /// lead's, and a click opens the session that asks. A question its starter
 /// holds waits until it passes to the user. The lead counts once, however
 /// many of its sessions ask and though it is Done itself, and answering
-/// them doesn't call it Done again.
+/// them doesn't call it Done again. When it ends a turn as one of them
+/// asks, one notification says so, and opens the one that asks.
 #[test]
 fn a_request_under_a_main_session_calls_as_that_session() {
     let (mut ui, _home) = away_from_a_lead();
@@ -118,10 +119,25 @@ fn a_request_under_a_main_session_calls_as_that_session() {
         ui.label("session-local-lead-activity")
             .is_none_or(|label| !label.contains("need"))
     });
-    assert_eq!(told(&mut ui), (1, calls), "still Done, and no news");
+    assert_eq!(told(&mut ui), (1, calls.clone()), "still Done, and no news");
 
+    // The test's clock stands still between the two, so both are in one
+    // burst, the lead's Done first.
+    ui.fake().pose("lead", Pose::Working);
+    advance_until(&mut ui, STEP, "the lead's turn", |ui| {
+        ui.label("session-local-lead-busy").is_some()
+    });
+    ui.fake().finish("lead");
+    ui.wait_until("the lead's turn over", |window, _, _| {
+        !is_visible(window, "session-local-lead-busy")
+    });
     ui.fake().pose("w2", Pose::Approval("cargo test"));
-    needs(&mut ui, "1 needs you");
+    ui.wait_until("the approval asked", |window, _, _| {
+        label_of(window, "session-local-lead-activity")
+            .is_some_and(|label| label.starts_with("1 needs you"))
+    });
+    calls.push(call("w2"));
+    assert_eq!(told(&mut ui), (1, calls), "one of the family");
     let app = ui.app.clone();
     ui.act(|window, cx| {
         app.update(cx, |app, cx| {

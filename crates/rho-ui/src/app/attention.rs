@@ -80,15 +80,16 @@ impl RhoApp {
 
     /// The sidebar's list changed: counts the main sessions that want the
     /// user, for themselves or for one under them, in the title and on the
-    /// Dock, and queues a notification for each session that started to,
-    /// unless the window has the focus.
+    /// Dock, and queues a notification for each main session that started
+    /// to, and each under one that started to need them, unless the window
+    /// has the focus.
     pub(super) fn attention_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let sidebar = self.sidebar.read(cx);
         let count = sidebar
             .rows()
             .filter(|row| match row.family {
                 Family::Top(marks) => {
-                    row.shelf == Shelf::Active && (marks.asks || Call::of(row.status()).is_some())
+                    row.shelf == Shelf::Active && (marks.asks() || Call::of(row.status()).is_some())
                 }
                 Family::Started { .. } | Family::Hidden => false,
             })
@@ -142,12 +143,13 @@ impl RhoApp {
         let mut called: Vec<Called> = Vec::new();
         let mut listed = HashSet::new();
         for (id, call) in batch {
-            let Some(row) = sidebar.rows().find(|row| row.id == id) else {
+            let Some((row, main)) = sidebar.row(&id).zip(sidebar.list().main_session(&id)) else {
                 continue;
             };
-            let main = sidebar.list().main_session(&id).unwrap_or(row);
-            if Call::of(row.status()) == Some(call) && sends.sends(call) && listed.insert(&main.id)
-            {
+            // A starter listed since the call leaves its child's Done quiet.
+            let calls = call == Call::NeedsYou || row.id == main.id;
+            let stands = Call::of(row.status()) == Some(call) && sends.sends(call);
+            if calls && stands && listed.insert(&main.id) {
                 called.push(Called {
                     row: row.element_id.as_ref().into(),
                     title: main.title().into(),
