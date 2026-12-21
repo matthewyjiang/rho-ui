@@ -18,6 +18,7 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'How sessions run', slug: 'guide/sessions' },
+      { label: 'Guest links', slug: 'guide/guest-links' },
       { label: 'Active, snoozed and settled', slug: 'guide/session-list' },
       { label: 'Done, Waiting and Watching', slug: 'guide/session-status' },
       { label: 'Notifications', slug: 'guide/notifications' },

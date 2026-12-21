@@ -2927,6 +2927,10 @@ impl RhoApp {
                 .into_iter()
                 .partition(|open| which(open, cx));
         self.sessions = kept;
+        #[cfg(unix)]
+        for open in &dropped {
+            open.view.update(cx, SessionView::stop_sharing);
+        }
         let dropped: Vec<Entity<SessionView>> = dropped.into_iter().map(|open| open.view).collect();
         self.panel
             .update(cx, |panel, cx| panel.close_side_chats(&dropped, cx));
@@ -3035,9 +3039,13 @@ impl RhoApp {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    fn leave_videos(&self, cx: &mut Context<'_, Self>) {
+    fn leave_session(&self, cx: &mut Context<'_, Self>) {
         if let Pane::Session(view) = &self.pane {
-            view.update(cx, |view, cx| view.leave_videos(cx));
+            view.update(cx, |view, cx| {
+                #[cfg(unix)]
+                view.stop_sharing(cx);
+                view.leave_videos(cx);
+            });
         }
     }
 
@@ -3059,7 +3067,7 @@ impl RhoApp {
             .and_then(|view| view.read(cx).visible_root(cx));
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if !matches!(&self.pane, Pane::Session(view) if Some(view) == session.as_ref()) {
-            self.leave_videos(cx);
+            self.leave_session(cx);
         }
         let left = std::mem::replace(&mut self.pane, pane);
         #[cfg(not(target_family = "wasm"))]

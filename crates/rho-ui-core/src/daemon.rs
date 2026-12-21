@@ -501,6 +501,11 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::Browser)
     }
 
+    /// Whether user messages distinguish Rho and other sessions from the person, even on replay.
+    pub fn marks_message_origins(&self) -> bool {
+        self.features.contains(&DaemonFeature::MessageOrigins)
+    }
+
     /// Whether a steer can carry attachments (`steer_attachments`). An
     /// earlier daemon steers with the text alone, dropping them.
     pub fn steers_with_attachments(&self) -> bool {

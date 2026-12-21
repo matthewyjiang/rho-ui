@@ -89,6 +89,8 @@ mod everywhere;
 pub(crate) mod export;
 mod filter;
 mod folder_chooser;
+#[cfg(unix)]
+mod guest;
 mod handoff;
 mod handoff_confirm;
 mod header_menu;

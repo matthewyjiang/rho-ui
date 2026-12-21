@@ -37,7 +37,10 @@ use axum::{routing::get, Router};
 use rho_ui_core::{server::wire, DaemonError, SshLink, SshTarget};
 use serde::Deserialize;
 
-use self::{auth::Token, files::Web};
+pub(crate) use self::{
+    auth::Token,
+    files::{guest_files, Web},
+};
 
 /// The port it listens on unless told: any free one would do, but one that
 /// stays put keeps a bookmark or a tunnel working across restarts.

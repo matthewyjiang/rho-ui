@@ -30,7 +30,7 @@ The script installs the [latest release](https://github.com/matthewyjiang/rho-ui
 
 ## Docs
 
-The [user guide](https://matthewyjiang.github.io/rho-ui/) has [Getting started](https://matthewyjiang.github.io/rho-ui/guide/getting-started), and covers [sessions](https://matthewyjiang.github.io/rho-ui/guide/sessions), [remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines), [running it in a browser](https://matthewyjiang.github.io/rho-ui/guide/browser) and the [keyboard shortcuts](https://matthewyjiang.github.io/rho-ui/guide/keys).
+The [user guide](https://matthewyjiang.github.io/rho-ui/) has [Getting started](https://matthewyjiang.github.io/rho-ui/guide/getting-started), and covers [sessions](https://matthewyjiang.github.io/rho-ui/guide/sessions), [guest links](https://matthewyjiang.github.io/rho-ui/guide/guest-links), [remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines), [running it in a browser](https://matthewyjiang.github.io/rho-ui/guide/browser) and the [keyboard shortcuts](https://matthewyjiang.github.io/rho-ui/guide/keys).
 
 ## Development
 

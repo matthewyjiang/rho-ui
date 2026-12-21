@@ -79,6 +79,15 @@ pub(crate) fn main() {
     gpui_kit::platform::web_init();
     let window = web_sys::window().expect("rho-ui runs in a browser window");
     let origin = window.location().origin().expect("the page has an origin");
+    // The path, not the presence of a fragment, selects the guest app.
+    // A reload without the key must never try to restore an owner session.
+    if window.location().pathname().expect("the page has a path") == "/guest" {
+        let token = crate::guest::browser::take_token(&window);
+        run(&origin, async move |cx| {
+            cx.update(|cx| crate::guest::browser::open(token, cx));
+        });
+        return;
+    }
     let server = ServerTarget::new(origin.clone(), token(&window));
     let launch = LaunchConfig {
         dir: LaunchDir::Default(None),
@@ -92,18 +101,24 @@ pub(crate) fn main() {
         },
         notifier: Notifier::System,
     };
+    run(&origin, async move |cx| {
+        let (db, settings, custom) = shared_state(&server).await;
+        cx.update(|cx| open_app(launch, &db, settings, CustomThemes::Files(custom), cx));
+    });
+}
+
+fn run(origin: &str, open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     gpui_kit::platform::single_threaded_web()
-        .with_assets(Assets::new(&origin))
+        .with_assets(Assets::new(origin))
         .run(move |cx| {
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
-                let (db, settings, custom) = shared_state(&server).await;
                 cx.update(|cx| {
                     if let Err(error) = cx.text_system().add_fonts(fonts) {
                         log::error!("rho-ui: the fonts didn't load: {error}");
                     }
-                    open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
                 });
+                open(cx).await;
             })
             .detach();
         });
