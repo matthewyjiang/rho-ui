@@ -2,15 +2,8 @@
 
 #[cfg(target_family = "wasm")]
 pub(crate) mod browser;
-#[cfg(unix)]
-mod live;
-#[cfg(unix)]
-mod server;
-#[cfg(any(target_family = "wasm", test))]
 mod view;
 
-#[cfg(unix)]
-pub(crate) use live::{Access, Live, Rejected, Request, LIFETIME};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_PROMPT: usize = rho_ui_core::MAX_RESOURCE_TEXT_BYTES;

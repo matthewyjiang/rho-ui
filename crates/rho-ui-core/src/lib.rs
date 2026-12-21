@@ -79,6 +79,8 @@ pub use completion::{
 };
 pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT};
 #[cfg(not(target_family = "wasm"))]
+pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
+#[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
     PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };

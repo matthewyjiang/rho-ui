@@ -2927,10 +2927,6 @@ impl RhoApp {
                 .into_iter()
                 .partition(|open| which(open, cx));
         self.sessions = kept;
-        #[cfg(unix)]
-        for open in &dropped {
-            open.view.update(cx, SessionView::stop_sharing);
-        }
         let dropped: Vec<Entity<SessionView>> = dropped.into_iter().map(|open| open.view).collect();
         self.panel
             .update(cx, |panel, cx| panel.close_side_chats(&dropped, cx));
@@ -3042,8 +3038,6 @@ impl RhoApp {
     fn leave_session(&self, cx: &mut Context<'_, Self>) {
         if let Pane::Session(view) = &self.pane {
             view.update(cx, |view, cx| {
-                #[cfg(unix)]
-                view.stop_sharing(cx);
                 view.leave_videos(cx);
             });
         }

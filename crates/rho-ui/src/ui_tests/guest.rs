@@ -1,110 +1,112 @@
-use std::{
-    io::{Read as _, Write as _},
-    net::TcpStream,
-    thread,
-};
-
 use gpui_kit::test::TestWindowExt as _;
 use rho_ui_core::{
-    fake_daemon::{Delivered, Script},
-    Entry, Origin, RhoNotice, RunState, SessionId,
+    fake_daemon::{MeshMethods, Script},
+    GuestAccess,
 };
 
-use super::{is_visible, last_reply, Harness, WAIT};
-use crate::guest::{Role, Snapshot};
+use super::{is_visible, open_from_menu, Harness};
 
-const ORIGIN: &str = "http://127.0.0.1:0";
+const ORIGIN: &str = "https://guests.example.com";
 
-fn feed(
-    ui: &mut Harness,
-    address: std::net::SocketAddr,
-    token: &str,
-    prompt: Option<&str>,
-) -> Snapshot {
-    let body = serde_json::json!({"token":token, "prompt":prompt}).to_string();
-    let request = thread::spawn(move || {
-        let mut socket = TcpStream::connect(address).unwrap();
-        socket.set_read_timeout(Some(WAIT)).unwrap();
-        write!(socket, "POST /guest/feed HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-        let mut response = String::new();
-        socket.read_to_string(&mut response).unwrap();
-        assert!(
-            response.starts_with("HTTP/1.1 200"),
-            "{}",
-            response.lines().next().unwrap_or_default()
-        );
-        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
-    });
-    ui.wait_until("guest response", |_, _, _| request.is_finished());
-    request.join().unwrap()
-}
-
-#[test]
-fn guest_shares_only_the_open_conversation() {
-    let mut ui = Harness::start("guest-share", Script::default());
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-old")
-    });
+fn open(name: &'static str, guest: Option<Result<(), &'static str>>) -> Harness {
+    let mut ui = Harness::start(
+        name,
+        Script {
+            guest,
+            mesh: MeshMethods::Served,
+            ..Script::default()
+        },
+    );
+    wait(&mut ui, "session-local-old");
     ui.click("session-local-old");
     ui.wait_for_session("attached", |s| !s.is_replaying() && !s.entries().is_empty());
-    ui.fake().deliver_messages(
-        &SessionId::from("old"),
-        &[Delivered::Message(
-            Origin::Rho(RhoNotice::Restart),
-            "private notice",
-        )],
-        "public answer",
-    );
-    ui.wait_for_session(
-        "answer",
-        |s| matches!(s.entries().last(),Some(Entry::Agent(m)) if m.text()=="public answer"),
-    );
-    ui.type_in("owner draft");
-    super::open_from_menu(&mut ui, "Share session…");
-    ui.wait_until("share setup", |window, _, _| {
-        is_visible(window, "share-create")
-    });
+    open_from_menu(&mut ui, "Share session…");
+    ui
+}
+
+fn wait(ui: &mut Harness, id: &'static str) {
+    ui.wait_until(id, |window, _, _| is_visible(window, id));
+}
+
+/// The dialog forgets the secret, not the daemon's grant or this host's origin.
+#[test]
+fn guest_sharing_survives_closing_the_dialog() {
+    let mut ui = open("guest-share", Some(Ok(())));
+    wait(&mut ui, "share-create");
     ui.act(|window, cx| window.input(ORIGIN, cx));
-    ui.cx.advance_clock(std::time::Duration::from_secs(1));
     ui.shot("setup");
     ui.click("share-prompt");
     ui.shot("warning");
     ui.click("share-create");
-    ui.wait_until("active share", |window, _, _| {
-        is_visible(window, "share-copy")
-    });
+    wait(&mut ui, "share-copy");
+    let grant = ui.fake().guest_grant().unwrap();
+    assert_eq!(grant.session.as_str(), "old");
+    assert_eq!(grant.access, GuestAccess::Prompt);
     ui.shot("active");
     ui.click("share-copy");
+    wait(&mut ui, "share-revoke");
     let link = ui
         .cx
         .update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
-    let (host, token) = link
-        .strip_prefix("http://")
-        .unwrap()
-        .split_once("/guest#")
-        .unwrap();
-    let address = host.parse().unwrap();
-    let history = feed(&mut ui, address, token, None);
-    assert!(history.writable);
-    assert_eq!(history.messages.len(), 2);
-    assert_eq!(history.messages[1].text, "public answer");
+    assert_eq!(link, format!("{ORIGIN}/guest#test"));
     ui.act(|window, cx| window.press("escape", cx));
-    feed(&mut ui, address, token, Some("/compact"));
-    ui.wait_until("owner alone gets the approval", |window, _, _| {
-        is_visible(window, "approval-allow-once")
+    open_from_menu(&mut ui, "Share session…");
+    wait(&mut ui, "share-revoke");
+    ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
+    ui.click("share-revoke");
+    wait(&mut ui, "share-create");
+    assert!(ui.fake().guest_grant().is_none());
+    ui.click("share-create");
+    wait(&mut ui, "share-copy");
+    let grant = ui.fake().guest_grant().unwrap();
+    assert_eq!(grant.origin, ORIGIN);
+    assert_eq!(grant.access, GuestAccess::View);
+}
+
+/// The owner of a stale dialog must not copy an invalid link or revoke a successor.
+#[test]
+fn guest_copy_checks_the_current_grant() {
+    let mut ui = open("guest-replaced", Some(Ok(())));
+    wait(&mut ui, "share-create");
+    ui.act(|window, cx| window.input(ORIGIN, cx));
+    ui.click("share-create");
+    wait(&mut ui, "share-copy");
+    ui.fake().replace_guest();
+    ui.cx.update(|cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()))
     });
-    assert_eq!(ui.composer_text(), "owner draft");
-    assert!(ui
-        .session()
-        .entries()
-        .iter()
-        .any(|entry| matches!(entry,Entry::User(message) if message.text()=="Guest: /compact")));
-    ui.click("approval-allow-once");
-    ui.wait_for_session("guest prompt answered", |s| s.state() == &RunState::Idle);
-    let updated = feed(&mut ui, address, token, None);
-    assert_eq!(updated.messages[2].text, "Guest: /compact");
-    assert_eq!(updated.messages.last().unwrap().role, Role::Assistant);
-    assert_eq!(updated.messages.last().unwrap().text, last_reply(&mut ui));
-    ui.click("open-limits");
-    assert!(TcpStream::connect(address).is_err());
+    ui.click("share-copy");
+    wait(&mut ui, "share-refresh");
+    assert_eq!(
+        ui.cx
+            .update(|cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        "unchanged"
+    );
+    ui.shot("stale");
+    ui.click("share-refresh");
+    wait(&mut ui, "share-revoke");
+    ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
+    ui.shot("other-session");
+    ui.fake().replace_guest();
+    ui.click("share-revoke");
+    wait(&mut ui, "share-revoke");
+    assert_eq!(ui.fake().guest_grant().unwrap().session.as_str(), "another");
+}
+
+/// Neither an old daemon nor a missing pack should offer desktop hosting.
+#[test]
+fn guest_setup_requires_daemon_support_and_a_pack() {
+    for (name, guest) in [
+        ("guest-old", None),
+        (
+            "guest-pack",
+            Some(Err("Install rho-ui-guest-v1.zip on this machine.")),
+        ),
+    ] {
+        let mut ui = open(name, guest);
+        wait(&mut ui, "share-refresh");
+        ui.act(|window, _| assert!(!is_visible(window, "share-create")));
+        ui.shot("unavailable");
+        assert!(ui.fake().guest_grant().is_none());
+    }
 }

@@ -1,7 +1,4 @@
-//! The session owns the link. Closing the dialog forgets the form, including
-//! permission to prompt, but leaves the link available to copy or revoke.
-
-use std::cell::Cell;
+//! The daemon owns the grant. Only the creating dialog ever holds its URL.
 
 use gpui_kit::component::{
     alert::Alert,
@@ -14,63 +11,146 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
+    ParentElement as _, Render, Styled as _, WeakEntity, Window,
 };
 
-use super::SessionView;
-use crate::{
-    design::space,
-    guest::{Access, Live},
+use chrono::{DateTime, Local};
+use gpui_kit::{App, Global, Subscription};
+use rho_ui_core::{
+    Daemon, DaemonError, GuestAccess as Access, GuestCreateResponse, GuestGrant,
+    GuestStatusResponse, SessionId,
 };
 
-pub(super) struct Share {
-    pub(super) known_origins: bool,
-    pub(super) live: Option<Live>,
+use super::{Link, SessionView};
+use crate::{design::space, store::StateDb};
+
+pub(crate) struct GuestOrigins(pub(crate) StateDb);
+impl Global for GuestOrigins {}
+
+struct Host {
+    machine: String,
+    daemon: String,
 }
 
-impl Share {
-    pub(super) fn new(info: &rho_ui_core::DaemonInfo) -> Self {
-        Self {
-            known_origins: info.marks_message_origins(),
-            live: None,
-        }
+impl Host {
+    fn origin(&self, db: &StateDb) -> Option<String> {
+        db.query(
+            "SELECT origin FROM guest_origins WHERE machine = ? AND daemon = ?",
+            [&self.machine, &self.daemon],
+            |row| row.get(0),
+        )
+        .pop()
     }
 
-    pub(super) fn active(&self) -> Option<&Live> {
-        self.live.as_ref().filter(|link| link.active())
+    fn remember(&self, db: &StateDb, origin: &str) {
+        db.execute(
+            "INSERT OR REPLACE INTO guest_origins (machine, daemon, origin) VALUES (?, ?, ?)",
+            [self.machine.as_str(), self.daemon.as_str(), origin],
+        );
+    }
+}
+
+enum Panel {
+    Pending,
+    Error(String),
+    Setup,
+    Active(GuestGrant, LinkCopy),
+}
+
+enum LinkCopy {
+    Available(String),
+    Copied,
+    Unavailable,
+}
+
+enum Request {
+    Status,
+    Create(String, Access),
+    Copy(String, String),
+    Revoke(String),
+}
+
+enum Reply {
+    Status(GuestStatusResponse),
+    Created(GuestCreateResponse),
+    Copy(GuestGrant, String),
+}
+
+impl Request {
+    async fn send(self, daemon: &Daemon, session: &SessionId) -> Result<Reply, DaemonError> {
+        match self {
+            Self::Status => (),
+            Self::Create(origin, access) => {
+                return daemon
+                    .guest_create(session, origin, access)
+                    .await
+                    .map(Reply::Created)
+            }
+            Self::Revoke(id) => daemon.guest_revoke(id).await?,
+            Self::Copy(id, url) => {
+                let status = daemon.guest_status().await?;
+                return match status.active {
+                    Some(grant) if grant.id == id => Ok(Reply::Copy(grant, url)),
+                    _ => Err(DaemonError::Refused(
+                        "That link ended or was replaced. Nothing was copied.".into(),
+                    )),
+                };
+            }
+        }
+        daemon.guest_status().await.map(Reply::Status)
     }
 }
 
 struct Form {
     view: WeakEntity<SessionView>,
+    daemon: Daemon,
+    session: SessionId,
+    host: Option<Host>,
     origin: Entity<InputState>,
     access: Access,
-    error: Option<SharedString>,
-    copied: bool,
+    panel: Panel,
+    focus_origin: bool,
+    _watch: Subscription,
 }
 
 impl SessionView {
     pub(super) fn open_share(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let origin =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://guests.example.com"));
-        let view = cx.entity().downgrade();
-        let content = cx.new(|_| Form {
-            view,
-            origin: origin.clone(),
-            access: Access::View,
-            error: None,
-            copied: false,
+        let title = self
+            .machines
+            .read(cx)
+            .control_name("Share", &self.cwd.machine);
+        let host = self.daemon.info().identity().map(|identity| Host {
+            machine: self.cwd.machine.to_string(),
+            daemon: identity.id.to_string(),
         });
-        let focus = Cell::new(self.share.active().is_none());
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if focus.replace(false) {
-                origin.focus_handle(cx).focus(window, cx);
-            }
+        let saved = host
+            .as_ref()
+            .and_then(|host| host.origin(&cx.global::<GuestOrigins>().0))
+            .unwrap_or_default();
+        let origin = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://guests.example.com")
+                .default_value(saved)
+        });
+        let view = cx.entity();
+        let content = cx.new(|cx| Form {
+            view: view.downgrade(),
+            daemon: self.daemon.clone(),
+            session: self.session.id().clone(),
+            host,
+            origin,
+            access: Access::View,
+            panel: Panel::Pending,
+            focus_origin: true,
+            _watch: cx.observe(&view, |_, _, cx| cx.notify()),
+        });
+        content.update(cx, |form, cx| form.request(Request::Status, cx));
+        window.open_dialog(cx, move |dialog, window, _| {
             let content = content.clone();
             dialog
                 .entrance(DialogEntrance::Fade)
                 .centered()
-                .title("Share session")
+                .title(title.clone())
                 .w(window.rem_size() * 34.)
                 .content(move |body, _, _| body.child(content.clone()))
         });
@@ -78,27 +158,73 @@ impl SessionView {
 }
 
 impl Form {
-    fn create(&mut self, cx: &mut Context<'_, Self>) {
-        let origin = self.origin.read(cx).value();
-        let _ = self.view.update(cx, |view, cx| {
-            match view.start_share(origin.trim(), self.access, cx) {
-                Ok(link) => {
-                    view.share.live = Some(link);
-                    self.error = None;
-                    self.access = Access::View;
-                    self.copied = false;
-                    cx.notify();
-                }
-                Err(error) => self.error = Some(error.into()),
-            }
-        });
+    fn connected(&self, cx: &App) -> bool {
+        self.view.upgrade().is_some_and(|view| {
+            let view = view.read(cx);
+            view.link == Link::Following
+                && view.daemon.is_same_connection(&self.daemon)
+                && *view.session.id() == self.session
+        })
+    }
+
+    fn ready(&self, cx: &App) -> bool {
+        self.view.upgrade().is_some_and(|view| {
+            let view = view.read(cx);
+            view.holds()
+                && view.is_listed()
+                && view.export_attachment().is_some()
+                && !view.session.is_replaying()
+        })
+    }
+
+    fn request(&mut self, action: Request, cx: &mut Context<'_, Self>) {
+        self.panel = Panel::Pending;
+        self.access = Access::View;
         cx.notify();
+        let daemon = self.daemon.clone();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = action.send(&daemon, &session).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.connected(cx) {
+                    return;
+                }
+                this.panel = match result {
+                    Ok(Reply::Created(created)) => {
+                        if let Some(host) = &this.host {
+                            host.remember(&cx.global::<GuestOrigins>().0, &created.grant.origin);
+                        }
+                        Panel::Active(created.grant, LinkCopy::Available(created.url))
+                    }
+                    Ok(Reply::Copy(grant, url)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                        Panel::Active(grant, LinkCopy::Copied)
+                    }
+                    Ok(Reply::Status(status)) => match (status.active, status.pack_error) {
+                        (Some(grant), _) => Panel::Active(grant, LinkCopy::Unavailable),
+                        (None, Some(error)) => Panel::Error(error),
+                        (None, None) => Panel::Setup,
+                    },
+                    Err(error) => Panel::Error(error.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn create(&mut self, cx: &mut Context<'_, Self>) {
+        if !matches!(self.panel, Panel::Setup) || !self.connected(cx) || !self.ready(cx) {
+            return;
+        }
+        let origin = self.origin.read(cx).value().trim().to_owned();
+        self.request(Request::Create(origin, self.access), cx);
     }
 
     fn setup(&self, cx: &Context<'_, Self>) -> AnyElement {
         let prompt = self.access == Access::Prompt;
         let warning = if prompt {
-            "Anyone with the link can read sensitive history and make the agent run commands as you. Share only with trusted guests."
+            "Only invite trusted guests. They can read past and new messages and make the agent run commands as you or reach linked machines, even while you’re offline."
         } else {
             "Anyone with the link can read past and new messages. Check the history for sensitive information."
         };
@@ -111,7 +237,7 @@ impl Form {
             .label("Create 1-hour link")
             .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
         let hint =
-            "Point your tunnel at http://127.0.0.1:8788 or enter that address to test locally.";
+            "Forward a dedicated site to 127.0.0.1:8788 on the session host. Quitting Rho UI won’t stop sharing.";
         let origin = v_flex()
             .gap(space::PART)
             .child("HTTPS origin")
@@ -137,11 +263,6 @@ impl Form {
             .child(origin)
             .child(permission)
             .child(Alert::warning("share-warning", warning).small())
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| Alert::error("share-error", error).small()),
-            )
             .child(
                 h_flex()
                     .justify_end()
@@ -152,55 +273,130 @@ impl Form {
             .into_any_element()
     }
 
-    fn sharing(&self, link: &Live, cx: &Context<'_, Self>) -> AnyElement {
-        let access = match link.access() {
+    fn active(&self, grant: &GuestGrant, copy: &LinkCopy, cx: &Context<'_, Self>) -> AnyElement {
+        let session = if grant.session.as_str() == self.session.as_str() {
+            "Sharing this session".to_owned()
+        } else {
+            format!("Sharing another session: {}", grant.session)
+        };
+        let access = match grant.access {
             Access::View => "View only",
             Access::Prompt => "Guests can send prompts",
+            _ => "Unknown access",
         };
+        let expiry = i64::try_from(grant.expires_at)
+            .ok()
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .map_or_else(
+                || "Expiry unknown".to_owned(),
+                |at| format!("Expires at {}", at.with_timezone(&Local).format("%H:%M")),
+            );
+        let id = grant.id.clone();
         let revoke = Button::new("share-revoke")
             .danger()
             .label("Revoke link")
-            .on_click(cx.listener(|this, _, window, cx| {
-                let _ = this.view.update(cx, |view, cx| {
-                    view.share.live = None;
-                    cx.notify();
-                });
-                window.close_dialog(cx);
-            }));
-        let copy = Button::new("share-copy")
-            .primary()
-            .label(if self.copied { "Copied" } else { "Copy link" })
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(view) = this.view.upgrade() {
-                    if let Some(link) = view.read(cx).share.active() {
-                        let url = link.url().to_owned();
-                        cx.write_to_clipboard(ClipboardItem::new_string(url));
-                        this.copied = true;
-                    }
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if matches!(&this.panel, Panel::Active(active, _) if active.id == id)
+                    && this.connected(cx)
+                {
+                    this.request(Request::Revoke(id.clone()), cx);
                 }
-                cx.notify();
             }));
+        let mut actions = h_flex().justify_between().child(revoke);
+        let note = match copy {
+            LinkCopy::Available(_) => {
+                actions = actions.child(
+                    Button::new("share-copy")
+                        .primary()
+                        .label("Copy link")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.connected(cx) {
+                                return;
+                            }
+                            if let Panel::Active(grant, LinkCopy::Available(url)) = &this.panel {
+                                this.request(Request::Copy(grant.id.clone(), url.clone()), cx);
+                            }
+                        })),
+                );
+                "Copy once before closing. Sharing continues after you quit."
+            }
+            LinkCopy::Copied => "Copied. Sharing continues after you quit.",
+            LinkCopy::Unavailable => "Need a new link? Revoke this one first.",
+        };
         v_flex()
             .gap(space::GROUP)
-            .child(format!(
-                "{access} · Expires at {}",
-                link.expires().format("%H:%M")
-            ))
-            .child(h_flex().justify_between().child(revoke).child(copy))
+            .child(
+                v_flex()
+                    .gap(space::PART)
+                    .child(session)
+                    .child(grant.origin.clone())
+                    .child(format!("{access} · {expiry}")),
+            )
+            .child(div().text_color(cx.theme().muted_foreground).child(note))
+            .child(actions)
             .into_any_element()
     }
 }
 
 impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let Some(view) = self.view.upgrade() else {
-            return div().child("Session closed").into_any_element();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let body = if !self.connected(cx) {
+            Alert::warning("share-offline", "Connection changed. Sharing may still be active. Reconnect and reopen this dialog to check.").small().into_any_element()
+        } else {
+            match &self.panel {
+                Panel::Pending => div().child("Contacting host…").into_any_element(),
+                Panel::Error(error) => v_flex()
+                    .gap(space::GROUP)
+                    .child(Alert::error("share-error", error.clone()).small())
+                    .child(
+                        Button::new("share-refresh")
+                            .outline()
+                            .label("Check status")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.request(Request::Status, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+                Panel::Active(grant, copy) => self.active(grant, copy, cx),
+                Panel::Setup if !self.ready(cx) => div()
+                    .child("Load this session before sharing it.")
+                    .into_any_element(),
+                Panel::Setup => {
+                    if self.focus_origin {
+                        self.focus_origin = false;
+                        self.origin.focus_handle(cx).focus(window, cx);
+                    }
+                    self.setup(cx)
+                }
+            }
         };
-        let share = &view.read(cx).share;
-        let body = match share.active() {
-            Some(link) => self.sharing(link, cx),
-            None => self.setup(cx),
+        v_flex().text_sm().child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Host, StateDb};
+
+    /// A proxy for one daemon cannot become another machine's default, even after retargeting.
+    #[test]
+    fn origins_follow_machine_and_daemon() {
+        let db = StateDb::in_memory();
+        let host = Host {
+            machine: "work".into(),
+            daemon: "alpha".into(),
         };
-        v_flex().text_sm().child(body).into_any_element()
+        host.remember(&db, "https://work.example");
+        let other = Host {
+            machine: "home".into(),
+            daemon: "alpha".into(),
+        };
+        assert_eq!(other.origin(&db), None);
+        let replaced = Host {
+            machine: "work".into(),
+            daemon: "beta".into(),
+        };
+        assert_eq!(replaced.origin(&db), None);
+        assert_eq!(host.origin(&db).as_deref(), Some("https://work.example"));
     }
 }

@@ -91,7 +91,6 @@ mod filter;
 mod folder_chooser;
 #[cfg(target_os = "macos")]
 mod fonts;
-#[cfg(unix)]
 mod guest;
 mod handoff;
 mod handoff_confirm;

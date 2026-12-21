@@ -58,10 +58,10 @@ mod outputs;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
-#[cfg(unix)]
+#[cfg(not(target_family = "wasm"))]
 mod share;
-#[cfg(unix)]
-mod sharing;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
 #[cfg(not(target_family = "wasm"))]
@@ -301,8 +301,6 @@ struct PendingFind {
 }
 
 pub(crate) struct SessionView {
-    #[cfg(unix)]
-    share: share::Share,
     daemon: Daemon,
     session: Session,
     /// The session's directory, on its machine.
@@ -506,8 +504,6 @@ impl SessionView {
         ];
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
-            #[cfg(unix)]
-            share: share::Share::new(daemon.info()),
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
             daemon,
             session,
@@ -936,8 +932,6 @@ impl SessionView {
     }
 
     pub(crate) fn detached(&mut self, cx: &mut Context<'_, Self>) {
-        #[cfg(unix)]
-        self.stop_sharing(cx);
         self.session.detached();
         cx.notify();
     }
@@ -1137,8 +1131,6 @@ impl SessionView {
     /// does once nothing writes it: what it shows is all there is until it
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
-        #[cfg(unix)]
-        self.stop_sharing(cx);
         self.unloaded = true;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
@@ -1467,11 +1459,6 @@ impl SessionView {
     ) -> Option<Follow> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
-        #[cfg(unix)]
-        {
-            self.stop_sharing(cx);
-            self.share.known_origins &= daemon.info().marks_message_origins();
-        }
         self.link = Link::Following;
         cx.notify();
         if !self.follows_again() {
@@ -1530,8 +1517,6 @@ impl SessionView {
     /// prompt waiting for a connection goes back in the composer once none
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
-        #[cfg(unix)]
-        self.stop_sharing(cx);
         self.link = link;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);

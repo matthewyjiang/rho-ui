@@ -93,6 +93,8 @@ mod configured;
 mod devices;
 #[cfg(local)]
 pub(crate) mod export;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod guest;
 mod history;
 mod hooks_config;
 mod jobs;

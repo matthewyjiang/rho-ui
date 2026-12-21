@@ -740,6 +740,8 @@ fn endpoint_of(rho_home: &Path) -> PathBuf {
 pub struct Script {
     /// Conversation downloads.
     pub exports: export::Exports,
+    /// Advertise guest management. `None` models an earlier daemon.
+    pub guest: Option<Result<(), &'static str>>,
     /// Turns that attaching to "old" replays after its one message.
     pub replay_turns: usize,
     /// Whether [`TUI_SESSION`] exists, with a turn under way.
@@ -4063,6 +4065,7 @@ pub(crate) enum Holders {
 
 #[derive(Debug)]
 struct State {
+    guest: Option<rho_protocol::GuestStatusResponse>,
     exports: export::Exports,
     pending_export: Option<(rho_protocol::SessionExportBeginParams, export::Reply)>,
     delete_gate: Option<(
@@ -4335,6 +4338,10 @@ impl State {
 
     fn new(script: Script) -> Self {
         let mut state = Self {
+            guest: script.guest.map(|pack| rho_protocol::GuestStatusResponse {
+                active: None,
+                pack_error: pack.err().map(str::to_owned),
+            }),
             exports: script.exports,
             pending_export: None,
             delete_gate: None,
