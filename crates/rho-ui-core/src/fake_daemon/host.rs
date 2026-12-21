@@ -302,22 +302,20 @@ impl HostService for Fake {
         if status.active.is_some() || status.pack_error.is_some() {
             return Err(failed("Cannot start sharing"));
         }
-        let grant = rho_protocol::GuestGrant {
-            id: "first".into(),
-            session: params.session,
-            origin: params.origin,
-            access: params.access,
-            expires_at: std::time::SystemTime::now()
+        let url = format!("{}/guest#test", params.origin);
+        let grant = rho_protocol::GuestGrant::new(
+            "first".into(),
+            params.session,
+            params.origin,
+            params.access,
+            std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs()
                 + 3600,
-        };
+        );
         status.active = Some(grant.clone());
-        Ok(rho_protocol::GuestCreateResponse {
-            url: format!("{}/guest#test", grant.origin),
-            grant,
-        })
+        Ok(rho_protocol::GuestCreateResponse::new(grant, url))
     }
 
     async fn guest_revoke(
@@ -615,8 +613,14 @@ impl super::FakeDaemon {
     /// Another owner replaced the grant while the dialog was open.
     pub fn replace_guest(&self) {
         let mut state = self.service.lock();
-        let grant = state.guest.as_mut().unwrap().active.as_mut().unwrap();
+        let Some(grant) = state.guest.as_mut().and_then(|s| s.active.as_mut()) else {
+            return;
+        };
         grant.id.push_str("-replacement");
         grant.session = rho_protocol::SessionId::new("another");
     }
+}
+
+pub(super) fn guest_status(pack: Result<(), &str>) -> rho_protocol::GuestStatusResponse {
+    rho_protocol::GuestStatusResponse::new(None, pack.err().map(str::to_owned))
 }

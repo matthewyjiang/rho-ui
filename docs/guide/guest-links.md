@@ -2,7 +2,7 @@
 title: Guest links
 ---
 
-Rho shares one session from the machine running it. For a Linux session viewed from Windows, install the pack and run the proxy on Linux. Guests need only a browser and network access to the link.
+For a Linux session viewed from Windows, install the pack and run the proxy on Linux. Guests need a browser.
 
 **Moving from desktop sharing?** Revoke old links, stop the desktop forward and update all managing clients. [Update Rho](./update-rho) on the host if it lacks guest hosting. There's no desktop fallback. Never forward to both machines or to `rho-ui serve`, which exposes the whole app.
 
@@ -72,7 +72,7 @@ Windows PowerShell:
 
 Reserve a dedicated HTTPS origin without other apps or service workers. Restrict access with [Tailscale Serve](./guest-tailscale), [NetBird and Caddy](./guest-caddy) or [Cloudflare Access](./guest-cloudflare). Trust the proxy with text and keys. Preserve paths and `Origin`. Disable caching, body logging and POST retries.
 
-In the native session menu choose **Share session**. Check **Share on `<machine>`** and enter the origin without a path. Create the link. Rho UI remembers the origin locally for that machine only on success. **Copy link** is available only once in the creating dialog. Lost it? Revoke and recreate.
+Choose **Share session** in the desktop app. Enter the host’s dedicated origin without a path. Rho UI remembers the origin locally for that machine only on success. **Copy link** is available only once in the creating dialog. Lost it? Revoke and recreate.
 
 Forward the whole site to the host's `http://127.0.0.1:8788` only while sharing, from the same machine and network namespace. If busy, resolve the port conflict before forwarding. Another process could take the port afterward.
 
@@ -82,9 +82,9 @@ Check that outsiders can't connect. If required, have guests sign in at `/guest`
 
 ## What the link allows
 
-Anyone with access and the link sees recent and live user and assistant text. Tools, thoughts, attachments and internal messages are omitted, but replies can quote secrets.
+Only native Rho sessions can be shared. Guests see recent and live user and assistant text verified since the session was loaded, not restored history. Tools, thoughts, attachments and internal messages are omitted, but replies can quote secrets.
 
-Links are view only by default. **Trusted prompts can run commands as you and reach linked machines even while you're offline.** `Guest:` marks plain text, not identity. Guests can't approve or steer. Busy or waiting sessions reject prompts without queueing. Approvals still need an owner. Don't retry uncertain sends.
+Links are view only by default. Sessions started by another job or machine are always view only. **Trusted prompts can run commands as you and reach linked machines even while you're offline.** `Guest:` marks plain text, not identity. Guests can't approve or steer. Busy or waiting sessions reject prompts without queueing. Approvals still need an owner. Don't retry uncertain sends.
 
 ## Stop sharing
 
@@ -92,4 +92,4 @@ Each daemon allows one active link for up to an hour including sleep. Sharing pr
 
 Stop forwarding and revoke from any session on that host via **Share session**. Reconnect to confirm. Local owners, SSH owners and fully paired devices can manage links, not linked machines alone.
 
-Daemon shutdown or restart, session unload or replacement, or invalidating the granting device's credentials ends sharing. Revocation can't erase received text or stop accepted turns.
+Daemon shutdown or restart, session unload, session or branch replacement, or invalidating the granting device's credentials ends sharing. Revocation can't erase received text or stop accepted turns.

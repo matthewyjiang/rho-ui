@@ -21,6 +21,7 @@ fn open(name: &'static str, guest: Option<Result<(), &'static str>>) -> Harness 
     ui.click("session-local-old");
     ui.wait_for_session("attached", |s| !s.is_replaying() && !s.entries().is_empty());
     open_from_menu(&mut ui, "Share session…");
+    ui.settle();
     ui
 }
 
@@ -51,6 +52,7 @@ fn guest_sharing_survives_closing_the_dialog() {
     assert_eq!(link, format!("{ORIGIN}/guest#test"));
     ui.act(|window, cx| window.press("escape", cx));
     open_from_menu(&mut ui, "Share session…");
+    ui.settle();
     wait(&mut ui, "share-revoke");
     ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
     ui.click("share-revoke");
@@ -73,7 +75,7 @@ fn guest_copy_checks_the_current_grant() {
     wait(&mut ui, "share-copy");
     ui.fake().replace_guest();
     ui.cx.update(|cx| {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()))
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()));
     });
     ui.click("share-copy");
     wait(&mut ui, "share-refresh");

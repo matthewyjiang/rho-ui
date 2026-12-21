@@ -41,11 +41,7 @@ impl Daemon {
         access: GuestAccess,
     ) -> Result<GuestCreateResponse, DaemonError> {
         self.require_guest_host()?;
-        let params = GuestCreateParams {
-            session: session.to_wire(),
-            origin,
-            access,
-        };
+        let params = GuestCreateParams::new(session.to_wire(), origin, access);
         Ok(self.client.request::<methods::GuestCreate>(&params).await?)
     }
 
@@ -56,7 +52,7 @@ impl Daemon {
     pub async fn guest_revoke(&self, id: String) -> Result<(), DaemonError> {
         self.require_guest_host()?;
         self.client
-            .request::<methods::GuestRevoke>(&GuestRevokeParams { id })
+            .request::<methods::GuestRevoke>(&GuestRevokeParams::new(id))
             .await?;
         Ok(())
     }

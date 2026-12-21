@@ -224,9 +224,9 @@ impl Form {
     fn setup(&self, cx: &Context<'_, Self>) -> AnyElement {
         let prompt = self.access == Access::Prompt;
         let warning = if prompt {
-            "Only invite trusted guests. They can read past and new messages and make the agent run commands as you or reach linked machines, even while you’re offline."
+            "Only invite trusted guests. They can read recent and new messages and make the agent run commands as you or reach linked machines, even while you’re offline."
         } else {
-            "Anyone with the link can read past and new messages. Check the history for sensitive information."
+            "Anyone with the link can read recent and new messages. Check for sensitive information."
         };
         let cancel = Button::new("share-cancel")
             .outline()
@@ -340,9 +340,7 @@ impl Form {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let body = if !self.connected(cx) {
-            Alert::warning("share-offline", "Connection changed. Sharing may still be active. Reconnect and reopen this dialog to check.").small().into_any_element()
-        } else {
+        let body = if self.connected(cx) {
             match &self.panel {
                 Panel::Pending => div().child("Contacting host…").into_any_element(),
                 Panel::Error(error) => v_flex()
@@ -369,6 +367,8 @@ impl Render for Form {
                     self.setup(cx)
                 }
             }
+        } else {
+            Alert::warning("share-offline", "Connection changed. Sharing may still be active. Reconnect and reopen this dialog to check.").small().into_any_element()
         };
         v_flex().text_sm().child(body)
     }

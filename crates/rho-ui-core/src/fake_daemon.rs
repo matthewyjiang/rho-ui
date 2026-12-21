@@ -4338,10 +4338,7 @@ impl State {
 
     fn new(script: Script) -> Self {
         let mut state = Self {
-            guest: script.guest.map(|pack| rho_protocol::GuestStatusResponse {
-                active: None,
-                pack_error: pack.err().map(str::to_owned),
-            }),
+            guest: script.guest.map(host::guest_status),
             exports: script.exports,
             pending_export: None,
             delete_gate: None,
