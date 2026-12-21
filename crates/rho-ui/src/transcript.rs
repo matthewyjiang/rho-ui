@@ -61,8 +61,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    div, px, relative, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
@@ -71,7 +71,7 @@ use rho_ui_core::{
     TurnInstant, TurnState, UserMessage,
 };
 
-use crate::design::CONTENT_WIDTH;
+use crate::design::{CONTENT_WIDTH, PROSE_WIDTH};
 use crate::previews;
 use crate::session_settings::Availability;
 use crate::{
@@ -196,6 +196,21 @@ pub(crate) fn message_style(body: Pixels, cx: &App) -> TextViewStyle {
         ..TextViewStyle::default()
     }
     .heading_font_size(|level, body| body * heading_scale(level))
+}
+
+/// The share of a reply's column its prose takes: [`PROSE_WIDTH`] of what
+/// [`TIME_LANE_REMS`] leaves of [`CONTENT_WIDTH`]. A share, not a cap, so
+/// [`reply_style`] can undo it for code and tables at any pane width.
+const PROSE_SHARE: f32 = PROSE_WIDTH.0 / (CONTENT_WIDTH.0 - TIME_LANE_REMS);
+
+/// [`message_style`] for a reply, whose text is [`PROSE_SHARE`] of its
+/// column: code blocks and tables run past it, to the whole column.
+fn reply_style(cx: &App) -> TextViewStyle {
+    let mut style = message_style(cx.theme().font_size, cx);
+    let column = relative(1. / PROSE_SHARE);
+    style.code_block = style.code_block.w(column);
+    style.table = style.table.w(column);
+    style
 }
 
 /// The body size of text in a user's bubble: Kit's `BubbleContent` sets it
@@ -2056,7 +2071,7 @@ fn reply_part(
         links,
         phase,
     } = *shown;
-    let style = message_style(cx.theme().font_size, cx);
+    let style = reply_style(cx);
     // The gap Kit would leave after the part's last block, were the reply
     // one text.
     let gap = style.paragraph_gap;
@@ -2116,7 +2131,7 @@ fn reply_part(
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .children(text),
+                .children(text.map(|text| div().w(relative(PROSE_SHARE)).child(text))),
         )
         .child(lane)
         .into_any_element()

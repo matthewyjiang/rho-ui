@@ -20,6 +20,7 @@ use super::{
 use crate::design::space;
 use crate::machines::{MachineTag, SessionKey};
 use crate::pr_mark::state_shown;
+use crate::project_stack::stacked_width;
 use crate::pull_requests::PullRequests;
 use crate::session_list::{LeadSummary, Phase, PrState, Progress, Rollup, Row, StreamKind};
 
@@ -42,7 +43,7 @@ impl SidebarView {
                 .then(|| self.render_actions(row, cx))
                 .flatten()
                 .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
-            title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
+            title_line(&row.element_id, row.title().into(), row.runtime, cx)
                 .child(div().flex_1())
                 .child(h_flex().flex_shrink_0().text_xs().child(right))
                 .into_any_element()
@@ -66,7 +67,7 @@ impl SidebarView {
             .py(space::SIBLING)
             .child(title)
             .child(metadata)
-            .children(summary.map(|summary| activity(row, summary, cx)));
+            .children(summary.map(|summary| activity(row, summary, projects.len(), cx)));
         Self::row_frame(self.lead_lines(ix).height(), row, state, inner, view, cx)
             .into_any_element()
     }
@@ -93,7 +94,15 @@ impl SidebarView {
     }
 }
 
-fn activity(row: &Row, summary: &LeadSummary, cx: &Context<'_, SidebarView>) -> AnyElement {
+/// What `row`'s workstreams come to, as a button. Its icon sits under the
+/// first of the row's `projects` badges and its text under their names; the
+/// button's own padding hangs outside them.
+fn activity(
+    row: &Row,
+    summary: &LeadSummary,
+    projects: usize,
+    cx: &Context<'_, SidebarView>,
+) -> AnyElement {
     let theme = cx.theme();
     let (icon, color, text) = if summary.waiting > 0 {
         let text = match summary.waiting {
@@ -144,10 +153,20 @@ fn activity(row: &Row, summary: &LeadSummary, cx: &Context<'_, SidebarView>) -> 
         })
         .child(
             h_flex()
-                .gap(space::PART)
+                .gap(space::SIBLING)
                 .text_xs()
                 .text_color(color)
-                .child(Icon::new(icon).xsmall())
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .w(stacked_width(projects, rems(LINE_REMS)))
+                        .child(
+                            h_flex()
+                                .w(rems(LINE_REMS))
+                                .justify_center()
+                                .child(Icon::new(icon).xsmall()),
+                        ),
+                )
                 .child(h_flex().child(text).when_some(progress, |line, progress| {
                     line.child(div().text_color(theme.muted_foreground).child(progress))
                 })),
@@ -158,7 +177,11 @@ fn activity(row: &Row, summary: &LeadSummary, cx: &Context<'_, SidebarView>) -> 
                 cx.emit(SidebarEvent::Agents(id.clone()));
             }
         }));
-    h_flex().h(rems(LINE_REMS)).child(button).into_any_element()
+    h_flex()
+        .h(rems(LINE_REMS))
+        .ml(-space::PART)
+        .child(button)
+        .into_any_element()
 }
 
 /// `request`'s question on one line of plain text. rho titles an approval

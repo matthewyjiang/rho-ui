@@ -49,6 +49,10 @@ pub(crate) const PANE_INSET: Rems = space::SIBLING;
 /// edges on wide windows.
 pub(crate) const CONTENT_WIDTH: Rems = Rems(48.);
 
+/// The widest a reply's prose runs: 42 rem. What a reader scans rather than
+/// reads (its code and tables, diffs, tool output) keeps its column's width.
+pub(crate) const PROSE_WIDTH: Rems = Rems(42.);
+
 /// A one-line row in a list of mixed rows, all as tall, whatever they
 /// hold: the Agents surface. 32 px: its small title's line is 22.5 px
 /// (measured) and a PR's pill [`pill::HEIGHT`], so the line keeps more

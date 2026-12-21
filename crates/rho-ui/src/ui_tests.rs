@@ -4718,7 +4718,7 @@ fn a_long_reply_streams_in_as_parts() {
         .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
         .expect("the selection was copied");
     assert!(
-        copied.contains("could not reach.") && copied.ends_with("first of 5"),
+        copied.contains("reach.\n\n") && copied.ends_with("first of 5"),
         "the end of one part and the start of the next: {copied:?}"
     );
 

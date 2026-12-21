@@ -60,7 +60,7 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _,
-    Sizable as _, Size, StyledExt, Theme, VirtualListScrollHandle, WindowExt as _,
+    Sizable as _, Size, StyledExt as _, Theme, VirtualListScrollHandle, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -77,7 +77,7 @@ use rho_ui_core::{
 
 use crate::{
     badge::{Badge, Mark},
-    design::{space, IconLine, OnIconLine as _, CHROME, FIELD, PANE_INSET, TOOL},
+    design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     logos,
     machines::{
         self, DaemonAction, KnownDaemons, MachineId, MachineStatus, MachineTag, Machines, Place,
@@ -1440,7 +1440,7 @@ impl SidebarView {
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Leads(line) => Self::render_leads_header(line, cx),
-                Item::Sessions => Self::render_sessions_header(),
+                Item::Sessions => Self::render_sessions_header(cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(ix) => {
                     let row = self.list.row_at(ix);
@@ -1513,13 +1513,7 @@ impl SidebarView {
                 project_line(&draft.element_id, projects, surface(state, theme), theme)
                     .child(right),
             )
-            .child(title_line(
-                &draft.element_id,
-                title,
-                draft.runtime,
-                state,
-                cx,
-            ))
+            .child(title_line(&draft.element_id, title, draft.runtime, cx))
             .child(branch_line(
                 workspace.and_then(|workspace| workspace.branch.clone()),
                 None,
@@ -1720,7 +1714,7 @@ impl SidebarView {
                 .when(!(state.active || state.hovered), ProjectStack::receded),
             )
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                title_line(&row.element_id, card.title.clone(), row.runtime, state, cx)
+                title_line(&row.element_id, card.title.clone(), row.runtime, cx)
                     .flex_1()
                     .into_any_element()
             }))
@@ -1761,13 +1755,14 @@ impl SidebarView {
         };
         let count = self.list.count(which);
         let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
-        header_slot(fold_header(id, which.label(), count, fold, toggle, cx))
+        let label = which.label();
+        header_slot(fold_header(id, label, count, Vec::new(), fold, toggle, cx))
     }
 
-    /// "Leads 3 ⌄": how many leads there are; a click folds their cards or
+    /// "Leads · 3 ⌄": how many leads there are; a click folds their cards or
     /// opens them, unless a search holds them open, which leaves out the
     /// chevron. Folded, it says how many want the user, in their rows'
-    /// colors, as a fold line does: "Leads · 2 need you · 1 done 3 ›".
+    /// colors, as a fold line does: "Leads · 3 · 2 need you · 1 done ›".
     fn render_leads_header(line: LeadsLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let parts = [
@@ -1778,12 +1773,13 @@ impl SidebarView {
             Fold::Closed => &parts,
             Fold::Open | Fold::Showing => &[],
         };
-        let (label, words) = children::tally("Leads".to_owned(), parts);
-        let title = h_flex().gap_1().children(words);
+        let (label, mut words) = children::tally("Leads".to_owned(), parts);
+        let parts = words.split_off(1);
         let header = fold_header(
             "leads-header",
-            title,
+            h_flex().children(words),
             line.count,
+            parts,
             line.fold,
             Self::toggle_leads,
             cx,
@@ -1794,7 +1790,7 @@ impl SidebarView {
 
     /// The header over the active sessions that follow the leads, laid out
     /// as a shelf header is, but it neither folds nor counts.
-    fn render_sessions_header() -> AnyElement {
+    fn render_sessions_header(cx: &App) -> AnyElement {
         header_slot(
             h_flex()
                 .id("sessions-header")
@@ -1802,6 +1798,7 @@ impl SidebarView {
                 .size_full()
                 .px_2()
                 .text_sm()
+                .text_color(cx.theme().muted_foreground)
                 .child("Sessions"),
         )
     }
@@ -1830,8 +1827,8 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// The toggle, "Rho", and New session at the far end; on macOS, the
-    /// traffic lights first. "Rho" moves the window, as a title does.
+    /// The toggle, and New session at the far end; on macOS, the traffic
+    /// lights first. The space between moves the window, as a title does.
     fn render_header(window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let row = h_flex()
             .flex_shrink_0()
@@ -1844,28 +1841,12 @@ impl SidebarView {
         }
         .child(toggle_button(Layout::Open, cx))
         .child(
-            // It gives way first: on macOS, at the narrowest sidebar, the
-            // traffic lights leave it less than its width (224 px, 198 of
-            // them the lights and buttons).
             div()
                 .id("sidebar-title")
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .flex()
-                .items_center()
-                .gap(space::SIBLING)
-                .overflow_hidden()
-                .font_semibold()
-                .moves_window(DragArea::SidebarTitle, window, cx)
-                .child(crate::brand::toolbar_icon(cx))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .on_icon_line(IconLine::of(rems(1.), window, cx))
-                        .child("Rho"),
-                ),
+                .moves_window(DragArea::SidebarTitle, window, cx),
         )
         .child(
             h_flex()
@@ -2414,6 +2395,9 @@ impl SidebarView {
                             Input::new(&self.search)
                                 .with_size(FIELD)
                                 .prefix(Icon::new(IconName::Search).text_color(muted))
+                                // Its fill marks it at rest; Kit's focus
+                                // ring still draws over this.
+                                .border_color(cx.theme().transparent)
                                 .cleanable(true),
                         ),
                     )
@@ -2462,16 +2446,17 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
         }))
 }
 
-/// A header that folds the part of the list under it: `label`, then
-/// `count` and a chevron that says which way `fold` has it, and a click
-/// calls `toggle`. A search holding it open ([`Fold::Showing`]) leaves out
-/// the chevron and the click. Kit's `Accordion` owns its items, which here
-/// are separate rows of the virtual list, so the header is laid out by
-/// hand.
+/// A header that folds the part of the list under it: `label`, `count`,
+/// any `parts` of that count, and a chevron that says which way `fold` has
+/// it; a click calls `toggle`. A search holding it open ([`Fold::Showing`])
+/// leaves out the chevron and the click. Kit's `Accordion` owns its items,
+/// which here are separate rows of the virtual list, so the header is laid
+/// out by hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,
     count: usize,
+    parts: Vec<AnyElement>,
     fold: Fold,
     toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
     cx: &Context<'_, SidebarView>,
@@ -2493,12 +2478,14 @@ fn fold_header(
         .gap_1()
         .rounded(theme.radius)
         .text_sm()
-        .child(div().flex_1().child(label))
-        .child(div().text_color(muted).child(count.to_string()))
+        .text_color(muted)
+        .child(label)
+        .child(format!("· {count}"))
+        .children(parts)
         .when_some(chevron, |this, chevron| {
             this.cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .child(Icon::new(chevron).xsmall().text_color(muted))
+                .child(Icon::new(chevron).xsmall())
                 .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
         })
 }
@@ -2719,7 +2706,6 @@ fn title_line(
     element_id: &str,
     title: SharedString,
     runtime: Option<Runtime>,
-    state: RowState,
     cx: &App,
 ) -> gpui_kit::Div {
     h_flex()
@@ -2733,7 +2719,6 @@ fn title_line(
                 .truncate()
                 .text_sm()
                 .font_medium()
-                .when(state.active, StyledExt::font_semibold)
                 .child(title),
         )
         .children(logos::runtime_mark(element_id, runtime, Size::XSmall, cx))

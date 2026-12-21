@@ -88,7 +88,7 @@ impl SidebarView {
             None => (None, Some(self.row_activity(row, clock, cx))),
         };
         let title = rename.unwrap_or_else(|| {
-            title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
+            title_line(&row.element_id, row.title().into(), row.runtime, cx)
                 .when_some(title_actions, |line, actions| {
                     line.child(div().flex_1())
                         .child(h_flex().flex_shrink_0().text_xs().child(actions))

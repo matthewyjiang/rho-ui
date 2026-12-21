@@ -42,7 +42,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     attachment::AttachmentGroup,
-    button::{Button, ButtonRounded, ButtonVariants as _},
+    button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState},
     list::ListItem,
@@ -1358,14 +1358,22 @@ impl RenderOnce for Composer {
                 .on_click(move |_, window, cx| on_stop(window, cx))
         } else {
             let on_send = self.on_send;
+            let refuses = unsendable || self.mode != ComposerMode::Send;
+            // Kit fades a disabled button's own color, which turns the
+            // primary's peach to brown on the composer: fade a neutral.
+            let variant = if refuses {
+                ButtonVariant::Custom(ghost_on_secondary(cx).color(cx.theme().foreground))
+            } else {
+                ButtonVariant::Primary
+            };
             Button::new("composer-send")
-                .primary()
+                .with_variant(variant)
                 .with_size(CHROME)
                 .icon(IconName::ArrowUp)
                 .rounded(ButtonRounded::Large)
                 .accessibility_label("Send")
                 .tooltip(self.mode.send_refusal().unwrap_or("Send (Enter)"))
-                .disabled(unsendable || self.mode != ComposerMode::Send)
+                .disabled(refuses)
                 .loading(starting)
                 .on_click(move |_, window, cx| on_send(window, cx))
         };
@@ -1392,9 +1400,9 @@ impl RenderOnce for Composer {
             .border_1()
             .border_color(
                 if takes_input && self.state.read(cx).focus_handle(cx).is_focused(window) {
-                    theme.ring
-                } else {
                     theme.input
+                } else {
+                    theme.border
                 },
             )
             .bg(theme.secondary)

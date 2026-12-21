@@ -12,8 +12,6 @@ use image::{imageops, ImageFormat, RgbaImage};
 
 const ICON: &str = "rho/icon.svg";
 const DARK_ICON: &str = "rho/icon-dark.svg";
-const TOOLBAR: &str = "rho/icon-toolbar.svg";
-const DARK_TOOLBAR: &str = "rho/icon-toolbar-dark.svg";
 const PEACH: &[u8] = include_bytes!("../../../assets/icon.svg");
 const STARLIGHT: &[u8] = include_bytes!("../../../assets/icon-dark.svg");
 
@@ -21,8 +19,6 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
     match path {
         ICON => Some(PEACH),
         DARK_ICON => Some(STARLIGHT),
-        TOOLBAR => Some(include_bytes!("../../../assets/icon-toolbar.svg")),
-        DARK_TOOLBAR => Some(include_bytes!("../../../assets/icon-toolbar-dark.svg")),
         _ => None,
     }
 }
@@ -42,18 +38,6 @@ pub(crate) fn icon(size: Rems, cx: &App) -> impl IntoElement {
         ICON
     })
     .size(size)
-}
-
-/// A separate 24-pixel drawing keeps the eyes and smile on whole pixels
-/// at the default 16 px rem.
-pub(crate) fn toolbar_icon(cx: &App) -> impl IntoElement {
-    img(if cx.theme().is_dark() {
-        DARK_TOOLBAR
-    } else {
-        TOOLBAR
-    })
-    .size(rems(1.5))
-    .flex_none()
 }
 
 /// Share the spare space with an equal flexible spacer below the controls,
