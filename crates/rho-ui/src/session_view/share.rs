@@ -1,5 +1,6 @@
 //! The daemon owns the grant. Only the creating dialog ever holds its URL.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
@@ -7,7 +8,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{Input, InputState},
-    v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, IntoElement,
@@ -262,16 +263,14 @@ impl Form {
         } else {
             "Anyone with the link can read recent and new messages. Check for sensitive information."
         };
-        let cancel = Button::new("share-cancel")
-            .outline()
-            .label("Cancel")
-            .on_click(|_, window, cx| window.close_dialog(cx));
         let create = Button::new("share-create")
             .primary()
-            .label("Create 1-hour link")
+            .icon(Lucide::Link)
+            .accessibility_label("Create 1-hour link")
+            .tooltip("Create 1-hour link")
             .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
         let hint =
-            "Forward a dedicated site to 127.0.0.1:8788 on the session host. Quitting Rho UI won’t stop sharing.";
+            "Forward a dedicated site to 127.0.0.1:8788 on the session host. Links last 1 hour, even if you quit Rho UI.";
         let origin = v_flex()
             .gap(space::PART)
             .child("HTTPS origin")
@@ -297,13 +296,7 @@ impl Form {
             .child(origin)
             .child(permission)
             .child(Alert::warning("share-warning", warning).small())
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(space::SIBLING)
-                    .child(cancel)
-                    .child(create),
-            )
+            .child(h_flex().justify_end().child(create))
             .into_any_element()
     }
 
@@ -328,7 +321,9 @@ impl Form {
         let id = grant.id.clone();
         let revoke = Button::new("share-revoke")
             .danger()
-            .label("Revoke link")
+            .icon(Lucide::Unlink)
+            .accessibility_label("Revoke link")
+            .tooltip("Revoke link")
             .on_click(cx.listener(move |this, _, _, cx| {
                 if matches!(&this.panel, Panel::Active(active, _) if active.id == id)
                     && this.connected(cx)
@@ -342,7 +337,9 @@ impl Form {
                 actions = actions.child(
                     Button::new("share-copy")
                         .primary()
-                        .label("Copy link")
+                        .icon(IconName::Copy)
+                        .accessibility_label("Copy link")
+                        .tooltip("Copy link")
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.connected(cx) {
                                 return;
@@ -386,7 +383,9 @@ impl Render for Form {
                     .child(
                         Button::new("share-refresh")
                             .outline()
-                            .label("Check status")
+                            .icon(IconName::RotateCw)
+                            .accessibility_label("Check status")
+                            .tooltip("Check status")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.request(Request::Status, cx)),
                             ),
