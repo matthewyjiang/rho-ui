@@ -252,6 +252,18 @@ jobs:
       # checks the build without `local`.
       - run: cargo clippy --locked -p rho-ui-core --no-default-features -- -D warnings
       - run: cargo clippy --locked -p rho-ui-core --no-default-features --features test-support --all-targets -- -D warnings
+      # As the Android app builds it, with the fakes its tests run on the
+      # phone: rustls-platform-verifier has another API there. ring's C
+      # needs the NDK, which the runner's image carries. The target is
+      # added here, not in mise.toml, as for iOS above.
+      - name: Check rho-ui-core for Android
+        run: |
+          rustup target add aarch64-linux-android
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android31-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo check --locked -p rho-ui-core --no-default-features --target aarch64-linux-android
+          cargo check --locked -p rho-ui-core --no-default-features --features test-support --target aarch64-linux-android
       # What runs only in this build: the bridge with a token handed in and
       # no keychain built, and `ws://` without LAN trust. The other jobs
       # test the defaults.

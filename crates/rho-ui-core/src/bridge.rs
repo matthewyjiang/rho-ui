@@ -864,21 +864,33 @@ mod native {
         Ok(Arc::clone(CONFIG.get_or_init(|| Arc::new(config))))
     }
 
-    /// As [`tls`], trusting `roots` too: a test's CA.
+    /// As [`tls`], trusting `roots` too: a test's CA. On Android it trusts
+    /// them alone, as the OS's verifier takes no more roots there.
     #[cfg(feature = "test-support")]
     fn tls_trusting(
         roots: &[CertificateDer<'static>],
     ) -> Result<Arc<rustls::ClientConfig>, DaemonError> {
         let builder = tls_builder()?;
         let provider = Arc::clone(builder.crypto_provider());
-        let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
-            roots.iter().cloned(),
-            provider,
-        )
-        .map_err(tls_failed)?;
+        #[cfg(not(target_os = "android"))]
+        let verifier = Arc::new(
+            rustls_platform_verifier::Verifier::new_with_extra_roots(
+                roots.iter().cloned(),
+                provider,
+            )
+            .map_err(tls_failed)?,
+        );
+        #[cfg(target_os = "android")]
+        let verifier = {
+            let mut store = rustls::RootCertStore::empty();
+            store.add_parsable_certificates(roots.iter().cloned());
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider)
+                .build()
+                .map_err(|error| tls_failed(rustls::Error::General(error.to_string())))?
+        };
         let config = builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
         Ok(Arc::new(config))
     }
