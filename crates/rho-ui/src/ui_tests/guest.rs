@@ -90,8 +90,11 @@ fn guest_copy_checks_the_current_grant() {
     ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
     ui.shot("other-session");
     ui.fake().replace_guest();
+    let successor = ui.fake().guest_grant().unwrap();
     ui.click("share-revoke");
-    wait(&mut ui, "share-revoke");
+    wait(&mut ui, "share-refresh");
+    ui.act(|window, _| assert!(!is_visible(window, "share-revoke")));
+    assert_eq!(ui.fake().guest_grant(), Some(successor));
     assert_eq!(ui.fake().guest_grant().unwrap().session.as_str(), "another");
 }
 
@@ -111,4 +114,40 @@ fn guest_setup_requires_daemon_support_and_a_pack() {
         ui.shot("unavailable");
         assert!(ui.fake().guest_grant().is_none());
     }
+}
+
+/// Recovering SSH must not revive an old link or leave management waiting forever.
+#[cfg(unix)]
+#[test]
+fn guest_status_after_ssh_stall() {
+    let (_home, remote, sshd, mut ui) = super::reconnect::open_old_on_box(
+        "guest-stall",
+        Script {
+            guest: Some(Ok(())),
+            ..Script::default()
+        },
+    );
+    open_from_menu(&mut ui, "Share session…");
+    ui.settle();
+    wait(&mut ui, "share-create");
+    ui.act(|window, cx| window.input(ORIGIN, cx));
+    ui.click("share-create");
+    wait(&mut ui, "share-copy");
+    let grant = remote.guest_grant().unwrap();
+    sshd.unreachable();
+    sshd.stall();
+    wait(&mut ui, "link-notice");
+    sshd.resume();
+    ui.wait_until("recovered", |w, _, _| !is_visible(w, "link-notice"));
+    ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
+    ui.shot("offline");
+    ui.act(|w, cx| w.press("escape", cx));
+    ui.settle();
+    open_from_menu(&mut ui, "Share session…");
+    ui.settle();
+    wait(&mut ui, "share-revoke");
+    assert_eq!(remote.guest_grant(), Some(grant));
+    ui.click("share-revoke");
+    wait(&mut ui, "share-create");
+    assert!(remote.guest_grant().is_none());
 }

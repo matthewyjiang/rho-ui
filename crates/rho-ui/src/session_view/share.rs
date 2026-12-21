@@ -52,6 +52,8 @@ impl Host {
 
 enum Panel {
     Pending,
+    Copying(String),
+    Invalidated,
     Error(String),
     Setup,
     Active(GuestGrant, LinkCopy),
@@ -66,14 +68,14 @@ enum LinkCopy {
 enum Request {
     Status,
     Create(String, Access),
-    Copy(String, String),
+    Copy(String),
     Revoke(String),
 }
 
 enum Reply {
     Status(GuestStatusResponse),
     Created(GuestCreateResponse),
-    Copy(GuestGrant, String),
+    Copy(GuestGrant),
 }
 
 impl Request {
@@ -86,11 +88,20 @@ impl Request {
                     .await
                     .map(Reply::Created)
             }
-            Self::Revoke(id) => daemon.guest_revoke(id).await?,
-            Self::Copy(id, url) => {
+            Self::Revoke(id) => {
+                daemon.guest_revoke(id.clone()).await?;
+                let status = daemon.guest_status().await?;
+                if status.active.as_ref().is_some_and(|grant| grant.id != id) {
+                    return Err(DaemonError::Refused(
+                        "A different link is now active. Check it before revoking.".into(),
+                    ));
+                }
+                return Ok(Reply::Status(status));
+            }
+            Self::Copy(id) => {
                 let status = daemon.guest_status().await?;
                 return match status.active {
-                    Some(grant) if grant.id == id => Ok(Reply::Copy(grant, url)),
+                    Some(grant) if grant.id == id => Ok(Reply::Copy(grant)),
                     _ => Err(DaemonError::Refused(
                         "That link ended or was replaced. Nothing was copied.".into(),
                     )),
@@ -142,12 +153,21 @@ impl SessionView {
             access: Access::View,
             panel: Panel::Pending,
             focus_origin: true,
-            _watch: cx.observe(&view, |_, _, cx| cx.notify()),
+            _watch: cx.observe(&view, |form: &mut Form, _, cx| {
+                if !form.connected(cx) {
+                    form.panel = Panel::Invalidated;
+                }
+                cx.notify();
+            }),
         });
         content.update(cx, |form, cx| form.request(Request::Status, cx));
         window.open_dialog(cx, move |dialog, window, _| {
             let content = content.clone();
+            let closing = content.clone();
             dialog
+                .on_close(move |_, _, cx| {
+                    closing.update(cx, |form, _| form.panel = Panel::Invalidated);
+                })
                 .entrance(DialogEntrance::Fade)
                 .centered()
                 .title(title.clone())
@@ -178,7 +198,16 @@ impl Form {
     }
 
     fn request(&mut self, action: Request, cx: &mut Context<'_, Self>) {
-        self.panel = Panel::Pending;
+        if matches!(self.panel, Panel::Invalidated) {
+            return;
+        }
+        self.panel = match (&action, &mut self.panel) {
+            (Request::Copy(_), Panel::Active(_, LinkCopy::Available(url))) => {
+                Panel::Copying(std::mem::take(url))
+            }
+            (Request::Copy(_), _) => return,
+            _ => Panel::Pending,
+        };
         self.access = Access::View;
         cx.notify();
         let daemon = self.daemon.clone();
@@ -186,7 +215,9 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let result = action.send(&daemon, &session).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.connected(cx) {
+                if matches!(this.panel, Panel::Invalidated) || !this.connected(cx) {
+                    this.panel = Panel::Invalidated;
+                    cx.notify();
                     return;
                 }
                 this.panel = match result {
@@ -196,8 +227,11 @@ impl Form {
                         }
                         Panel::Active(created.grant, LinkCopy::Available(created.url))
                     }
-                    Ok(Reply::Copy(grant, url)) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    Ok(Reply::Copy(grant)) => {
+                        let Panel::Copying(url) = &mut this.panel else {
+                            return;
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(std::mem::take(url)));
                         Panel::Active(grant, LinkCopy::Copied)
                     }
                     Ok(Reply::Status(status)) => match (status.active, status.pack_error) {
@@ -313,8 +347,8 @@ impl Form {
                             if !this.connected(cx) {
                                 return;
                             }
-                            if let Panel::Active(grant, LinkCopy::Available(url)) = &this.panel {
-                                this.request(Request::Copy(grant.id.clone(), url.clone()), cx);
+                            if let Panel::Active(grant, _) = &this.panel {
+                                this.request(Request::Copy(grant.id.clone()), cx);
                             }
                         })),
                 );
@@ -342,7 +376,10 @@ impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = if self.connected(cx) {
             match &self.panel {
-                Panel::Pending => div().child("Contacting host…").into_any_element(),
+                Panel::Invalidated => offline(),
+                Panel::Pending | Panel::Copying(_) => {
+                    div().child("Contacting host…").into_any_element()
+                }
                 Panel::Error(error) => v_flex()
                     .gap(space::GROUP)
                     .child(Alert::error("share-error", error.clone()).small())
@@ -368,10 +405,14 @@ impl Render for Form {
                 }
             }
         } else {
-            Alert::warning("share-offline", "Connection changed. Sharing may still be active. Reconnect and reopen this dialog to check.").small().into_any_element()
+            offline()
         };
         v_flex().text_sm().child(body)
     }
+}
+
+fn offline() -> AnyElement {
+    Alert::warning("share-offline", "Connection changed. Sharing may still be active. Reconnect and reopen this dialog to check.").small().into_any_element()
 }
 
 #[cfg(test)]
