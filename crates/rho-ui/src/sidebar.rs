@@ -164,7 +164,7 @@ impl SidebarView {
             Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
             Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
             Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
-            Item::Lead(ix) => self.lead_lines(ix).height().0,
+            Item::Lead(ix) => self.lead_height(ix, cx).0,
             Item::Gap => 0.,
         }
     }

@@ -1,5 +1,5 @@
 use super::super::subscriptions::{Group, Kind, Provider as Service, Remaining, Row, Summary};
-use super::{detail, meter, window_text, window_times, Layout, Member};
+use super::{detail, leading, meter, window_text, window_times, Layout, Member};
 use crate::logos;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -65,6 +65,11 @@ impl Summary {
             let expanded = window.use_keyed_state(key.clone(), cx, |_, _| Disclosure::Closed);
             let disclosure = *expanded.read(cx);
             let open = disclosure == Disclosure::Open;
+            let chevron = if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
             let accounts = match group.accounts {
                 1 => "1 account".to_owned(),
                 n => format!("{n} accounts"),
@@ -72,16 +77,13 @@ impl Summary {
             let toggle = Button::new(SharedString::from(format!("{id}-{name}")))
                 .small()
                 .ghost()
-                .icon(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
+                .ml_neg_2()
                 .accessibility_label(format!("{name}, {accounts}"))
                 .aria_expanded(open)
                 .child(
                     h_flex()
                         .gap_2()
+                        .child(leading(chevron, cx))
                         .child(logos::provider_icon(Some(mark)).small())
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                         .child(detail(accounts, cx)),

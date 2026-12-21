@@ -230,7 +230,7 @@ pub(super) fn size_and_review(
     let theme = cx.theme();
     let review = match detail.review {
         PullRequestReview::Required => {
-            Some(("Review required", Lucide::CircleDashed, theme.warning))
+            Some(("Review required", Lucide::CircleAlert, theme.warning))
         }
         PullRequestReview::ChangesRequested => {
             Some(("Changes requested", Lucide::CircleX, theme.danger))

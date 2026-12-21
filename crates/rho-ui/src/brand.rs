@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::component::{v_flex, ActiveTheme as _, ThemeMode};
+use gpui_kit::component::{v_flex, ActiveTheme as _, Icon, ThemeMode};
 use gpui_kit::{
     canvas, img, rems, App, Bounds, Corners, Global, IntoElement, ObjectFit, ParentElement as _,
     Pixels, Rems, RenderImage, Styled as _, Window,
@@ -12,6 +12,7 @@ use image::{imageops, ImageFormat, RgbaImage};
 
 const ICON: &str = "rho/icon.svg";
 const DARK_ICON: &str = "rho/icon-dark.svg";
+const MARK: &str = "rho/icon-mark.svg";
 const PEACH: &[u8] = include_bytes!("../../../assets/icon.svg");
 const STARLIGHT: &[u8] = include_bytes!("../../../assets/icon-dark.svg");
 
@@ -19,6 +20,7 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
     match path {
         ICON => Some(PEACH),
         DARK_ICON => Some(STARLIGHT),
+        MARK => Some(include_bytes!("../../../assets/icon-mark.svg")),
         _ => None,
     }
 }
@@ -29,6 +31,11 @@ pub(crate) fn window_icon(cx: &App) -> &'static [u8] {
     } else {
         PEACH
     }
+}
+
+/// Rho's outline in the text colour, for a row among Kit's icons.
+pub(crate) fn mark() -> Icon {
+    Icon::empty().path(MARK)
 }
 
 pub(crate) fn icon(size: Rems, cx: &App) -> impl IntoElement {

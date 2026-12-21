@@ -137,7 +137,7 @@ impl Pairing {
             Button::new(SharedString::from(format!("pairing-new-{machine}")))
                 .outline()
                 .small()
-                .icon(Lucide::RefreshCw)
+                .icon(Lucide::RotateCw)
                 .label(text)
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.pair(&machine, cx));

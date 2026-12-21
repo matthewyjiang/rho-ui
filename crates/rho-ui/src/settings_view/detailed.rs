@@ -1,5 +1,5 @@
-//! Compact extension summaries. The full record is always available beside
-//! the name, including when the summary fits or search matches a hidden line.
+//! Compact extension summaries. The full record always opens from the name,
+//! including when the summary fits or search matches a hidden line.
 
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     setting::{RenderOptions, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, AxisExt as _, WindowExt as _,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, AnyElement, App, InteractiveElement as _, IntoElement,
@@ -133,28 +133,28 @@ impl DetailedRow {
                     })
                     .child(line.clone())
             }));
-        let more = (self.facts.is_some() || self.all().next().is_some()).then(|| {
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .child(self.title.clone());
+        // The name opens the full record: an icon beside each would repeat
+        // down the page.
+        let heading = if self.facts.is_some() || self.all().next().is_some() {
             let row = Rc::clone(self);
-            Button::new(SharedString::from(format!("{}-all", self.id)))
-                .ghost()
-                .xsmall()
-                .icon(gpui_kit::assets::IconName::Info)
+            let more = Button::new(SharedString::from(format!("{}-all", self.id)))
+                .text()
+                .min_w_0()
                 .tooltip("Show details")
                 .accessibility_label(format!("Show all of {}", self.title))
-                .on_click(move |_, window, cx| row.open(window, cx))
-        });
-        let heading = h_flex()
-            .w_full()
-            .gap(space::PART)
-            .child(
-                div()
-                    .min_w_0()
-                    .when(more.is_some(), gpui_kit::Styled::truncate)
-                    .text_sm()
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .child(self.title.clone()),
-            )
-            .children(more);
+                .child(name)
+                .on_click(move |_, window, cx| row.open(window, cx));
+            h_flex().child(more)
+        } else {
+            name
+        };
         let text = v_flex().flex_1().min_w_0().child(heading).child(lines);
         let row = if options.layout().is_vertical() {
             v_flex().child(text.w_full())

@@ -14,7 +14,7 @@ use std::cell::Cell;
 
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     dialog::DialogEntrance,
     h_flex,
     input::{InputEvent, InputState},
@@ -126,7 +126,7 @@ pub(super) fn item(target: Where) -> SettingItem {
         let target = target.clone();
         h_flex().child(
             Button::new("hooks-add")
-                .primary()
+                .outline()
                 .with_size(options.size())
                 .icon(gpui_kit::assets::IconName::Plus)
                 .label("Add hook…")

@@ -8803,8 +8803,8 @@ fn emoji_draw_in_color_in_the_terminal() {
 }
 
 /// Before the daemon reports usage, as while a new session's first turn
-/// waits on an approval, an empty ring stands in, and opens the context:
-/// the ring is the only way to it.
+/// waits on an approval, a gauge stands in for the ring, and opens the
+/// context: it is the only way to it.
 #[test]
 fn the_context_ring_opens_the_context_before_any_usage() {
     let mut ui = Harness::start("context-unreported", Script::default());

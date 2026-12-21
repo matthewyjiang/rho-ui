@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     setting::{SettingField, SettingItem},
     Sizable as _, Size,
@@ -31,7 +31,7 @@ pub(super) fn buttons(target: &Where, size: Size) -> impl IntoElement {
         )
         .child(
             Button::new("mcp-add")
-                .primary()
+                .outline()
                 .with_size(size)
                 .icon(Lucide::Plus)
                 .label("Add server…")

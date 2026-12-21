@@ -35,12 +35,15 @@ impl Lines {
             Self::Compact => 1.,
             Self::Detail => 2.,
         };
-        rems(
-            TITLE_REMS
-                + metadata * (LINE_REMS + space::PART.0)
-                + 2. * (space::SIBLING.0 + GUTTER_REMS),
-        )
+        row_height(metadata)
     }
+}
+
+/// How tall a row of a title over `metadata` lines stands.
+pub(super) fn row_height(metadata: f32) -> Rems {
+    rems(
+        TITLE_REMS + metadata * (LINE_REMS + space::PART.0) + 2. * (space::SIBLING.0 + GUTTER_REMS),
+    )
 }
 
 impl SidebarView {

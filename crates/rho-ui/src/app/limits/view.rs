@@ -123,7 +123,7 @@ impl RhoApp {
             .child(
                 Button::new("limits-refresh")
                     .outline()
-                    .icon(Lucide::RefreshCw)
+                    .icon(Lucide::RotateCw)
                     .label("Refresh")
                     .loading(busy)
                     .disabled(targets.is_empty())
@@ -328,14 +328,21 @@ fn heading(name: &str) -> Div {
         .child(div().min_w_0().child(name.to_owned()))
 }
 
-fn machine_icon(machine: &super::MachineId, cx: &App) -> Icon {
-    Icon::new(if machine.is_local() {
+/// `icon` in the column a provider's logo leads, so the text after it
+/// starts where the provider's name does: `pl_6` in, with a `gap_2`. A
+/// toggle hangs its own padding outside the column.
+fn leading(icon: impl Into<Icon>, cx: &App) -> Div {
+    let icon = icon.into().small().text_color(cx.theme().muted_foreground);
+    h_flex().w_4().flex_shrink_0().justify_center().child(icon)
+}
+
+fn machine_icon(machine: &super::MachineId, cx: &App) -> Div {
+    let icon = if machine.is_local() {
         Lucide::Laptop
     } else {
         Lucide::Server
-    })
-    .small()
-    .text_color(cx.theme().muted_foreground)
+    };
+    leading(icon, cx)
 }
 
 fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -366,17 +373,18 @@ impl groups::Block<'_> {
         let key = SharedString::from(format!("limits-match-{instances:?}"));
         let expanded = window.use_keyed_state(key.clone(), cx, |_, _| false);
         let open = *expanded.read(cx);
+        let chevron = if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
         let title = format!("{count} machines reporting the same limits");
         let toggle = Button::new(SharedString::from(format!("{}-match", self.first.id())))
             .ghost()
             .small()
-            .icon(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
+            .ml_neg_2()
             .accessibility_label(format!("{title} for {}", self.first.source.row.label()))
-            .label(title)
+            .child(h_flex().gap_2().child(leading(chevron, cx)).child(title))
             .aria_expanded(open)
             .on_click(move |_, _, cx| {
                 expanded.update(cx, |state, cx| {
@@ -385,7 +393,7 @@ impl groups::Block<'_> {
                 });
             });
         let group = group.child(h_flex().id(key).child(toggle)).when(open, |g| {
-            g.children(self.members().map(|m| m.header(layout, cx).pl_5()))
+            g.children(self.members().map(|m| m.header(layout, cx).pl_6()))
         });
         self.first.add_meters(group, layout, cx)
     }
@@ -532,7 +540,7 @@ fn meter(
         .w_full()
         .gap_2()
         .text_sm()
-        .pl_5()
+        .pl_6()
         .child(
             v_flex()
                 .flex_1()

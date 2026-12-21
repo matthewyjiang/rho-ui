@@ -24,7 +24,7 @@ use std::rc::Rc;
 use crate::settings_view::{Destination, Section as PageSection};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     setting::{RenderOptions, SettingField, SettingItem},
     Disableable as _, Sizable as _, WindowExt as _,
@@ -181,7 +181,7 @@ impl SettingsView {
         let field = SettingField::render(move |options, _, _| {
             let (place, new_session) = (place.clone(), Rc::clone(&new_session));
             Button::new("agent-def-new")
-                .primary()
+                .outline()
                 .with_size(options.size())
                 .icon(Lucide::Plus)
                 .label("New agent in session…")

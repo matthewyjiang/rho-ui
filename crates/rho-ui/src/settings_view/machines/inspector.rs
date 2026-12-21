@@ -23,6 +23,7 @@ use gpui_kit::{
 use super::rows::{section, Row};
 use super::{
     bridge, list, remove_machine, rho, Field, Reached, RemoteFields, SettingsView, CONTROL_REMS,
+    HIDE_ROOM,
 };
 use crate::{
     design::space,
@@ -133,7 +134,7 @@ impl SettingsView {
 fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App) -> AnyElement {
     let who = h_flex()
         .w_full()
-        .pr_8()
+        .pr(HIDE_ROOM)
         .gap_3()
         .child(
             cx.global::<Settings>()
@@ -154,7 +155,8 @@ fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App)
                 )
                 .child(list::state_line(id, machines, "machine-head-state", cx)),
         )
-        .children(menu.map(|menu| div().ml_auto().child(menu)));
+        // Level with the inspector's Hide.
+        .children(menu.map(|menu| div().ml_auto().self_start().child(menu)));
     who.id(SharedString::from(format!("machine-head-{id}")))
         .into_any_element()
 }

@@ -91,7 +91,7 @@ impl AgentsSurface {
         let filters = self.filters;
         let view = cx.weak_entity();
         let (icon, switch) = if self.board {
-            (Lucide::ListTree, "Switch to list view")
+            (Lucide::LayoutList, "Switch to list view")
         } else {
             (Lucide::Columns2, "Switch to board view")
         };

@@ -628,7 +628,9 @@ fn a_server_menu_tests_it_as_saved() {
             .expect("window is open")
     };
     let before = notifications(&mut ui);
-    ui.click("mcp-edit-docs");
+    reveal(&mut ui, "mcp-menu-docs");
+    ui.click("mcp-menu-docs");
+    click_menu_item(&mut ui, "Edit…");
     ui.wait_until("the saved command", |window, _, _| {
         is_visible(window, "mcp-command")
     });

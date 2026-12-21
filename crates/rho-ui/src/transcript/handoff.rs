@@ -387,7 +387,7 @@ fn retry_button(id: &str, model: ModelRef, retry: &HandoffRetry) -> AnyElement {
     Button::new(SharedString::from(format!("{id}-retry")))
         .outline()
         .xsmall()
-        .icon(Lucide::RefreshCw)
+        .icon(Lucide::RotateCw)
         .label("Retry")
         .on_click(move |_, window, cx| retry(model.clone(), window, cx))
         .into_any_element()
