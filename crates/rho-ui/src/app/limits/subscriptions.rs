@@ -284,6 +284,10 @@ mod tests {
     #[test]
     fn reporting_accounts() {
         use Remaining::{AccountAverage, Direct, Estimate, Unknown};
+        assert_eq!(
+            summarize(Provider::Codex, &[(0., NonZeroU8::new(1)), (29., None)]),
+            Remaining::WeightUnavailable
+        );
         for (left, weights, count, expected) in [
             ([None, None, None], [1, 5, 10], 0, Unknown),
             (

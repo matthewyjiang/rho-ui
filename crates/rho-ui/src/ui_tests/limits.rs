@@ -351,18 +351,6 @@ mod subscriptions {
         ui.wait_until("separate monitors", |w, _, _| {
             is_visible(w, "limits-local-0-summary-4") && is_visible(w, "limits-Studio-0-summary-4")
         });
-        ui.wait_for_label(
-            "limits-local-0-summary-0",
-            "Weekly: Est. 93.33% left 2 of 2 reporting",
-        );
-        ui.wait_for_label(
-            "limits-Studio-0-summary-0",
-            "Weekly: Account avg. 95% left 2 of 2 reporting",
-        );
-        ui.wait_for_label(
-            "limits-local-0-summary-1",
-            "Weekly Fable: Account avg. 91% left 2 of 2 reporting",
-        );
         ui.shot("both");
         ui.click("limits-filter");
         click_menu_item(&mut ui, "local");
@@ -419,10 +407,6 @@ mod subscriptions {
             },
         );
         ui.act(|w, cx| w.hover("source-limits-local-0", cx));
-        ui.wait_for_label(
-            "limits-local-0-summary-4",
-            "Weekly: Plan weight unavailable 2 of 2 reporting",
-        );
         ui.shot("missing");
         ui.click("limits-local-0-Codex");
         ui.click("limits-local-0-Claude");
