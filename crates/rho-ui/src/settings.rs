@@ -29,11 +29,22 @@ use crate::{
     store, themes,
 };
 
-/// The UI font when none is set.
-pub(crate) const DEFAULT_UI_FONT: &str = "Noto Sans";
+/// The UI font when none is set: the system's own on macOS and Windows.
+/// Linux has no one system font, and a browser has only the fonts the page
+/// loads (`web.rs`), Noto Sans among them.
+pub(crate) const DEFAULT_UI_FONT: &str = if cfg!(target_os = "macos") {
+    SYSTEM_FONT
+} else if cfg!(target_os = "windows") {
+    "Segoe UI"
+} else {
+    "Noto Sans"
+};
 /// The code font when none is set. A browser has it too: the page loads
 /// it (`web.rs`).
 pub(crate) const DEFAULT_CODE_FONT: &str = "JetBrainsMono Nerd Font";
+
+/// GPUI's name for the platform's own UI font.
+pub(crate) const SYSTEM_FONT: &str = ".SystemUIFont";
 
 /// GPUI Kit's base sizes, which the scale multiplies. The UI size is also
 /// the rem, so every rem-based length follows it.
@@ -626,7 +637,7 @@ impl Settings {
         // First: loading a mode's theme resets what the theme file sets.
         let mode = self.appearance.mode(cx.window_appearance());
         themes::show(&self, mode, cx);
-        let installed = cx.text_system().all_font_names();
+        let installed = font_families(cx);
         // A font that isn't installed falls back to the default, and if that
         // is missing too, to GPUI Kit's own choice: a missing family can
         // break text layout.
@@ -654,6 +665,17 @@ impl Settings {
         });
         cx.set_global(self);
     }
+}
+
+/// The font families a setting can name. macOS leaves its system font out
+/// of the installed ones, though it draws any app's text, so it is added
+/// there, first.
+pub(crate) fn font_families(cx: &App) -> Vec<String> {
+    let mut families = cx.text_system().all_font_names();
+    if cfg!(target_os = "macos") {
+        families.insert(0, SYSTEM_FONT.to_owned());
+    }
+    families
 }
 
 /// Applies and saves a change to the current settings.

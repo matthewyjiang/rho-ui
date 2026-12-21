@@ -227,8 +227,8 @@ impl<E: Styled> Pill for E {}
 /// them: [`OnIconLine::on_icon_line`] raises the text so its capitals, not
 /// its line box, centre on it.
 ///
-/// GPUI centres a line by the font's ascent and descent, and the default
-/// UI font, Noto Sans, has room for accents above (ascent 1.069 em,
+/// GPUI centres a line by the font's ascent and descent, and Linux's
+/// default UI font, Noto Sans, has room for accents above (ascent 1.069 em,
 /// descent 0.293 em, cap height 0.714 em), which sets capitals 0.031 em
 /// below the line's centre: 0.5 px in 16 px text, where an icon's glyph
 /// sits on the centre. The capitals, not the lowercase, are the mark: a
