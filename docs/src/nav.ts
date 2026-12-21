@@ -1,14 +1,22 @@
-// The sidebar, in the order a new user reads it. The top bar's links are in
-// src/site.ts. Groups other than Start stay collapsed until you open a page
-// in them.
+// Keep subtopics visible when their section opens.
+function topic(label: string, slug: string, pages: { label: string; slug: string }[]) {
+  return {
+    label,
+    collapsed: false,
+    items: [{ label: 'Overview', slug, attrs: { 'aria-label': `Overview: ${label}` } }, ...pages],
+  };
+}
+
+// Sections follow reading order. The top bar's links are in src/site.ts.
 export const sidebar = [
   {
     label: 'Start',
     items: [
       { label: 'Getting started', slug: 'guide/getting-started' },
-      { label: 'Install', slug: 'guide/install' },
-      { label: 'Install by hand', slug: 'guide/install-by-hand' },
-      { label: 'Requirements', slug: 'guide/requirements' },
+      topic('Install', 'guide/install', [
+        { label: 'Install by hand', slug: 'guide/install-by-hand' },
+        { label: 'Requirements', slug: 'guide/requirements' },
+      ]),
       { label: 'Updating Rho UI', slug: 'guide/update-rho-ui' },
       { label: 'Updating Rho', slug: 'guide/update-rho' },
     ],
@@ -18,16 +26,18 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'How sessions run', slug: 'guide/sessions' },
-      { label: 'Guest links', slug: 'guide/guest-links' },
-      { label: 'Tailscale Serve', slug: 'guide/guest-tailscale' },
-      { label: 'NetBird and Caddy', slug: 'guide/guest-caddy' },
-      { label: 'Cloudflare Tunnel', slug: 'guide/guest-cloudflare' },
+      topic('Guest links', 'guide/guest-links', [
+        { label: 'Tailscale Serve', slug: 'guide/guest-tailscale' },
+        { label: 'NetBird and Caddy', slug: 'guide/guest-caddy' },
+        { label: 'Cloudflare Tunnel', slug: 'guide/guest-cloudflare' },
+      ]),
       { label: 'Active, snoozed and settled', slug: 'guide/session-list' },
       { label: 'Done, Waiting and Watching', slug: 'guide/session-status' },
       { label: 'Notifications', slug: 'guide/notifications' },
-      { label: 'Projects', slug: 'guide/projects' },
-      { label: 'No project', slug: 'guide/no-project' },
-      { label: 'Worktrees', slug: 'guide/worktrees' },
+      topic('Projects', 'guide/projects', [
+        { label: 'No project', slug: 'guide/no-project' },
+        { label: 'Worktrees', slug: 'guide/worktrees' },
+      ]),
       { label: 'Attachments', slug: 'guide/attachments' },
       { label: 'Commands and skills', slug: 'guide/commands' },
       { label: 'Claude Code, Antigravity and Devin', slug: 'guide/runtimes' },
@@ -53,14 +63,16 @@ export const sidebar = [
     label: 'Agents and leads',
     collapsed: true,
     items: [
-      { label: 'Child sessions and subagents', slug: 'guide/child-sessions' },
-      { label: 'Subagents', slug: 'guide/subagents' },
-      { label: 'Questions from child sessions', slug: 'guide/child-session-questions' },
-      { label: 'Child session settings', slug: 'guide/child-session-settings' },
-      { label: 'Families in the session list', slug: 'guide/session-families' },
-      { label: 'Leads', slug: 'guide/leads' },
-      { label: "A lead's projects", slug: 'guide/lead-projects' },
-      { label: 'Workstreams', slug: 'guide/workstreams' },
+      topic('Child sessions and subagents', 'guide/child-sessions', [
+        { label: 'Subagents', slug: 'guide/subagents' },
+        { label: 'Questions from child sessions', slug: 'guide/child-session-questions' },
+        { label: 'Child session settings', slug: 'guide/child-session-settings' },
+        { label: 'Families in the session list', slug: 'guide/session-families' },
+      ]),
+      topic('Leads', 'guide/leads', [
+        { label: "A lead's projects", slug: 'guide/lead-projects' },
+        { label: 'Workstreams', slug: 'guide/workstreams' },
+      ]),
     ],
   },
   {
@@ -68,12 +80,13 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'Remote machines', slug: 'guide/machines' },
-      { label: 'Linked machines', slug: 'guide/linked-machines' },
-      { label: 'Adding every linked machine', slug: 'guide/adding-linked-machines' },
-      { label: 'Every linked machine at once', slug: 'guide/every-linked-machine' },
-      { label: 'What a linked machine may do', slug: 'guide/machine-access' },
-      { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },
-      { label: 'Online, asleep and unreachable', slug: 'guide/machine-states' },
+      topic('Linked machines', 'guide/linked-machines', [
+        { label: 'Adding every linked machine', slug: 'guide/adding-linked-machines' },
+        { label: 'Every linked machine at once', slug: 'guide/every-linked-machine' },
+        { label: 'What a linked machine may do', slug: 'guide/machine-access' },
+        { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },
+        { label: 'Online, asleep and unreachable', slug: 'guide/machine-states' },
+      ]),
       { label: 'In a browser', slug: 'guide/browser' },
     ],
   },
@@ -82,11 +95,13 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'Terminal', slug: 'guide/terminal' },
-      { label: "The agent's browser", slug: 'guide/agent-browser' },
-      { label: 'Taking over the browser', slug: 'guide/browser-takeover' },
+      topic("The agent's browser", 'guide/agent-browser', [
+        { label: 'Taking over the browser', slug: 'guide/browser-takeover' },
+      ]),
       { label: 'Side chats', slug: 'guide/side-chats' },
-      { label: 'Files and changes', slug: 'guide/files-and-changes' },
-      { label: 'File links', slug: 'guide/file-links' },
+      topic('Files and changes', 'guide/files-and-changes', [
+        { label: 'File links', slug: 'guide/file-links' },
+      ]),
       { label: 'Pull requests', slug: 'guide/pull-requests' },
     ],
   },
@@ -94,9 +109,10 @@ export const sidebar = [
     label: 'MCP, hooks and plugins',
     collapsed: true,
     items: [
-      { label: 'MCP servers', slug: 'guide/mcp-servers' },
-      { label: 'MCP server keys', slug: 'guide/mcp-keys' },
-      { label: 'MCP server sign-in', slug: 'guide/mcp-sign-in' },
+      topic('MCP servers', 'guide/mcp-servers', [
+        { label: 'MCP server keys', slug: 'guide/mcp-keys' },
+        { label: 'MCP server sign-in', slug: 'guide/mcp-sign-in' },
+      ]),
       { label: 'Hooks', slug: 'guide/hooks' },
       { label: 'Plugins', slug: 'guide/plugins' },
       { label: 'Agent definitions', slug: 'guide/agent-definitions' },
@@ -108,8 +124,9 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'Settings', slug: 'guide/settings' },
-      { label: 'Appearance', slug: 'guide/appearance' },
-      { label: 'Custom themes', slug: 'guide/custom-themes' },
+      topic('Appearance', 'guide/appearance', [
+        { label: 'Custom themes', slug: 'guide/custom-themes' },
+      ]),
       { label: 'Providers and sign-in', slug: 'guide/providers' },
       { label: 'Usage limits', slug: 'guide/limits' },
       { label: 'GitHub and gh', slug: 'guide/github' },
@@ -121,8 +138,9 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'Keyboard shortcuts', slug: 'guide/keys' },
-      { label: 'Rho versions', slug: 'guide/versions' },
-      { label: 'Older Rho versions', slug: 'guide/versions-older' },
+      topic('Rho versions', 'guide/versions', [
+        { label: 'Older Rho versions', slug: 'guide/versions-older' },
+      ]),
       { label: 'Where things are kept', slug: 'guide/files' },
       { label: 'Troubleshooting', slug: 'guide/troubleshooting' },
     ],
