@@ -69,6 +69,7 @@ pub(super) enum Remaining {
     Unknown,
     Direct(f64),
     Estimate(f64),
+    AccountAverage(f64),
     WeightUnavailable,
 }
 
@@ -149,7 +150,7 @@ impl Group {
                 kind,
                 originals,
                 reporting: reports.len(),
-                remaining: summarize(&reports),
+                remaining: summarize(provider, &reports),
             });
         }
         Self {
@@ -160,7 +161,7 @@ impl Group {
     }
 }
 
-fn summarize(reports: &[(f64, Option<NonZeroU8>)]) -> Remaining {
+fn summarize(provider: Provider, reports: &[(f64, Option<NonZeroU8>)]) -> Remaining {
     match reports {
         [] => Remaining::Unknown,
         [(left, _)] => Remaining::Direct(*left),
@@ -168,7 +169,13 @@ fn summarize(reports: &[(f64, Option<NonZeroU8>)]) -> Remaining {
             let (mut weighted, mut capacity) = (0., 0.);
             for (left, weight) in reports {
                 let Some(factor) = weight else {
-                    return Remaining::WeightUnavailable;
+                    if provider != Provider::Claude {
+                        return Remaining::WeightUnavailable;
+                    }
+                    let (sum, count) = reports
+                        .iter()
+                        .fold((0., 0.), |(sum, count), (left, _)| (sum + left, count + 1.));
+                    return Remaining::AccountAverage(sum / count);
                 };
                 let factor = f64::from(factor.get());
                 weighted += left * factor;
@@ -270,13 +277,13 @@ mod tests {
             panic!("two scopes")
         };
         assert_eq!(*weekly, Remaining::Estimate(1445. / 15.));
-        assert_eq!(*fable, Remaining::WeightUnavailable);
+        assert_eq!(*fable, Remaining::AccountAverage(95.5));
     }
 
     /// Missing capacity is not a unit weight; a missing report is not zero.
     #[test]
     fn reporting_accounts() {
-        use Remaining::{Direct, Estimate, Unknown, WeightUnavailable};
+        use Remaining::{AccountAverage, Direct, Estimate, Unknown};
         for (left, weights, count, expected) in [
             ([None, None, None], [1, 5, 10], 0, Unknown),
             (
@@ -305,12 +312,17 @@ mod tests {
                 2,
                 Estimate(96.75),
             ),
-            ([Some(0.), Some(29.), None], [5, 0, 0], 2, WeightUnavailable),
+            (
+                [Some(0.), Some(29.), None],
+                [5, 0, 0],
+                2,
+                AccountAverage(14.5),
+            ),
             (
                 [Some(99.), Some(95.), None],
                 [0, 0, 0],
                 2,
-                WeightUnavailable,
+                AccountAverage(97.),
             ),
             (
                 [Some(0.), Some(29.), Some(51.)],
