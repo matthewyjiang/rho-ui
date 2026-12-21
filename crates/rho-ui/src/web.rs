@@ -32,7 +32,7 @@ use crate::{
     Assets,
 };
 
-/// The fonts the page loads, from the server's `/fonts/`: the default UI
+/// The fonts the page loads, from the server's `/fonts/`: its default UI
 /// and code fonts (`settings.rs`), in the styles rho-ui draws.
 const FONTS: [&str; 8] = [
     "NotoSans-Regular.ttf",

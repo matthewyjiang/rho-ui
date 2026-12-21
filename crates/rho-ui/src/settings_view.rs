@@ -70,8 +70,8 @@ use crate::{
     rho_settings::RhoSettings,
     session_view::SessionView,
     settings::{
-        update, Notifications, Settings, SmoothScroll, Streaming, UiScale, DEFAULT_CODE_FONT,
-        DEFAULT_UI_FONT,
+        font_families, update, Notifications, Settings, SmoothScroll, Streaming, UiScale,
+        DEFAULT_CODE_FONT, DEFAULT_UI_FONT, SYSTEM_FONT,
     },
     sidebar::SidebarView,
     updates::Updates,
@@ -289,13 +289,12 @@ impl SettingsView {
         } = app;
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
         let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
-        let fonts: Vec<Choice> = cx
-            .text_system()
-            .all_font_names()
+        let fonts: Vec<Choice> = font_families(cx)
             .into_iter()
             .map(|name| {
                 let name = SharedString::from(name);
-                Choice::new(name.clone(), name)
+                let title = font_title(&name);
+                Choice::new(name, title)
             })
             .collect();
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
@@ -363,7 +362,7 @@ impl SettingsView {
                     .id(role.element_id())
                     .placeholder(format!(
                         "{} (unavailable)",
-                        role.current(cx.global::<Settings>())
+                        font_title(role.current(cx.global::<Settings>()))
                     ))
                     .search_placeholder("Search fonts")
                     .with_size(options.size())
@@ -382,6 +381,16 @@ impl SettingsView {
                 },
             ),
         )
+    }
+}
+
+/// What a picker calls the font `family`. Only macOS offers or saves its
+/// system font by GPUI's name, but a browser reads that Mac's settings too.
+fn font_title(family: &SharedString) -> SharedString {
+    if family == SYSTEM_FONT {
+        "System (SF Pro)".into()
+    } else {
+        family.clone()
     }
 }
 
