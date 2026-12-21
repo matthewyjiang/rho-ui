@@ -67,6 +67,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - run: python3 scripts/package-guest.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rho-ui-guest-v1
+          path: target/rho-ui-guest-v1.zip
+          if-no-files-found: error
+          compression-level: 0
+
   unix:
     needs: web
     name: ${{ matrix.platform }}
