@@ -3,6 +3,7 @@
 //! on, "widen" changes it, and "gallery" shows every component of the
 //! basic catalog.
 
+use gpui_kit::component::message_scroller::MessageScrollerState;
 use rho_ui_core::{fake_daemon::surface::REFUSED_EVENT, surface::Target};
 use serde_json::json;
 
@@ -30,13 +31,28 @@ fn is_enabled(window: &Window, id: &SharedString) -> bool {
 /// Scrolls the transcript to its first row, so the top of a surface taller
 /// than the window is in view.
 fn scroll_to_top(ui: &mut Harness) {
+    scroll(ui, |scroller, cx| {
+        scroller.scroll_to_item(0, cx);
+    });
+}
+
+/// Scrolls the transcript to its end, so the foot of a surface taller than
+/// the window is in view.
+fn scroll_to_end(ui: &mut Harness) {
+    scroll(ui, MessageScrollerState::scroll_to_end);
+}
+
+/// Scrolls the transcript as `by` does.
+fn scroll(
+    ui: &mut Harness,
+    by: impl FnOnce(&mut MessageScrollerState, &mut gpui_kit::Context<'_, MessageScrollerState>),
+) {
     let app = ui.app.clone();
     let scroller = ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
         view.read(cx).transcript().scroller().clone()
     });
-    ui.cx
-        .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
+    ui.cx.update(|cx| scroller.update(cx, by));
     ui.frame();
 }
 
@@ -88,7 +104,10 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
         window.input("-", cx);
     });
     ui.wait_until("the number field to refuse the text", |window, _, _| {
-        is_visible(window, problem.clone()) && !is_enabled(window, &deploy)
+        // Cancel too: each event of this form sends its whole data model.
+        is_visible(window, problem.clone())
+            && !is_enabled(window, &deploy)
+            && !is_enabled(window, &control("deploy", "cancel"))
     });
     shots(&mut ui, "not-a-number");
     ui.act(|window, cx| {
@@ -160,6 +179,47 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
         );
     });
     ui.shot("stale");
+}
+
+/// While a number field holds text that is not a number, a button whose
+/// event reads what the user entered is disabled, and one whose event reads
+/// none of it, as a form's Cancel, still sends it.
+#[test]
+fn a_button_that_sends_no_input_works_while_a_number_is_invalid() {
+    let mut ui = Harness::start("surface-cancel", Script::default());
+    let (submit, cancel) = (control("gallery", "primary"), control("gallery", "plain"));
+    let number = control("gallery", "number");
+    let problem = element_id("gallery", Part::Problem(&Target::new("number")));
+    new_session_with(&mut ui, "gallery");
+    ui.wait_until("the gallery", |window, _, _| is_drawn(window, &number));
+    ui.wait_for_session("the turn to finish", |session| {
+        session.state() == &RunState::Idle
+    });
+    // Past the turn's fold, so the clicks land where the form stays.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    scroll_to_top(&mut ui);
+    ui.act(|window, cx| {
+        window.click(number.clone(), cx);
+        window.press("right", cx);
+        window.press("right", cx);
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+        window.input("-", cx);
+    });
+    ui.wait_until("the number field to refuse the text", |window, _, _| {
+        is_drawn(window, &problem) && !is_enabled(window, &submit)
+    });
+    ui.act(|window, _| assert!(is_enabled(window, &cancel)));
+
+    scroll_to_end(&mut ui);
+    ui.act(|window, cx| window.click(cancel.clone(), cx));
+    let session = ui.session().id().clone();
+    ui.wait_for_daemon("the action", |fake| {
+        !fake.surface_actions(&session).is_empty()
+    });
+    let sent = ui.fake().surface_actions(&session).remove(0);
+    assert_eq!(sent.action["action"]["name"], "plain");
+    assert_eq!(sent.data_model, None);
 }
 
 /// Sends the prompt "widen", whose call raises the form's replicas to 20

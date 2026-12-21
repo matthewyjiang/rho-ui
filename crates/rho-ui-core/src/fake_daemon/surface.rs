@@ -20,7 +20,6 @@ fn create(surface: &str) -> Value {
     json!({"version": "1.0", "createSurface": {
         "surfaceId": surface,
         "catalogId": CATALOG,
-        "sendDataModel": true,
     }})
 }
 
@@ -72,7 +71,8 @@ fn replicas_slider(max: u32) -> Value {
 /// The surface of the prompt "ui": a form that deploys a service. Its
 /// Deploy button is disabled until the name is filled in, and sends the
 /// event `deploy` with the name and the environment; Cancel sends
-/// `cancel`, and Stale sends [`REFUSED_EVENT`].
+/// `cancel`, and Stale sends [`REFUSED_EVENT`]. Every event carries the
+/// form's data model.
 pub fn form() -> Vec<Value> {
     let mut all = vec![
         json!({"id": "root", "component": "Card", "child": "form"}),
@@ -109,8 +109,10 @@ pub fn form() -> Vec<Value> {
     ];
     all.extend(button("cancel", "Cancel", "default", "cancel"));
     all.extend(button("stale", "Stale", "borderless", REFUSED_EVENT));
+    let mut created = create(FORM_SURFACE);
+    created["createSurface"]["sendDataModel"] = json!(true);
     vec![
-        create(FORM_SURFACE),
+        created,
         components(FORM_SURFACE, &Value::Array(all)),
         data(
             FORM_SURFACE,
@@ -130,7 +132,9 @@ pub fn widened() -> Vec<Value> {
 }
 
 /// The surface of the prompt "gallery": every component of the basic
-/// catalog, all 18, with each input in each of its forms.
+/// catalog, all 18, with each input in each of its forms. Its Primary
+/// button sends the number entered, and its Default button nothing the
+/// user entered.
 pub fn gallery(picture: &str) -> Vec<Value> {
     let picture = format!("data:image/png;base64,{picture}");
     let mut all = vec![
@@ -152,7 +156,12 @@ pub fn gallery(picture: &str) -> Vec<Value> {
     ];
     all.extend(gallery_inputs());
     all.extend(gallery_media(&picture));
-    all.extend(button("primary", "Primary", "primary", "primary"));
+    all.extend([
+        json!({"id": "primary", "component": "Button", "child": "primary_label",
+            "variant": "primary", "action": {"event": {
+                "name": "primary", "context": {"number": {"@path": "/number"}}}}}),
+        text("primary_label", "Primary"),
+    ]);
     all.extend(button("plain", "Default", "default", "plain"));
     vec![
         create(GALLERY_SURFACE),
