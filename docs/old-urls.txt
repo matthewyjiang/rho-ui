@@ -20,6 +20,12 @@
 /rho-ui/guide/panel.html
 /rho-ui/guide/guest-links
 /rho-ui/guide/guest-links.html
+/rho-ui/guide/guest-tailscale
+/rho-ui/guide/guest-tailscale.html
+/rho-ui/guide/guest-caddy
+/rho-ui/guide/guest-caddy.html
+/rho-ui/guide/guest-cloudflare
+/rho-ui/guide/guest-cloudflare.html
 /rho-ui/guide/sessions
 /rho-ui/guide/sessions.html
 /rho-ui/guide/settings

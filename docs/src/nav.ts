@@ -19,6 +19,9 @@ export const sidebar = [
     items: [
       { label: 'How sessions run', slug: 'guide/sessions' },
       { label: 'Guest links', slug: 'guide/guest-links' },
+      { label: 'Tailscale Serve', slug: 'guide/guest-tailscale' },
+      { label: 'NetBird and Caddy', slug: 'guide/guest-caddy' },
+      { label: 'Cloudflare Tunnel', slug: 'guide/guest-cloudflare' },
       { label: 'Active, snoozed and settled', slug: 'guide/session-list' },
       { label: 'Done, Waiting and Watching', slug: 'guide/session-status' },
       { label: 'Notifications', slug: 'guide/notifications' },
