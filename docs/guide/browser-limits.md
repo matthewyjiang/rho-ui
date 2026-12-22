@@ -11,7 +11,7 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 - PDF previews work only in the desktop app.
 - Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app, which keeps their tokens in your keychain.
 - A browser can't open files in your computer's apps or folders. [Download](./file-links#opening-in-another-app) the file instead.
-- [Custom themes](./custom-themes) come from the themes folder on the server's machine. A browser can't open or change it.
+- A browser can add a [custom theme](./custom-themes), but to change or remove one, use the themes folder on the server's machine.
 - Scrolling follows your browser and system, so Settings has no Smooth scrolling.
 
 ## What the browser limits
@@ -19,7 +19,7 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 - [Browsers on iPhone and Chrome on Android](./notifications#in-a-browser) don't let a page send notifications.
 - The browser keeps [some shortcuts](./browser#keyboard) for itself.
 - On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.
-- [Signing in to an MCP server](./mcp-sign-in) on a remote machine takes a browser on that machine.
+- [Signing in to an MCP server](./mcp-sign-in) takes a browser on the machine whose Rho uses it.
 
 ## Text and touch
 

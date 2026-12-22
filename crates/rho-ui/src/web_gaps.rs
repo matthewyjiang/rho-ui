@@ -72,9 +72,8 @@ pub(crate) const LEFT_OUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Custom themes come from the themes folder on the server's machine. A browser can't open or change it.",
+        "A browser can add a custom theme, but to change or remove one, use the themes folder on the server's machine.",
         &[
-            "import-theme",
             "open-themes-folder",
             "customize-theme",
             "Open in your editor",
@@ -92,7 +91,7 @@ const NO_CONTROL: &[&str] = &[
     "Browsers on iPhone and Chrome on Android don't let a page send notifications.",
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
-    "Signing in to an MCP server on a remote machine takes a browser on that machine.",
+    "Signing in to an MCP server takes a browser on the machine whose Rho uses it.",
     "Screen readers can't read the page.",
     "Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai text shows as boxes.",
     "An input method's list of words opens in the window's top left corner, not at the cursor.",
