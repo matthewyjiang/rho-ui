@@ -17,6 +17,8 @@ disallowed-methods = [
     # rho-ui's lengths are rems, to follow Settings > UI scale (see its
     # `design.rs`). `Pixels::from` would get past this too: don't.
     { path = "gpui::px", reason = "use a rem length (a scale helper, `rems`, or `crate::design`); pixels only for physical geometry, with an `expect` saying why" },
+    { path = "gpui_component::WindowExt::open_dialog", reason = "use crate::confirm::open_dialog: Kit closes a dialog opened this way on Enter in one of its fields" },
+    { path = "gpui_component::WindowExt::open_alert_dialog", reason = "ask through crate::confirm::Confirmation: Kit closes a dialog opened this way on Enter" },
     { path = "std::fs::canonicalize", reason = "use rho_ui_core::platform::canonicalize, which leaves out Windows' \\\\?\\ prefix" },
     { path = "std::path::Path::canonicalize", reason = "use rho_ui_core::platform::canonicalize, which leaves out Windows' \\\\?\\ prefix" },
 ]

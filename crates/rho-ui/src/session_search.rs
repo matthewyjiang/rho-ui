@@ -159,7 +159,7 @@ pub(crate) fn open(
     });
     let first = std::cell::Cell::new(true);
     let palette = view.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             let state = view.read(cx).state.clone();
             state.update(cx, |state, cx| state.focus(window, cx));
