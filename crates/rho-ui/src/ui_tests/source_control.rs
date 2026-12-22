@@ -5,6 +5,9 @@ use rho_ui_core::{GhTokenSource, PullRequestActionKind};
 
 use super::*;
 
+/// A small window, in px, as the other narrow screenshots use.
+const NARROW: (f32, f32) = (720., 640.);
+
 /// A PR offers only what its forge can do, and doing it waits for no list
 /// of the machine's forges, which takes up to a minute while one hangs.
 #[test]
@@ -99,7 +102,7 @@ fn a_prs_images_dont_wait_for_the_forges() {
     ui.poll(
         WAIT,
         "an image, and the missing one asked for",
-        |ui| fetched() == 1 && shows(ui, &icon, "picture"),
+        |ui| shows(ui, &icon, "picture") && fetched() == 1,
         Harness::labels_seen,
     );
     ui.settle();
@@ -150,7 +153,10 @@ fn an_older_rho_reads_prs_and_does_nothing_to_them() {
         assert!(window.try_find("pull-request-comment-box").is_none());
     });
     shots(&mut ui, "pr");
+    scale_window(&mut ui, 100, NARROW);
+    shots(&mut ui, "pr-narrow");
 
+    scale_window(&mut ui, 100, (1024., 683.));
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Source control");
     ui.act(|window, _| {
@@ -192,6 +198,8 @@ fn a_pr_no_forge_serves_says_how_to_have_it_served() {
         assert!(trouble.contains("gh auth login --hostname ghe.example.com"));
     });
     shots(&mut ui, "pr");
+    scale_window(&mut ui, 100, NARROW);
+    shots(&mut ui, "pr-narrow");
 }
 
 /// Settings → Source control lists every forge of the machine, a broken one
@@ -240,6 +248,8 @@ fn source_control_lists_every_forge() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Source control");
+    // Tall enough to draw every forge.
+    scale_window(&mut ui, 100, (1024., 1500.));
     let account = "source-control-github.com-account-0";
     ui.wait_until("the forges", |window, _, _| {
         window.try_find("source-control-gitlab.com").is_some()
@@ -254,6 +264,9 @@ fn source_control_lists_every_forge() {
             .is_none());
     });
     shots(&mut ui, "forges");
+    scale_window(&mut ui, 100, NARROW);
+    shots(&mut ui, "forges-narrow");
+    scale_window(&mut ui, 100, (1024., 1500.));
 
     ui.fake().set_forges(vec![github]);
     ui.fake().hold(Answers::ForgeLists);
