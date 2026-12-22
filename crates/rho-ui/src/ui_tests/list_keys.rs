@@ -49,7 +49,7 @@ fn a_leads_agents_open_from_the_keyboard() {
         "the last row"
     );
     ui.act(|window, _| {
-        let row = window.find("agents-row-finished").bounds();
+        let row = window.find("agents-finished").bounds();
         let panel = window.find("right-panel").bounds();
         assert!(row.bottom() <= panel.bottom(), "scrolled to: {row:?}");
     });
