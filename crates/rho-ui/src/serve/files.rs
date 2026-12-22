@@ -103,13 +103,21 @@ enum Encoding {
     Gzip,
 }
 
+/// What every answer tells the browser: show the page in no other site's
+/// frame, and take each file for the type it is sent as.
+const GUARDS: [(&str, &str); 3] = [
+    ("content-security-policy", "frame-ancestors 'none'"),
+    ("x-frame-options", "DENY"),
+    ("x-content-type-options", "nosniff"),
+];
+
 /// Serves `web`'s files, `index.html` for `/`, and Kit's icons at
 /// `/assets/`. A path with a `..`, or any segment that names no plain file
 /// name, gets 404, so nothing outside the web build is served.
 pub(crate) fn serve(web: Web) -> MethodRouter {
     get(move |uri: Uri, headers: HeaderMap| {
         let web = web.clone();
-        async move { file(&web, uri.path(), &headers).await }
+        async move { (GUARDS, file(&web, uri.path(), &headers).await) }
     })
 }
 

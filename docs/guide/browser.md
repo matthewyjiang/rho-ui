@@ -26,6 +26,16 @@ ssh -L 8765:127.0.0.1:8765 HOST
 
 Then open the printed URL on your machine.
 
+`--bind` listens on another address instead, but unencrypted: others on that network could read the token and run commands as you. Only bind to an address on a network that encrypts, such as the machine's Tailscale address.
+
+An https proxy in front works too, and gives the browser what it allows on https alone, such as copying from a phone. Leave the server on localhost, point the proxy at it, and open the proxy's address with the printed `/#token=…` after it. With Tailscale:
+
+```bash
+tailscale serve 8765
+```
+
+Another proxy must pass on WebSockets, and the `Host` header as the browser sent it, or the page loads but can't connect. Caddy does both; nginx needs `proxy_set_header Host $http_host;` and [its WebSocket settings](https://nginx.org/en/docs/http/websocket.html).
+
 ## What differs from the desktop
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.

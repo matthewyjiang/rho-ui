@@ -37,6 +37,10 @@
       <button onclick="location.reload()">Reload</button>
     </dialog>
     <script type="module">
+      // GPUI opens every link through here. `noopener` gives the page it
+      // opens no hold on this one.
+      const open = window.open;
+      window.open = (url) => open.call(window, url, "_blank", "noopener");
       // Wasm that trapped, as a panic does, runs no more, and a canvas that
       // lost its graphics draws no more. Neither can say so itself, so the
       // page does, and gives the console one report to copy.
