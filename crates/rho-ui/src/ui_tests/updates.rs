@@ -13,7 +13,10 @@ use std::{cell::Cell, rc::Rc};
 
 use rho_ui_core::fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate};
 
-use crate::{app_update::FakeRelease, updates::RESTART_COUNTDOWN};
+use crate::{
+    app_update::FakeRelease,
+    updates::{Hold, RESTART_COUNTDOWN},
+};
 
 use super::*;
 
@@ -640,4 +643,69 @@ esac
         bin.join("restarted").exists(),
         "rho daemon restart ran there"
     );
+}
+
+/// The countdown to rho-ui's restart waits while a message is held for a
+/// turn to end, which the restart would leave unsent, then counts afresh.
+#[test]
+fn the_restart_waits_for_a_held_message() {
+    let daemon = FakeDaemon::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    daemon.steer_with_text_alone();
+    let mut ui = Harness::open(
+        "update-held",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    ui.wait_until("the job", |window, _, _| {
+        is_visible(window, "session-local-tui-1")
+    });
+    ui.click("session-local-tui-1");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.paste(pasted_png(4, 3, [40, 40, 200, 255]));
+    ui.wait_until("the image", |window, _, _| {
+        composer_attachments(window).len() == 1
+    });
+    ui.send("look at this");
+    ui.wait_until("it held", |window, _, _| is_visible(window, "held"));
+
+    let (installs, restarts) = offer_app_update(&mut ui, None);
+    ui.wait_until("the update out", |_, cx, app| {
+        matches!(entry(app, cx), Some(UpdatesEntry::Available { .. }))
+    });
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    installs.unbounded_send(Ok(())).expect("the install waits");
+    let waits = UpdatesEntry::Held(Hold::Message);
+    ui.wait_until("the restart waiting", |_, cx, app| {
+        entry(app, cx).as_ref() == Some(&waits)
+    });
+    ui.cx.advance_clock(RESTART_COUNTDOWN * 2);
+    ui.frame();
+    assert_eq!(restarts.get(), 0, "it waits however long");
+    shots(&mut ui, "waiting");
+
+    ui.fake().finish(TUI_SESSION);
+    ui.poll(
+        WAIT,
+        "the countdown once the message went",
+        |ui| {
+            ui.settle();
+            let app = ui.app.clone();
+            ui.cx.update(|cx| {
+                matches!(
+                    entry(app.read(cx), cx),
+                    Some(UpdatesEntry::Restarting { .. })
+                )
+            })
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(restarts.get(), 0, "it counts from the start");
+    ui.cx.advance_clock(RESTART_COUNTDOWN);
+    ui.frame();
+    assert_eq!(restarts.get(), 1);
 }

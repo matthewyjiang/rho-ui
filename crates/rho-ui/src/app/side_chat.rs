@@ -6,9 +6,9 @@ use gpui_kit::{AppContext as _, Context, Entity, Window};
 use rho_ui_core::{Daemon, Prompt, Session};
 use std::rc::Rc;
 
-use super::RhoApp;
+use super::{Pane, RhoApp};
 use crate::failure;
-use crate::{machines::SessionKey, right_panel::PanelLayout, session_view::SessionView};
+use crate::{machines::SessionKey, session_view::SessionView, window_fit::Room};
 
 impl RhoApp {
     /// Starts a side chat of `parent`: forks its session, then follows the
@@ -114,7 +114,12 @@ impl RhoApp {
                 .with_session_list(sidebar, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
-        PanelLayout::show(cx);
+        // The fork took a while: the user may have gone elsewhere, which the
+        // panel would cover in a narrow window.
+        let gone = !matches!(&self.pane, Pane::Session(view) if view == parent);
+        if !(gone && Room::of(window) == Room::Page) {
+            self.reveal_panel(window, cx);
+        }
         self.panel.update(cx, |panel, cx| {
             panel.open_side_chat(&parent_key, view, window, cx);
         });

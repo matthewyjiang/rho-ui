@@ -18,8 +18,8 @@ use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::wire::{self, SettingsFile, StateWrite},
-    Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, OpenWith, Redial, Runtime,
-    ServerTarget,
+    Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, GuestPackError, GuestPackSource,
+    OpenWith, Redial, Runtime, ServerTarget,
 };
 
 /// `rho-ui serve`, running until dropped.
@@ -179,7 +179,8 @@ fn a_daemon_through_the_server_runs_sessions_and_scripts_on_its_machine() {
 /// served to anyone, and set no cookie that a browser would send to every
 /// other server on the host; a WebSocket must offer the token as its
 /// subprotocol, which the server names back, and come from a page this
-/// server served, not one of another server on the machine.
+/// server served, not one of another server on the machine, nor one that
+/// shows this page in a frame.
 #[test]
 fn only_a_page_holding_the_token_reaches_the_server() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -189,23 +190,29 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     let server = Server::start(&home);
     let ours = format!("Origin: http://{}", server.address);
     let protocol = |token: &str| format!("Sec-WebSocket-Protocol: {}", wire::token_protocol(token));
-    let upgrade = |headers: &[&str]| {
+    let upgrade_at = |path: &str, headers: &[&str]| {
         server.http(&format!(
-            "GET /script HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+            "GET {path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}",
             headers.join("\r\n")
         ))
     };
+    let upgrade = |headers: &[&str]| upgrade_at(wire::SCRIPT, headers);
 
     let page = server.http("GET / HTTP/1.1");
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(!page.to_ascii_lowercase().contains("set-cookie"), "{page}");
+    assert!(page.contains("frame-ancestors 'none'"), "{page}");
     for refused in [
         upgrade(&[&ours]),
         upgrade(&[&ours, &protocol("wrong")]),
         upgrade(&[&ours, &format!("Cookie: rho-ui-token={}", server.token)]),
     ] {
         assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    }
+    for path in [wire::SOCKET, wire::STATE, wire::PULSE] {
+        let refused = upgrade_at(path, &[&ours, &protocol("wrong")]);
+        assert!(refused.starts_with("HTTP/1.1 401"), "{path}: {refused}");
     }
     let elsewhere = upgrade(&["Origin: http://127.0.0.1:1", &protocol(&server.token)]);
     assert!(elsewhere.starts_with("HTTP/1.1 403"), "{elsewhere}");
@@ -245,13 +252,27 @@ fn only_a_page_holding_the_token_reaches_the_server() {
 
 /// A server that goes silent with nothing closed, as the network under a
 /// page does while a laptop sleeps, stalls the page's connection, and
-/// flows again once it answers.
+/// flows again once it answers. A guest page it was downloading there ends
+/// with it, as nothing says whether that download's own WebSocket recovers.
 #[test]
 fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    let fake = FakeDaemon::start(Script::default());
+    let fake = FakeDaemon::start(Script {
+        guest: Some(Err("no pack")),
+        ..Script::default()
+    });
     install_rho(&home, &fake);
+    fake.set_rho_home(&home.join(".rho"));
+    std::fs::create_dir(home.join("bin")).expect("the machine's programs");
+    // A download that says it began, and goes on until told to end.
+    write_program(
+        &home.join("bin/curl"),
+        "#!/bin/sh\necho >\"$HOME/began\"\nread -r _ <\"$HOME/gate\"\nexit 22\n",
+    );
+    let (began, gate) = (home.join("began"), home.join("gate"));
+    let made = Command::new("mkfifo").args([&began, &gate]).status();
+    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
     let server = Server::start(&home);
     let signal = |signal: &str| {
         let sent = Command::new("kill")
@@ -259,14 +280,26 @@ fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
             .status();
         assert!(sent.is_ok_and(|status| status.success()), "kill {signal}");
     };
-    let (_daemon, mut events) =
+    let (daemon, mut events) =
         block_on(Daemon::connect(DaemonTarget::Server(server.target()))).expect("connects");
+    let asked = daemon.clone();
+    let download =
+        std::thread::spawn(move || block_on(asked.prepare_guest(&GuestPackSource::Newest, || ())));
+    std::fs::read(began).expect("the download begins");
     signal("-STOP");
     let stalled = |event: &DaemonEvent| matches!(event, DaemonEvent::Stalled { .. });
     let flowing = |event: &DaemonEvent| matches!(event, DaemonEvent::Flowing);
     block_on(until(&mut events, stalled));
     signal("-CONT");
     block_on(until(&mut events, flowing));
+    // One that waited on ends too, and otherwise.
+    std::fs::write(gate, "\n").expect("the download ends");
+    let ended = download.join().expect("no panic");
+    assert!(
+        matches!(ended, Err(GuestPackError::Interrupted(_))),
+        "{ended:?}"
+    );
+    drop(daemon);
 }
 
 /// Waits for the event `wanted` finds.

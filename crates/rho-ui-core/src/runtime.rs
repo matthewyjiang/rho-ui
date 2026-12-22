@@ -10,13 +10,16 @@
 //! is the daemon's to say ([`RuntimeInfo::preview`]).
 
 use std::collections::HashMap;
+use std::fmt;
 
-use rho_protocol::{AgentRuntime, SessionCapability, SessionCapabilityStatus};
+use rho_protocol::{AgentRuntime, RpcError, SessionCapability, SessionCapabilityStatus};
+use serde::{Deserialize, Serialize};
 
 use crate::{ModelChoice, ModelRef, PermissionMode};
 
 /// What runs a session's turns.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Runtime {
     /// rho's own loop, on any model the session's auth reaches: what a
     /// session runs on unless one asks for another.
@@ -67,6 +70,54 @@ impl Runtime {
             Self::Antigravity => AgentRuntime::Antigravity,
             Self::Devin => AgentRuntime::Devin,
         }
+    }
+}
+
+/// A runtime's refusal of the permission mode a session would open on it,
+/// or switch to it, in. Its `Display` is the daemon's message for people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeUnsupported {
+    message: String,
+    runtime: Runtime,
+    mode: PermissionMode,
+    takes: Vec<PermissionMode>,
+}
+
+impl ModeUnsupported {
+    /// `None` where the error's data doesn't read, or names a runtime or a
+    /// mode of a newer daemon's: what the runtime takes is then unknown.
+    pub(crate) fn from_wire(error: &RpcError) -> Option<Self> {
+        let data = error.data.clone()?;
+        let data: rho_protocol::PermissionModeUnsupported = serde_json::from_value(data).ok()?;
+        Some(Self {
+            message: error.message.clone(),
+            runtime: Runtime::from_wire(data.runtime)?,
+            mode: PermissionMode::from_wire(data.permission_mode)?,
+            takes: (data.available.into_iter())
+                .map(PermissionMode::from_wire)
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// The runtime that refused.
+    pub fn runtime(&self) -> Runtime {
+        self.runtime
+    }
+
+    /// The mode it can't run.
+    pub fn mode(&self) -> PermissionMode {
+        self.mode
+    }
+
+    /// The modes it runs, strictest first.
+    pub fn takes(&self) -> &[PermissionMode] {
+        &self.takes
+    }
+}
+
+impl fmt::Display for ModeUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
     }
 }
 

@@ -114,7 +114,8 @@ impl ImageFormat {
         }
     }
 
-    fn from_mime_type(mime_type: &str) -> Option<Self> {
+    /// The format `mime_type` names, if it is one the daemon takes.
+    pub fn from_mime_type(mime_type: &str) -> Option<Self> {
         [Self::Png, Self::Jpeg, Self::Gif, Self::Webp]
             .into_iter()
             .find(|format| format.mime_type().eq_ignore_ascii_case(mime_type))
@@ -249,6 +250,24 @@ impl AttachedFile {
         }
     }
 
+    /// A file the daemon's machine has at `path`, in that OS's spelling,
+    /// from a send before; see [`Self::daemon_path`].
+    pub fn on_daemon(uri: String, path: &str) -> Self {
+        Self {
+            uri,
+            body: FileBody::Remote(path.into()),
+        }
+    }
+
+    /// Where the daemon's machine has it from a send before, if it goes by
+    /// that path.
+    pub fn daemon_path(&self) -> Option<&str> {
+        match &self.body {
+            FileBody::Remote(path) => Some(path),
+            _ => None,
+        }
+    }
+
     /// Where it is, such as `file:///home/me/notes.md`.
     pub fn uri(&self) -> &str {
         &self.uri
@@ -355,7 +374,17 @@ fn uploaded_path<'a>(uri: &str, body: &'a str) -> Option<&'a str> {
     use rho_protocol::methods::{HostPath, UploadedAttachment};
     let path = body.strip_prefix(LINK_PREFIX)?.strip_suffix('.')?;
     let link = UploadedAttachment::new(HostPath::new(path), 0).ok()?;
-    (link.uri == uri).then_some(path)
+    (link.uri == uri || unescaped_uri(path) == uri).then_some(path)
+}
+
+/// The URI [`platform::file_uri`] gives `path` on its own OS, which leaves
+/// what a URL escapes, such as a space, as it is.
+fn unescaped_uri(path: &str) -> String {
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{}", path.replace('\\', "/"))
+    }
 }
 
 /// Something attached to a prompt.
@@ -614,6 +643,9 @@ mod tests {
         for (uri, path) in [
             ("file:///C:/Rho%20UI/%CE%BB.pdf", r"C:\Rho UI\λ.pdf"),
             ("file:///rho%20ui/%CE%BB.pdf", "/rho ui/λ.pdf"),
+            // Attached on the daemon's own machine, by its client there.
+            ("file:///C:/Rho UI/λ.pdf", r"C:\Rho UI\λ.pdf"),
+            ("file:///rho ui/λ.pdf", "/rho ui/λ.pdf"),
         ] {
             let note = format!(
                 "The user attached this file; its contents were not sent. Read it at {path}."
@@ -623,6 +655,7 @@ mod tests {
                 panic!("file link")
             };
             assert!(file.text().is_none());
+            assert!(!file.needs_upload(), "the daemon has {uri}");
             assert_eq!(file.path().as_deref(), Some(std::path::Path::new(path)));
             assert!(
                 matches!(&prompt.to_wire()[0], ContentBlock::ResourceLink { description: Some(body), .. } if body == &note)

@@ -867,6 +867,13 @@ impl Machines {
         self.link_alls.retain(|id, _| kept(id));
     }
 
+    /// Whether rho-ui is a page of `rho-ui serve`, so that even
+    /// [`MachineId::local`] is another computer than the one it shows on.
+    pub(crate) fn in_page(&self) -> bool {
+        self.get(&MachineId::local())
+            .is_some_and(|machine| matches!(machine.target, DaemonTarget::Server(_)))
+    }
+
     pub(crate) fn get(&self, id: &MachineId) -> Option<&Machine> {
         self.entry(id).map(|entry| &entry.machine)
     }

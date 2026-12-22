@@ -72,7 +72,7 @@ use crate::{
     rho_settings::RhoSettings,
     session_view::SessionView,
     settings::{
-        font_families, update, Notifications, Settings, SmoothScroll, Streaming, UiScale,
+        font_families, update, Notifications, SendKey, Settings, SmoothScroll, Streaming, UiScale,
         DEFAULT_CODE_FONT, DEFAULT_UI_FONT, SYSTEM_FONT,
     },
     sidebar::SidebarView,
@@ -782,8 +782,8 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 }
 
 impl SettingsView {
-    /// The Appearance page: the mode and themes, the scale, the fonts, and whether
-    /// scrolling glides.
+    /// The Appearance page: the mode and themes, the scale, the fonts, whether
+    /// scrolling glides, and which Enter sends.
     fn appearance_page(&self, cx: &App) -> SettingPage {
         let scales: Vec<(SharedString, SharedString)> = UiScale::CHOICES
             .into_iter()
@@ -846,11 +846,12 @@ impl SettingsView {
             )
             .group({
                 let group = SettingGroup::new().item(streaming_item(cx));
-                if SmoothScroll::applies(cx) {
+                let group = if SmoothScroll::applies(cx) {
                     group.item(scrolling_item())
                 } else {
                     group
-                }
+                };
+                group.item(send_key_item())
             })
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
@@ -964,6 +965,45 @@ fn scrolling_item() -> SettingItem {
         "animation",
         "wheel",
         "system",
+    ])
+}
+
+fn send_key_item() -> SettingItem {
+    let title = "Send with";
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, window, cx| {
+            let current = cx.global::<Settings>().send_key;
+            crate::segmented::group(
+                "send-key",
+                title,
+                SendKey::CHOICES.map(|choice| {
+                    crate::segmented::item(
+                        format!("send-{}", choice.name()),
+                        choice.label(cx),
+                        (choice, current),
+                        Some(
+                            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                                update(cx, |settings| settings.send_key = choice);
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                    .flex_1()
+                }),
+            )
+            .w(rems(CONTROL_REMS))
+        })
+        .on_reset(
+            |cx| cx.global::<Settings>().send_key != SendKey::default(),
+            |_, cx| {
+                update(cx, |settings| settings.send_key = SendKey::default());
+            },
+        ),
+    )
+    .keywords([
+        "composer", "enter", "newline", "new line", "keyboard", "shortcut",
     ])
 }
 

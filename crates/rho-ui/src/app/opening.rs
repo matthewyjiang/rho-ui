@@ -14,7 +14,7 @@ use rho_ui_core::{Checkout, Daemon, OpenWith, Prompt, SessionSetup};
 
 use super::RhoApp;
 use crate::{
-    draft::DraftView,
+    draft::{DraftView, OpenFailed},
     machines::{MachineId, Place},
     no_project::{Folder, FolderMaker, Root},
 };
@@ -61,7 +61,7 @@ impl Opening {
         &self,
         daemon: &Daemon,
         cwd: &Path,
-    ) -> Result<(SessionSetup, PathBuf), String> {
+    ) -> Result<(SessionSetup, PathBuf), OpenFailed> {
         let (dir, opened) = match self {
             Opening::Plain {
                 checkout,
@@ -72,14 +72,14 @@ impl Opening {
                     .new_session(cwd, added_dirs, *checkout, with.clone())
                     .await
                     .map(|setup| (setup, cwd.to_path_buf()))
-                    .map_err(|error| error.to_string());
+                    .map_err(OpenFailed::from);
             }
             Opening::Lead {
                 maker,
                 folder,
                 added_dirs,
             } => {
-                let dir = maker.make(folder).await.map_err(|why| why.to_string())?;
+                let dir = maker.make(folder).await?;
                 let opened = daemon.new_lead(&dir, added_dirs).await;
                 (dir, opened)
             }
@@ -88,7 +88,7 @@ impl Opening {
                 folder,
                 with,
             } => {
-                let dir = maker.make(folder).await.map_err(|why| why.to_string())?;
+                let dir = maker.make(folder).await?;
                 let opened = daemon
                     .new_session(&dir, &[], Checkout::Local, with.clone())
                     .await;
@@ -99,7 +99,7 @@ impl Opening {
             Ok(setup) => Ok((setup, dir)),
             Err(error) => {
                 self.unmake(&dir).await;
-                Err(error.to_string())
+                Err(error.into())
             }
         }
     }

@@ -8,7 +8,7 @@ use futures::{
 use rho_ui_core::{PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt};
 
 use super::*;
-use crate::{attachments::shares_files, composer::paths};
+use crate::{attachments::shares_files, composer::paths, unsent::Message};
 
 pub(super) struct Upload {
     ticket: Rc<()>,
@@ -16,6 +16,17 @@ pub(super) struct Upload {
     restored: Option<crate::composer::Returned>,
     action: UploadAction,
     phase: Phase,
+}
+
+impl Upload {
+    /// The message to keep across runs, while it isn't back in the
+    /// composer.
+    pub(super) fn unsent(&self) -> Option<Message> {
+        self.restored.is_none().then(|| Message {
+            maybe_sent: !matches!(self.phase, Phase::Preparing { .. }),
+            ..Message::from(&self.original)
+        })
+    }
 }
 
 enum Phase {
@@ -44,6 +55,9 @@ impl SessionView {
     ) -> Option<Entity<crate::composer::ComposerState>> {
         self.restore_uncertain(window, cx);
         self.outgoing = None;
+        if self.composer.read(cx).has_upload() {
+            self.take_back_held(window, cx);
+        }
         self.composer
             .read(cx)
             .has_upload()
@@ -52,24 +66,6 @@ impl SessionView {
 
     pub(super) fn needs_upload(&self, prompt: &Prompt) -> bool {
         !shares_files(&self.cwd.machine) && paths(prompt).next().is_some()
-    }
-
-    /// Whether files are attached to the message being written, or to one
-    /// on its way.
-    #[cfg(any(target_family = "wasm", test))]
-    pub(crate) fn holds_files(&self, cx: &App) -> bool {
-        let outgoing = self.outgoing.as_ref().map(|outgoing| match outgoing {
-            Outgoing::Upload(upload) => &upload.original,
-            Outgoing::Fork(prompt) | Outgoing::Sent(prompt) => &**prompt,
-            Outgoing::Waiting(message) => &message.prompt,
-        });
-        self.composer.read(cx).holds_files()
-            || outgoing
-                .into_iter()
-                .chain(self.opening.as_ref())
-                .chain(self.session.held())
-                .chain(self.in_flight.iter().map(|prompt| &**prompt))
-                .any(|prompt| !prompt.attachments().is_empty())
     }
 
     fn upload(&self) -> Option<&Upload> {

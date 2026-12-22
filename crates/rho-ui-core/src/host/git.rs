@@ -23,12 +23,14 @@ pub struct Patch {
 impl Host {
     /// What each of `folders` is, in their order: the repository it is
     /// in, its project, and the first of `icon_candidates` that is a file
-    /// in that project.
+    /// in that project. A folder the daemon can't look at, as one that isn't
+    /// absolute on its machine, says why in [`GitFolder::error`].
     ///
     /// # Errors
     ///
-    /// Fails if a folder isn't UTF-8 or absolute, the daemon refuses the
-    /// call, or the connection is gone.
+    /// Fails if a folder isn't UTF-8, the daemon refuses the call, as a rho
+    /// before 3.28 does for one folder that isn't absolute, or the
+    /// connection is gone.
     pub async fn repos(
         &self,
         folders: &[PathBuf],
