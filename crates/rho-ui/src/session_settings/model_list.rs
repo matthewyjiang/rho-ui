@@ -48,7 +48,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Font,
+    div, font, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, Font,
     IndentAdjustment, InteractiveElement, IntoElement, LineFragment, LineWrapper, MouseButton,
     ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, WeakEntity, Window,
@@ -59,7 +59,7 @@ use rho_ui_core::{
 };
 
 use super::groups::{Group, ModelGroups, Side};
-use super::install::{install_item, Attempt, Offer};
+use super::install::{install_item, Attempt, InstallFocus, Offer, Output};
 use super::panel::{content_width, PANEL_INSET};
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
@@ -1294,10 +1294,9 @@ pub(super) struct ModelList {
     /// rho's providers in the order their groups show, while no search is
     /// on: where a drag can put a group.
     providers: Vec<SharedString>,
-    /// The focus of the button that installs a runtime's program.
-    install_focus: FocusHandle,
-    /// Whether it shows what a failed install printed.
-    shows_output: bool,
+    /// The keyboard's places in the row that installs a runtime's program.
+    install_focus: InstallFocus,
+    install_output: Output,
 }
 
 impl ModelList {
@@ -1317,8 +1316,11 @@ impl ModelList {
             settings,
             dragged: None,
             providers: Vec::new(),
-            install_focus: cx.focus_handle(),
-            shows_output: false,
+            install_focus: InstallFocus {
+                row: cx.focus_handle(),
+                start: cx.focus_handle(),
+            },
+            install_output: Output::Hidden,
         };
         list.show(window, cx);
         list
@@ -1356,7 +1358,7 @@ impl ModelList {
             (None, true) => Browse::AsLeft,
         };
         let mut sections = search(&self.sections, &self.query);
-        if !self.shows_output {
+        if self.install_output == Output::Hidden {
             for section in &mut sections {
                 (section.rows).retain(|row| !matches!(row, Row::Reason(_, Tone::Output)));
             }
@@ -1453,14 +1455,22 @@ impl ModelList {
         })
     }
 
-    /// Whether a row that installs shows.
-    pub(super) fn installs(&self) -> bool {
-        (self.shown.iter().flatten()).any(|row| matches!(row, Row::Install(_)))
+    /// Whether the keyboard is on a button of the row that installs.
+    pub(super) fn install_focused(&self, window: &Window, cx: &App) -> bool {
+        self.install_focus.row.contains_focused(window, cx)
     }
 
-    /// Whether the keyboard is on the button that installs.
-    pub(super) fn install_focused(&self, window: &Window) -> bool {
-        self.install_focus.is_focused(window)
+    /// Keeps the keyboard, which was on a button of the row that installs,
+    /// on one the row still has; `false` if the row is gone.
+    pub(super) fn keep_install_focus(&self, window: &mut Window, cx: &mut App) -> bool {
+        let offer = self.shown.iter().flatten().find_map(|row| match row {
+            Row::Install(offer) => Some(offer),
+            _ => None,
+        });
+        if offer.is_some_and(|offer| !matches!(offer.attempt, Some(Attempt::Failed(_)))) {
+            self.install_focus.start.focus(window, cx);
+        }
+        offer.is_some()
     }
 
     /// Has the session's daemon install `runtime`'s program.
@@ -1472,7 +1482,10 @@ impl ModelList {
 
     /// Shows or hides what a failed install printed.
     pub(super) fn toggle_install_output(&mut self, window: &Window, cx: &App) {
-        self.shows_output = !self.shows_output;
+        self.install_output = match self.install_output {
+            Output::Shown => Output::Hidden,
+            Output::Hidden => Output::Shown,
+        };
         self.show(window, cx);
     }
 
@@ -1578,8 +1591,8 @@ impl ListDelegate for ModelList {
                 provider_item(&provider, fold, at, dragged.as_ref(), cx)
             }
             Row::Install(offer) => {
-                let (focus, shown) = (&self.install_focus, self.shows_output);
-                install_item(offer, self.catalog.availability, focus, shown, cx)
+                let (focus, output) = (&self.install_focus, self.install_output);
+                install_item(offer, self.catalog.availability, focus, output, cx)
             }
             Row::Reason(lines, tone) => {
                 reason_item(runtime, ix.row.saturating_sub(1), lines, *tone, cx)

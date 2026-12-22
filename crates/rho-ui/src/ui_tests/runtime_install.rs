@@ -74,6 +74,19 @@ fn open_session(ui: &mut Harness) {
     });
 }
 
+/// Tabs from the search to `button`.
+fn tab_to(ui: &mut Harness, button: &'static str) {
+    for _ in 0..8 {
+        ui.act(|window, cx| {
+            if window.find(button).focused() != Some(true) {
+                window.press("tab", cx);
+            }
+        });
+        ui.frame();
+    }
+    ui.act(|window, _| assert_eq!(window.find(button).focused(), Some(true), "Tab reaches it"));
+}
+
 /// Whether Claude Code's models show with nothing left to install.
 fn offers_models(window: &Window) -> bool {
     is_visible(window, OPUS) && !is_visible(window, INSTALL) && !is_visible(window, REASON)
@@ -204,20 +217,24 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     });
     shoot_sizes(&mut ui, "failed-details");
 
+    // The keyboard stays in the row as the button it was on goes.
+    tab_to(&mut ui, "runtime-install-output-claude-code");
+    ui.fake().hold(Answers::RuntimeInstalls);
+    ui.click(INSTALL);
+    ui.wait_until("the button that stays has the keyboard", |window, _, _| {
+        !is_visible(window, REASON) && window.find(INSTALL).focused() == Some(true)
+    });
+    ui.fake().release(Answers::RuntimeInstalls);
+    ui.wait_until("why it failed again", |window, _, _| {
+        is_visible(window, REASON)
+    });
+
     ui.fake().lose_claude_code(FakeInstall::Works);
     ui.fake().hold(Answers::RuntimeInstalls);
     // Off the install's row, so Enter on the button is the button's alone.
     ui.act(|window, cx| window.press("down", cx));
-    for _ in 0..8 {
-        ui.act(|window, cx| {
-            if window.find(INSTALL).focused() != Some(true) {
-                window.press("tab", cx);
-            }
-        });
-        ui.frame();
-    }
+    tab_to(&mut ui, INSTALL);
     ui.act(|window, cx| {
-        assert_eq!(window.find(INSTALL).focused(), Some(true), "Tab reaches it");
         window.press("enter", cx);
         window.press("enter", cx);
     });

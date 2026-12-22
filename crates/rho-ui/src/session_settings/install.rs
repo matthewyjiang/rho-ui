@@ -183,16 +183,30 @@ pub(super) struct Offer {
     pub(super) attempt: Option<Attempt>,
 }
 
+/// Whether the list shows what a failed install printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Output {
+    Shown,
+    Hidden,
+}
+
+/// The keyboard's places in the install row.
+pub(super) struct InstallFocus {
+    /// All its buttons.
+    pub(super) row: FocusHandle,
+    /// The one that starts an install, there in every state.
+    pub(super) start: FocusHandle,
+}
+
 /// The row that installs `offer`'s runtime, on the rows' text lane. Enter
 /// on the row, which the list confirms, does as its first button does;
-/// `focus` is that button's, which keeps the keyboard as the row moves. A
-/// click counts on the buttons alone. `shows_output` is whether the list
-/// shows what the installer printed.
+/// `focus` keeps the keyboard on that button as the row moves. A click
+/// counts on the buttons alone.
 pub(super) fn install_item(
     offer: &Offer,
     availability: Availability,
-    focus: &FocusHandle,
-    shows_output: bool,
+    focus: &InstallFocus,
+    output: Output,
     cx: &Context<'_, ListState<ModelList>>,
 ) -> ListItem {
     let runtime = offer.runtime;
@@ -213,7 +227,7 @@ pub(super) fn install_item(
         })
         .label(label)
         .accessibility_label(says.clone())
-        .track_focus(focus)
+        .track_focus(&focus.start)
         .loading(running)
         .disabled(running || availability == Availability::Disabled)
         .on_click(cx.listener(move |list, _, _, cx| list.delegate().install(runtime, cx)));
@@ -223,6 +237,7 @@ pub(super) fn install_item(
     };
     let buttons = h_flex()
         .key_context(CONTEXT)
+        .track_focus(&focus.row)
         .gap(space::PART)
         .child(start)
         .when_some(failure, |row, failure| {
@@ -238,7 +253,7 @@ pub(super) fn install_item(
                         .ghost()
                         .with_size(TOOL)
                         .label("Details")
-                        .aria_expanded(shows_output)
+                        .aria_expanded(output == Output::Shown)
                         .on_click(cx.listener(|list, _, window, cx| {
                             list.delegate_mut().toggle_install_output(window, cx);
                             cx.notify();

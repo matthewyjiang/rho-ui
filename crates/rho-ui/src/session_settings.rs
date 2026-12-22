@@ -1900,7 +1900,7 @@ fn new_model_picker(
 /// for what was typed, with the keyboard on the choice in effect. A search
 /// that leaves that choice out keeps its own first match. A row that
 /// installs keeps the keyboard while it shows, and never leaves it on the
-/// model that takes its place; from its button, the search takes it.
+/// model that takes its place; from its buttons, the search takes it.
 fn set_catalog(
     list: &Entity<ListState<ModelList>>,
     catalog: Catalog,
@@ -1909,11 +1909,15 @@ fn set_catalog(
 ) {
     let selected = list.read(cx).selected_index();
     let installs = selected.and_then(|ix| list.read(cx).delegate().install_at(ix));
+    let on_button = list.read(cx).delegate().install_focused(window, cx);
     let changed = list.update(cx, |list, cx| {
         list.delegate_mut().set_catalog(catalog, window, cx)
     });
-    let delegate = list.read(cx).delegate();
-    if changed && delegate.install_focused(window) && !delegate.installs() {
+    let kept = !(changed && on_button)
+        || list.update(cx, |list, cx| {
+            list.delegate().keep_install_focus(window, cx)
+        });
+    if !kept {
         select_checked(list, window, cx);
         list.update(cx, |list, cx| list.focus(window, cx));
         return;
