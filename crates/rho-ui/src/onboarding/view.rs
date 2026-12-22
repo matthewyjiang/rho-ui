@@ -2,8 +2,9 @@
 //! page, a Back at the top left where the step has one, and the journey's
 //! progress dots at the bottom. A step's list scrolls in what the window
 //! leaves it, between the title and the step's buttons; in a window too
-//! short for that, the provider step scrolls whole. They draw the
-//! step and send the user's events to [`Onboarding`]; they decide nothing.
+//! short for that, the provider step scrolls whole, and an agent's sign-in
+//! in any it doesn't fit. They draw the step and send the user's events to
+//! [`Onboarding`]; they decide nothing.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
