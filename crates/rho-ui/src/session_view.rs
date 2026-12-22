@@ -123,6 +123,7 @@ use crate::{
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
+    keys,
     link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
@@ -1855,6 +1856,16 @@ impl SessionView {
             .update(cx, |composer, cx| composer.focus_end(window, cx));
     }
 
+    /// Gives the keyboard to the composer, as what had it is done with.
+    fn offer_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        keys::offer_field(
+            &self.composer.focus_handle(cx),
+            &self.focus_handle,
+            window,
+            cx,
+        );
+    }
+
     /// Puts `message` back in the composer, which warns of one that may
     /// have run.
     fn give_back_unsent(
@@ -2660,7 +2671,7 @@ impl SessionView {
                     .to_owned(),
             );
         } else if focused {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            self.offer_composer(window, cx);
         }
     }
 
@@ -2700,7 +2711,7 @@ impl SessionView {
                 // With more requests waiting, it stays to follow the next;
                 // a secret's stays in its box, should the daemon refuse it.
                 if self.session.inputs().len() <= 1 && !secret {
-                    window.focus(&self.composer.focus_handle(cx), cx);
+                    self.offer_composer(window, cx);
                 }
                 self.answer(*request, answer.clone(), card, window, cx);
             }
@@ -2824,7 +2835,7 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.offer_composer(window, cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let _ = panel.update(cx, SurfacePanel::sending);
@@ -3962,7 +3973,11 @@ impl SessionView {
     ) {
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
         bar.set_query(query, window, cx);
-        bar.focus(window, cx);
+        if keys::raises_keyboard(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        } else {
+            bar.focus(window, cx);
+        }
         self.pending_find = Some(PendingFind {
             query: query.to_owned(),
             at,
@@ -4016,7 +4031,7 @@ impl SessionView {
             let drawn = self.loading.drawn(&self.session).unwrap_or_default();
             self.transcript.close_find(drawn, cx);
             self.seek_find(window, cx);
-            window.focus(&self.focus_target(cx), cx);
+            keys::offer_field(&self.focus_target(cx), &self.focus_handle, window, cx);
             cx.notify();
         }
     }

@@ -4,7 +4,8 @@
 
 use gpui_kit::{
     component::{input::Paste, notification::Notification},
-    App, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
+    App, FocusHandle, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
+    Window,
 };
 
 /// Whether shortcuts take Cmd, as on a Mac and on an iPad's or iPhone's
@@ -57,6 +58,29 @@ fn in_app_window() -> bool {
 #[cfg(not(target_family = "wasm"))]
 fn in_app_window() -> bool {
     false
+}
+
+/// Whether a text field given the keyboard now would raise one on the
+/// screen, over half of a phone's: in a page, after a tap. A tap on a field
+/// asks for that; any other doesn't.
+pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
+    in_page(cx) && window.last_input_was_touch()
+}
+
+/// Gives the keyboard to `field`, for what the user may type next, or to
+/// `view`, which holds it, where that [`raises_keyboard`].
+pub(crate) fn offer_field(
+    field: &FocusHandle,
+    view: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let to = if raises_keyboard(window, cx) {
+        view
+    } else {
+        field
+    };
+    window.focus(to, cx);
 }
 
 /// In a page, leaves the paste key in text fields to the browser, over
@@ -272,6 +296,43 @@ mod tests {
                     let done = does(keys, context, cx);
                     assert_eq!(done, actions[computer], "{keys} in {context} on {os:?}");
                 }
+            });
+        }
+    }
+
+    /// Only a tap in a page keeps the keyboard out of a field: a key, a
+    /// mouse, and a tap on the desktop's touch screen put it there.
+    #[test]
+    fn a_tap_in_a_page_leaves_the_field_alone() {
+        use gpui_kit::{Empty, InputEvent as _, KeyDownEvent, MouseMoveEvent, TouchEvent};
+        let touch = || TouchEvent::default().to_platform_input();
+        let mouse = || MouseMoveEvent::default().to_platform_input();
+        let press = || {
+            KeyDownEvent {
+                keystroke: key("tab"),
+                is_held: false,
+                prefer_character_input: false,
+            }
+            .to_platform_input()
+        };
+        let (web, native) = (PlatformTarget::Web, PlatformTarget::Native);
+        for (target, input, in_field) in [
+            (web, touch(), false),
+            (web, mouse(), true),
+            (web, press(), true),
+            (native, touch(), true),
+        ] {
+            let mut cx = page_on(OperatingSystem::Ios);
+            let os = OperatingSystem::Ios;
+            cx.set_platform_info(PlatformInfo { os, target });
+            let case = format!("{input:?} on {target:?}");
+            let (_, cx) = cx.add_window_view(|_, _| Empty);
+            cx.update(|window, cx| {
+                window.dispatch_event(input, cx);
+                let (field, view) = (cx.focus_handle(), cx.focus_handle());
+                offer_field(&field, &view, window, cx);
+                assert_eq!(field.is_focused(window), in_field, "{case}");
+                assert_eq!(view.is_focused(window), !in_field, "{case}");
             });
         }
     }
