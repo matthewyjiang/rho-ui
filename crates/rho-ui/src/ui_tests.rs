@@ -2802,10 +2802,11 @@ fn a_rename_that_fails_opens_again_with_its_title() {
     let hellos = ui.fake().hellos();
     ui.click("retry-local");
     ui.wait_for_daemon("back", |fake| fake.hellos() > hellos);
-    ui.wait_until("the daemon", |window, _, _| {
-        !is_visible(window, "retry-local")
+    // Listed at work again, the row has gone below the one at rest.
+    ui.wait_until("its work again", |window, _, _| {
+        is_visible(window, "session-local-old-busy")
     });
-    // From the keyboard, the row's menu goes on with that title.
+    // The row's menu, as the keyboard opens too, goes on with that title.
     ui.act(|window, cx| window.right_click("session-local-old", cx));
     click_label(&mut ui, "Rename…");
     ui.act(|window, cx| window.press("enter", cx));
