@@ -19,7 +19,8 @@ fn assert_in_view(ui: &mut Harness, what: &str) {
 
 /// A finished turn opens from its header, its work from its summary, and a
 /// step from its line, each still in view once what it opened has grown.
-/// Escape goes to the prompt.
+/// Escape goes to the prompt, and a click on a line takes the keyboard from
+/// there.
 #[test]
 fn a_turns_work_opens_from_the_keyboard() {
     let script = Script {
@@ -66,6 +67,38 @@ fn a_turns_work_opens_from_the_keyboard() {
     assert_eq!(highlighted(&mut ui), None);
     ui.act(|window, cx| window.input("hello", cx));
     assert_eq!(ui.composer_text(), "hello");
+    ui.click("work-summary");
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        assert!(view.read(cx).view_focus_handle().is_focused(window));
+    });
+}
+
+/// As a turn's working folds, the highlight goes from a step in it to its
+/// header.
+#[test]
+fn the_highlight_goes_to_the_header_its_step_folds_behind() {
+    let mut ui = Harness::start("transcript-keys-fold", Script::default());
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send("background");
+    ui.wait_for_session("the process to run", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    // The daemon's own turn thinks and answers, then runs on until a steer.
+    ui.fake().finish_background(&SessionId::from("new-1"), 0);
+    ui.wait_until("its thought", |window, _, _| {
+        window.try_find("step-line").is_some()
+    });
+    tab_to(&mut ui, "transcript");
+    assert_eq!(highlighted(&mut ui).as_deref(), Some("step-line"));
+    ui.send_from_elsewhere("new-1", "thanks", Send::Steer);
+    ui.wait_for_session("the turn's end", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.frame();
+    assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-1"));
 }
 
 /// The row that folds cards opens to the first of them, and a card to its
@@ -104,7 +137,8 @@ fn cards_open_from_the_keyboard() {
 
 /// Page Up and Page Down in the composer scroll the transcript, over many
 /// short rows too, and back to its end; but in a text longer than the
-/// composer shows, they move through that.
+/// composer shows, they move through that. Enter opens no line they scrolled
+/// away, but brings the highlight to one on screen.
 #[test]
 fn page_keys_in_the_composer_scroll_the_transcript() {
     let script = Script {
@@ -156,4 +190,19 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
     press(&mut ui, "pageup");
     ui.settle();
     assert!(!scrolled(&mut ui), "the composer's own text scrolls");
+
+    tab_to(&mut ui, "transcript");
+    let last = |ui: &mut Harness| headers(ui).last().map(|(turn, _)| format!("worked-{turn}"));
+    let end = last(&mut ui);
+    assert_eq!(highlighted(&mut ui), end);
+    press(&mut ui, "pageup");
+    press(&mut ui, "pageup");
+    ui.settle();
+    let nearest = last(&mut ui);
+    assert_ne!(nearest, end);
+    press(&mut ui, "enter");
+    ui.settle();
+    assert_eq!(highlighted(&mut ui), nearest);
+    assert_in_view(&mut ui, "the nearest header");
+    ui.act(|window, _| assert!(!is_visible(window, "work-summary"), "nothing opens"));
 }

@@ -33,6 +33,7 @@ mod scroll;
 pub(crate) mod streaming;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
+use scroll::Scroll;
 use streaming::Release;
 mod viewport;
 mod web_icons;
@@ -388,6 +389,7 @@ struct Markdown {
 /// A session's transcript state. Flat arrays indexed by row, entry or turn.
 pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
+    scroll: Scroll,
     /// The keyboard's place in what folds.
     keys: Keys,
     timeline: Timeline,
@@ -496,13 +498,15 @@ impl Transcript {
         cx: &mut App,
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let scroll = Scroll::new(scroller.clone());
         Self {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             videos: video::Source::new(cwd, workspaces, cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
             sessions: HashMap::new(),
-            keys: Keys::new(scroller.clone(), cx),
+            keys: Keys::new(scroll.clone(), cx),
+            scroll,
             scroller,
             timeline: Timeline::default(),
             release: None,

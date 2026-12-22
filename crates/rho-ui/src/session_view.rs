@@ -3428,6 +3428,8 @@ impl SessionView {
                 .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
             .on_scroll(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
+            // The scrollbar and the jump button scroll too.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())
             .child(
@@ -3437,7 +3439,19 @@ impl SessionView {
                         .test_support()
                         .aria_label("Transcript")
                         .size_full()
-                        .child(scroller),
+                        .child(
+                            // A press that nothing in it takes brings the
+                            // keyboard to the view, not to the list, which
+                            // leaves it where it was.
+                            div()
+                                .size_full()
+                                .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                    if !window.default_prevented() {
+                                        window.focus(&this.focus_handle, cx);
+                                    }
+                                }))
+                                .child(scroller),
+                        ),
                     Self::row_key,
                     self.loading.drawn(&self.session).unwrap_or_default(),
                     window,

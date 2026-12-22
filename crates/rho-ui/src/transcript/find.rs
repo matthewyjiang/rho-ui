@@ -956,6 +956,7 @@ impl Transcript {
         let Some(row) = self.timeline.row_of(at.entry) else {
             return;
         };
+        self.let_scroll();
         let mut opened = row..row + 1;
         if let Some(turn) = self.timeline.turn_of(row) {
             let folds =

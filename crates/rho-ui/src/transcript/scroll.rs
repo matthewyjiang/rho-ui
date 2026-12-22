@@ -10,7 +10,7 @@ use gpui_kit::{
     Styled as _, Window,
 };
 
-use super::find::CLEAR;
+use super::{find::CLEAR, Transcript};
 use crate::scroll_keys::ScrollKey;
 
 /// The transcript's scroller, and where it last drew its items.
@@ -135,5 +135,24 @@ impl Scroll {
         } else if at.bottom() > view.bottom() - faded {
             self.by(at.bottom() - view.bottom() + clear, cx);
         }
+    }
+}
+
+impl Transcript {
+    /// Scrolls as `key` says.
+    pub(crate) fn scroll(&self, key: ScrollKey, window: &Window, cx: &mut App) {
+        self.let_scroll();
+        self.scroll.key(key, window, cx);
+    }
+
+    /// The scroller's item `item`, drawn as `row`, noting where.
+    pub(crate) fn note_item(&self, row: AnyElement, item: usize) -> Div {
+        self.scroll.note(row, item)
+    }
+
+    /// The transcript is about to be drawn anew.
+    pub(crate) fn redraws(&self) {
+        self.scroll.redraws();
+        self.keys.redraws();
     }
 }

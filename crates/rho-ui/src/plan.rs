@@ -97,6 +97,7 @@ impl RenderOnce for PlanList {
                             .xsmall()
                             .opacity(0.7),
                         )
+                        .aria_expanded(open)
                         .on_click(move |_, window, cx| on_toggle(window, cx)),
                 ),
             )

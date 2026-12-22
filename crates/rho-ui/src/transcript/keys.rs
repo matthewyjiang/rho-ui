@@ -4,13 +4,15 @@
 //! the rail and the row that folds cards are such lines; what else takes the
 //! keyboard, such as a reply's Copy, stays a Tab stop of its own.
 
-use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
-
-use gpui_kit::component::{message_scroller::MessageScrollerState, ElementExt as _};
-use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, ParentElement, StatefulInteractiveElement, Styled,
-    Window,
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+    time::Duration,
 };
+
+use gpui_kit::component::ElementExt as _;
+use gpui_kit::{App, Context, ParentElement, StatefulInteractiveElement, Styled, Window};
 use rho_ui_core::{Entry, Row};
 use web_time::Instant;
 
@@ -18,7 +20,6 @@ use super::{scroll::Scroll, Action, Transcript};
 use crate::{
     rail,
     row_keys::{RowCursor, RowKey},
-    scroll_keys::ScrollKey,
     work::{self, Fold, Step},
 };
 
@@ -39,15 +40,18 @@ enum Reveal {
 pub(crate) struct Keys {
     cursor: RowCursor<Action>,
     reveal: Rc<Cell<Reveal>>,
-    pub(super) scroll: Scroll,
+    /// The lines on screen as last drawn.
+    seen: Rc<RefCell<Vec<Action>>>,
+    scroll: Scroll,
 }
 
 impl Keys {
-    pub(super) fn new(scroller: Entity<MessageScrollerState>, cx: &App) -> Self {
+    pub(super) fn new(scroll: Scroll, cx: &App) -> Self {
         Self {
             cursor: RowCursor::new(cx),
             reveal: Rc::new(Cell::new(Reveal::No)),
-            scroll: Scroll::new(scroller),
+            seen: Rc::default(),
+            scroll,
         }
     }
 
@@ -58,40 +62,71 @@ impl Keys {
         E: StatefulInteractiveElement + ParentElement + Styled,
     {
         let line = self.cursor.mark(line, &action, cx);
-        if self.reveal.get() == Reveal::No || self.cursor.at() != Some(&action) {
-            return line;
-        }
-        let (reveal, scroll) = (Rc::clone(&self.reveal), self.scroll.clone());
+        let is_at = self.cursor.at() == Some(&action);
+        let (reveal, seen) = (Rc::clone(&self.reveal), Rc::clone(&self.seen));
+        let scroll = self.scroll.clone();
         line.on_prepaint(move |bounds, window, cx| {
-            let now = cx.background_executor().now();
-            if !matches!(reveal.get(), Reveal::Until(end) if now < end) {
-                reveal.set(Reveal::No);
+            if bounds.intersects(&window.content_mask().bounds) {
+                seen.borrow_mut().push(action);
             }
-            window.defer(cx, move |window, cx| scroll.show(bounds, window, cx));
+            if !is_at {
+                return;
+            }
+            let stays = match reveal.get() {
+                Reveal::No => return,
+                Reveal::Once => false,
+                Reveal::Until(end) => {
+                    if cx.background_executor().now() >= end {
+                        reveal.set(Reveal::No);
+                        return;
+                    }
+                    true
+                }
+            };
+            window.defer(cx, move |window, cx| {
+                scroll.show(bounds, window, cx);
+                if !stays {
+                    reveal.set(Reveal::No);
+                }
+            });
         })
+    }
+
+    /// The transcript is about to be drawn anew.
+    pub(super) fn redraws(&self) {
+        self.seen.borrow_mut().clear();
+    }
+
+    /// Whether `line` is on screen, or about to be.
+    fn is_seen(&self, line: Action) -> bool {
+        let coming = self.reveal.get() != Reveal::No && self.cursor.at() == Some(&line);
+        coming || self.seen.borrow().contains(&line)
     }
 }
 
 impl Transcript {
     /// The lines that open or fold, in the order they show.
     fn lines<'a>(&'a self, entries: &'a [Entry]) -> impl Iterator<Item = Action> + 'a {
-        (0..self.timeline.rows().len()).flat_map(|row| {
-            let mut lines = if self.is_folded_away(row, entries) {
-                Vec::new()
-            } else {
-                self.lines_of(row, entries)
-            };
-            let turn = self.timeline.turn_of(row);
-            lines.extend(
-                turn.filter(|&turn| {
-                    self.timeline.turns().get(turn) == Some(&row)
-                        && self.clock.is_finished(turn)
-                        && self.timeline.working(turn).is_some()
-                })
-                .map(|turn| Action::Worked { turn }),
-            );
-            lines
-        })
+        (0..self.timeline.rows().len()).flat_map(|row| self.lines_at(row, entries))
+    }
+
+    /// Those lines of row `row`, and of the turn's header under it.
+    fn lines_at(&self, row: usize, entries: &[Entry]) -> Vec<Action> {
+        let mut lines = if self.is_folded_away(row, entries) {
+            Vec::new()
+        } else {
+            self.lines_of(row, entries)
+        };
+        let turn = self.timeline.turn_of(row);
+        lines.extend(
+            turn.filter(|&turn| {
+                self.timeline.turns().get(turn) == Some(&row)
+                    && self.clock.is_finished(turn)
+                    && self.timeline.working(turn).is_some()
+            })
+            .map(|turn| Action::Worked { turn }),
+        );
+        lines
     }
 
     /// The lines row `row` draws that open or fold.
@@ -142,15 +177,20 @@ impl Transcript {
         }
     }
 
+    /// The row that shows `line`, if it is still one of the lines.
+    fn shown_row(&self, line: Action, entries: &[Entry]) -> Option<usize> {
+        let row = self.line_row(line)?;
+        let mut rows = match line {
+            // Named by its run's first card, it shows where that folds.
+            Action::Unfold { .. } => self.run_of(row, entries),
+            _ => row..row + 1,
+        };
+        rows.find(|&row| self.lines_at(row, entries).contains(&line))
+    }
+
     /// The scroller's item `line` is in.
     fn line_item(&self, line: Action, entries: &[Entry]) -> Option<usize> {
-        let mut row = self.line_row(line)?;
-        if matches!(line, Action::Unfold { .. }) {
-            // Named by its run's first card, it shows where that folds.
-            row = self
-                .run_of(row, entries)
-                .find(|&row| self.card_line(row, entries) == Some(line))?;
-        }
+        let row = self.shown_row(line, entries)?;
         let Range { start, end } = self.items.borrow().of(row..row + 1);
         // A turn's header is under the last part of its prompt.
         Some(match line {
@@ -175,46 +215,65 @@ impl Transcript {
         self.keys.cursor.list(element, act, window, cx)
     }
 
-    /// Shows the highlight while the list has the keyboard. As the list gets
-    /// it, the highlight stays on its line if that is on screen, or else
-    /// goes to the last one that is, nearest the prompt, so Tab past the
-    /// transcript doesn't scroll it.
+    /// Shows the highlight while the list has the keyboard: as the list gets
+    /// it, on a line on screen, so Tab past the transcript doesn't scroll it.
+    /// If its line goes, as when a turn finished and folded, the highlight
+    /// goes to the one that folds it, or the one above.
     pub(crate) fn follow_keyboard(&mut self, entries: &[Entry], window: &Window, cx: &mut App) {
-        if !self.keys.cursor.follow_keyboard(None, window) {
+        let arrived = self.keys.cursor.follow_keyboard(None, window);
+        if !self.keys.cursor.has_keyboard() {
             return;
         }
+        if let Some(&at) = self.keys.cursor.at() {
+            if self.shown_row(at, entries).is_none() {
+                let lines: Vec<_> = self.lines(entries).collect();
+                let row = self.line_row(at);
+                let above = lines.partition_point(|&line| self.line_row(line) <= row);
+                self.keys.cursor.go_to(above.saturating_sub(1), &lines);
+            }
+        }
+        if arrived {
+            self.stay_on_screen(entries, cx);
+        }
+    }
+
+    /// Goes to the last line on screen, nearest the prompt, unless the
+    /// highlighted one is. Says whether it went.
+    fn stay_on_screen(&mut self, entries: &[Entry], cx: &mut App) -> bool {
+        if self
+            .keys
+            .cursor
+            .at()
+            .is_some_and(|&at| self.keys.is_seen(at))
+        {
+            return false;
+        }
         let lines: Vec<_> = self.lines(entries).collect();
-        let items: Vec<_> = lines
+        let last = self.scroll.last();
+        let ix = lines
             .iter()
-            .map(|&line| self.line_item(line, entries))
-            .collect();
-        let scroll = &self.keys.scroll;
-        let shown = |item: &Option<usize>| item.is_some_and(|item| scroll.on_screen(item));
-        let at = self.keys.cursor.at();
-        let kept = lines.iter().position(|line| Some(line) == at);
-        let ix = kept
-            .filter(|&ix| shown(&items[ix]))
-            .or_else(|| items.iter().rposition(shown))
-            .or_else(|| items.iter().rposition(|item| *item <= scroll.last()))
+            .rposition(|&line| self.keys.is_seen(line))
+            .or_else(|| {
+                lines
+                    .iter()
+                    .rposition(|&line| self.line_item(line, entries) <= last)
+            })
             .unwrap_or(0);
         self.keys.cursor.go_to(ix, &lines);
         self.reveal_line(Reveal::Once, entries, cx);
+        true
     }
 
     /// Goes to the line before or after, or gives what a click on this one
-    /// asks for. If the line is gone, as when its turn finished and folded,
-    /// it only goes to the one that folds it, or the one above.
+    /// asks for. With this one scrolled away, it only goes to one on screen.
     pub(crate) fn walk(&mut self, key: RowKey, entries: &[Entry], cx: &mut App) -> Option<Action> {
-        let lines: Vec<_> = self.lines(entries).collect();
-        let at = *self.keys.cursor.at()?;
-        let Some(ix) = lines.iter().position(|line| *line == at) else {
-            let row = self.line_row(at);
-            let above = lines.partition_point(|&line| self.line_row(line) <= row);
-            self.keys.cursor.go_to(above.saturating_sub(1), &lines);
-            self.reveal_line(Reveal::Once, entries, cx);
+        if self.stay_on_screen(entries, cx) {
             return None;
-        };
-        self.keys.cursor.go_to(ix, &lines);
+        }
+        let at = *self.keys.cursor.at()?;
+        let lines: Vec<_> = self.lines(entries).collect();
+        // Older rows may have moved it.
+        self.keys.cursor.follow(&lines);
         match key {
             RowKey::Previous => self.keys.cursor.previous(&lines),
             RowKey::Next => self.keys.cursor.next(&lines),
@@ -260,8 +319,8 @@ impl Transcript {
         };
         self.keys.reveal.set(reveal);
         let item = self.line_item(line, entries);
-        if let Some(item) = item.filter(|&item| !self.keys.scroll.on_screen(item)) {
-            self.keys.scroll.to_item(item, cx);
+        if let Some(item) = item.filter(|&item| !self.scroll.on_screen(item)) {
+            self.scroll.to_item(item, cx);
         }
     }
 
@@ -289,21 +348,5 @@ impl Transcript {
         };
         // Its place is found again as a key is pressed.
         self.keys.cursor.set(Some((0, line)));
-    }
-
-    /// Scrolls as `key` says.
-    pub(crate) fn scroll(&self, key: ScrollKey, window: &Window, cx: &mut App) {
-        self.let_scroll();
-        self.keys.scroll.key(key, window, cx);
-    }
-
-    /// The scroller's item `item`, drawn as `row`, noting where.
-    pub(crate) fn note_item(&self, row: AnyElement, item: usize) -> Div {
-        self.keys.scroll.note(row, item)
-    }
-
-    /// The transcript is drawn anew.
-    pub(crate) fn redraws(&self) {
-        self.keys.scroll.redraws();
     }
 }

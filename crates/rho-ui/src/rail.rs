@@ -566,7 +566,10 @@ impl CardRows<'_> {
                 cx,
             );
             let row = match &toggle {
-                Toggle::Shut(_) | Toggle::Open(_) if first => keys.mark(row, action, cx),
+                Toggle::Shut(_) | Toggle::Open(_) if first => {
+                    let row = row.aria_expanded(matches!(toggle, Toggle::Open(_)));
+                    keys.mark(row, action, cx)
+                }
                 _ => row,
             };
             let line_ends = Ends {

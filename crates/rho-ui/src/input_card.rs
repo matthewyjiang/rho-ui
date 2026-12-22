@@ -1295,9 +1295,10 @@ impl Render for InputCard {
             })
             .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
                 let shown = this.middle.scroll.bounds().size.height;
-                if this.middle.scroll_by(key.distance(shown, window)) {
+                if !this.minimized() && this.middle.scroll_by(key.distance(shown, window)) {
                     cx.notify();
-                } else {
+                } else if matches!(key, ScrollKey::PageUp | ScrollKey::PageDown) {
+                    // The transcript's.
                     cx.propagate();
                 }
             }))
