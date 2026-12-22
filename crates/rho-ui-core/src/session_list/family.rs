@@ -4,7 +4,7 @@
 //! Agents. A delegated subagent never gets its own sidebar row. A subagent
 //! whose parent is missing counts nowhere.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{Kind, PromptedBy, SessionKey};
 
@@ -53,13 +53,6 @@ pub struct FamilyMarks {
     pub(super) rest: Shelf,
     /// The starter has a saved session to move, its own or a holder's child.
     movable: bool,
-}
-
-impl FamilyMarks {
-    /// Whether any session of the family needs the user.
-    pub fn asks(&self) -> bool {
-        self.rank.attention == Attention::Asks
-    }
 }
 
 /// Whom the end of a row's last turn is news to ([`Row::audience`]).
@@ -323,6 +316,17 @@ impl SessionList {
     /// active shelf without that lead, as of the last rebuild.
     pub fn lead_left_out(&self, id: &SessionKey) -> Option<&Row> {
         self.left_out.get(id).map(|&ix| &self.rows[ix])
+    }
+
+    /// The main sessions ([`Self::main_session`]) of the sessions `picks`
+    /// picks, each once.
+    pub fn main_sessions_of(&self, picks: impl Fn(&Row) -> bool) -> Vec<&Row> {
+        let families = Families::of(&self.rows);
+        let tops: BTreeSet<usize> = (self.rows.iter().enumerate())
+            .filter(|(_, row)| row.listed() && picks(row))
+            .map(|(ix, _)| families.starter(ix).unwrap_or(ix))
+            .collect();
+        tops.into_iter().map(|ix| &self.rows[ix]).collect()
     }
 
     /// Puts session `id` on screen, or none.
@@ -960,7 +964,12 @@ mod tests {
         assert_eq!(list.only_request(&id("plain")), Some(&id("sub")));
         let asks = |text: &str| list.lead_tree(&id(text)).expect("a lead").asks.len();
         let row = list.row(&id("first")).expect("listed");
-        assert!(!matches!(row.family, Family::Top(marks) if marks.asks()));
+        let asking = |row: &Row| row.attention() == Attention::Asks;
+        assert!(!asking(row));
+        assert!(list
+            .main_sessions_of(asking)
+            .iter()
+            .all(|main| main.id != id("first")));
         assert_eq!(asks("first"), 0);
         let children = |text: &str| -> Vec<SessionKey> {
             let parent = id(text);

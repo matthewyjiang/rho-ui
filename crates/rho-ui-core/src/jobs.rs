@@ -81,6 +81,18 @@ pub struct LastTurn {
 }
 
 impl LastTurn {
+    /// Whether a person is behind it, and waits on what it answers.
+    pub fn is_persons(&self) -> bool {
+        self.prompted_by == Some(PromptedBy::Person)
+    }
+
+    /// Whether its daemon says that no person is behind it, in a kind this
+    /// core knows or not. A person's turn stays theirs, so after one this
+    /// is another turn.
+    pub fn is_anothers(&self) -> bool {
+        self.prompted_by.is_some_and(|by| by != PromptedBy::Person)
+    }
+
     fn of(job: &JobSummary) -> Self {
         let failed = match job.state {
             JobState::Failed | JobState::TimedOut => true,

@@ -77,14 +77,9 @@ fn calls_as<'a>(sidebar: &'a SidebarView, id: &SessionKey, call: Call) -> Option
 /// How many main sessions want the user, for themselves or for one under
 /// them.
 fn count(sidebar: &SidebarView) -> usize {
-    let main_sessions: HashSet<&SessionKey> = sidebar
-        .rows()
-        .filter(|row| row.shelf == Shelf::Active && !row.away())
-        .filter(|row| Look::at(row).wants().is_some())
-        .filter_map(|row| sidebar.list().main_session(&row.id))
-        .map(|main| &main.id)
-        .collect();
-    main_sessions.len()
+    let wants =
+        |row: &Row| row.shelf == Shelf::Active && !row.away() && Look::at(row).wants().is_some();
+    sidebar.list().main_sessions_of(wants).len()
 }
 
 impl RhoApp {
@@ -152,8 +147,11 @@ impl RhoApp {
             else {
                 continue;
             };
-            let stands = news.stands(Look::at(row)) && sends.sends(news.call);
-            if stands && listed.insert(&called_as.id) {
+            if !news.stands(Look::at(row)) {
+                self.attention.watch.not_told(&id);
+                continue;
+            }
+            if sends.sends(news.call) && listed.insert(&called_as.id) {
                 called.push(Called {
                     row: row.element_id.as_ref().into(),
                     title: called_as.title().into(),

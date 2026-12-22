@@ -1274,6 +1274,7 @@ impl RhoApp {
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_jobs(machine, active, &jobs.children, cx);
         });
+        self.prs.update(cx, |prs, cx| prs.work_changed(machine, cx));
         self.sessions_changed(machine, cx);
         true
     }
@@ -3857,7 +3858,7 @@ impl RhoApp {
             cx.observe_global_in::<Settings>(window, |_, window, cx| {
                 window_chrome::place_traffic_lights(window, cx);
             }),
-            // Pull requests wait while the window is unfocused, and
+            // Pull requests mostly wait while the window is unfocused, and
             // notifications are sent only then.
             cx.observe_window_activation(window, |this, window, cx| {
                 let focus = Focus::of(window);

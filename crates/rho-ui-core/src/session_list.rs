@@ -31,7 +31,7 @@ use web_time::Instant;
 
 use crate::{
     Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place,
-    PromptedBy, QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark,
+    QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark,
 };
 
 mod family;
@@ -493,9 +493,7 @@ impl Row {
             Activity::Ended(end) => Some(Status::Ended(end)),
             Activity::Idle => match self.ended {
                 Ended::Failed { .. } => Some(Status::Failed),
-                Ended::Done if self.last_turn.prompted_by == Some(PromptedBy::Person) => {
-                    Some(Status::Done)
-                }
+                Ended::Done if self.last_turn.is_persons() => Some(Status::Done),
                 _ if self.watching => Some(Status::Watching),
                 Ended::Done => Some(Status::Done),
                 Ended::Nothing => None,
@@ -2292,7 +2290,7 @@ mod tests {
         // Unless a person waits on the turn that ended.
         let mut turns = ended(&["done", "working"]);
         for turn in turns.values_mut() {
-            turn.prompted_by = Some(PromptedBy::Person);
+            turn.prompted_by = Some(crate::PromptedBy::Person);
         }
         list.set_last_turns(&here(), turns);
         rebuild_watching(&mut list, 21, &["working"]);

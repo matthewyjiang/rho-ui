@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{App, SharedString, SystemNotification};
-use rho_ui_core::{LastTurn, PromptedBy};
+use rho_ui_core::LastTurn;
 
 use crate::{
     machines::{MachineId, SessionKey},
@@ -90,6 +90,9 @@ pub(crate) struct Look {
     /// Whom its turn's end is news to.
     audience: Audience,
     turn: LastTurn,
+    /// No turn runs, but work its last one started does, whose result a
+    /// later turn gives.
+    background: bool,
 }
 
 impl Look {
@@ -98,6 +101,7 @@ impl Look {
             says: Call::said_by(row),
             audience: row.audience(),
             turn: row.last_turn,
+            background: row.status() == Some(Status::Background),
         }
     }
 
@@ -118,21 +122,6 @@ impl Look {
             .seen
             .turn_ended_at_ms
             .filter(|_| ended && self.audience != Audience::PersonLater)
-    }
-
-    /// Whether a turn a person is behind is under way.
-    fn person_waits(self) -> bool {
-        self.turn.prompted_by == Some(PromptedBy::Person)
-            && self.turn.seen.turn_ended_at_ms.is_none()
-    }
-
-    /// Whether its turn is one no person is behind, as its daemon says. A
-    /// turn that is a person's stays one, so after one this is another.
-    fn is_of_agents_turn(self) -> bool {
-        matches!(
-            self.turn.prompted_by,
-            Some(PromptedBy::Agent | PromptedBy::Rho)
-        )
     }
 }
 
@@ -155,7 +144,7 @@ enum Turn {
 impl News {
     /// Whether it is still news once its session looks like `look`.
     pub(crate) fn stands(self, look: Look) -> bool {
-        look.wants() == Some(self.call) || (self.turn == Turn::Persons && look.is_of_agents_turn())
+        look.wants() == Some(self.call) || (self.turn == Turn::Persons && look.turn.is_anothers())
     }
 }
 
@@ -190,6 +179,17 @@ impl Known {
                 .or_else(|| before.and_then(|before| before.dealt_with)),
         }
     }
+
+    /// Whether a person waits on its turn, which runs, or ended and no row
+    /// said so: an open session's row works on the next turn before its
+    /// daemon's jobs say who is behind that one.
+    fn person_waits(&self) -> bool {
+        let LastTurn { seen, .. } = self.look.turn;
+        let untold = seen.ended_unseen() && seen.turn_ended_at_ms != self.dealt_with;
+        self.look.turn.is_persons()
+            && !self.look.background
+            && (seen.turn_ended_at_ms.is_none() || untold)
+    }
 }
 
 impl Watch {
@@ -210,7 +210,16 @@ impl Watch {
             {
                 calls.push((id.clone(), news));
             }
-            next.insert(id.clone(), Known::new(look, before));
+            let known = if self.primed.contains(&id.machine) {
+                Known::new(look, before)
+            } else {
+                // What a lost connection leaves of its rows deals with nothing.
+                Known {
+                    look,
+                    dealt_with: before.and_then(|before| before.dealt_with),
+                }
+            };
+            next.insert(id.clone(), known);
         }
         self.last = next;
         calls
@@ -230,7 +239,7 @@ impl Watch {
             None => false,
         };
         if let Some(call) = wants.filter(|_| started) {
-            let persons = look.turn.prompted_by == Some(PromptedBy::Person);
+            let persons = look.turn.is_persons();
             let turn = if persons && call != Call::NeedsYou {
                 Turn::Persons
             } else {
@@ -239,12 +248,23 @@ impl Watch {
             return Some(News { call, turn });
         }
         // The next turn started before any look at the user's ended one.
-        let overtaken =
-            before.is_some_and(|before| before.look.person_waits()) && look.is_of_agents_turn();
+        let overtaken = before.is_some_and(Known::person_waits) && look.turn.is_anothers();
         overtaken.then_some(News {
             call: Call::Done,
             turn: Turn::Persons,
         })
+    }
+
+    /// Session `id`'s turn's end, which called, was not told, as a session
+    /// under it is under way again: it calls once none is.
+    pub(crate) fn not_told(&mut self, id: &SessionKey) {
+        if let Some(known) = self
+            .last
+            .get_mut(id)
+            .filter(|known| known.look.audience == Audience::PersonLater)
+        {
+            known.dealt_with = None;
+        }
     }
 
     /// Whether `machine`'s sessions call.
@@ -388,7 +408,7 @@ impl Notifier {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::SessionSeen;
+    use rho_ui_core::{PromptedBy, SessionSeen};
 
     use super::*;
 
@@ -413,6 +433,7 @@ mod tests {
             says,
             audience,
             turn,
+            background: false,
         }
     }
 
@@ -538,6 +559,20 @@ mod tests {
                 &[&[], &["a Done"], &[]],
             ),
             (
+                "an open session works on the next turn before the jobs say so",
+                &[
+                    &[("local", "a", works(PromptedBy::Person))],
+                    &[(
+                        "local",
+                        "a",
+                        look(None, Some(PromptedBy::Person), Some(1), Person),
+                    )],
+                    &[("local", "a", works(PromptedBy::Unknown))],
+                ],
+                0,
+                &[&[], &[], &["a Done"]],
+            ),
+            (
                 "a report's turn starts after the person's ended",
                 &[
                     &[("local", "a", works(PromptedBy::Person))],
@@ -555,6 +590,22 @@ mod tests {
                 .collect();
             assert_eq!(calls(steps, prime_box), want, "{case}");
         }
+    }
+
+    /// A lead's end that called as its last worker rested, but wasn't told
+    /// as another started first, calls once that one rests.
+    #[test]
+    fn an_end_not_told_calls_again() {
+        let id = key("local", "a");
+        let mut watch = Watch::default();
+        watch.prime(&id.machine, []);
+        let calls = |watch: &mut Watch, look| watch.update([(&id, look)]).len();
+        let ended = |audience| done(PromptedBy::Agent, 1, audience);
+        assert_eq!(calls(&mut watch, ended(Audience::PersonLater)), 0);
+        assert_eq!(calls(&mut watch, ended(Audience::Person)), 1);
+        assert_eq!(calls(&mut watch, ended(Audience::PersonLater)), 0);
+        watch.not_told(&id);
+        assert_eq!(calls(&mut watch, ended(Audience::Person)), 1);
     }
 
     /// A burst is one notification: it opens the first session that needs
