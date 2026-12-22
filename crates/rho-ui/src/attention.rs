@@ -672,7 +672,7 @@ mod tests {
                 background: left_work,
                 ..ended
             };
-            assert!(watch.update([(&id, ends)]).is_empty());
+            assert_eq!(watch.update([(&id, ends)]), []);
             let calls = watch.update([(&id, ended)]);
             let [(_, news)] = calls.as_slice() else {
                 panic!("one call: {calls:?}");
