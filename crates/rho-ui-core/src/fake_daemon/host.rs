@@ -283,10 +283,16 @@ impl HostService for Fake {
         _: Caller,
         _: rho_protocol::GuestStatusParams,
     ) -> Result<rho_protocol::GuestStatusResponse, RpcError> {
-        self.lock()
+        let mut state = self.lock();
+        let pack = state.host.rho_home.join("guest/rho-ui-guest-v1.zip");
+        let status = state
             .guest
-            .clone()
-            .ok_or_else(|| failed("Guest hosting not advertised"))
+            .as_mut()
+            .ok_or_else(|| failed("Guest hosting not advertised"))?;
+        if std::fs::read(pack).is_ok_and(|pack| pack != REFUSED_PACK) {
+            status.pack_error = None;
+        }
+        Ok(status.clone())
     }
 
     async fn guest_create(
@@ -620,6 +626,9 @@ impl super::FakeDaemon {
         grant.session = rho_protocol::SessionId::new("another");
     }
 }
+
+/// A guest pack the fake daemon can't use: it takes any other.
+pub const REFUSED_PACK: &[u8] = b"refused";
 
 pub(super) fn guest_status(pack: Result<(), &str>) -> rho_protocol::GuestStatusResponse {
     rho_protocol::GuestStatusResponse::new(None, pack.err().map(str::to_owned))

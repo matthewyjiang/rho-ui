@@ -486,7 +486,7 @@ use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{HostMethods, OLDER_RHO, RHO_WITHOUT_SHELL};
+pub use host::{HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_SHELL};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -750,7 +750,8 @@ fn endpoint_of(rho_home: &Path) -> PathBuf {
 pub struct Script {
     /// Conversation downloads.
     pub exports: export::Exports,
-    /// Advertise guest management. `None` models an earlier daemon.
+    /// Advertise guest management. `None` models an earlier daemon. `Err`
+    /// is why sharing can't start until its rho home has a guest pack.
     pub guest: Option<Result<(), &'static str>>,
     /// Turns that attaching to "old" replays after its one message.
     pub replay_turns: usize,
