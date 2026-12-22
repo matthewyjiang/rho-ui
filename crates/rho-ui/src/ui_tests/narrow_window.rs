@@ -1,5 +1,5 @@
-//! A window under 720 px wide, as a phone's: the sidebar
-//! and the right panel lie over the page.
+//! A window under 720 px wide, as a phone's: the sidebar and the right panel
+//! lie over the page, and Settings shows its list, then a page.
 
 use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
 
@@ -166,4 +166,111 @@ fn a_tap_closes_a_failure_that_fits_a_narrow_window() {
     }
     ui.settle();
     assert_eq!(count(&mut ui), 0);
+}
+
+/// Whether the element is drawn within the dialog's width.
+fn is_in_settings(window: &Window, id: &'static str) -> bool {
+    let dialog = window.find("settings-view").bounds();
+    let shown = window.find(id).bounds();
+    is_visible(window, id) && shown.left() >= dialog.left() && shown.right() <= dialog.right()
+}
+
+/// Settings shows its list of pages, then the page picked, whose controls
+/// fit, and the way back; a search keeps to the list until a page is picked.
+#[test]
+fn settings_shows_the_list_then_the_page_in_a_narrow_window() {
+    let mut ui = start("narrow-settings");
+    ui.click("open-settings");
+    ui.settle();
+    let rows = |ui: &mut Harness, page: &str| {
+        let mut rows = 0;
+        ui.act(|window, _| {
+            rows = window
+                .find_all_by_label(page)
+                .into_iter()
+                .filter(|row| row.visible() && row.path().contains(&"sidebar-item".into()))
+                .count();
+        });
+        rows
+    };
+    assert_eq!(rows(&mut ui, "Appearance"), 1);
+    assert!(!shows(&mut ui, "setting-ui-font") && !shows(&mut ui, "settings-back"));
+    shots(&mut ui, "list");
+
+    open_settings_page(&mut ui, "Appearance");
+    ui.settle();
+    assert_eq!(rows(&mut ui, "Appearance"), 0, "the page has the dialog");
+    ui.act(|window, _| {
+        for id in ["change-dark-theme", "setting-ui-font", "settings-back"] {
+            assert!(is_in_settings(window, id), "{id} leaves the dialog");
+        }
+    });
+    shots(&mut ui, "appearance");
+
+    ui.click("settings-back");
+    ui.settle();
+    open_settings_page(&mut ui, "Notifications");
+    ui.settle();
+    shots(&mut ui, "notifications");
+    ui.click("settings-back");
+    ui.settle();
+    open_settings_page(&mut ui, "Machines");
+    ui.settle();
+    ui.act(|window, _| {
+        for id in ["machines-add", "machines-pair", "machine-row-local"] {
+            assert!(is_in_settings(window, id), "{id} leaves the dialog");
+        }
+    });
+    shots(&mut ui, "machines");
+
+    ui.click("settings-back");
+    ui.settle();
+    open_settings_page(&mut ui, "Plugins");
+    ui.settle();
+    ui.act(|window, _| {
+        for id in ["settings-scope", "configured-project"] {
+            assert!(is_in_settings(window, id), "{id} leaves the dialog");
+        }
+    });
+    shots(&mut ui, "plugins");
+
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.settle();
+    ui.act(|window, cx| window.input("code font", cx));
+    ui.settle();
+    assert_eq!(rows(&mut ui, "Plugins"), 0, "the search has the keyboard");
+    assert_eq!(rows(&mut ui, "Appearance"), 1, "a search keeps the list");
+    open_settings_page(&mut ui, "Appearance");
+    ui.settle();
+    assert!(shows(&mut ui, "setting-code-font"));
+}
+
+/// A page's machine and project keep to their row under its title, the
+/// machine's name giving way.
+#[test]
+fn a_narrow_settings_page_has_room_for_its_machine_and_project() {
+    let (local, remote) = (
+        FakeDaemon::start(Script::default()),
+        FakeDaemon::start(Script::default()),
+    );
+    let mut ui = super::machine_links::open_machines(
+        "narrow-settings-tools",
+        &local,
+        &[("box", Some(&remote))],
+        size(px(1200.), px(800.)),
+        StateDb::in_memory(),
+    );
+    scale_window(&mut ui, 100, (360., 740.));
+    // The page picked in the wide window is still open.
+    ui.click("settings-back");
+    ui.settle();
+    open_settings_page(&mut ui, "Agents");
+    ui.settle();
+    ui.act(|window, _| {
+        let machine = window.find("machine-picker-machine").bounds();
+        let project = window.find("configured-project").bounds();
+        assert!(machine.right() <= project.left(), "{machine:?} {project:?}");
+        assert!(is_in_settings(window, "configured-project"));
+    });
+    shots(&mut ui, "agents");
 }

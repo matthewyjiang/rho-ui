@@ -15,9 +15,11 @@ use gpui_kit::{
     Window,
 };
 
+use crate::window_fit::Room;
+
 /// One row: its title, with any description under it, on the leading side,
 /// and its control on the trailing side, or under them once
-/// [`Self::vertical`]. Kit's `SettingItem`, outside a settings page.
+/// [`Self::vertical`] and in a narrow window. Kit's `SettingItem`, outside a settings page.
 #[derive(IntoElement)]
 pub(super) struct Row {
     title: SharedString,
@@ -59,11 +61,12 @@ impl Row {
 }
 
 impl RenderOnce for Row {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let vertical = self.vertical || Room::of(window) == Room::Page;
         let text = v_flex()
             .map(|this| {
-                if self.vertical {
+                if vertical {
                     this.w_full()
                 } else {
                     // The inspector is narrower than a settings page: the
@@ -75,7 +78,7 @@ impl RenderOnce for Row {
             .when_some(self.description, |this, description| {
                 this.child(div().text_sm().text_color(muted).child(description))
             });
-        let row = if self.vertical {
+        let row = if vertical {
             v_flex()
         } else {
             h_flex().justify_between()
@@ -84,7 +87,11 @@ impl RenderOnce for Row {
             .gap_3()
             .when(self.disabled, |this| this.opacity(0.5))
             .child(text)
-            .child(div().flex_shrink_0().child(self.control))
+            .child(
+                div()
+                    .when(!vertical, gpui_kit::Styled::flex_shrink_0)
+                    .child(self.control),
+            )
     }
 }
 

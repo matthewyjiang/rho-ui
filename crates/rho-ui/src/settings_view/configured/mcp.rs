@@ -155,7 +155,7 @@ fn empty(machine: &str, target: Option<edit::Where>) -> SettingItem {
             .children(
                 target
                     .as_ref()
-                    .map(|target| actions::buttons(target, options.size())),
+                    .map(|target| actions::buttons(target, options.size()).justify_center()),
             )
     })
     .keywords(keywords.into_iter().flatten())

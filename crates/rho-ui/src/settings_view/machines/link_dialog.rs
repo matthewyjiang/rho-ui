@@ -26,9 +26,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{link_machines, Daemon, Grant, LinkError, LinkSide, MeshError};
 
@@ -411,7 +411,6 @@ impl Render for LinkDialog {
                     )
                     .child(opened_on(confirm, &self.confirm, window, cx)),
             )
-            .min_w(rems(20.))
     }
 }
 

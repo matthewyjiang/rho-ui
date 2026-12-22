@@ -18,7 +18,6 @@ pub(super) mod form;
 mod hooks;
 mod mcp;
 
-use gpui_kit::Focusable as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -31,6 +30,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     Disableable as _, IconName, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -38,8 +38,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, outdated_item, status_mark, unreachable_item, value,
-    Mark, SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, narrow::menu_width, outdated_item, status_mark,
+    unreachable_item, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -47,6 +47,7 @@ use crate::{
     mcp_status::McpStatus,
     projects::Projects,
     session_view::SessionView,
+    window_fit::Room,
     workspaces::{tilde, Workspaces},
 };
 
@@ -385,6 +386,10 @@ struct ProjectPicker {
     _subscription: Subscription,
 }
 
+/// The project picker's width in a narrow window before it grows: enough for
+/// "No project" and its caret.
+const PROJECT_REMS: f32 = 7.;
+
 /// The picker of the project to read for, among `machine`'s projects,
 /// set to `workspace`; "No project" shows only user settings.
 fn project_picker(
@@ -442,7 +447,7 @@ fn project_picker(
                     if let SelectEvent::Confirm(Some(path)) = event {
                         let _ = view.update(cx, |this, cx| {
                             this.pick_configured_project(path.clone(), cx);
-                            window.focus(&this.panel.focus_handle(cx), cx);
+                            this.focus_view(window, cx);
                         });
                     }
                 },
@@ -472,11 +477,16 @@ fn project_picker(
             });
         }
         div()
-            .w(rems(CONTROL_REMS))
+            .min_w_0()
+            .map(|this| match Room::of(window) {
+                Room::Sides => this.w(rems(CONTROL_REMS)).max_w_full(),
+                // On the machine's line, it takes the room the name leaves.
+                Room::Page => this.flex_basis(rems(PROJECT_REMS)).flex_grow(1.),
+            })
             .child(
                 Select::new(&state)
                     .id("configured-project")
-                    .menu_width(rems(31.25))
+                    .menu_width(menu_width(31.25, window))
                     .accessibility_label("Project")
                     .search_placeholder("Find a project…")
                     .small(),
