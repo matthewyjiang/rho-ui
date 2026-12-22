@@ -247,6 +247,31 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
     );
 }
 
+/// A host that hangs up once it refused enough keys, as sshd does at its
+/// `MaxAuthTries`, refused the user: an app that tried again would spend
+/// all of the host's tries each time. A link that breaks after a refusal
+/// is still worth trying again.
+#[cfg(unix)]
+#[test]
+fn a_host_that_hangs_up_on_refused_keys_is_told_from_a_broken_link() {
+    use rho_ui_core::Redial;
+
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let fail = |sshd: &FakeSshd| {
+        let target = sshd.target_with(HostKey::Known, &[ClientKey::Refused, ClientKey::Accepted]);
+        block_on(Daemon::connect(DaemonTarget::Ssh(target)))
+            .map(|_| ())
+            .expect_err("the connection ended before the second key was taken")
+    };
+    let refused = fail(&FakeSshd::start_allowing(home.path(), 1));
+    assert_eq!(refused.redial(), Redial::Stop, "{refused:?}");
+
+    let sshd = FakeSshd::start(home.path());
+    sshd.cut_at_offer(2);
+    let broken = fail(&sshd);
+    assert_eq!(broken.redial(), Redial::Again, "{broken:?}");
+}
+
 /// A script given up on before sshd confirms its session channel, as each
 /// key typed in the project search gives up the last one's folder lookup,
 /// still closes the channel once it opens. Left open, each would hold one

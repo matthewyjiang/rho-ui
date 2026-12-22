@@ -12,7 +12,6 @@ mod view;
 
 use std::cell::Cell;
 
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     button::Button,
     dialog::DialogEntrance,
@@ -32,6 +31,7 @@ use rho_ui_core::{
 };
 
 use super::{HooksPage, EVENTS};
+use crate::failure;
 use crate::settings_view::configured::form::Tried;
 use crate::{
     configured::{Configured, Outcome},
@@ -410,10 +410,7 @@ impl HookForm {
                     }
                     Outcome::Failed(why) if this.closed => {
                         // The dialog is gone; say it somewhere.
-                        window.push_notification(
-                            Notification::error(why).title("Couldn't save the hook"),
-                            cx,
-                        );
+                        failure::tell("Couldn't save the hook", why, window, cx);
                     }
                     Outcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
                 }

@@ -273,7 +273,8 @@ impl SidebarView {
             };
             // As the footer has it (`render_connection`): what a machine
             // refused is the user's to fix, asleep or not.
-            let cant_reach = outage.is_some() || matches!(status, MachineStatus::Failed(_));
+            let cant_reach = outage.is_some()
+                || matches!(status, MachineStatus::Offline(_) | MachineStatus::Failed(_));
             let asleep = matches!(elsewhere::presence(machines, id, cx), Presence::Asleep(_));
             let without_rho = outage.is_none()
                 && matches!(

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::component::{notification::Notification, WindowExt as _};
 use gpui_kit::{App, AppContext as _, Global, Window};
+
+use crate::failure;
 
 /// Where [`hand`] sends things: the desktop, except in UI tests, which
 /// also keep the copies they open out of the user's cache.
@@ -80,8 +81,11 @@ pub(crate) fn hand_file(path: &str, act: FileAct, window: &mut Window, cx: &mut 
                     let name = path
                         .file_name()
                         .map_or_default(|name| name.to_string_lossy());
-                    let gone = Notification::error(format!("{name} no longer exists."));
-                    window.push_notification(gone, cx);
+                    let title = match act {
+                        FileAct::Open => format!("Couldn't open {name}"),
+                        FileAct::Show => format!("Couldn't show {name}"),
+                    };
+                    failure::tell(title, "It no longer exists.", window, cx);
                     return;
                 }
                 let handed = match act {

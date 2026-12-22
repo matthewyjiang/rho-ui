@@ -31,7 +31,6 @@ use gpui_kit::component::{
     kbd::Kbd,
     list::{List, ListEvent, ListItem, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    notification::Notification,
     scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
@@ -50,10 +49,13 @@ mod list;
 
 use list::{message, Contents, FolderList, Mark};
 
+use crate::failure;
 use crate::{
     design::{self, pill, space, Pill as _},
     folders::{self, PathStyle, Subfolder},
-    machines::{self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place},
+    machines::{
+        self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place, Unreached,
+    },
     repo,
     workspaces::{self, Workspaces},
 };
@@ -212,10 +214,7 @@ pub(crate) fn open(
     let Some(start) = start else {
         let why = machines::unreachable_note(machines.read(cx), &machine)
             .unwrap_or_else(|| "The machine didn't report its home folder.".to_owned());
-        window.push_notification(
-            Notification::error(why).title("Couldn't browse folders"),
-            cx,
-        );
+        failure::tell("Couldn't browse folders", why, window, cx);
         return;
     };
     let view = cx.new(|cx| {
@@ -1038,16 +1037,16 @@ impl FolderChooser {
         let entity = self.machines.clone();
         let action = DaemonAction::Connect(self.machine.clone());
         let label = self.machines.read(cx).label(&self.machine);
-        // The note leads with what its title says; a failure's detail is
-        // its reason alone.
-        let (title, detail) = match status {
-            _ if connecting => (why.clone(), None),
-            Some(MachineStatus::Failed(reason)) => (
-                format!("Can't reach {label}"),
-                Some(sentence(reason.as_ref())),
-            ),
-            _ => (format!("Can't connect to {label}"), Some(why.clone())),
+        // The note leads with what its title says; a failure's detail
+        // doesn't.
+        let (title, detail) = match self.machines.read(cx).unreached(&self.machine) {
+            Some(Unreached { title, why }) => (title, Some(sentence(&why))),
+            None if connecting => (why, None),
+            None => (format!("Can't connect to {label}"), Some(why)),
         };
+        let spoken = detail
+            .as_ref()
+            .map_or_else(|| title.clone(), |detail| format!("{title}: {detail}"));
         message(
             if connecting {
                 Mark::Busy
@@ -1069,7 +1068,7 @@ impl FolderChooser {
         )
         .id("folder-away")
         .test_support()
-        .aria_label(SharedString::from(why))
+        .aria_label(SharedString::from(spoken))
     }
 }
 
