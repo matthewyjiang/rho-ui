@@ -251,7 +251,15 @@ fn a_file_is_sent_again_only_once_it_changed() {
         assert_eq!(header(&again, "etag").as_ref(), Some(&tag), "{again}");
     }
 
-    std::fs::write(home.path().join("web/index.html"), "<p>another build</p>").expect("a page");
+    // As long as the old one, and as old: a build may set its files' times.
+    let page = home.path().join("web/index.html");
+    let written = std::fs::metadata(&page).and_then(|page| page.modified());
+    std::fs::write(&page, "<p>rho-UI</p>").expect("a page");
+    std::fs::File::options()
+        .write(true)
+        .open(&page)
+        .and_then(|page| page.set_modified(written?))
+        .expect("the old time");
     let changed = server.http(&format!("GET / HTTP/1.1\r\nIf-None-Match: {tag}"));
     assert!(changed.starts_with("HTTP/1.1 200"), "{changed}");
     assert_ne!(header(&changed, "etag"), Some(tag), "{changed}");
