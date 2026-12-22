@@ -407,7 +407,8 @@ impl Path {
             .gap_3()
             .when(has_project && shown, |bar| {
                 bar.child(
-                    gives_way_harder(h_flex())
+                    h_flex()
+                        .flex_shrink(GIVES_WAY_HARDER)
                         .when_some(project_least, Styled::min_w)
                         .gap_1()
                         .children(project)
@@ -724,13 +725,6 @@ fn title_keeps(title: &str, step: Step) -> Keeps {
         STUB_CHARS
     };
     Keeps::of(title, chars)
-}
-
-/// `part`, giving way [`GIVES_WAY_HARDER`] times as hard as the title.
-/// GPUI's `Styled` sets a shrink of 0 or 1 alone; the style takes any.
-fn gives_way_harder<E: Styled>(mut part: E) -> E {
-    part.style().flex_shrink = Some(GIVES_WAY_HARDER);
-    part
 }
 
 /// `label` cut to [`PARENT_CHARS`] characters, the last an ellipsis, at a
