@@ -21,6 +21,6 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.24 | [Usage history](./limits#usage-history) across connected machines. |
 | 3.25 | [Conversation exports](./sessions#conversation-exports) on desktop. |
 | 3.26 | Plan-weighted estimates for [CLIProxyAPI subscription limits](./limits) on desktop. |
-| 3.27 | [Guest links](./guest-links) hosted by the session machine. Install the guest pack separately. |
+| 3.27 | [Guest links](./guest-links) hosted by the session machine. |
 
 Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

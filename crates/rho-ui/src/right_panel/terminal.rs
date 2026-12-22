@@ -12,8 +12,10 @@
 //! the first time the pane shows. When its shell exits, the pane closes
 //! ([`ShellExited`]), as a terminal window does, though a job it left
 //! running in the background still holds the pseudo-terminal open. A shell
-//! that couldn't start, or whose daemon connection went, leaves why in its
-//! place, with Restart; so does a machine whose rho is too old to run one.
+//! that couldn't start leaves why in its place, with Restart; so does a
+//! machine whose rho is too old to run one. One that stops any other way, as
+//! when its daemon connection goes, keeps its last screen, dimmed and
+//! read-only, under why and Restart ([`pane::PaneShell::Stopped`]).
 //! Closing one that runs a program other than a shell asks first
 //! ([`TerminalTab::ask_to_close`]).
 //!
@@ -23,38 +25,46 @@
 //!
 //! The mouse goes to a program that asks for it, such as vim or htop, and
 //! otherwise selects text ([`mouse`]), scrolling while a drag is past the
-//! top or bottom. Ctrl+Shift+C copies the selection and Ctrl+Shift+V pastes
+//! top or bottom. The wheel, Shift+Page Up and Shift+Page Down, and the
+//! scrollbar ([`scrollback`]) go through the lines above the screen; a
+//! full-screen program has none, and gets the wheel as arrow keys. A click
+//! with Ctrl held (Cmd on macOS) opens the web page under it ([`link`]).
+//! Ctrl+Shift+C copies the selection and Ctrl+Shift+V pastes
 //! (Cmd+C and Cmd+V on macOS); on Linux a selection also goes to the
 //! primary selection, which a middle click pastes. Text an input method
 //! commits goes to the shell as typed, and what it composes shows at the
 //! cursor until then ([`EntityInputHandler`]).
 
 mod emoji;
+mod link;
 mod mouse;
+mod pane;
 mod program;
+mod scrollback;
 mod symbols;
 mod tab;
 
-use std::{ops::Range, pin::pin, sync::Arc, time::Duration};
+use std::{future::Future, ops::Range, pin::pin, rc::Rc, sync::Arc, time::Duration};
 
 use futures::{
+    channel::oneshot,
     future::{select, Either},
     FutureExt as _,
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button,
-    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader},
     input::{Copy, Paste},
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
+    scroll::ScrollableElement as _,
+    ActiveTheme as _, WindowExt as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, fill, point, px, size, AnyElement, App, AppContext as _, AsyncApp, Bounds,
-    ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityId,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
+    canvas, div, fill, point, px, size, AnyView, App, AppContext as _, AsyncApp, Bounds,
+    ClipboardItem, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task, TextAlign,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Render, RenderImage, ScrollEvent, SharedString, Size, Styled, Task, TextAlign,
     TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
 };
 use libghostty_vt::{
@@ -64,16 +74,19 @@ use libghostty_vt::{
     mode::Mode,
     paste,
     render::{CellIterator, RowIterator},
-    screen::{self, CellWide},
+    screen::{self, CellWide, Screen},
     style::Underline,
     terminal::ScrollViewport,
     RenderState, Terminal,
 };
-use rho_ui_core::{HostShell, ShellControl, ShellInput};
+use rho_ui_core::{HostShell, ShellControl, ShellInput, ShellOutput};
 
 use self::emoji::EmojiImages;
+use self::link::{underline, Link};
 use self::mouse::{Mouse, Pressed, RectangleKeys, Released};
+use self::pane::{ShellExited, TerminalPane};
 use self::program::{OUTPUT_QUEUE, TERM};
+use self::scrollback::Scrollback;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::symbols::add_symbols_font;
 #[cfg(test)]
@@ -81,13 +94,7 @@ pub(crate) use self::symbols::SYMBOLS_FONT;
 use self::symbols::{IconFont, Symbol};
 pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
-use crate::design::TOOL;
-use crate::{
-    folders::NoHost,
-    keys::{browser_keeps, browser_types, couldnt_paste, in_page, Panel},
-    machines::Place,
-    workspaces::Workspaces,
-};
+use crate::keys::{browser_keeps, browser_types, couldnt_paste, in_page, Panel};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal
 /// counts as hidden: 8 ticks of 15 ms is 120 ms, where a shown terminal,
@@ -108,167 +115,20 @@ const AFTER_ENTER: Duration = Duration::from_millis(250);
 /// Lines kept above the screen.
 const SCROLLBACK_LINES: usize = 10_000;
 
-/// Emitted when the pane's shell exits, so the tab closes the pane.
-struct ShellExited;
+/// How much of its color a stopped terminal's last screen keeps: as much
+/// as the text a program prints faint.
+const STOPPED_OPACITY: f32 = 0.6;
 
-/// A pane of a [`TerminalTab`]: one terminal in its session's folder.
-struct TerminalPane {
-    workspaces: Entity<Workspaces>,
-    /// The session's folder, where the shell starts.
-    place: Place,
-    /// The terminal, or why it couldn't start; `None` until the pane first
-    /// shows.
-    terminal: Option<Result<Entity<TerminalView>, SharedString>>,
-    /// The program the terminal runs, as last read: each time the
-    /// terminal changes.
-    program: Option<SharedString>,
-    /// Follows the terminal's changes into `program`.
-    follow: Option<Subscription>,
-}
+/// Ends what a program that is gone left on: the escape sequence it was in
+/// the middle of, the mouse, output held back for a whole frame, the cursor,
+/// and a prompt marked with OSC 133, which a resize would erase for the shell
+/// to print again. Its last screen can then be selected.
+const LET_GO: &[u8] =
+    b"\x18\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?2026l\x1b[?25l\x1b]133;C\x1b\\";
 
-impl EventEmitter<ShellExited> for TerminalPane {}
-
-impl TerminalPane {
-    fn new(workspaces: Entity<Workspaces>, place: Place) -> Self {
-        Self {
-            workspaces,
-            place,
-            terminal: None,
-            program: None,
-            follow: None,
-        }
-    }
-
-    /// The program the terminal runs, if it runs one this can name.
-    fn program(&self) -> Option<&SharedString> {
-        self.program.as_ref()
-    }
-
-    /// Reads the program the terminal runs, and redraws if it changed.
-    fn follow_program(&mut self, cx: &mut Context<'_, Self>) {
-        let program = self.terminal().and_then(|view| view.read(cx).program());
-        if program != self.program {
-            self.program = program;
-            cx.notify();
-        }
-    }
-
-    /// The terminal, if it started.
-    fn terminal(&self) -> Option<&Entity<TerminalView>> {
-        self.terminal.as_ref()?.as_ref().ok()
-    }
-
-    /// Starts the shell if it hasn't been: when the pane shows or takes
-    /// the keyboard, not for every pane as the tab opens.
-    fn start_if_new(&mut self, cx: &mut Context<'_, Self>) {
-        if self.terminal.is_none() {
-            self.start(cx);
-        }
-    }
-
-    /// Starts the shell, in place of any it had.
-    fn start(&mut self, cx: &mut Context<'_, Self>) {
-        let place = &self.place;
-        // The first frame sizes it to the panel.
-        let grid = (80, 24);
-        let shell = match self.workspaces.read(cx).shells(&place.machine) {
-            Ok(shells) => Ok(shells.open(&place.path, TERM, grid, program::variables())),
-            Err(NoHost::Unconnected) => Err("The session's machine isn't connected.".into()),
-            Err(older @ NoHost::Older { .. }) => Err(older.to_string().into()),
-        };
-        let terminal = shell.and_then(|shell| {
-            TerminalView::new(shell, grid, cx)
-                .map_err(|why| SharedString::from(format!("Couldn't start: {why}")))
-        });
-        self.follow = terminal
-            .as_ref()
-            .ok()
-            .map(|view| cx.observe(view, |pane, _, cx| pane.follow_program(cx)));
-        self.terminal = Some(terminal);
-        self.follow_program(cx);
-    }
-
-    /// Follows terminal `view`'s shell ending: [`Self::shell_exited`] when
-    /// it exited; when it couldn't start, or its daemon connection went, the
-    /// pane shows why in its place, with Restart.
-    fn shell_ended(
-        &mut self,
-        view: EntityId,
-        ended: Result<(), SharedString>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match ended {
-            Ok(()) => self.shell_exited(view, cx),
-            Err(why) => {
-                if self
-                    .terminal
-                    .as_ref()
-                    .is_some_and(|terminal| is_view(terminal, view))
-                {
-                    self.terminal = Some(Err(why));
-                    self.follow_program(cx);
-                    cx.notify();
-                }
-            }
-        }
-    }
-
-    /// Follows terminal `view`'s shell exiting: the pane closes, keeping
-    /// the terminal until then so its keyboard goes on to the next pane.
-    fn shell_exited(&mut self, view: EntityId, cx: &mut Context<'_, Self>) {
-        if self
-            .terminal()
-            .is_some_and(|terminal| terminal.entity_id() == view)
-        {
-            cx.emit(ShellExited);
-        }
-    }
-}
-
-/// Whether `terminal` started, as the terminal `view`.
-fn is_view(terminal: &Result<Entity<TerminalView>, SharedString>, view: EntityId) -> bool {
-    terminal
-        .as_ref()
-        .is_ok_and(|terminal| terminal.entity_id() == view)
-}
-
-/// Why the shell couldn't start, with a button to try again.
-fn restart(text: SharedString, cx: &Context<'_, TerminalPane>) -> AnyElement {
-    div()
-        .id("terminal-error")
-        .test_support()
-        .size_full()
-        .child(
-            Empty::new()
-                .h_full()
-                .header(EmptyHeader::new().description(EmptyDescription::new().child(text)))
-                .content(
-                    EmptyContent::new().child(
-                        Button::new("terminal-restart")
-                            .outline()
-                            .with_size(TOOL)
-                            .icon(IconName::RotateCw)
-                            .label("Restart")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.start(cx);
-                                cx.notify();
-                            })),
-                    ),
-                ),
-        )
-        .into_any_element()
-}
-
-impl Render for TerminalPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.start_if_new(cx);
-        match &self.terminal {
-            Some(Ok(terminal)) => terminal.clone().into_any_element(),
-            Some(Err(why)) => restart(why.clone(), cx),
-            None => div().into_any_element(),
-        }
-    }
-}
+/// Opens a web page a terminal links to, as a link in its session's
+/// messages opens.
+pub(crate) type OpenLink = Rc<dyn Fn(String, &mut App)>;
 
 /// One terminal: a [`HostShell`], and libghostty-vt's screen of it. All on
 /// the UI thread, as libghostty's handles must stay on one; rho-ui-core's
@@ -283,8 +143,8 @@ pub(crate) struct TerminalView {
     /// to the program's queries go here too.
     input: ShellInput,
     /// Sizes the program's terminal; hangs up on the shell when the view
-    /// goes.
-    control: ShellControl,
+    /// goes. `None` once the shell stopped: the screen is then read-only.
+    control: Option<ShellControl>,
     mouse: Mouse,
     /// Where the grid was last drawn; its size is what the shell was told.
     layout: Option<Grid>,
@@ -295,8 +155,19 @@ pub(crate) struct TerminalView {
     marked: Option<String>,
     /// The default colors last given the terminal, from the theme.
     colors: Option<(Rgb, Rgb)>,
+    /// Whether the program printed anything.
+    printed: bool,
     /// Wheel movement short of a line.
     scrolled: Pixels,
+    scrollback: Scrollback,
+    open_link: OpenLink,
+    /// Where the pointer is, while over the grid.
+    pointer: Option<Point<Pixels>>,
+    /// The link a click would open now, as last drawn, and its address in a
+    /// tooltip.
+    link: Option<(Link, AnyView)>,
+    /// The page the last press would open, if its release is a click.
+    pressed_link: Option<String>,
     /// Scrolls while a selection drag is past the top or bottom.
     autoscroll: Option<Task<()>>,
     /// The images of the emoji on screen.
@@ -325,10 +196,12 @@ impl TerminalView {
     fn new(
         shell: HostShell,
         grid: (u16, u16),
+        open_link: OpenLink,
+        focus: FocusHandle,
         cx: &mut Context<'_, TerminalPane>,
     ) -> Result<Entity<Self>, String> {
         let HostShell {
-            mut output,
+            output,
             input,
             control,
             ended,
@@ -358,17 +231,23 @@ impl TerminalView {
             cells: CellIterator::new().map_err(ghostty)?,
             keys: Keys::new().map_err(ghostty)?,
             input,
-            control,
+            control: Some(control),
             mouse: Mouse::new(RectangleKeys::of(cx)).map_err(ghostty)?,
             layout: None,
             cursor: None,
             marked: None,
             colors: None,
+            printed: false,
             scrolled: Pixels::ZERO,
+            scrollback: Scrollback::default(),
+            open_link,
+            pointer: None,
+            link: None,
+            pressed_link: None,
             autoscroll: None,
             emoji: EmojiImages::default(),
             undrawn_ticks: 0,
-            focus: cx.focus_handle(),
+            focus,
             reader: Task::ready(()),
             waiter: Task::ready(()),
             foreground: None,
@@ -383,34 +262,18 @@ impl TerminalView {
                 .detach();
             view
         });
-        let read = cx.spawn({
-            let view = view.downgrade();
-            async move |_, cx| {
-                while let Some(mut bytes) = output.recv().await {
-                    // What was queued, in one write and one frame; no more,
-                    // as the reader refills the queue meanwhile.
-                    for _ in 0..OUTPUT_QUEUE {
-                        let Some(more) = output.recv().now_or_never().flatten() else {
-                            break;
-                        };
-                        bytes.extend(more);
-                    }
-                    let wrote = view.update(cx, |view, cx| {
-                        view.terminal.vt_write(&bytes);
-                        cx.notify();
-                    });
-                    if wrote.is_err() {
-                        return;
-                    }
-                }
-            }
-        });
+        let (reading, read_all) = oneshot::channel::<()>();
+        let read = Self::read(view.downgrade(), output, reading, cx);
         // The shell exiting closes the pane, not the end of its output: a
         // job it left in the background may keep the pseudo-terminal open.
         let wait = cx.spawn({
             let view = view.downgrade();
             async move |pane, cx| {
-                let ended = ended.wait().await.map_err(program::why);
+                let ended = ended.wait().await;
+                if ended.is_err() {
+                    // The last screen holds all it printed.
+                    let _ = read_all.await;
+                }
                 let _ = pane.update(cx, |pane, cx| pane.shell_ended(view.entity_id(), ended, cx));
             }
         });
@@ -427,7 +290,7 @@ impl TerminalView {
                 // again by the next if it still does.
                 let asked = view.update(cx, |view, cx| {
                     cx.notify();
-                    std::mem::take(&mut view.drawn).then(|| view.control.foreground())
+                    std::mem::take(&mut view.drawn).then(|| view.foreground())
                 });
                 match asked {
                     Ok(Some(asked)) => Self::named(&view, asked.await, cx),
@@ -437,6 +300,37 @@ impl TerminalView {
             });
         });
         Ok(view)
+    }
+
+    /// Puts what the program prints on `view`'s screen, dropping `reading`
+    /// once all of it is.
+    fn read(
+        view: WeakEntity<Self>,
+        mut output: ShellOutput,
+        reading: oneshot::Sender<()>,
+        cx: &Context<'_, TerminalPane>,
+    ) -> Task<()> {
+        cx.spawn(async move |_, cx| {
+            let _reading = reading;
+            while let Some(mut bytes) = output.recv().await {
+                // What was queued, in one write and one frame; no more,
+                // as the reader refills the queue meanwhile.
+                for _ in 0..OUTPUT_QUEUE {
+                    let Some(more) = output.recv().now_or_never().flatten() else {
+                        break;
+                    };
+                    bytes.extend(more);
+                }
+                let wrote = view.update(cx, |view, cx| {
+                    view.terminal.vt_write(&bytes);
+                    view.printed = true;
+                    cx.notify();
+                });
+                if wrote.is_err() {
+                    return;
+                }
+            }
+        })
     }
 
     /// Keeps `program`, as the daemon named the one in the shell's
@@ -452,6 +346,28 @@ impl TerminalView {
                 cx.notify();
             }
         });
+    }
+
+    /// Keeps the screen as it is, read-only, once the shell stopped.
+    fn stop(&mut self, cx: &mut Context<'_, Self>) {
+        self.control = None;
+        self.terminal.vt_write(LET_GO);
+        self.marked = None;
+        self.foreground = None;
+        self.namer = Task::ready(());
+        self.after_enter = Task::ready(());
+        cx.notify();
+    }
+
+    /// Whether the shell stopped, so the screen takes no input.
+    fn is_stopped(&self) -> bool {
+        self.control.is_none()
+    }
+
+    /// Asks the daemon for the program in the shell's foreground.
+    fn foreground(&self) -> impl Future<Output = Option<String>> + 'static {
+        let asked = self.control.as_ref().map(ShellControl::foreground);
+        async move { asked?.await }
     }
 
     /// The program other than a shell in the shell's foreground, as its
@@ -474,7 +390,7 @@ impl TerminalView {
     /// drawn keeps an old name. A daemon that takes longer than the name
     /// may lag anyway ([`FOREGROUND_POLL`]) leaves the last one.
     fn still_running(&self, cx: &mut Context<'_, Self>) -> Task<Option<SharedString>> {
-        let asked = self.control.foreground();
+        let asked = self.foreground();
         cx.spawn(async move |view, cx| {
             let late = cx.background_executor().timer(FOREGROUND_POLL);
             let program = match select(pin!(asked), pin!(late)).await {
@@ -488,8 +404,11 @@ impl TerminalView {
 
     /// The name of the program the shell runs now: the one in its
     /// foreground, as its daemon named it, else the title it set; `None`
-    /// when it has neither, as on Windows before a title.
+    /// when it has neither, as on Windows before a title, or stopped.
     fn program(&self) -> Option<SharedString> {
+        if self.is_stopped() {
+            return None;
+        }
         if let Some(foreground) = &self.foreground {
             return Some(foreground.clone());
         }
@@ -509,7 +428,7 @@ impl TerminalView {
 
     /// Writes what a key, a paste or an input method types.
     fn send(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.is_stopped() {
             return;
         }
         self.write(bytes);
@@ -534,7 +453,16 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
-        if browser_keeps(keystroke, Panel::Terminal, cx) || browser_types(keystroke, cx) {
+        if let Some(rows) = self.page(keystroke) {
+            self.terminal.scroll_viewport(ScrollViewport::Delta(rows));
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.is_stopped()
+            || browser_keeps(keystroke, Panel::Terminal, cx)
+            || browser_types(keystroke, cx)
+        {
             return;
         }
         if keystroke.key_char.is_some() {
@@ -560,7 +488,7 @@ impl TerminalView {
             // A command may start, or the one running end.
             self.after_enter = cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(AFTER_ENTER).await;
-                let Ok(asked) = view.update(cx, |view, _| view.control.foreground()) else {
+                let Ok(asked) = view.update(cx, |view, _| view.foreground()) else {
                     return;
                 };
                 Self::named(&view, asked.await, cx);
@@ -568,6 +496,51 @@ impl TerminalView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// The rows `keystroke` scrolls by, down when positive: a screen for
+    /// Shift+Page Up and Shift+Page Down, which go to a full-screen program
+    /// instead, as it has no lines above the screen.
+    fn page(&self, keystroke: &Keystroke) -> Option<isize> {
+        if keystroke.modifiers != Modifiers::shift() || self.is_full_screen() {
+            return None;
+        }
+        let rows = isize::try_from(self.terminal.rows().ok()?).ok()?;
+        match keystroke.key.as_str() {
+            "pageup" => Some(-rows),
+            "pagedown" => Some(rows),
+            _ => None,
+        }
+    }
+
+    /// Whether a full-screen program runs, on the alternate screen.
+    fn is_full_screen(&self) -> bool {
+        matches!(self.terminal.active_screen(), Ok(Screen::Alternate))
+    }
+
+    /// Whether the screen keeps its size, whatever the pane's: a stopped
+    /// full-screen program's, which would lose the rows that don't fit, with
+    /// no program to draw them again.
+    fn keeps_size(&self) -> bool {
+        self.is_stopped() && self.is_full_screen()
+    }
+
+    /// `screen`, with rows of `line`, over its pane: dimmed once stopped, and
+    /// scrolled where it [keeps its size](Self::keeps_size).
+    fn fit_pane(&self, screen: impl Styled + IntoElement, line: Pixels) -> impl IntoElement {
+        let pane = div()
+            .size_full()
+            .when(self.is_stopped(), |pane| pane.opacity(STOPPED_OPACITY));
+        if !self.keeps_size() {
+            return pane.child(screen.size_full());
+        }
+        let height = line * f32::from(self.terminal.rows().unwrap_or(0));
+        pane.child(
+            div()
+                .size_full()
+                .child(screen.w_full().h(height))
+                .overflow_y_scrollbar(),
+        )
     }
 
     /// Copies the selection to the clipboard, as the copy key does.
@@ -613,7 +586,9 @@ impl TerminalView {
         }
     }
 
-    /// Sends the wheel to a program that tracks the mouse, or scrolls back.
+    /// Sends the wheel to a program that tracks the mouse, or, as arrow
+    /// keys, to any other full-screen one that hasn't turned that off, or
+    /// scrolls back.
     fn scroll(&mut self, event: &ScrollEvent, line: Pixels, cx: &mut Context<'_, Self>) {
         self.scrolled += event.delta.pixel_delta(line).y;
         let lines = (self.scrolled / line).trunc();
@@ -633,6 +608,18 @@ impl TerminalView {
             .and_then(|grid| self.mouse.wheel(&self.terminal, &grid, lines, at));
         if let Some(bytes) = report {
             self.write(&bytes);
+        } else if self.is_full_screen()
+            && !mouse::tracking(&self.terminal)
+            && self.terminal.mode(Mode::ALT_SCROLL).unwrap_or(false)
+        {
+            let arrow = Keystroke {
+                key: if lines > 0 { "up" } else { "down" }.to_owned(),
+                ..Keystroke::default()
+            };
+            let press = self.keys.encode(&self.terminal, &arrow, key::Action::Press);
+            let count = usize::try_from(lines.unsigned_abs()).unwrap_or_default();
+            self.send(&press.repeat(count));
+            cx.notify();
         } else {
             self.terminal.scroll_viewport(ScrollViewport::Delta(
                 isize::try_from(-lines).unwrap_or_default(),
@@ -651,6 +638,14 @@ impl TerminalView {
         let Some(grid) = self.layout else {
             return;
         };
+        self.pressed_link = self
+            .link_at(event.position, event.modifiers, cx)
+            .filter(|_| event.button == MouseButton::Left)
+            .map(|link| link.url);
+        if self.pressed_link.is_some() {
+            // A second click opens it again, rather than selecting a word.
+            self.mouse.end_clicks(&self.terminal);
+        }
         match self.mouse.down(&self.terminal, &grid, event) {
             Pressed::Nothing => {}
             Pressed::Report(bytes) => {
@@ -667,8 +662,9 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Follows the pointer: the paint listener calls this over the grid,
-    /// or anywhere while a button pressed in it is down.
+    /// Follows the pointer's motion for the program and the selection: the
+    /// paint listener calls this over the grid, or anywhere while a button
+    /// pressed in it is down.
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
         let Some(grid) = self.layout else {
             return;
@@ -727,8 +723,14 @@ impl TerminalView {
             Released::Nothing => return,
             Released::Report(bytes) => self.write(&bytes),
             Released::Selection => {
+                let link = self.pressed_link.take();
                 if let Some(text) = self.selected_text() {
                     write_primary(text, cx);
+                } else if let Some(url) = link.filter(|url| {
+                    let under = self.link_at(event.position, event.modifiers, cx);
+                    under.is_some_and(|link| link.url == *url)
+                }) {
+                    (self.open_link)(url, cx);
                 }
             }
         }
@@ -736,15 +738,23 @@ impl TerminalView {
     }
 
     /// Records where the grid is drawn, and tells the terminal and the
-    /// shell when the grid that fits the panel changes.
-    fn resize(&mut self, layout: Grid) {
+    /// shell when the grid that fits the panel changes. Says whether it
+    /// did.
+    fn resize(&mut self, mut layout: Grid) -> bool {
         self.undrawn_ticks = 0;
         self.drawn = true;
+        if self.keeps_size() {
+            // The cells there are, for the pointer: the pane may fit others.
+            layout.columns = self.terminal.cols().unwrap_or(layout.columns);
+            layout.rows = self.terminal.rows().unwrap_or(layout.rows);
+            self.layout = Some(layout);
+            return false;
+        }
         let size = |grid: &Grid| (grid.columns, grid.rows, grid.unit());
         let resized = self.layout.is_none_or(|last| size(&last) != size(&layout));
         self.layout = Some(layout);
         if !resized {
-            return;
+            return false;
         }
         let (columns, rows) = (layout.columns, layout.rows);
         // The cell size the mouse encoder counts in, so a program that asks
@@ -753,7 +763,25 @@ impl TerminalView {
         let _ = self
             .terminal
             .resize(columns, rows, u32::from(width), u32::from(height));
-        self.control.resize(columns, rows);
+        if let Some(control) = &self.control {
+            control.resize(columns, rows);
+        }
+        true
+    }
+
+    /// Lays the terminal out on `grid`, with `gutter` at its right, as it is
+    /// drawn. A grid of another size is drawn again: this frame holds the
+    /// rows of the last one.
+    fn place(&mut self, grid: Grid, gutter: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
+        let resized = self.resize(grid);
+        self.scrollback.follow(&self.terminal, &grid, gutter);
+        if resized {
+            // Not now: a redraw asked for while drawing is dropped.
+            let view = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
+        }
     }
 
     /// Gives the terminal the theme's colors when they change.
@@ -1167,9 +1195,12 @@ struct Frame {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.scrollback.apply(&mut self.terminal);
+        self.follow_link(window, cx);
         let theme = cx.theme();
         let (background, foreground, cursor) = (theme.background, theme.foreground, theme.caret);
         let selection = theme.selection;
+        let link_color = theme.link;
         self.follow_theme(background, foreground);
         let font_size = window.rem_size() * 0.875;
         let line_height = (font_size * 1.4).round();
@@ -1194,16 +1225,57 @@ impl Render for TerminalView {
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
         let view = cx.entity();
+        let stopped = self.is_stopped();
+        let gutter = window.rem_size() * scrollback::GUTTER.0;
+        let underlines = self
+            .link
+            .as_ref()
+            .map(|(link, _)| (link.cells.clone(), link_color));
+        let screen_background = frame.background;
+        let screen = canvas(
+            {
+                let view = view.downgrade();
+                move |bounds: Bounds<Pixels>, window, cx| {
+                    let grid = Grid::new(bounds, cell);
+                    let _ = view.update(cx, |view, cx| {
+                        view.place(grid, gutter, window, cx);
+                    });
+                    (grid, window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                }
+            },
+            move |bounds, (grid, hitbox), window, cx| {
+                if !stopped {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                }
+                listen_to_mouse(&view, hitbox, window);
+                let fonts = (font_size, &icons);
+
+                paint(&frame, &grid, fonts, (focused, cursor), window, cx);
+                if let Some((cells, color)) = &underlines {
+                    underline(cells, &grid, *color, window);
+                }
+            },
+        );
         div()
             .id("terminal")
             .test_support()
-            .key_context("Terminal")
+            .key_context(if stopped {
+                "StoppedTerminal"
+            } else {
+                "Terminal"
+            })
             .track_focus(&self.focus)
             .size_full()
-            .px_2()
+            .relative()
+            .pl_2()
+            .pr(scrollback::GUTTER)
             .py_1()
-            .bg(frame.background)
-            .cursor_text()
+            .bg(screen_background)
+            .cursor(if self.link.is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &Paste, window, cx| {
@@ -1213,29 +1285,9 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(move |this, event, _, cx| {
                 this.scroll(event, line_height, cx);
             }))
-            .child(
-                canvas(
-                    {
-                        let view = view.downgrade();
-                        move |bounds: Bounds<Pixels>, window, cx| {
-                            let grid = Grid::new(bounds, cell);
-                            let _ = view.update(cx, |view, _| view.resize(grid));
-                            (grid, window.insert_hitbox(bounds, HitboxBehavior::Normal))
-                        }
-                    },
-                    move |bounds, (grid, hitbox), window, cx| {
-                        window.handle_input(
-                            &focus,
-                            ElementInputHandler::new(bounds, view.clone()),
-                            cx,
-                        );
-                        listen_to_mouse(&view, hitbox, window);
-                        let fonts = (font_size, &icons);
-                        paint(&frame, &grid, fonts, (focused, cursor), window, cx);
-                    },
-                )
-                .size_full(),
-            )
+            .child(self.fit_pane(screen, line_height))
+            .child(self.scrollback.bar(window))
+            .children(self.link_address())
     }
 }
 
@@ -1249,9 +1301,18 @@ fn listen_to_mouse(view: &Entity<TerminalView>, hitbox: Hitbox, window: &mut Win
         if phase == DispatchPhase::Bubble {
             let hovered = hitbox.is_hovered(window);
             moves.update(cx, |view, cx| {
+                view.follow_pointer(hovered.then_some(event.position), event.modifiers, cx);
                 if hovered || view.mouse.is_held() {
                     view.mouse_move(event, cx);
                 }
+            });
+        }
+    });
+    let exits = view.clone();
+    window.on_mouse_event(move |event: &MouseExitEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            exits.update(cx, |view, cx| {
+                view.follow_pointer(None, event.modifiers, cx);
             });
         }
     });
@@ -1353,6 +1414,15 @@ impl Grid {
             columns: fit(bounds.size.width / cell.width),
             rows: fit(bounds.size.height / cell.height),
         }
+    }
+
+    /// Whether a cell is at `position`, rather than the space left beside them.
+    fn has_cell(&self, position: Point<Pixels>) -> bool {
+        let cells = size(
+            self.cell.width * f32::from(self.columns),
+            self.cell.height * f32::from(self.rows),
+        );
+        Bounds::new(self.bounds.origin, cells).contains(&position)
     }
 
     /// The cell at `column` and `row`, in window coordinates.

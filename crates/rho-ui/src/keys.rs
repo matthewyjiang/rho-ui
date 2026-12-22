@@ -233,6 +233,8 @@ mod tests {
             ("cmd-c", "Terminal", ["Copy", "-"]),
             ("ctrl-c", "Terminal", ["-", "-"]),
             ("ctrl-shift-c", "Terminal", ["-", "Copy"]),
+            ("cmd-c", "StoppedTerminal", ["Copy", "-"]),
+            ("ctrl-shift-c", "StoppedTerminal", ["-", "Copy"]),
             ("ctrl-a", "Input", ["MoveHome", "SelectAll"]),
             ("cmd-z", "Input", ["Undo", "-"]),
             ("cmd-enter", "List", ["Confirm", "-"]),

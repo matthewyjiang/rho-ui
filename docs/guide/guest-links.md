@@ -2,13 +2,15 @@
 title: Guest links
 ---
 
-For a Linux session viewed from Windows, install the pack and run the proxy on Linux. Guests need a browser.
+Run the proxy on the machine running the session.
 
 **Moving from desktop sharing?** Revoke old links, stop the desktop forward and update all managing clients. [Update Rho](./update-rho) on the host if it lacks guest hosting. There's no desktop fallback. Never forward to both machines or to `rho-ui serve`, which exposes the whole app.
 
 ## Install or upgrade the pack
 
-As the daemon user, set `RHO_HOME` to match the daemon if customized. Keep its `guest` directory private. Replace `TAG` with a [Rho UI release](https://github.com/matthewyjiang/rho-ui/releases) containing the ZIP and `SHA256SUMS`. Both scripts verify SHA-256 before replacing the ZIP. Don’t unzip it. Repeat for upgrades. Rho doesn't download the pack. Active links keep their loaded copy.
+Opening **Share session** downloads the page guests see from Rho UI's GitHub release to the host, checked by SHA-256. A newer Rho UI replaces an older or hand-installed pack. Active links keep their loaded copy.
+
+Install it by hand if the host lacks `curl` or internet access, or you reach it through a bridge. As the daemon user, set `RHO_HOME` to match the daemon. Replace `TAG` with a [release](https://github.com/matthewyjiang/rho-ui/releases) from v0.25.0 on. Don’t unzip it.
 
 Linux or macOS:
 
@@ -32,6 +34,7 @@ Linux or macOS:
     hash=$(shasum -a 256 "$stage/$pack")
   fi
   [ "${hash%% *}" = "$expected" ] || { echo 'Checksum mismatch' >&2; exit 1; }
+  rm -f rho-ui-guest-v1.release
   mv -f "$stage/$pack" "$pack"
   rm "$stage/SHA256SUMS"
   rmdir "$stage"
@@ -56,6 +59,8 @@ Windows PowerShell:
   if ((Get-Content -LiteralPath "$stage\SHA256SUMS") -notcontains "$hash  $pack") {
     throw 'Checksum mismatch'
   }
+  $record = "$dir\rho-ui-guest-v1.release"
+  if (Test-Path -LiteralPath $record) { Remove-Item -Force -LiteralPath $record }
   $target = Join-Path $dir $pack
   if ([IO.File]::Exists($target)) {
     [IO.File]::Replace("$stage\$pack", $target, "$stage\previous.zip")

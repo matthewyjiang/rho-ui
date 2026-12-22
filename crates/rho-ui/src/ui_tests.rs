@@ -161,6 +161,7 @@ mod started_reasoning;
 mod streaming;
 mod surfaces;
 mod sync;
+mod terminal;
 mod themes;
 mod title_bar;
 mod tool_steps;
@@ -6693,11 +6694,27 @@ fn process_line(ix: usize) -> ElementId {
     ElementId::from(("process-line", ix))
 }
 
+/// Moves the clock on ten seconds, a frame each, for whatever polls.
+fn pass_ten_seconds(ui: &mut Harness) {
+    for _ in 0..10 {
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.frame();
+    }
+}
+
+/// What the output's Copy button copies.
+fn copy_process_output(ui: &mut Harness) -> Option<String> {
+    ui.click("process-output-copy");
+    let copied = ui.cx.update(|cx| cx.read_from_clipboard());
+    copied.and_then(|item| item.text())
+}
+
 /// A background process's row says how long it has run and been quiet,
 /// and opens its output in the right panel's Background surface, which
 /// reads on while the process runs: what it writes next shows, a line on
-/// stderr marked. Once it ended and its last output is in, nothing is read
-/// again; Back shows the lists, whose ended row opens the output once more.
+/// stderr marked, and Copy takes it all. Once it ended and its last output
+/// is in, nothing is read again; Back shows the lists, whose ended row opens
+/// the output once more.
 #[test]
 fn a_background_process_output_is_followed_until_it_ends() {
     let mut ui = Harness::start("process-output", Script::default());
@@ -6780,6 +6797,8 @@ fn a_background_process_output_is_followed_until_it_ends() {
         |ui| format!("it says {:?}", ui.label("process-output-status")),
     );
     ui.shot("exited");
+    let whole = "Compiling rho-ui\nCompiling rho-ui-core\nwarning: unused";
+    assert_eq!(copy_process_output(&mut ui).as_deref(), Some(whole));
     ui.click("process-output-back");
     ui.act(|window, _| {
         assert!(
@@ -6790,19 +6809,13 @@ fn a_background_process_output_is_followed_until_it_ends() {
     });
     // Nothing runs and the last output is in: the clock moving on reads
     // nothing. Following it again reads once, and no more.
-    for _ in 0..10 {
-        ui.cx.advance_clock(Duration::from_secs(1));
-        ui.frame();
-    }
+    pass_ten_seconds(&mut ui);
     let reads = ui.fake().process_reads();
     ui.click("panel-ended-0");
     ui.wait_until("the output again", |window, _, _| {
         is_visible(window, process_line(2))
     });
-    for _ in 0..10 {
-        ui.cx.advance_clock(Duration::from_secs(1));
-        ui.frame();
-    }
+    pass_ten_seconds(&mut ui);
     assert_eq!(
         ui.fake().process_reads(),
         reads + 1,

@@ -2965,6 +2965,12 @@ impl SessionView {
         }
     }
 
+    /// Opens web page `url` as a click on a link to it in a message does.
+    pub(crate) fn open_url(&self, url: String, cx: &mut Context<'_, Self>) {
+        let links = self.transcript.links();
+        links.update(cx, |_, cx| cx.emit(LinksEvent::Url(url)));
+    }
+
     /// What the session can do with a link: whether its files and
     /// `localhost` are another machine's, and whether its Browser panel
     /// opens pages, and is the person's to open them in.

@@ -192,6 +192,15 @@ fn bind_app_keys(cx: &mut App) {
         // the button's tooltip shows.
         cx.bind_keys([shortcut("cmd-alt-∫", ToggleRightPanel, Some("RhoApp"), cx)]);
     }
+    // A terminal whose shell is gone takes only Tab, to go to Restart, and copy.
+    cx.bind_keys([
+        KeyBinding::new("tab", NoAction, Some("StoppedTerminal")),
+        KeyBinding::new(
+            if mac { "cmd-c" } else { "ctrl-shift-c" },
+            Copy,
+            Some("StoppedTerminal"),
+        ),
+    ]);
     cx.bind_keys([
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
