@@ -16,9 +16,9 @@ use gpui_kit::{
     div, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{Attached, DaemonError, Prompt, PromptKey, Runtime};
+use rho_ui_core::{Attached, DaemonError, Prompt, Runtime};
 
-use super::{runs_as, Outgoing, Role, SessionEvent, SessionView};
+use super::{runs_as, Outgoing, Role, SessionEvent, SessionView, Unsent};
 use crate::{design::space, session_settings::model_summary};
 
 /// What the view knows of a subagent's session.
@@ -160,8 +160,7 @@ impl SessionView {
             self.unloaded = false;
         }
         self.error = None;
-        let key = PromptKey::generate();
-        self.outgoing = Some(Outgoing::Waiting { prompt, key });
+        self.outgoing = Some(Outgoing::Waiting(Unsent::new(prompt, cx)));
         cx.emit(SessionEvent::FollowAgain);
         self.after_change(window, cx);
     }

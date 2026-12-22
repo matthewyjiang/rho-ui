@@ -172,7 +172,7 @@ impl SessionView {
             self.outgoing = None;
         }
         self.session.take_held();
-        if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
+        if matches!(self.outgoing, Some(Outgoing::Waiting(_))) {
             self.outgoing = None;
         }
         let stoppable: Vec<_> = self

@@ -957,6 +957,9 @@ pub(crate) enum ComposerMode {
     /// The session's history is still loading: the box takes typing, and
     /// Send is off, saying why, until it is all in.
     Loading,
+    /// No connection follows the session, nor will by itself: the box takes
+    /// typing, and Send is off, for the reason it holds.
+    Unconnected(&'static str),
     /// The session takes no more turns, for the reason it holds, as one
     /// whose runtime lost its conversation or that couldn't be opened: the
     /// box and Send are disabled, and Send says why.
@@ -973,7 +976,7 @@ impl ComposerMode {
     fn send_refusal(self) -> Option<&'static str> {
         match self {
             ComposerMode::Loading => Some("Loading session…"),
-            ComposerMode::Closed(why) => Some(why),
+            ComposerMode::Unconnected(why) | ComposerMode::Closed(why) => Some(why),
             _ => None,
         }
     }
@@ -1023,6 +1026,8 @@ pub(crate) struct Composer {
     status: Option<AnyElement>,
     /// Context use and cost, before the trailing settings.
     usage: Option<UsageRing>,
+    /// Why the last send left the message here, while that holds.
+    refused: Option<&'static str>,
     on_send: Handler,
     on_stop: Handler,
 }
@@ -1041,6 +1046,7 @@ impl Composer {
             trailing: None,
             status: None,
             usage: None,
+            refused: None,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
         }
@@ -1066,6 +1072,11 @@ impl Composer {
 
     pub(crate) fn usage(mut self, usage: Option<UsageRing>) -> Self {
         self.usage = usage;
+        self
+    }
+
+    pub(crate) fn refused(mut self, why: Option<&'static str>) -> Self {
+        self.refused = why;
         self
     }
 
@@ -1216,31 +1227,32 @@ impl Composer {
     }
 
     /// Why the last attachment or send was refused, with a button to
-    /// dismiss it.
+    /// dismiss it, unless it goes by itself.
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
-        let why = composer
-            .delivery
-            .clone()
-            .or_else(|| composer.update_warning())
-            .or_else(|| composer.refusal.clone())?;
+        let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
+        let delivery = (composer.delivery.clone()).or_else(|| composer.update_warning());
+        if let (None, Some(why)) = (&delivery, self.refused) {
+            let why = alert(why.into());
+            return Some(div().id("composer-refusal").test_support().child(why));
+        }
+        let why = delivery.or_else(|| composer.refusal.clone())?;
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(
-            div().id("composer-refusal").test_support().child(
-                Alert::warning("composer-refusal-alert", why)
-                    .small()
-                    .on_close(move |_, _, cx| {
-                        state.update(cx, |state, cx| {
-                            if state.delivery.take().is_none()
-                                && !std::mem::take(&mut state.unsupported)
-                            {
-                                state.refusal = None;
-                            }
-                            cx.notify();
-                        });
-                    }),
-            ),
+            div()
+                .id("composer-refusal")
+                .test_support()
+                .child(alert(why).on_close(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        if state.delivery.take().is_none()
+                            && !std::mem::take(&mut state.unsupported)
+                        {
+                            state.refusal = None;
+                        }
+                        cx.notify();
+                    });
+                })),
         )
     }
 

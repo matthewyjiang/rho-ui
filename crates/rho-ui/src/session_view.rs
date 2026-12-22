@@ -68,6 +68,7 @@ mod side_chat;
 mod subagent;
 #[cfg(not(target_family = "wasm"))]
 mod uploads;
+mod waiting;
 
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
@@ -81,7 +82,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{InputEvent, Search},
+    input::{InputEvent, Search, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
@@ -90,9 +91,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    deferred, div, point, px, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    MouseUpEvent, ParentElement as _, Pixels, Point, Render, SharedString,
+    deferred, div, point, px, rems, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context,
+    Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, MouseUpEvent, ParentElement as _, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
     Window,
 };
@@ -110,6 +111,7 @@ use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
 use self::side_chat::{side_question, Discarding};
 use self::subagent::{Subagent, Writer};
+use self::waiting::SendRefusal;
 use crate::{
     added_dirs::{AddedDirs, DirsAccess},
     auths::Auths,
@@ -121,7 +123,7 @@ use crate::{
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     link_menu::{self, LinkMenu, MenuLink, Pick},
-    machines::{Hold, Machines, Notice, Place, SessionKey},
+    machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
     path_links::{LinksEvent, PathLinks},
@@ -196,6 +198,8 @@ pub(crate) enum SessionEvent {
     /// follows up a subagent whose run ended ([`SessionView::follow_up`]),
     /// or observed, as the daemon refused that.
     FollowAgain,
+    /// Open this saved session again, as its attach failed.
+    OpenAgain,
 }
 
 /// Who writes the session, and where its view sits.
@@ -261,7 +265,31 @@ enum Outgoing {
     /// the same key once an attach answers, which the daemon then takes
     /// as the same prompt. One sent while a settings change waits for the
     /// daemon's answer waits here too, and goes once the last is answered.
-    Waiting { prompt: Prompt, key: PromptKey },
+    Waiting(Unsent),
+}
+
+/// A prompt the daemon has yet to say it took.
+struct Unsent {
+    prompt: Prompt,
+    /// Names every try of it, so that the daemon runs it once.
+    key: PromptKey,
+    /// When the user sent it.
+    since: Instant,
+    /// Whether a try's answer was lost with its connection, so its turn
+    /// may have begun.
+    unanswered: bool,
+}
+
+impl Unsent {
+    /// `prompt`, sent now and not tried yet.
+    fn new(prompt: Prompt, cx: &App) -> Self {
+        Self {
+            prompt,
+            key: PromptKey::generate(),
+            since: cx.background_executor().now(),
+            unanswered: false,
+        }
+    }
 }
 
 /// A new session is ready. A saved session waits for the first response;
@@ -391,6 +419,9 @@ pub(crate) struct SessionView {
     height: Pixels,
     /// A prompt on its way to the daemon.
     outgoing: Option<Outgoing>,
+    /// Why the composer's message stayed there on the last send, shown
+    /// while it holds.
+    refused: Option<SendRefusal>,
     /// Messages between leaving the composer and acknowledgement. Multiple
     /// steers and side questions may be outstanding at the same time.
     in_flight: Vec<Rc<Prompt>>,
@@ -539,11 +570,9 @@ impl SessionView {
             // can change.
             cx.observe(workspace.table(), |_, _, cx| cx.notify()),
             cx.observe(machines, |this, _, cx| this.machines_changed(cx)),
-            cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-                this.on_composer_input(event, window, cx);
-            }),
+            cx.subscribe_in(&input, window, Self::on_composer_input),
             // Attachments added or removed.
-            cx.observe(&composer, |_, _, cx| cx.notify()),
+            cx.observe(&composer, |this, _, cx| this.message_changed(cx)),
             Self::watch_for_commands(&input, window, cx),
         ];
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
@@ -583,6 +612,7 @@ impl SessionView {
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
+            refused: None,
             in_flight: Vec::new(),
             command_refresh: CommandRefresh::default(),
             opening: None,
@@ -959,15 +989,22 @@ impl SessionView {
 
     fn on_composer_input(
         &mut self,
+        _: &Entity<TextareaState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match event {
             InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => self.message_changed(cx),
             _ => {}
         }
+    }
+
+    /// The composer holds another message than the last send refused.
+    fn message_changed(&mut self, cx: &mut Context<'_, Self>) {
+        self.refused = None;
+        cx.notify();
     }
 
     /// The auth profile the session's model runs on, once known.
@@ -1064,6 +1101,7 @@ impl SessionView {
     ) -> Option<Entity<ComposerState>> {
         if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
             self.give_back(Prompt::clone(prompt), window, cx);
+            self.warn_maybe_sent(cx);
         }
         for message in std::mem::take(&mut self.in_flight).into_iter().rev() {
             self.give_back(Rc::unwrap_or_clone(message), window, cx);
@@ -1344,6 +1382,17 @@ impl SessionView {
     /// What the composer offers: `send` takes nothing unless it is Send or
     /// Stop.
     fn composer_mode(&self) -> ComposerMode {
+        if self.not_restored().is_some() {
+            return ComposerMode::Closed("Couldn't restore this conversation");
+        }
+        if self.failed_to_attach() {
+            return ComposerMode::Closed("Couldn't open this session");
+        }
+        match self.link {
+            Link::Lost => return ComposerMode::Unconnected("Disconnected from Rho"),
+            Link::Refused(_) => return ComposerMode::Unconnected("Retry to send"),
+            Link::Following | Link::Reconnecting | Link::Waiting(_) => {}
+        }
         if self.is_listed()
             && matches!(
                 self.writer,
@@ -1352,14 +1401,12 @@ impl SessionView {
         {
             return ComposerMode::Loading;
         }
-        if self.not_restored().is_some() {
-            return ComposerMode::Closed("Couldn't restore this conversation");
-        }
         match self.loading {
-            Loading::Failed(_) => ComposerMode::Closed("Couldn't open this session"),
             // Until the replay is in, the session has no state yet, or a
             // past turn's, so a busy state is no turn to stop.
-            Loading::Attaching | Loading::Replaying { .. } => ComposerMode::Loading,
+            Loading::Attaching | Loading::Replaying { .. } | Loading::Failed(_) => {
+                ComposerMode::Loading
+            }
             Loading::Ready if self.awaiting_join() && self.is_busy() => {
                 ComposerMode::Closed("Select this session in the sidebar to join the running turn.")
             }
@@ -1523,6 +1570,7 @@ impl SessionView {
         let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
         let shown_again = let_go && self.link == Link::Following;
         self.link = Link::Following;
+        self.refused = None;
         cx.notify();
         if !self.follows_again() {
             return None;
@@ -1584,6 +1632,9 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        if self.link == Link::Following {
+            self.refused = None;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         if self.awaiting_join() {
@@ -1613,8 +1664,8 @@ impl SessionView {
     /// it.
     fn give_back_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.outgoing.take() {
-            Some(Outgoing::Waiting { prompt, .. }) => {
-                self.give_back(prompt, window, cx);
+            Some(Outgoing::Waiting(message)) => {
+                self.give_back_unsent(message, window, cx);
                 // A stall returns the file but the issued attach still answers
                 // if this link recovers. It no longer has a message to send.
                 if !(self.is_listed()
@@ -1772,6 +1823,27 @@ impl SessionView {
     fn give_back(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.composer
             .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
+    }
+
+    /// Puts `message` back in the composer, which warns of one that may
+    /// have run.
+    fn give_back_unsent(
+        &mut self,
+        message: Unsent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.give_back(message.prompt, window, cx);
+        if message.unanswered {
+            self.warn_maybe_sent(cx);
+        }
+    }
+
+    /// Warns that the message just put back in the composer may have run.
+    fn warn_maybe_sent(&self, cx: &mut Context<'_, Self>) {
+        let why = "This may have been sent. Check the conversation before sending it again.";
+        self.composer
+            .update(cx, |composer, cx| composer.refuse(why.into(), cx));
     }
 
     /// Puts the steers a turn dropped, unread, back in the composer.
@@ -2016,12 +2088,19 @@ impl SessionView {
             Link::Reconnecting | Link::Waiting(_) => true,
             Link::Lost | Link::Refused(_) => return,
         };
+        if !self.composer.read(cx).can_send(cx) {
+            return;
+        }
+        if self.waiting(cx).is_some() {
+            self.refuse_send(SendRefusal::OneWaits, cx);
+            return;
+        }
+        self.refused = None;
         if self.outgoing.is_some()
             || !matches!(
                 self.composer_mode(),
                 ComposerMode::Send | ComposerMode::Stop | ComposerMode::Stopping
             )
-            || !self.composer.read(cx).can_send(cx)
         {
             return;
         }
@@ -2033,6 +2112,7 @@ impl SessionView {
                     composer.accepts(&current, &self.daemon, cx)
                 }))
         {
+            self.refuse_send(SendRefusal::NeedsConnection, cx);
             return;
         }
         let message = current.text();
@@ -2042,6 +2122,7 @@ impl SessionView {
             return;
         }
         if prompt_only && (side.is_some() || self.session.state().is_busy()) {
+            self.refuse_send(SendRefusal::NeedsConnection, cx);
             return;
         }
         if let Some(question) = side {
@@ -2082,7 +2163,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.send_prompt(prompt, PromptKey::generate(), window, cx);
+        self.send_prompt(Unsent::new(prompt, cx), window, cx);
     }
 
     /// Sends the prompt that waits for an attach or the settings to be
@@ -2093,40 +2174,47 @@ impl SessionView {
             return;
         }
         match self.outgoing.take() {
-            Some(Outgoing::Waiting { prompt, key }) => self.send_prompt(prompt, key, window, cx),
+            Some(Outgoing::Waiting(message)) => {
+                self.send_prompt(message, window, cx);
+            }
             other => self.outgoing = other,
         }
     }
 
-    /// Tries `prompt`, named `key` for every try of it. A try that reached
+    /// Tries `message`. A try that reached
     /// a daemon that was stopping, or a connection that ended, waits to go
     /// again (see [`Outgoing::Waiting`]), as one sent while a settings
     /// change waits does; one the daemon refused goes back in the composer.
-    fn send_prompt(
-        &mut self,
-        prompt: Prompt,
-        key: PromptKey,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn send_prompt(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<'_, Self>) {
         // No connection follows the session now, or the one that did
         // stalled: it goes once one follows it again. Its turn runs on the
         // settings the user picked: it goes once they are answered.
         if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
             || (self.session.is_replaying()
                 && !self.cwd.machine.is_local()
-                && prompt.attachments().iter().any(crate::composer::by_path))
+                && message
+                    .prompt
+                    .attachments()
+                    .iter()
+                    .any(crate::composer::by_path))
             || self.settings.read(cx).changing()
         {
-            self.outgoing = Some(Outgoing::Waiting { prompt, key });
+            self.outgoing = Some(Outgoing::Waiting(message));
             self.after_change(window, cx);
             return;
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.needs_upload(&prompt) {
-            self.start_upload(prompt, rho_ui_core::UploadAction::Prompt, window, cx);
+        if self.needs_upload(&message.prompt) {
+            let action = rho_ui_core::UploadAction::Prompt;
+            self.start_upload(message.prompt, action, window, cx);
             return;
         }
+        let Unsent {
+            prompt,
+            key,
+            since,
+            unanswered,
+        } = message;
         let prompt = Rc::new(prompt);
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
@@ -2165,12 +2253,18 @@ impl SessionView {
                     }
                     // No daemon that could run it had it, or one did and
                     // the answer was lost: the key makes another try safe.
-                    Err(DaemonError::Stopping(_) | DaemonError::Closed) => {
+                    Err(error @ (DaemonError::Stopping(_) | DaemonError::Closed)) => {
+                        let message = Unsent {
+                            prompt,
+                            key,
+                            since,
+                            unanswered: unanswered || matches!(error, DaemonError::Closed),
+                        };
                         // Unless nothing will follow the session by itself.
                         if matches!(this.link, Link::Lost | Link::Refused(_)) {
-                            this.give_back(prompt, window, cx);
+                            this.give_back_unsent(message, window, cx);
                         } else {
-                            this.outgoing = Some(Outgoing::Waiting { prompt, key });
+                            this.outgoing = Some(Outgoing::Waiting(message));
                             // An attach answered since it went.
                             if this.attachments != attachments {
                                 this.send_waiting(window, cx);
@@ -2188,6 +2282,9 @@ impl SessionView {
                         }
                         // Give the prompt back so it isn't lost.
                         this.give_back(prompt, window, cx);
+                        if unanswered {
+                            this.warn_maybe_sent(cx);
+                        }
                     }
                 }
                 this.after_change(window, cx);
@@ -2428,7 +2525,7 @@ impl SessionView {
         }
         // A prompt waiting for the daemon to come back hasn't run here: it
         // goes back in the composer.
-        if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
+        if matches!(self.outgoing, Some(Outgoing::Waiting(_))) {
             self.give_back_waiting(window, cx);
             return;
         }
@@ -2980,6 +3077,26 @@ impl SessionView {
         ))
     }
 
+    /// Why the session couldn't be opened, with Retry.
+    fn render_attach_error(&self, why: &str, cx: &Context<'_, Self>) -> EmptyContent {
+        let alert = Alert::error("attach-error", SharedString::from(why.to_owned()))
+            .title("Couldn't open this session")
+            .small();
+        // The parent's rows open a subagent's again.
+        let retry = self.is_listed().then(|| {
+            let retry = Self::alert_button("attach-retry", "Retry")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionEvent::OpenAgain)));
+            h_flex().justify_end().child(retry)
+        });
+        EmptyContent::new().max_w(rems(36.)).child(
+            v_flex()
+                .w_full()
+                .gap(space::PART)
+                .child(div().id("attach-error-notice").test_support().child(alert))
+                .children(retry),
+        )
+    }
+
     fn render_transcript(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         // A replaying session may have entries already, but no rows yet.
         if self
@@ -2994,15 +3111,7 @@ impl SessionView {
                         .media(EmptyMedia::new().child(Spinner::new()))
                         .description(EmptyDescription::new().child("Loading session…")),
                 ),
-                Loading::Failed(message) => placeholder.content(
-                    EmptyContent::new().max_w(rems(36.)).child(
-                        div().id("attach-error-notice").test_support().child(
-                            Alert::error("attach-error", SharedString::from(message.clone()))
-                                .title("Couldn't open this session")
-                                .small(),
-                        ),
-                    ),
-                ),
+                Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
                 Loading::Ready => placeholder,
             }
             .into_any_element();
@@ -3082,7 +3191,7 @@ impl SessionView {
 
     /// Says so while no connection follows the session: what it shows
     /// stays, and comes up to date once one does.
-    fn render_link(&self, cx: &App) -> Option<impl IntoElement> {
+    fn render_link(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
             Link::Following => return None,
             Link::Waiting(_) => {
@@ -3115,7 +3224,7 @@ impl SessionView {
                 Alert::warning,
                 Notice {
                     title: "Disconnected from Rho".to_owned(),
-                    text: "Reconnect to resume following this session.".to_owned(),
+                    text: "This session isn't being followed.".to_owned(),
                 },
             ),
             Link::Refused(why) => (
@@ -3127,23 +3236,50 @@ impl SessionView {
             ),
         };
         let label = format!("{title}: {text}");
+        let button = match &self.link {
+            Link::Following | Link::Waiting(_) | Link::Reconnecting => None,
+            Link::Lost => {
+                let connect = DaemonAction::Connect(self.key().machine);
+                let machines = self.machines.clone();
+                let (label, icon) = machines.read(cx).connect_label(&self.key().machine);
+                let button = Self::alert_button("link-reconnect", label).icon(icon);
+                Some(button.on_click(move |_, _, cx| machines::ask(&machines, connect.clone(), cx)))
+            }
+            Link::Refused(_) => {
+                let follow = cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(SessionEvent::FollowAgain);
+                });
+                Some(Self::alert_button("link-retry", "Retry").on_click(follow))
+            }
+        };
         Some(
-            div()
-                .id("link-notice")
-                .test_support()
-                .aria_label(label)
-                .child(alert("link-alert".into(), text.into()).title(title).small()),
+            v_flex()
+                .gap(space::PART)
+                .child(
+                    div()
+                        .id("link-notice")
+                        .test_support()
+                        .aria_label(label)
+                        .child(alert("link-alert".into(), text.into()).title(title).small()),
+                )
+                .children(button.map(|button| h_flex().justify_end().child(button))),
         )
+    }
+
+    /// The button under an alert that does again, as `label` says, what the
+    /// alert says failed.
+    fn alert_button(id: &'static str, label: &'static str) -> Button {
+        Button::new(id)
+            .outline()
+            .with_size(TOOL)
+            .icon(Lucide::RotateCw)
+            .label(label)
     }
 
     /// Errors, approvals and the composer, under the transcript. A
     /// subagent's session shows only how its run failed and its own
     /// running work.
     fn render_footer(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        #[cfg(not(target_family = "wasm"))]
-        let upload = self.render_upload(cx);
-        #[cfg(target_family = "wasm")]
-        let upload = None::<AnyElement>;
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
@@ -3208,7 +3344,7 @@ impl SessionView {
                 }))
                 .children(self.render_steers(cx))
                 .children(self.render_held(cx))
-                .children(upload)
+                .children(self.render_waiting(cx))
                 .children(self.render_not_restored(cx))
                 .child(
                     Composer::new(
@@ -3227,7 +3363,8 @@ impl SessionView {
                     })
                     .trailing(SessionSettings::render_panel_button(&self.settings, cx))
                     .status(self.mcp.clone())
-                    .usage(Some(self.usage_ring(cx))),
+                    .usage(Some(self.usage_ring(cx)))
+                    .refused(self.send_refusal(cx)),
                 ),
         )
     }

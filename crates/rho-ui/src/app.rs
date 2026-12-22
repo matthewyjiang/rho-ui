@@ -18,10 +18,10 @@
 //! for the user. An earlier daemon says nothing, so rho-ui expects a
 //! restart only when a followed session heard of one, an upgrade waits,
 //! or rho-ui is updating rho there (see [`RhoApp::expect_restart`]), and
-//! otherwise waits for the user's Retry.
+//! otherwise waits for the user's Reconnect.
 //!
 //! An ssh link that stalls or drops by itself is dialed again, with no
-//! Retry (see [`link`]).
+//! Reconnect (see [`link`]).
 //!
 //! The view stays, too, while the session is off screen with nothing under
 //! way and the app stops following it, so the daemon can unload it; showing
@@ -102,7 +102,7 @@ use crate::{
         PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface, TerminalShortcut,
         MIN_PANE_REMS,
     },
-    session_list::DraftRow,
+    session_list::{DraftRow, LiveSession},
     session_search::{self, OpenHit},
     session_view::{Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
@@ -329,9 +329,9 @@ enum AfterClose {
     },
     /// The ssh link dropped: dial again ([`RhoApp::link_dropped`]).
     Redial,
-    /// The daemon exited without a word: [`EXITED`], with Retry.
+    /// The daemon exited without a word: [`EXITED`], with Reconnect.
     Exited,
-    /// The connection closed, with Retry, or Start if it stopped.
+    /// The connection closed, with Reconnect, or Start if it stopped.
     Closed,
 }
 
@@ -1120,7 +1120,7 @@ impl RhoApp {
 
     /// `machine`'s daemon couldn't be reached, because of `error`, didn't
     /// come back from a restart in time, or stopped. Its open sessions say
-    /// so, and wait for the user's Retry or Start.
+    /// so, and wait for the user's Reconnect or Start.
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -3218,6 +3218,27 @@ impl RhoApp {
         self.select_saved(id, cwd, (title, kind), Selection::Explicit, window, cx);
     }
 
+    /// Opens the saved session `view` shows again, after it failed to open.
+    fn open_again(
+        &mut self,
+        view: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let LiveSession {
+            id,
+            cwd,
+            title,
+            kind,
+            ..
+        } = view.read(cx).live();
+        let kind = kind.unwrap_or(Kind::Session);
+        let title = title.map(SharedString::from);
+        self.open_from_screen(&id, window, cx, |this, window, cx| {
+            this.open_session(id.clone(), cwd, title, kind, window, cx);
+        });
+    }
+
     fn select_saved(
         &mut self,
         id: SessionKey,
@@ -3231,6 +3252,13 @@ impl RhoApp {
             // A click on a session that couldn't be opened tries again, with
             // what was typed in its closed composer.
             Some(open) if open.restored_from.is_none() && open.view.read(cx).failed_to_attach() => {
+                // Without a connection it keeps what was typed.
+                if self.ready(&id.machine).is_none() {
+                    let view = open.view.clone();
+                    self.show(Pane::Session(view), window, cx);
+                    self.not_connected(&id.machine, "Couldn't open the session", window, cx);
+                    return;
+                }
                 let typed = open
                     .view
                     .update(cx, |view, cx| view.take_message(window, cx));
@@ -3529,6 +3557,7 @@ impl RhoApp {
                     let id = view.read(cx).key();
                     this.reattach(&id, window, cx);
                 }
+                SessionEvent::OpenAgain => this.open_again(view, window, cx),
                 // And so the panel shows this session's tabs.
                 SessionEvent::Panel(request) => this.show_panel(request, window, cx),
                 SessionEvent::SideChat(prompt) => {

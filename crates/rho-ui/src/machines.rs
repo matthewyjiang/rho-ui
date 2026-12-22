@@ -9,6 +9,7 @@ use std::{collections::HashMap, time::Duration};
 
 #[cfg(not(target_family = "wasm"))]
 use futures::future::{BoxFuture, FutureExt as _, Shared};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -474,7 +475,7 @@ impl Connection {
 /// connections.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DaemonAction {
-    /// Connect again, starting the daemon if none runs: Retry, or Start
+    /// Connect again, starting the daemon if none runs: Reconnect, or Start
     /// after a stop.
     Connect(MachineId),
     /// Restart the daemon, once the user confirms what that cuts short.
@@ -876,6 +877,15 @@ impl Machines {
 
     pub(crate) fn status(&self, id: &MachineId) -> Option<&MachineStatus> {
         self.entry(id).map(|entry| &entry.status)
+    }
+
+    /// The label and icon of the button that connects `id`
+    /// ([`DaemonAction::Connect`]): one that stopped is started.
+    pub(crate) fn connect_label(&self, id: &MachineId) -> (&'static str, Lucide) {
+        match self.status(id) {
+            Some(MachineStatus::Stopped) => ("Start", Lucide::Play),
+            _ => ("Reconnect", Lucide::RotateCw),
+        }
     }
 
     /// Whether `id`'s daemon refused rho-ui for its older protocol and

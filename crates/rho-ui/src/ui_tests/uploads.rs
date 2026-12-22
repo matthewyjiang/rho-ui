@@ -63,7 +63,7 @@ fn attach(ui: &mut Harness, files: &[PathBuf]) {
 
 fn returned(ui: &mut Harness, count: usize) -> Prompt {
     ui.wait_until("all originals returned", |w, _, _| {
-        composer_attachments(w).len() == count && !is_visible(w, "upload")
+        composer_attachments(w).len() == count && !is_visible(w, "waiting")
     });
     ui.cx.update(|cx| {
         ui.app
@@ -160,7 +160,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
     attach(&mut ui, &[notes, report]);
     ui.send("Review the report and notes.");
     ui.wait_until("publishing", |w, _, _| {
-        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "cancel-upload")
+        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "take-back-waiting")
     });
     shots(&mut ui, "uploading");
     let id = ui.session().id().clone();
@@ -168,7 +168,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
         w.input("More", cx);
         w.press("enter", cx);
     });
-    ui.click("cancel-upload");
+    ui.click("take-back-waiting");
     let prompt = returned(&mut ui, 2);
     assert_eq!(prompt.text(), "Review the report and notes.\nMore");
     remote.release(Answers::Uploads);
@@ -179,7 +179,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
     remote.hold(Answers::Uploads);
     ui.click("composer-send");
     ui.wait_until("publishing again", |w, _, _| {
-        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "cancel-upload")
+        remote.waiting(Answers::Uploads) == 1 && is_visible(w, "take-back-waiting")
     });
     remote.stop();
     assert_eq!(returned(&mut ui, 2), prompt);
@@ -291,12 +291,12 @@ fn the_turn_ending_releases_a_held_upload_but_not_a_steer() {
             assert_eq!(remote.upload_sessions(), Vec::<String>::new());
         } else {
             ui.wait_until("preparing", |w, _, _| {
-                is_visible(w, "cancel-upload") && remote.waiting(Answers::Uploads) == 1
+                is_visible(w, "take-back-waiting") && remote.waiting(Answers::Uploads) == 1
             });
         }
         ui.click("composer-stop");
         ui.wait_until("stopped", |w, cx, app| {
-            is_visible(w, "cancel-upload")
+            is_visible(w, "take-back-waiting")
                 && app
                     .active_session()
                     .is_some_and(|view| !view.read(cx).session().state().is_busy())
