@@ -10,6 +10,7 @@
 //! every install ended, after a countdown the user can stop.
 
 mod dialog;
+mod update_rho;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -36,6 +37,7 @@ use crate::{
 };
 
 pub(crate) use dialog::{open, tasks};
+pub(crate) use update_rho::{update_button, AppUpdates, Remedy, UpdateRho};
 
 /// How long rho-ui counts down before it restarts into its own update, so
 /// the restart never comes as a surprise: the length the user chose on the
@@ -515,6 +517,38 @@ impl Updates {
         rows
     }
 
+    /// What updates Rho on `machine`: the dialog where its row offers an
+    /// update or follows one, else a command there.
+    fn remedy(&self, machine: &MachineId, cx: &App) -> Remedy {
+        let rows = self.rows(cx).into_iter();
+        let mut of_machine = rows.filter(|row| row.item == Item::Rho(machine.clone()));
+        match of_machine.next().map(|row| row.state) {
+            Some(RowState::InTerminal { command }) => Remedy::ByHand(command),
+            Some(
+                RowState::Available
+                | RowState::Installing
+                | RowState::Restarting
+                | RowState::Installed
+                | RowState::Waits { .. }
+                | RowState::Failed { .. }
+                | RowState::NotBack { .. }
+                | RowState::Older {
+                    fix: OlderFix::Update | OlderFix::Restart,
+                },
+            ) => Remedy::Dialog,
+            _ if self.installs.read(cx).checking(machine) => Remedy::Checking,
+            Some(
+                RowState::Older {
+                    fix: OlderFix::ByHand,
+                }
+                | RowState::Done
+                | RowState::Newer
+                | RowState::Unreachable,
+            )
+            | None => Remedy::ByHand("rho update".into()),
+        }
+    }
+
     /// rho-ui's own row, while a newer rho-ui is out.
     fn app_row(&self, cx: &App) -> Option<Row> {
         let offer = self.app_update.read(cx).offer()?;
@@ -723,6 +757,13 @@ impl Updates {
             self.left_out.insert(item.clone());
         }
         cx.notify();
+    }
+
+    /// Puts `item` back in the next run, if it was left out.
+    fn include(&mut self, item: &Item, cx: &mut Context<'_, Self>) {
+        if self.left_out.remove(item) {
+            cx.notify();
+        }
     }
 
     /// Shows or hides what `item`'s failure said.

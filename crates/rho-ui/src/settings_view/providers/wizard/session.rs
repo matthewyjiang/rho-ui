@@ -11,7 +11,7 @@ use rho_ui_core::{
 use super::*;
 
 const CHANGED: &str = "Provider changed. Review its current address and API before trying again.";
-const UPDATE: &str = "Update Rho on this machine to set up CLIProxyAPI.";
+pub(super) const UPDATE: &str = "Update Rho on this machine to set up CLIProxyAPI.";
 const UNCONFIRMED: &str = "Change not confirmed. Check the current provider before trying again.";
 
 fn guidance(error: Error) -> &'static str {
@@ -67,26 +67,32 @@ fn key_prompt(preview: &Preview) -> KeyPrompt {
     }
 }
 
-pub(super) async fn read(daemon: &Daemon) -> Result<Option<Profile>, &'static str> {
-    let Some(preview) = daemon.cliproxyapi_preview(None).await.map_err(|e| {
-        if e == Error::Unconfirmed {
-            "Couldn’t read setup. Reopen Providers to try again."
-        } else {
-            guidance(e)
-        }
-    })?
+pub(super) async fn read(daemon: &Daemon) -> Result<Option<Profile>, Problem> {
+    let Some(preview) = daemon
+        .cliproxyapi_preview(None)
+        .await
+        .map_err(|e| match e {
+            Error::Unsupported => Problem::OlderRho,
+            Error::Unconfirmed => {
+                Problem::Said("Couldn’t read setup. Reopen Providers to try again.")
+            }
+            e => Problem::Said(guidance(e)),
+        })?
     else {
         return Ok(None);
     };
     let Some(current) = preview.current else {
-        return Ok(Some(Profile::New(Address::read(&preview.destination)?)));
+        return Ok(Some(Profile::New(
+            Address::read(&preview.destination).map_err(Problem::Said)?,
+        )));
     };
     let auth = if preview.key_state == Key::Stored {
         method(daemon, AuthKind::ApiKey).await
     } else {
         None
     };
-    Ok(Some(Profile::Installed(Address::read(&current)?, auth)))
+    let address = Address::read(&current).map_err(Problem::Said)?;
+    Ok(Some(Profile::Installed(address, auth)))
 }
 
 async fn method(daemon: &Daemon, kind: AuthKind) -> Option<String> {
@@ -262,14 +268,17 @@ impl Session {
     }
 
     async fn sign_out(&self, profile: &Profile, auth: &str) -> Result<Profile, &'static str> {
-        let Some(current) = read(&self.daemon).await? else {
+        let Some(current) = read(&self.daemon).await.map_err(Problem::words)? else {
             return Err(CHANGED);
         };
         if &current != profile || !matches!(&current,Profile::Installed(_,Some(id)) if id==auth) {
             return Err(CHANGED);
         }
         self.daemon.logout(auth).await.map_err(|_| UNCONFIRMED)?;
-        read(&self.daemon).await?.ok_or(CHANGED)
+        read(&self.daemon)
+            .await
+            .map_err(Problem::words)?
+            .ok_or(CHANGED)
     }
 
     async fn discover(&self, profile: &Profile) -> Result<Option<u32>, &'static str> {

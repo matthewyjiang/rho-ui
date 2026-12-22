@@ -109,7 +109,7 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view,
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
-    updates::Updates,
+    updates::{AppUpdates, Updates},
     window_chrome,
     window_fit::{self, Push},
     workspaces::{self, WorkspaceRef, Workspaces},
@@ -656,6 +656,7 @@ impl RhoApp {
         let app_update = cx.new(crate::app_update::AppUpdate::new);
         let updates =
             cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
+        cx.set_global(AppUpdates(updates.clone()));
         let forges = cx.new(|_| Forges::new(workspaces.clone()));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let sidebar = cx.new(|cx| {

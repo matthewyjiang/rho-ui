@@ -401,7 +401,7 @@ impl ServerForm {
         let task = cx.spawn(async move |this, cx| {
             let answer = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.test = Test::Said(Tested::of(&answer, &place));
+                this.test = Test::Said(Tested::of(&answer, &this.target.machine, &place));
                 cx.notify();
             });
         });

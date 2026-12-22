@@ -19,12 +19,12 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
-use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
+use super::{AppUpdates, Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
 use crate::{
     app::RESTART_DEADLINE,
     design,
     machines::{self, DaemonAction, MachineId, Machines},
-    rho_install::{last_lines, render_command, Installs},
+    rho_install::{last_lines, render_by_hand, Installs},
 };
 
 /// The dialog's width: the mockup's 600 px at a 16 px rem.
@@ -43,9 +43,38 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let installs = updates.read(cx).installs.clone();
+    show(
+        |cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx),
+        window,
+        cx,
+    );
+}
+
+/// Opens the dialog on `machine`, for a message that asks to update Rho
+/// there: its row comes first, and the next run includes it.
+pub(super) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
+    let updates = cx.global::<AppUpdates>().0.clone();
+    let machines = updates.read(cx).machines.clone();
+    let asked = Item::Rho(machine.clone());
+    updates.update(cx, |updates, cx| updates.include(&asked, cx));
+    show(
+        |cx| UpdatesDialog {
+            asked: Some(asked),
+            ..UpdatesDialog::new(updates, machines, cx)
+        },
+        window,
+        cx,
+    );
+}
+
+fn show(
+    dialog: impl FnOnce(&mut Context<'_, UpdatesDialog>) -> UpdatesDialog,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let view = cx.new(dialog);
+    let installs = view.read(cx).updates.read(cx).installs.clone();
     installs.update(cx, Installs::check_bridges);
-    let view = cx.new(|cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();
         dialog
@@ -59,6 +88,8 @@ pub(crate) fn open(
 struct UpdatesDialog {
     updates: Entity<Updates>,
     machines: Entity<Machines>,
+    /// The row a message asked for ([`open_on`]), which comes first.
+    asked: Option<Item>,
     _subscription: Subscription,
 }
 
@@ -72,6 +103,7 @@ impl UpdatesDialog {
         Self {
             updates,
             machines,
+            asked: None,
             _subscription: subscription,
         }
     }
@@ -97,7 +129,10 @@ pub(crate) fn tasks(n: u64) -> String {
 impl Render for UpdatesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let updates = self.updates.read(cx);
-        let rows = updates.rows(cx);
+        let mut rows = updates.rows(cx);
+        if let Some(asked) = &self.asked {
+            rows.sort_by_key(|row| row.item != *asked);
+        }
         let phase = updates.phase(&rows, cx);
         let chosen = updates.chosen(&rows);
         let together = updates.together(&rows, cx);
@@ -401,13 +436,8 @@ impl UpdatesDialog {
             (RowState::InTerminal { command }, Some(machine)) => {
                 let copy = self.machines.read(cx).control_name("Copy", machine);
                 return Some(
-                    v_flex()
+                    render_by_hand(machine, command, copy, cx)
                         .pl_7()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Update it in a terminal there:")
-                        .child(render_command(machine, command, copy, cx))
                         .into_any_element(),
                 );
             }

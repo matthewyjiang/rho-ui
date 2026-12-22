@@ -626,6 +626,40 @@ fn a_drop_that_cant_link_opens_nothing() {
         assert!(!is_visible(window, "link-dialog"));
         assert_eq!(window.find(chip("local", "box")).selected(), Some(true));
     });
+    ui.act(|window, cx| window.click(node("old"), cx)); // PROBE
+    ui.settle(); // PROBE
+    ui.shot("old-inspector"); // PROBE
+}
+
+/// Add… on a machine Rho UI doesn't have, seen through a link, opens the
+/// form that pairs with it.
+#[test]
+fn a_linked_machine_not_in_rho_ui_opens_the_form_that_adds_it() {
+    let nas = FakeDaemon::start(linking());
+    let local_daemon = FakeDaemon::start(linking());
+    local_daemon.link_with(&nas);
+    let mut ui = open_machines(
+        "machine-peer",
+        &local_daemon,
+        &[],
+        size(px(1366.), px(1000.)),
+        StateDb::in_memory(),
+    );
+    let peer = SharedString::from(format!("machine-peer-{}", nas.daemon_id()));
+    let shown = peer.clone();
+    ui.wait_until("nas's card", move |window, _, _| {
+        is_visible(window, shown.clone())
+    });
+    ui.settle();
+    ui.act(|window, cx| window.click(peer, cx));
+    ui.wait_until("nas in the inspector", |window, _, _| {
+        is_usable(window, "peer-add")
+    });
+    ui.shot("inspector");
+    ui.click("peer-add");
+    ui.wait_until("the pairing form", |window, _, _| {
+        is_usable(window, "new-machine-paste")
+    });
 }
 
 /// Opens the Machines page, whose shots are named `name`, on this machine

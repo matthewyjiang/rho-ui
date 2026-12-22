@@ -40,15 +40,16 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, status_mark, value, Mark, SettingsView, Tone,
-    CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, status_mark, unreachable_item, value, Mark,
+    SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
-    machines::{unreachable_note, MachineId, Machines, Place},
+    machines::{MachineId, Machines, Place},
     mcp_status::McpStatus,
     projects::Projects,
     session_view::SessionView,
+    updates::UpdateRho,
     workspaces::{tilde, Workspaces},
 };
 
@@ -90,7 +91,7 @@ impl Head<'_> {
 
     /// The page of a rho that couldn't list `what` (`unread`), saying why.
     pub(super) fn unlisted<T>(self, unread: &Answer<T>, what: &str) -> Destination {
-        let status = unlisted(unread, what, &self.label);
+        let status = unlisted(unread, what, &self.shown());
         self.page([Section::named("Status").items(status)])
     }
 }
@@ -242,8 +243,8 @@ impl SettingsView {
 
         let scope = machine_picker(machines, &spot.machine, view.clone());
         let mut items = Vec::new();
-        if let Some(why) = unreachable_note(machines, &spot.machine) {
-            items.push(SettingItem::new("Status", value(why, Tone::Muted)));
+        if let Some(status) = unreachable_item(machines, &spot.machine) {
+            items.push(status);
             return Err(Box::new(
                 page.tools(scope).group(Section::new().items(items)),
             ));
@@ -296,7 +297,7 @@ impl SettingsView {
             ..
         } = reading
         {
-            let status = too_old(&head.label, "its MCP servers and hooks");
+            let status = too_old(&head.shown(), "its MCP servers and hooks");
             return head.page([Section::named("Status").item(status)]);
         }
         let fields = &self.configured;
@@ -334,16 +335,20 @@ impl SettingsView {
     }
 }
 
-/// The quiet line of a rho too old to list `what`.
-pub(super) fn too_old(machine: &str, what: &str) -> SettingItem {
-    let text = format!("Rho on {machine} is too old to list {what}.");
+/// The quiet line of a rho too old to list `what`, and what updates it.
+pub(super) fn too_old(shown: &Shown<'_>, what: &str) -> SettingItem {
+    let text = format!("Rho on {} is too old to list {what}.", shown.label);
+    let (place, machine) = (format!("configured-{what}"), shown.machine.clone());
     SettingItem::render(move |_, _, cx| {
         h_flex()
             .id("configured-too-old")
             .test_support()
+            .justify_between()
+            .gap_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(text.clone())
+            .child(div().min_w_0().child(text.clone()))
+            .child(UpdateRho::new(&place, &machine))
     })
 }
 
@@ -545,10 +550,14 @@ fn status_item(
 
 /// A section that couldn't be read: `failed`'s reason, or that the rho is
 /// too old for it, as `what` names it.
-pub(super) fn unlisted<T>(listed: &Answer<T>, what: &str, machine: &str) -> Option<SettingItem> {
+pub(super) fn unlisted<T>(
+    listed: &Answer<T>,
+    what: &str,
+    shown: &Shown<'_>,
+) -> Option<SettingItem> {
     match listed {
         Answer::Listed(_) => None,
-        Answer::TooOld => Some(too_old(machine, what)),
+        Answer::TooOld => Some(too_old(shown, what)),
         Answer::Failed(why) => Some(status_item(
             format!("configured-failed-{what}"),
             format!("Couldn't list {what}"),

@@ -39,15 +39,15 @@ use rho_ui_core::{
 };
 
 use super::{
-    machine_picker, reverting,
+    machine_picker, outdated_item, reverting,
     rho::choices::{self, Choice},
-    status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    status_mark, unreachable_item, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     auths::{Auths, Login, Profiles},
     confirm::{Confirmation, Stakes},
     design::space,
-    machines::{unreachable_note, MachineId, Machines},
+    machines::{MachineId, Machines},
     model_refresh::ModelRefresh,
     sign_in,
 };
@@ -228,8 +228,8 @@ impl SettingsView {
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
-        if let Some(why) = unreachable_note(machines, &machine) {
-            return page.group(status(why));
+        if let Some(status) = unreachable_item(machines, &machine) {
+            return page.group(Section::new().item(status));
         }
         let auths = self.providers.auths.read(cx);
         let quota = self.providers.quota.as_ref().and_then(|q| q.section(&view));
@@ -251,7 +251,13 @@ impl SettingsView {
 
         if let Some(load) = &self.providers.load {
             if let Some(problem) = load.problem {
-                page = page.group(status(format!("CLIProxyAPI: {problem}")));
+                let text = format!("CLIProxyAPI: {}", problem.words());
+                page = page.group(match problem {
+                    wizard::Problem::OlderRho => {
+                        Section::new().item(outdated_item("proxy", text, &machine))
+                    }
+                    wizard::Problem::Said(_) => status(text),
+                });
             }
         }
         let wizard = self.providers.wizard.as_ref();

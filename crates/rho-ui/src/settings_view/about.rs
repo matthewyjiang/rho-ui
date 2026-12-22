@@ -26,7 +26,7 @@ use crate::{
     machines::{self, DaemonAction, MachineId, MachineStatus, Machines},
     rho_install::{render_install, Installs, Offer},
     settings::{self, Settings},
-    updates::{self, Updates},
+    updates::{self, UpdateRho, Updates},
 };
 
 /// rho-ui's source, from its `Cargo.toml`.
@@ -118,8 +118,7 @@ pub(super) fn about_page(
                     row(field, Some(machines::OLDER_DAEMON.into()))
                 }
                 Some(MachineStatus::OlderRho) => {
-                    let field = controls(machines, id, "Older than rho-ui".into(), Vec::new());
-                    row(field, Some(machines::OLDER_RHO.into()))
+                    row(older_rho(id), Some(machines::OLDER_RHO.into()))
                 }
                 Some(MachineStatus::NewerDaemon) => {
                     let field = controls(machines, id, "Newer than rho-ui".into(), Vec::new());
@@ -263,6 +262,22 @@ fn muted(text: &'static str) -> RowEnd {
     RowEnd {
         keywords: vec![text.into()],
         render: Box::new(move |_, cx| Tone::Muted.text(text, cx).into_any_element()),
+    }
+}
+
+/// That `machine`'s Rho is older than rho-ui, with what updates it.
+fn older_rho(machine: &MachineId) -> RowEnd {
+    let machine = machine.clone();
+    let text = "Older than rho-ui";
+    RowEnd {
+        keywords: vec![text.into()],
+        render: Box::new(move |_, _| {
+            h_flex()
+                .gap_2()
+                .child(div().text_sm().child(text))
+                .child(UpdateRho::new(&format!("about-{machine}"), &machine))
+                .into_any_element()
+        }),
     }
 }
 

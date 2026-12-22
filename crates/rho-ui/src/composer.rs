@@ -65,6 +65,8 @@ use crate::design::ghost_on_secondary;
 use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
+    machines::MachineId,
+    updates::UpdateRho,
     usage::UsageRing,
 };
 
@@ -1119,6 +1121,8 @@ pub(crate) struct Composer {
     usage: Option<UsageRing>,
     /// Why the last send left the message here, while that holds.
     refused: Option<&'static str>,
+    /// See [`Self::on_machine`].
+    machine: Option<MachineId>,
     on_send: Handler,
     on_stop: Handler,
 }
@@ -1138,6 +1142,7 @@ impl Composer {
             status: None,
             usage: None,
             refused: None,
+            machine: None,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
         }
@@ -1163,6 +1168,13 @@ impl Composer {
 
     pub(crate) fn usage(mut self, usage: Option<UsageRing>) -> Self {
         self.usage = usage;
+        self
+    }
+
+    /// The machine its message goes to, whose Rho may need an update to
+    /// take it.
+    pub(crate) fn on_machine(mut self, machine: &MachineId) -> Self {
+        self.machine = Some(machine.clone());
         self
     }
 
@@ -1322,7 +1334,14 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let delivery = (composer.delivery.clone()).or_else(|| composer.update_warning());
+        let outdated = (composer.delivery.is_none()).then(|| composer.update_warning());
+        let outdated = outdated.flatten();
+        let update = (outdated
+            .is_some()
+            .then_some(self.machine.as_ref())
+            .flatten())
+        .map(|machine| UpdateRho::new("composer", machine));
+        let delivery = composer.delivery.clone().or(outdated);
         if let (None, Some(why)) = (&delivery, self.refused) {
             let why = alert(why.into());
             return Some(div().id("composer-refusal").test_support().child(why));
@@ -1331,7 +1350,8 @@ impl Composer {
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(
-            div()
+            v_flex()
+                .gap(space::PART)
                 .id("composer-refusal")
                 .test_support()
                 .child(alert(why).on_close(move |_, _, cx| {
@@ -1343,7 +1363,8 @@ impl Composer {
                         }
                         cx.notify();
                     });
-                })),
+                }))
+                .children(update.map(|update| h_flex().justify_end().child(update))),
         )
     }
 

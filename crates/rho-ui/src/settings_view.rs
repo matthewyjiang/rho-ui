@@ -50,7 +50,7 @@ use gpui_kit::component::{
         RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings as SettingsPanel, SettingsState,
     },
-    ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -65,7 +65,7 @@ use crate::{
     auths::Auths,
     configured::Configured,
     forge::Forges,
-    machines::{MachineId, Machines, Place},
+    machines::{unreachable_note, MachineId, MachineStatus, Machines, Place},
     projects::Projects,
     rho_install::Installs,
     rho_settings::RhoSettings,
@@ -75,7 +75,7 @@ use crate::{
         DEFAULT_CODE_FONT, DEFAULT_UI_FONT, SYSTEM_FONT,
     },
     sidebar::SidebarView,
-    updates::Updates,
+    updates::{UpdateRho, Updates},
     workspaces::Workspaces,
     worktrees::Worktrees,
 };
@@ -658,6 +658,30 @@ impl Tone {
 fn value(text: impl Into<SharedString>, tone: Tone) -> SettingField<SharedString> {
     let text = text.into();
     SettingField::render(move |_, _, cx| tone.text(text.clone(), cx))
+}
+
+/// Why `machine`'s daemon can't be asked yet ([`unreachable_note`]), with
+/// what updates its Rho where that is older than rho-ui; `None` once it is
+/// connected.
+fn unreachable_item(machines: &Machines, machine: &MachineId) -> Option<SettingItem> {
+    let why = unreachable_note(machines, machine)?;
+    if machines.status(machine) != Some(&MachineStatus::OlderRho) {
+        return Some(SettingItem::new("Status", value(why, Tone::Muted)));
+    }
+    Some(outdated_item("status", why, machine))
+}
+
+/// The status `text`, which asks to update Rho on `machine`, with what does.
+/// `place` is [`UpdateRho::new`]'s.
+fn outdated_item(place: &'static str, text: String, machine: &MachineId) -> SettingItem {
+    let machine = machine.clone();
+    let field = SettingField::render(move |_, _, cx| {
+        v_flex()
+            .gap_2()
+            .child(Tone::Muted.text(text.clone(), cx))
+            .child(UpdateRho::new(place, &machine))
+    });
+    SettingItem::new("Status", field)
 }
 
 /// How a row's status reads.

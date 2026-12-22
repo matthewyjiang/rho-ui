@@ -1323,7 +1323,8 @@ impl Render for DraftView {
                 let _ = view.update(cx, DraftView::send);
             },
             |_, _| {},
-        );
+        )
+        .on_machine(&self.cwd.machine);
         let needs_setup = matches!(self.state, SessionState::Failed) && self.lacks_model(cx);
         let error = self.error.clone().map(|error| {
             v_flex()

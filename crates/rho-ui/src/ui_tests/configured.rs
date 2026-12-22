@@ -228,6 +228,10 @@ fn an_older_rho_says_it_is_too_old_to_list_them() {
                 && window.try_find("configured-failed-MCP servers").is_none(),
             "no servers, and no failure"
         );
+        assert!(
+            is_visible(window, "copy-rho-update-local"),
+            "with no update known, the command to run"
+        );
     });
     // No project on screen: it read for none.
     assert_eq!(

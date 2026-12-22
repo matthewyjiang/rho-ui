@@ -20,6 +20,7 @@ use crate::design::space;
 use crate::machine_icon::MachineIcon;
 use crate::machines::{MachineId, Presence, ViaJoin};
 use crate::settings::Settings;
+use crate::updates::UpdateRho;
 
 impl SettingsView {
     /// How adding the machines `via` is linked with is coming along, while
@@ -38,11 +39,14 @@ impl SettingsView {
         let id = SharedString::from(format!("join-{via}"));
         let rows: Vec<AnyElement> = match join {
             ViaJoin::Starting => vec![progress(via, None), via_row(via, &label, cx)],
-            ViaJoin::NeedsUpdate => vec![line(
-                SharedString::from(format!("join-note-{via}")),
-                format!("Update Rho on {label} to add the machines it is linked with."),
-                warning,
-            )],
+            ViaJoin::NeedsUpdate => vec![
+                line(
+                    SharedString::from(format!("join-note-{via}")),
+                    format!("Update Rho on {label} to add the machines it is linked with."),
+                    warning,
+                ),
+                UpdateRho::new("join", via).into_any_element(),
+            ],
             ViaJoin::Running(join) => {
                 let links = machines.links_of(via).unwrap_or_default();
                 let added = join.added() + 1;
@@ -247,7 +251,8 @@ fn said(
             }),
             status(
                 Lucide::TriangleAlert,
-                format!("Needs Rho 3.19. Update Rho on {name}"),
+                // Not in Rho UI, so nothing here can update it.
+                format!("Needs Rho 3.19. Run rho update on {name}"),
                 theme.warning,
             ),
             None,

@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{checkbox::Checkbox, v_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{checkbox::Checkbox, h_flex, v_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{
     div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, Styled as _,
@@ -19,6 +19,7 @@ use super::LinkDialog;
 use crate::machines::{KnownDaemons, MachineId, Machines};
 use crate::settings_view::machines::link_inspector::grant_words;
 use crate::settings_view::machines::{list, SettingsView};
+use crate::updates::UpdateRho;
 use crate::words::{following, listed};
 
 /// What the person unticked of "Also link": all of it, or some machines.
@@ -33,6 +34,8 @@ struct Other {
     id: DaemonId,
     name: SharedString,
     can: Can,
+    /// Which machine of Rho UI's it is, if one.
+    machine: Option<MachineId>,
 }
 
 /// Whether a join can link the newcomer with a machine, as the machine
@@ -91,11 +94,16 @@ impl Join {
             return None;
         }
         let newcomer_id = KnownDaemons::of(newcomer, cx);
+        let known = KnownDaemons::all(cx);
         let others: Vec<Other> = others
             .into_iter()
             .filter(|link| Some(&link.machine) != newcomer_id.as_ref())
             .map(|link| Other {
                 can: Can::of(&link),
+                machine: known
+                    .iter()
+                    .find(|(_, daemon)| *daemon == link.machine)
+                    .map(|(machine, _)| machine.clone()),
                 id: link.machine,
                 name: link.name.into(),
             })
@@ -154,25 +162,37 @@ impl Join {
                 let ticked = can && !unticked.all && !unticked.machines.contains(&other.id);
                 let under = match other.can {
                     Can::Link => access.clone(),
+                    Can::OlderRho if other.machine.is_none() => {
+                        format!("Run rho update on {} first", other.name)
+                    }
                     Can::OlderRho => format!("Update Rho on {} first", other.name),
                     Can::Refuses => {
                         format!("Takes no vouched machine: link it with {newcomer} directly")
                     }
                 };
                 let id = other.id.clone();
-                Checkbox::new(SharedString::from(format!("link-also-{}", other.name)))
-                    .label(other.name.clone())
-                    .checked(ticked)
-                    .disabled(!can || unticked.all)
-                    .child(div().text_xs().text_color(muted).child(under))
-                    .on_click(cx.listener(move |this, ticked: &bool, _, cx| {
-                        if *ticked {
-                            this.unticked.machines.remove(&id);
-                        } else {
-                            this.unticked.machines.insert(id.clone());
-                        }
-                        cx.notify();
-                    }))
+                let update = (other.machine.as_ref())
+                    .filter(|_| other.can == Can::OlderRho)
+                    .map(|machine| UpdateRho::new(&format!("link-also-{}", other.name), machine));
+                let checkbox =
+                    Checkbox::new(SharedString::from(format!("link-also-{}", other.name)))
+                        .label(other.name.clone())
+                        .checked(ticked)
+                        .disabled(!can || unticked.all)
+                        .child(div().text_xs().text_color(muted).child(under))
+                        .on_click(cx.listener(move |this, ticked: &bool, _, cx| {
+                            if *ticked {
+                                this.unticked.machines.remove(&id);
+                            } else {
+                                this.unticked.machines.insert(id.clone());
+                            }
+                            cx.notify();
+                        }));
+                h_flex()
+                    .justify_between()
+                    .gap_3()
+                    .child(checkbox)
+                    .children(update)
                     .into_any_element()
             })
             .collect();
