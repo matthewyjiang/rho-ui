@@ -62,7 +62,8 @@ pub enum RuntimeMethods {
     #[default]
     Listed,
     /// As rho 3.30: as [`Self::Listed`], and a session on Claude Code can
-    /// start sessions, so it takes what they open with too. It runs rho's
+    /// start sessions, so it takes what they open with too, and one can open
+    /// with added directories. It runs rho's
     /// `lead` agent there too, and `rho/agents/list` lists where, unless
     /// [`FakeDaemon::keep_leads_on_rho`].
     ClaudeDelegates,

@@ -1142,6 +1142,14 @@ fn open_session(
     if let Some(refusal) = super::runtime_options::refuses_mode(engine, mode) {
         return Err(refusal);
     }
+    let takes_dirs = engine == AgentRuntime::Rho
+        || (engine == AgentRuntime::ClaudeCli && state.runtimes == RuntimeMethods::ClaudeDelegates);
+    if !takes_dirs && !params.setup.additional_directories.is_empty() {
+        return Err(RpcError::new(
+            ErrorCode::SessionOpenFailed,
+            "could not open session: an agent of another runtime takes no added directories",
+        ));
+    }
     if let Some((_, why)) = state
         .told_to_refuse
         .opens
