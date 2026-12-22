@@ -46,19 +46,22 @@ fn insert(text: &str, before: &str, lines: &str) -> String {
     text.replace(before, &format!("{lines}{before}"))
 }
 
-/// A repository whose `m.rs` and `z.rs` changed, and a session open on it
+/// The files changed in [`open`]'s repository, each longer than the panel.
+const CHANGED: [&str; 3] = ["m.rs", "z.rs", "zz.rs"];
+
+/// A repository whose [`CHANGED`] files changed, and a session open on it
 /// with its panel showing.
 fn open(name: &'static str) -> (tempfile::TempDir, PathBuf, Harness) {
     let dir = tempfile::tempdir().unwrap();
     let repo = platform::canonicalize(dir.path()).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    for file in ["m.rs", "z.rs"] {
+    for file in CHANGED {
         std::fs::write(repo.join(file), steps("before")).unwrap();
     }
     std::fs::write(repo.join("guide.md"), guide()).unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "x"]);
-    for file in ["m.rs", "z.rs"] {
+    for file in CHANGED {
         std::fs::write(repo.join(file), steps("after")).unwrap();
     }
     let daemon = FakeDaemon::start(Script::default());
@@ -119,9 +122,9 @@ fn top_line(ui: &mut Harness) -> String {
 fn changes_keep_the_readers_place() {
     let (_dir, repo, mut ui) = open("keep-place-changes");
     ui.click("open-surface-diff");
-    let both = ["m.rs", "z.rs"].map(str::to_owned).to_vec();
+    let changed = CHANGED.map(str::to_owned).to_vec();
     ui.wait_until("the changes", |window, cx, app| {
-        app.diff_paths(cx).as_ref() == Some(&both) && is_visible(window, "diff-summary")
+        app.diff_paths(cx).as_ref() == Some(&changed) && is_visible(window, "diff-summary")
     });
     ui.settle();
     // Fold m.rs, whose header is the topmost.
@@ -145,7 +148,7 @@ fn changes_keep_the_readers_place() {
     std::fs::write(repo.join("z.rs"), edited).unwrap();
     ui.send("background");
     ui.wait_until("the file the turn added", |_, cx, app| {
-        app.diff_paths(cx).is_some_and(|paths| paths.len() == 3)
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 4)
     });
     ui.settle();
     ui.shot("after");
@@ -184,7 +187,7 @@ fn changes_keep_the_readers_place() {
     git(&repo, &["checkout", "z.rs"]);
     ui.send("background");
     ui.wait_until("the changes without z.rs", |_, cx, app| {
-        app.diff_place(cx) == Some((Some("m.rs".to_owned()), vec!["m.rs".to_owned()]))
+        app.diff_place(cx) == Some((Some("zz.rs".to_owned()), vec!["m.rs".to_owned()]))
     });
 }
 
