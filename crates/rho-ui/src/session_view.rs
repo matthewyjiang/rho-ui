@@ -2417,8 +2417,10 @@ impl SessionView {
             let card = card.read(cx);
             card.asks_secret() && !card.is_sending()
         });
+        let machine = &self.workspace.read(cx).place().machine;
+        let home = self.workspace.table().read(cx).home(machine);
         self.card = inputs.first().cloned().map(|request| {
-            let card = cx.new(|cx| InputCard::new(request, queue, window, cx));
+            let card = cx.new(|cx| InputCard::new(request, queue, home.as_deref(), window, cx));
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
@@ -2433,6 +2435,19 @@ impl SessionView {
         } else if focused {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
+    }
+
+    /// Moves the keyboard from the card to the composer, leaving the card
+    /// as the user filled it in. Says whether it was in the card.
+    fn leave_card(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let inside = self
+            .card
+            .as_ref()
+            .is_some_and(|(card, _)| card.read(cx).contains_focus(window, cx));
+        if inside {
+            window.focus(&self.focus_target(cx), cx);
+        }
+        inside
     }
 
     /// Moves the keyboard into the card, if one shows.
@@ -3705,10 +3720,13 @@ impl Render for SessionView {
                     cx,
                 );
             }))
-            // Escape closes the find bar first, then cancels an untouched edit or stops the turn.
+            // Escape closes the find bar first, then leaves the card, then
+            // cancels an untouched edit or stops the turn.
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
                 if this.find.is_some() {
                     this.close_find(window, cx);
+                } else if this.leave_card(window, cx) {
+                    // The card keeps what the user filled in.
                 } else if this.edit_untouched(cx) && !this.is_busy() {
                     this.undo_history(window, cx);
                 } else {

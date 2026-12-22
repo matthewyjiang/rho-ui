@@ -1,0 +1,158 @@
+//! The cards that wait for the user to let a turn go on, with the keyboard
+//! and at any length: an approval, a plan and a questionnaire.
+
+use rho_ui_core::fake_daemon::Pose;
+
+use super::*;
+
+/// A script of `lines` lines, run through a heredoc.
+fn script(lines: usize) -> String {
+    let steps = (1..=lines - 2).map(|n| format!("print('step {n}: checking file number {n}')\n"));
+    format!("python3 - <<'PY'\n{}PY", steps.collect::<String>())
+}
+
+/// Whether `id` shows whole in the window.
+fn whole(window: &Window, id: &'static str) -> bool {
+    let room = Bounds::new(gpui_kit::Point::default(), window.viewport_size());
+    bounds(window, id).is_some_and(|bounds| room.intersect(&bounds) == bounds)
+}
+
+/// Whether the keyboard is on `id`.
+fn focused(window: &Window, id: &'static str) -> bool {
+    window
+        .try_find(id)
+        .is_some_and(|element| element.focused() == Some(true))
+}
+
+/// A command longer than the window scrolls in the card, under the folder
+/// it runs in, and can be copied from it. The card's question and answers
+/// stay whole on screen, in the smallest window too.
+#[test]
+fn a_long_command_leaves_its_answers_in_view() {
+    let mut ui = Harness::start("long-command", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_until("the session", |_, _, app| app.active_session().is_some());
+    ui.fake().pose("s1", Pose::Approval(&script(40)));
+    ui.wait_until("the approval", |window, _, _| {
+        is_visible(window, "approval-subject")
+    });
+    shots(&mut ui, "wide");
+    for window_size in [(1200., 800.), (720., 480.)] {
+        scale_window(&mut ui, 100, window_size);
+        ui.act(|window, _| {
+            for id in [
+                "input-header",
+                "approval-folder",
+                "approval-allow-once",
+                "approval-allow-session",
+                "approval-deny",
+                "input-text",
+            ] {
+                assert!(
+                    whole(window, id),
+                    "{id} shows whole at {window_size:?}: {:?}",
+                    bounds(window, id)
+                );
+            }
+        });
+    }
+    shots(&mut ui, "narrow");
+    scale_window(&mut ui, 100, (1200., 800.));
+
+    let mut line = ui.bounds_of("approval-subject");
+    line.size.height = px(16.);
+    assert_eq!(
+        ui.select_and_copy(line).as_deref(),
+        Some("python3 - <<'PY'")
+    );
+}
+
+/// A new approval, of a command or a plan, takes the keyboard on its card,
+/// so a Space or an Enter meant for the composer answers nothing. Tab goes
+/// to its first answer, which Enter then gives.
+#[test]
+fn a_new_approval_takes_no_stray_key() {
+    let mut ui = Harness::start("stray-key", Script::default());
+    new_session_with(&mut ui, "list files");
+    for (prompt, first, answered) in [
+        (None, "approval-allow-once", "you chose allow_once"),
+        (
+            Some("plan"),
+            "approval-approve-allow_edits",
+            "you chose approve_plan",
+        ),
+    ] {
+        if let Some(prompt) = prompt {
+            ui.send(prompt);
+        }
+        ui.wait_until("the card, with the keyboard", |window, _, _| {
+            is_visible(window, first) && focused(window, "input-card")
+        });
+        shots(&mut ui, first);
+        ui.act(|window, cx| {
+            window.press("space", cx);
+            window.press("enter", cx);
+        });
+        ui.act(|window, _| {
+            assert!(
+                focused(window, "input-card"),
+                "an answer would have sent the keyboard to the composer"
+            );
+        });
+        ui.act(|window, cx| window.press("tab", cx));
+        ui.act(|window, _| assert!(focused(window, first), "Tab goes to {first}"));
+        ui.act(|window, cx| window.press("enter", cx));
+        ui.wait_for_session("the answered turn", |session| {
+            session.state() == &RunState::Idle && session.inputs().is_empty()
+        });
+        assert_eq!(last_reply(&mut ui), answered);
+    }
+}
+
+/// Esc in a card moves the keyboard to the composer and keeps the card as
+/// the user filled it in; Esc again stops the turn.
+#[test]
+fn esc_leaves_a_card_before_it_stops_the_turn() {
+    let mut ui = Harness::start("esc-card", Script::default());
+    new_session_with(&mut ui, "questions");
+    ui.wait_until("the first question", |window, _, _| {
+        is_visible(window, "question-lang-other")
+    });
+    ui.act(|window, cx| {
+        window.click("question-lang-other", cx);
+        window.input("Zig", cx);
+        window.press("escape", cx);
+    });
+    assert!(composer_has_keyboard(&mut ui));
+    ui.shot("left");
+    ui.click("questions-next");
+    ui.click("questions-submit");
+    ui.wait_for_session("the answered turn", |session| {
+        session.state() == &RunState::Idle && session.inputs().is_empty()
+    });
+    assert_eq!(last_reply(&mut ui), "you answered checks=test; lang=Zig");
+
+    ui.send("list files");
+    ui.wait_until("the approval", |window, _, _| focused(window, "input-card"));
+    ui.act(|window, cx| window.press("escape", cx));
+    assert!(composer_has_keyboard(&mut ui));
+    assert_eq!(ui.session().state(), &RunState::NeedsAction);
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_for_session("the stopped turn", |session| {
+        session.state() == &RunState::Cancelled && session.inputs().is_empty()
+    });
+}
+
+fn composer_has_keyboard(ui: &mut Harness) -> bool {
+    let app = ui.app.clone();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            let view = app.read(cx).active_session().expect("a session shows");
+            let composer = view.read(cx).composer_focus_handle(cx);
+            composer.is_focused(window)
+        })
+        .expect("window is open")
+}

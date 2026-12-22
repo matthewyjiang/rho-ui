@@ -73,6 +73,7 @@ use crate::{
 mod agents;
 mod agents_settings;
 mod agents_tab;
+mod approvals;
 mod back;
 mod bridge;
 mod browser;

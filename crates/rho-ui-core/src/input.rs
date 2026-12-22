@@ -17,7 +17,7 @@
 //!   or, from a daemon before rho 3.16, to an MCP server, which the daemon
 //!   stores it for. The agent never sees it. It never times out.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -431,12 +431,26 @@ impl Timeout {
     }
 }
 
+/// What an approval lets through, whole and apart from the question about
+/// it: an agent writes it as long as it likes, such as a script of many
+/// lines, so a card shows it under the question, where it can scroll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subject {
+    /// The question, such as "Run this command?".
+    pub question: &'static str,
+    /// The command line, the call as its agent describes it, or the URL.
+    pub text: String,
+    /// The folder a command runs in, on the session's machine.
+    pub folder: Option<PathBuf>,
+}
+
 /// An open request. Answer it with [`crate::Daemon::answer`]; any client may,
 /// and the first answer wins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputRequest {
     id: InputId,
     title: String,
+    subject: Option<Subject>,
     description: Option<String>,
     form: Form,
     asker: InputAsker,
@@ -465,9 +479,16 @@ impl InputRequest {
         self.id
     }
 
-    /// The question, such as "Run `cargo test`?".
+    /// The question, such as "Run `cargo test`?". An approval's holds all
+    /// of its [`Self::subject`], however long.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// What an approval lets through, for a card that shows it in place of
+    /// the title; `None` where the title is short enough to say it all.
+    pub fn subject(&self) -> Option<&Subject> {
+        self.subject.as_ref()
     }
 
     /// More detail, when there is any: why rho asks, or the plan.
@@ -536,8 +557,11 @@ impl InputRequest {
             (None, true) => Holder::Session(None),
             (None, false) => Holder::Person,
         };
+        let mut subject = None;
         let (title, description, form) = match request.ask {
             Ask::Approval(ask) => {
+                let title;
+                (title, subject) = approval(ask.operation);
                 let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
                 let choices = vec![
                     InputChoice::new(
@@ -559,7 +583,7 @@ impl InputRequest {
                     enter: Some(deny),
                 };
                 (
-                    approval_title(&ask.operation),
+                    title,
                     Some(ask.reason).filter(|reason| !reason.is_empty()),
                     Form::Choices {
                         choices,
@@ -609,6 +633,7 @@ impl InputRequest {
         Self {
             id: InputId(request.id.0),
             title,
+            subject,
             description,
             form,
             asker: request.asker,
@@ -719,33 +744,54 @@ fn unique(mut values: Vec<&str>) -> bool {
     values.len() == all
 }
 
-fn approval_title(operation: &Operation) -> String {
-    match operation {
+/// The title of an approval of `operation`, and its subject, where an
+/// agent writes that at any length.
+fn approval(operation: Operation) -> (String, Option<Subject>) {
+    let (title, question, text, folder) = match operation {
         Operation::RunProcess {
             program,
             args,
             shell_command,
-            ..
+            cwd,
         } => {
-            let command = shell_command.clone().unwrap_or_else(|| {
+            let command = shell_command.unwrap_or_else(|| {
                 std::iter::once(program.display().to_string())
-                    .chain(args.iter().cloned())
+                    .chain(args)
                     .collect::<Vec<_>>()
                     .join(" ")
             });
-            format!("Run `{command}`?")
+            let title = format!("Run `{command}`?");
+            (title, "Run this command?", command, Some(cwd))
         }
+        // What an agent on another runtime describes one of its own calls
+        // as, such as a command line.
+        Operation::AgentTool { title } => (format!("Allow `{title}`?"), "Allow this?", title, None),
+        Operation::Network { url: Some(url) } => (
+            format!("Connect to {url}?"),
+            "Connect to this address?",
+            url,
+            None,
+        ),
+        other => return (short_title(&other), None),
+    };
+    let subject = Subject {
+        question,
+        text,
+        folder,
+    };
+    (title, Some(subject))
+}
+
+/// The title of an approval with no [`Subject`].
+fn short_title(operation: &Operation) -> String {
+    match operation {
         Operation::ReadPath { path, .. } => format!("Read {}?", path.display()),
         Operation::WritePath { path, .. } => format!("Write {}?", path.display()),
         Operation::DiscoverInstructions { path, .. } => {
             format!("Read instructions in {}?", path.display())
         }
-        Operation::Network { url: Some(url) } => format!("Connect to {url}?"),
         Operation::Network { url: None } => "Use the network?".to_owned(),
         Operation::LoadSkill { name, .. } => format!("Load the skill {name}?"),
-        // What an agent on another runtime describes one of its own calls
-        // as, such as a command line.
-        Operation::AgentTool { title } => format!("Allow `{title}`?"),
         Operation::ControlSession {
             action, workspace, ..
         } => format!(
