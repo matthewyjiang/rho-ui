@@ -346,7 +346,15 @@ impl SessionView {
                 self.session.steer_sent(id, upload.original);
                 self.give_back_dropped_steers(window, cx);
             }
-            Err(error) => self.return_upload(upload.original, &error, window, cx),
+            Err(error) => {
+                if upload.action == UploadAction::Prompt
+                    && matches!(upload.phase, Phase::Sending { .. })
+                    && matches!(error, RemoteSendError::Refused)
+                {
+                    self.session.prompt_returned();
+                }
+                self.return_upload(upload.original, &error, window, cx);
+            }
         }
         self.after_change(window, cx);
     }

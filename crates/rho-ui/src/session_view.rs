@@ -241,6 +241,13 @@ pub(crate) struct Follow {
     pub(crate) observe: bool,
 }
 
+/// A turn the user asked to stop.
+enum StoppingTurn {
+    /// The one a sent prompt starts, before the daemon said its ID.
+    Unnamed,
+    Named(TurnId),
+}
+
 /// A prompt on its way to the daemon.
 enum Outgoing {
     #[cfg(not(target_family = "wasm"))]
@@ -400,9 +407,9 @@ pub(crate) struct SessionView {
     /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
     pace: Pace,
-    /// The turn the user asked to stop, until another runs or the daemon
+    /// What the user asked to stop, until another turn runs or the daemon
     /// couldn't stop it.
-    stopping_turn: Option<TurnId>,
+    stopping_turn: Option<StoppingTurn>,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -1327,7 +1334,11 @@ impl SessionView {
 
     /// Whether the user stopped the running turn, which has yet to end.
     fn is_stopping(&self) -> bool {
-        self.stopping_turn.is_some() && self.stopping_turn.as_ref() == self.session.running_turn()
+        match &self.stopping_turn {
+            None => false,
+            Some(StoppingTurn::Unnamed) => self.session.running_turn().is_none(),
+            Some(StoppingTurn::Named(turn)) => self.session.running_turn() == Some(turn),
+        }
     }
 
     /// What the composer offers: `send` takes nothing unless it is Send or
@@ -2139,6 +2150,11 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 if !matches!(&this.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, &prompt)) { return; }
                 this.outgoing = None;
+                // A stop that came before the turn may not have reached it,
+                // so Stop works again while the turn runs.
+                if matches!(this.stopping_turn, Some(StoppingTurn::Unnamed)) {
+                    this.stopping_turn = None;
+                }
                 let prompt = Rc::unwrap_or_clone(prompt);
                 match result {
                     Ok(turn) => {
@@ -2421,7 +2437,10 @@ impl SessionView {
         // The turn withdraws its open requests as it ends.
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        self.stopping_turn = self.session.running_turn().cloned();
+        self.stopping_turn = Some(match self.session.running_turn() {
+            Some(turn) => StoppingTurn::Named(turn.clone()),
+            None => StoppingTurn::Unnamed,
+        });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = daemon.cancel(&id).await {

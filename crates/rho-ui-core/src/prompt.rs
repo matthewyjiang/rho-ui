@@ -259,10 +259,10 @@ impl AttachedFile {
             .unwrap_or(&self.uri)
     }
 
-    /// Whether the daemon's machine has it, as it does one sent before: its
-    /// message can go again with no upload.
-    pub fn is_on_daemon(&self) -> bool {
-        matches!(self.body, FileBody::Remote(_))
+    /// Whether a daemon on another machine needs its bytes uploaded: it goes
+    /// as a link, and that machine doesn't have it from a send before.
+    pub fn needs_upload(&self) -> bool {
+        self.text().is_none() && !matches!(self.body, FileBody::Remote(_))
     }
 
     /// Its text when it goes whole; `None` when it goes as a link.
@@ -570,10 +570,12 @@ mod tests {
         let echoed = Prompt::from_wire(&echo);
         assert_eq!(echoed.to_wire(), wire);
         assert_eq!(Prompt::from_wire(&wire), echoed);
-        let on_daemon: Vec<bool> = (echoed.attachments().iter())
-            .map(|attachment| matches!(attachment, Attachment::File(file) if file.is_on_daemon()))
-            .collect();
-        assert_eq!(on_daemon, [false, false, true], "the link needs no upload");
+        let needs_upload = |prompt: &Prompt| -> Vec<bool> {
+            (prompt.attachments().iter())
+                .map(|sent| matches!(sent, Attachment::File(file) if file.needs_upload()))
+                .collect()
+        };
+        assert_eq!(needs_upload(&echoed), [false; 3], "the daemon has it");
     }
 
     /// A link echoed by a daemon on the other OS is still a link, not inline text.

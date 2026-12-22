@@ -217,7 +217,9 @@ impl Timeline {
             .filter_map(|ix| entries.get(ix)?.worked_until())
             .chain(opener.cut().and_then(|cut| cut.at))
             .max()
-            .unwrap_or(began);
+            // One cut short out of sight, before any output: when, no one
+            // says.
+            .or_else(|| opener.cut().is_none().then_some(began))?;
         Some((until - began).to_std().unwrap_or_default())
     }
 

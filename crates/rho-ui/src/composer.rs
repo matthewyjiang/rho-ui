@@ -1537,9 +1537,7 @@ pub(crate) fn paths(prompt: &Prompt) -> impl Iterator<Item = &str> {
 
 fn path_name(attachment: &Attachment) -> Option<&str> {
     match attachment {
-        Attachment::File(file) if file.text().is_none() && !file.is_on_daemon() => {
-            Some(file.name())
-        }
+        Attachment::File(file) if file.needs_upload() => Some(file.name()),
         _ => None,
     }
 }

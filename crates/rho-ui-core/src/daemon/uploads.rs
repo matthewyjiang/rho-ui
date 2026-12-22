@@ -152,7 +152,7 @@ impl Daemon {
         let mut sources = Vec::new();
         for attachment in original.attachments() {
             if let Attachment::File(file) = attachment {
-                if file.text().is_none() {
+                if file.needs_upload() {
                     sources.push(file.upload().ok_or(RemoteSendError::Source)?);
                 }
             }
@@ -173,7 +173,7 @@ impl Daemon {
         let (text, mut attachments) = original.clone().into_parts();
         for attachment in &mut attachments {
             if let Attachment::File(file) = attachment {
-                if file.text().is_none() {
+                if file.needs_upload() {
                     *file = AttachedFile::uploaded(files.next().ok_or(RemoteSendError::Refused)?);
                 }
             }

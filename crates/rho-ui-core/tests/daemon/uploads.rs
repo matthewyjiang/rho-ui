@@ -87,6 +87,18 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
                 .await,
             Err(RemoteSendError::Source)
         ));
+        // With a new file beside them, that one alone is uploaded.
+        let mut attachments = user.attachments().to_vec();
+        attachments.push(picked(&path));
+        let again = Prompt::new(String::new(), attachments);
+        let mut files = Vec::new();
+        daemon
+            .prepare_remote(&id, &again, UploadAction::Prompt, pending(), |p| {
+                files.push((p.file, p.acknowledged));
+            })
+            .await
+            .unwrap();
+        assert_eq!(files, [(0, 0), (0, 7)]);
     });
 }
 

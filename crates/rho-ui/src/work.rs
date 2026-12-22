@@ -929,7 +929,6 @@ pub(crate) fn turn_header(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
     let (label, color, fold) = match header {
         Header::Working { running, delay } => {
             let running = format!("Working for {}", presentation::running(running));
@@ -937,13 +936,13 @@ pub(crate) fn turn_header(
                 Some(delay) => format!("{running} · {}", delay_text(delay)),
                 None => running,
             };
-            (label, muted, None)
+            (label, None, None)
         }
         Header::Worked { took, cut, fold } => {
             let (ended, linked, color) = match cut {
-                None => ("Worked", "for", muted),
-                Some(CutShort::Stopped) => ("Stopped", "after", muted),
-                Some(CutShort::Failed) => ("Failed", "after", cx.theme().danger),
+                None => ("Worked", "for", None),
+                Some(CutShort::Stopped) => ("Stopped", "after", None),
+                Some(CutShort::Failed) => ("Failed", "after", Some(cx.theme().danger)),
             };
             let label = match took {
                 Some(took) => format!("{ended} {linked} {}", presentation::running(took)),
@@ -953,7 +952,7 @@ pub(crate) fn turn_header(
         }
     };
     let text = div()
-        .when(color != muted, |this| this.text_color(color))
+        .when_some(color, gpui_kit::Styled::text_color)
         .child(label.clone());
     line(None, text.into_any_element(), None, fold, cx)
         .id(SharedString::from(format!("worked-{turn}")))
