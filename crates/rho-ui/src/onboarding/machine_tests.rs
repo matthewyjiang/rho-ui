@@ -390,9 +390,9 @@ fn the_first_agent_that_runs_is_picked() {
 }
 
 /// Welcome waits for the machine's agents, so none are put in above the
-/// providers, and for its models. Continuing with one ends the onboarding; one that doesn't
-/// take the mode new sessions open in can't be picked, nor stays picked as
-/// the mode changes.
+/// providers, and for its models. Continuing with one ends the onboarding;
+/// one that doesn't take the mode new sessions open in can't be picked,
+/// nor stays picked as the mode changes.
 #[test]
 fn an_agent_ends_the_onboarding() {
     let mut walk = Walk::start(Facts {
