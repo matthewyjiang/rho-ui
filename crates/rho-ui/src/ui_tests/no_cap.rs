@@ -82,9 +82,11 @@ fn a_cap_found_off_goes_back_to_its_default() {
     ui.click(NO_CAP);
     wait_cap(&mut ui, &SettingValue::Integer(10));
 
+    click_label(&mut ui, LABEL);
+    ui.act(|window, cx| window.press("tab", cx));
     // Changed by hand, which this app has yet to hear.
     ui.fake().move_agent_settings_revision();
-    ui.click(NO_CAP);
+    ui.act(|window, cx| window.press("space", cx));
     ui.wait_until("why, at the setting", |window, _, _| {
         is_visible(window, "setting-behavior.agent_concurrency-problem")
     });

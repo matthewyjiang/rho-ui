@@ -37,8 +37,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     agent_settings::{
-        no_cap, selection_name, unit_label, Applies, ConfigCategory, ListedModels, SettingChange,
-        SettingKey, SettingKind, SettingSpec, SettingValue,
+        no_cap, selection_name, unit_label, Applies, ConfigCategory, IntegerUnit, ListedModels,
+        SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue,
     },
     AgentSettings,
 };
@@ -550,10 +550,9 @@ impl SettingsView {
 
     /// Turns the cap `setting` sets off, or back on at the number its box
     /// shows.
-    fn set_no_cap(
+    fn toggle_cap(
         &mut self,
         setting: &SettingRef,
-        off: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -562,7 +561,7 @@ impl SettingsView {
             .find(|input| input.key == setting.key)
             .and_then(|input| input.number);
         let value = match number {
-            Some(number) if !off => SettingValue::Integer(number),
+            Some(number) if setting.has_no_cap(cx) => SettingValue::Integer(number),
             _ => no_cap(),
         };
         setting.set(value, cx);
@@ -684,48 +683,7 @@ impl SettingsView {
                 ))
             }
             SettingKind::Integer { unit, .. } => {
-                let state = self.input_for(&spec.key)?;
-                let unit = (*unit).and_then(unit_label);
-                let takes_no_cap = settings.takes_no_cap(&spec.key);
-                let view = self.rho.view.clone();
-                Box::new(move |options, _, cx| {
-                    let uncapped = setting.has_no_cap(cx);
-                    let input = NumberInput::new(&state)
-                        .accessibility_label(label.clone())
-                        .with_size(options.size())
-                        .disabled(uncapped)
-                        .w_full();
-                    let input = match unit {
-                        Some(unit) => input.suffix(unit),
-                        None => input,
-                    };
-                    let field = if uncapped {
-                        div().child(input)
-                    } else {
-                        let setting = setting.clone();
-                        reverting(&state, move |cx| setting.give_up(cx), input)
-                    };
-                    let no_cap = takes_no_cap.then(|| {
-                        let (view, setting) = (view.clone(), setting.clone());
-                        Checkbox::new(SharedString::from(format!("{id}-no-cap")))
-                            .label("No cap")
-                            .accessibility_label(format!("{label}: no cap"))
-                            .with_size(options.size())
-                            .checked(uncapped)
-                            .on_click(move |on: &bool, window, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.set_no_cap(&setting, *on, window, cx);
-                                });
-                            })
-                    });
-                    h_flex()
-                        .w(rems(CONTROL_REMS))
-                        .max_w_full()
-                        .gap(space::GROUP)
-                        .child(field.flex_1().min_w_0())
-                        .children(no_cap)
-                        .into_any_element()
-                })
+                self.number_control(spec, *unit, settings, setting)?
             }
             SettingKind::Text => {
                 let state = self.input_for(&spec.key)?;
@@ -770,6 +728,61 @@ impl SettingsView {
             _ => return None,
         };
         Some((control, axis))
+    }
+
+    /// The control of number setting `spec`: its box, and beside it a
+    /// checkbox for no cap if it takes that.
+    fn number_control(
+        &self,
+        spec: &SettingSpec,
+        unit: Option<IntegerUnit>,
+        settings: &AgentSettings,
+        setting: SettingRef,
+    ) -> Option<Control> {
+        let id = SharedString::from(format!("setting-{}-no-cap", spec.key));
+        let label = SharedString::from(spec.label.clone());
+        let state = self.input_for(&spec.key)?;
+        let unit = unit.and_then(unit_label);
+        let takes_no_cap = settings.takes_no_cap(&spec.key);
+        let view = self.rho.view.clone();
+        Some(Box::new(move |options, _, cx| {
+            let uncapped = setting.has_no_cap(cx);
+            let input = NumberInput::new(&state)
+                .accessibility_label(label.clone())
+                .with_size(options.size())
+                .disabled(uncapped)
+                .w_full();
+            let input = match unit {
+                Some(unit) => input.suffix(unit),
+                None => input,
+            };
+            let field = if uncapped {
+                div().child(input)
+            } else {
+                let setting = setting.clone();
+                reverting(&state, move |cx| setting.give_up(cx), input)
+            };
+            let no_cap = takes_no_cap.then(|| {
+                let (view, setting) = (view.clone(), setting.clone());
+                Checkbox::new(id.clone())
+                    .label("No cap")
+                    .accessibility_label(format!("{label}: no cap"))
+                    .with_size(options.size())
+                    .checked(uncapped)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.toggle_cap(&setting, window, cx);
+                        });
+                    })
+            });
+            h_flex()
+                .w(rems(CONTROL_REMS))
+                .max_w_full()
+                .gap(space::GROUP)
+                .child(field.flex_1().min_w_0())
+                .children(no_cap)
+                .into_any_element()
+        }))
     }
 
     /// The text box of setting `key`, once [`Self::sync_rho_controls`]
