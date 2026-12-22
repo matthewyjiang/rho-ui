@@ -36,7 +36,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, AnyElement, App, BackgroundExecutor, ClickEvent, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
@@ -45,6 +45,7 @@ use rho_ui_core::{ForgeFetchError, Host, HostFile};
 use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::ImagePreview,
+    decoded,
     folders::{self, NoHost, ReadError},
     forge::picture::Forge,
     lightbox,
@@ -100,6 +101,9 @@ pub(crate) struct Pictures {
     /// read finds its picture where its entry moved.
     prepended: usize,
     reading: bool,
+    /// How large pictures shown before were, by address, so one read again
+    /// keeps their room meanwhile ([`Self::expect`]).
+    expected: HashMap<String, (u32, u32)>,
     /// Bumped by [`Self::clear`], so a read started before it lands
     /// nowhere.
     epoch: u64,
@@ -203,6 +207,7 @@ impl Pictures {
             queue: VecDeque::new(),
             prepended: 0,
             reading: false,
+            expected: HashMap::new(),
             epoch: 0,
         }
     }
@@ -246,6 +251,22 @@ impl Pictures {
         self.loads.insert(key, load.clone());
         self.read_next(cx);
         load
+    }
+
+    /// How large each picture read is, by address.
+    pub(crate) fn sizes(&self) -> HashMap<String, (u32, u32)> {
+        let read = self.loads.iter().filter_map(|((_, src), load)| match load {
+            Load::Read(preview) => Some((src.clone(), preview.pixels())),
+            Load::Reading | Load::Failed(_) | Load::Unread(_) => None,
+        });
+        // Those not read again yet stay as they were.
+        self.expected.clone().into_iter().chain(read).collect()
+    }
+
+    /// Leaves the room `sizes` say to the pictures there while they are
+    /// read, as when the view that showed them is made again.
+    pub(crate) fn expect(&mut self, sizes: HashMap<String, (u32, u32)>) {
+        self.expected = sizes;
     }
 
     /// Reads again every picture that couldn't be read, as a turn that
@@ -303,7 +324,7 @@ impl Pictures {
     pub(crate) fn clear(&mut self, cx: &mut App) {
         for load in self.loads.values() {
             if let Load::Read(preview) = load {
-                preview.image().remove_asset(cx);
+                decoded::release(&preview.image(), cx);
             }
         }
         self.loads.clear();
@@ -611,6 +632,25 @@ impl Wanted {
         })
     }
 
+    /// The widest it shows when it is `pixels` large, and its width over
+    /// its height.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a picture is sized from its own pixels"
+    )]
+    fn room(&self, (width, height): (u32, u32), window: &Window) -> (Pixels, f32) {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            reason = "a side of at most MAX_SIDE px is exact in f32"
+        )]
+        let (width, height) = (width as f32, height as f32);
+        let aspect = width / height;
+        let tallest = f32::from(window.rem_size()) * MAX_HEIGHT_REMS;
+        let widest = self.width.map_or(width, |most| width.min(most));
+        (px(widest.min(tallest * aspect)), aspect)
+    }
+
     /// What names it: its alt text, or its address without one.
     fn name(&self) -> SharedString {
         if self.alt.is_empty() {
@@ -887,10 +927,6 @@ impl Plugin {
     /// `picture-loading`, or `picture-failed` with why, and a web
     /// picture's address as `picture-link`; one that couldn't be read is
     /// in `picture-retry`, a click on which reads it again.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a picture is sized from its own pixels"
-    )]
     fn picture(
         &self,
         start: usize,
@@ -899,34 +935,27 @@ impl Plugin {
         window: &Window,
         cx: &mut App,
     ) -> AnyElement {
-        let load = self.pictures.update(cx, |pictures, cx| {
-            pictures.load(self.entry, &wanted.src, cx)
+        let (load, expected) = self.pictures.update(cx, |pictures, cx| {
+            let load = pictures.load(self.entry, &wanted.src, cx);
+            (load, pictures.expected.get(&wanted.src).copied())
         });
         let id = SharedString::from(format!("image-{start}-{n}"));
         let theme = cx.theme();
         let row = h_flex().id(id).test_support().w_full().justify_center();
         match load {
             Load::Read(preview) => {
-                let (width, height) = preview.pixels();
-                #[expect(
-                    clippy::as_conversions,
-                    clippy::cast_precision_loss,
-                    reason = "a side of at most MAX_SIDE px is exact in f32"
-                )]
-                let (width, height) = (width as f32, height as f32);
-                let aspect = width / height;
-                let tallest = f32::from(window.rem_size()) * MAX_HEIGHT_REMS;
-                let widest = px(wanted
-                    .width
-                    .map_or(width, |most| width.min(most))
-                    .min(tallest * aspect));
+                let (widest, aspect) = wanted.room(preview.pixels(), window);
+                let image = decoded::source(&preview.image());
                 let shown = div()
                     .w_full()
                     .max_w(widest)
                     .aspect_ratio(aspect)
                     .rounded(theme.radius)
                     .overflow_hidden()
-                    .child(gpui_kit::img(preview.image()).size_full());
+                    .child(
+                        decoded::near(|| gpui_kit::img(image).size_full().into_any_element())
+                            .size_full(),
+                    );
                 row.child(div().w_full().max_w(widest).child(lightbox::opens(
                     "picture",
                     &preview,
@@ -936,24 +965,37 @@ impl Plugin {
                 .into_any_element()
             }
             Load::Reading => row
-                .child(
-                    h_flex()
-                        .id("picture-loading")
-                        .test_support()
-                        .w_full()
-                        .gap(space::SIBLING)
-                        .p_3()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(div().flex_shrink_0().child(Spinner::new().xsmall()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(SharedString::from(wanted.src.clone())),
-                        ),
-                )
+                .when_some(expected, |row, pixels| {
+                    let (widest, aspect) = wanted.room(pixels, window);
+                    row.child(
+                        div()
+                            .w_full()
+                            .max_w(widest)
+                            .aspect_ratio(aspect)
+                            .rounded(theme.radius)
+                            .bg(theme.muted),
+                    )
+                })
+                .when(expected.is_none(), |row| {
+                    row.child(
+                        h_flex()
+                            .id("picture-loading")
+                            .test_support()
+                            .w_full()
+                            .gap(space::SIBLING)
+                            .p_3()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(div().flex_shrink_0().child(Spinner::new().xsmall()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(wanted.src.clone())),
+                            ),
+                    )
+                })
                 .into_any_element(),
             Load::Failed(why) => row
                 .child(failed(wanted, why, &self.on_link, cx))

@@ -78,6 +78,7 @@ mod server_notice;
 mod side_chat;
 mod unsaved;
 mod unsent;
+pub(crate) mod views;
 
 use attention::Attention;
 
@@ -532,6 +533,8 @@ struct OpenSession {
     /// [`RhoApp::sync_following`]). Following it again waits for it, so the
     /// daemon can't take the attach first and then end it.
     let_go: Option<Task<()>>,
+    /// Higher the later it was last shown ([`RhoApp::drop_views`]).
+    last_shown: u64,
     _subscriptions: [Subscription; 2],
 }
 
@@ -598,13 +601,14 @@ pub(crate) struct RhoApp {
     /// the sides the user held open ([`window_fit`]).
     row: Option<f32>,
     /// Sessions opened in this run, with the subagents' opened under them.
-    /// Each keeps its view for the rest of the run, so switching back to
-    /// one shows it at once; only its deletion, a reread, or the end of its
-    /// connection drops it. Once one is off screen with nothing under way,
-    /// the app stops following it in its daemon (see
+    /// Those shown last keep their view, so switching back to one shows it
+    /// at once ([`views`]); its deletion, a reread, or the end of its
+    /// connection drops it too. Once one is off screen with nothing under
+    /// way, the app stops following it in its daemon (see
     /// [`Self::sync_following`]). Lookups by ID scan: the list grows only
     /// as the user opens sessions by hand.
     sessions: Vec<OpenSession>,
+    views: views::Views,
     /// The draft on screen, if any, those left with a message, the one
     /// left last at the end, and those whose discard can be undone. An
     /// empty draft goes once it is left.
@@ -740,6 +744,7 @@ impl RhoApp {
             panel,
             row: None,
             sessions: Vec::new(),
+            views: views::Views::default(),
             drafts: Vec::new(),
             unsent: unsent::Saving::default(),
             pane: Pane::Empty,
@@ -2034,6 +2039,7 @@ impl RhoApp {
     ) {
         self.forget_session(id, window, cx);
         self.forget_unsent(id);
+        self.views.forget(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
         self.refresh_sessions(&id.machine, cx);
@@ -3198,21 +3204,22 @@ impl RhoApp {
     /// Follows the session on screen again if the app let it go, and lets
     /// go of each one off screen that can go (see
     /// [`SessionView::can_let_go`]), so its daemon can unload it. One let go
-    /// keeps its view, and its sidebar row follows the daemon's jobs until
-    /// the view catches up again. Reopening a session from its daemon took
-    /// 115 to 310 ms for saved sessions of 12 to 68 MB on a local rho 3.3
-    /// daemon, while keeping four of those loaded held about 300 MB of the
+    /// keeps its view while it is among the last shown ([`views`]), and
+    /// its sidebar row follows the daemon's jobs until the view catches
+    /// up again. Reopening a session from its daemon took 115 to 310 ms
+    /// for saved sessions of 12 to 68 MB on a local rho 3.3 daemon,
+    /// while keeping four of those loaded held about 300 MB of the
     /// daemon's memory, and a session it holds can't be opened in rho's
     /// terminal UI.
     fn sync_following(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let shown = match &self.pane {
-            Pane::Session(view) => Some(view),
+            Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
         };
         let mut follow = None;
         let mut let_go = Vec::new();
         for (ix, open) in self.sessions.iter().enumerate() {
-            match (&open.let_go, shown == Some(&open.view)) {
+            match (&open.let_go, shown.as_ref() == Some(&open.view)) {
                 (Some(_), true) => follow = Some(open.id.clone()),
                 (None, false) if open.view.read(cx).can_let_go() => {
                     if let Some((daemon, _)) = self
@@ -3240,6 +3247,7 @@ impl RhoApp {
         if let Some(id) = follow {
             self.reattach(&id, window, cx);
         }
+        self.drop_views(shown.as_ref(), cx);
     }
 
     /// Shows `pane` in the main area and puts the keyboard in it. Gone to
@@ -3521,9 +3529,9 @@ impl RhoApp {
                     self.not_connected(&id.machine, "Couldn't open the session", window, cx);
                     return;
                 }
-                let typed = open
-                    .view
-                    .update(cx, |view, cx| view.take_message(window, cx));
+                let view = open.view.clone();
+                let typed = view.update(cx, |view, cx| view.take_message(window, cx));
+                self.keep_place(id.clone(), &view, cx);
                 self.forget_session(&id, window, cx);
                 Some(typed)
             }
@@ -3692,6 +3700,7 @@ impl RhoApp {
             // One that couldn't be observed, or whose events stopped as its
             // run ended, is read afresh, unless the user may follow it up.
             Some(view) if view.read(cx).opens_afresh() => {
+                self.keep_place(id.clone(), &view, cx);
                 self.forget_session(&id, window, cx);
             }
             Some(view) => {
@@ -3844,6 +3853,7 @@ impl RhoApp {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
         }
+        self.take_up(&id, &view, cx);
         self.sessions.push_mut(OpenSession {
             id,
             follow: Rc::new(()),
@@ -3853,6 +3863,7 @@ impl RhoApp {
             draft: None,
             view,
             let_go: None,
+            last_shown: 0,
             _subscriptions: [subscription, typed],
         })
     }

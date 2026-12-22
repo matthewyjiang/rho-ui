@@ -546,6 +546,7 @@ impl FilesSurface {
                             .object_fit(ObjectFit::Contain)
                             .with_fallback(|| message("Could not decode this image.", None)),
                     )
+                    .child(crate::decoded::counted(&preview.image()))
                     .into_any_element()
             }
             Some(Ok(Read::Markdown(_))) if !open.source => div()
@@ -951,7 +952,7 @@ fn limit(path: &str) -> usize {
 impl OpenFile {
     fn release_image(&self, cx: &mut gpui_kit::App) {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
-            image.image().remove_asset(cx);
+            crate::decoded::release(&image.image(), cx);
         }
     }
 }

@@ -27,6 +27,7 @@ use rho_ui_core::{
 
 use super::{emit, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::attachments::Preview;
+use crate::decoded;
 use crate::design::{pill, Pill as _};
 use crate::web_link;
 
@@ -97,7 +98,12 @@ impl SurfacePanel {
                 return div()
                     .id(id)
                     .test_support()
-                    .child(Avatar::new().small().name(name).src(picture))
+                    .child(
+                        Avatar::new()
+                            .small()
+                            .name(name)
+                            .src(decoded::source(&picture)),
+                    )
                     .into_any_element();
             }
             ImageSize::Icon => frame.size_5().rounded(radius),
@@ -110,13 +116,17 @@ impl SurfacePanel {
             .id(id)
             .test_support()
             .aria_label(name)
-            .child(img(picture).size_full().object_fit(match media.fit {
-                ImageFit::Contain => ObjectFit::Contain,
-                ImageFit::Cover => ObjectFit::Cover,
-                ImageFit::Fill => ObjectFit::Fill,
-                ImageFit::None => ObjectFit::None,
-                ImageFit::ScaleDown => ObjectFit::ScaleDown,
-            }))
+            .child(
+                img(decoded::source(&picture))
+                    .size_full()
+                    .object_fit(match media.fit {
+                        ImageFit::Contain => ObjectFit::Contain,
+                        ImageFit::Cover => ObjectFit::Cover,
+                        ImageFit::Fill => ObjectFit::Fill,
+                        ImageFit::None => ObjectFit::None,
+                        ImageFit::ScaleDown => ObjectFit::ScaleDown,
+                    }),
+            )
             .into_any_element()
     }
 }
