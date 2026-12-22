@@ -109,7 +109,7 @@ fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     ui.settle();
     ui.shot("merge-refused");
     // It covers the list's first row until it goes.
-    ui.act(|window, cx| window.clear_notifications(cx));
+    ui.act(gpui_kit::component::WindowExt::clear_notifications);
     ui.poll(
         WAIT,
         "the notification gone",
