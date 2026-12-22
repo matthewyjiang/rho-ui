@@ -6,9 +6,10 @@
 //! session's machine when it opens, when its session comes back on screen
 //! or its turn ends ([`super::RightPanel`] says when), and on Refresh, and
 //! the open file with them. A new list or text shows from where the reader
-//! was, and a read that fails leaves the last one up, under why. A path link in the transcript shows its file
-//! here ([`FilesSurface::reveal`]), at its line, even one outside the
-//! folder, in one of the session's added directories.
+//! was, and a read that fails leaves the last one up, under why. A path link
+//! in the transcript shows its file here ([`FilesSurface::reveal`]), at its
+//! line, even one outside the folder, in one of the session's added
+//! directories.
 
 mod markdown;
 

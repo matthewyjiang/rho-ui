@@ -127,7 +127,7 @@ fn changes_keep_the_readers_place() {
     ui.act(|window, cx| {
         let folds = window.find_all("collapse-file");
         let folds = folds.iter().map(|fold| fold.bounds().center());
-        let first = folds.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        let first = folds.min_by_key(|at| at.y).unwrap();
         let panel = window.find("right-panel").bounds().origin;
         window.click_at("right-panel", first - panel, cx);
     });
