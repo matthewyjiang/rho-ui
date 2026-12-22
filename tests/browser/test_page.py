@@ -29,6 +29,18 @@ def test_enter_sends_a_prompt_once(page, daemon):
     assert daemon.prompts("tally") == 1
 
 
+def test_a_chosen_file_goes_with_the_message(page, machine, daemon):
+    report = machine.home / "report.pdf"
+    report.write_bytes(bytes(300_000))  # Two parts: one holds 256 KiB.
+    open_session(page)
+    page.type("read it")
+    page.choose("composer-attach", report)
+    page.wait("the file", lambda: page.find("composer-attachment-1"))
+    page.click("composer-send")
+    page.wait("the message", lambda: daemon.prompts("tally") == 1)
+    assert daemon.upload_sessions() == ["tally"]
+
+
 def test_a_terminal_runs_what_is_typed(page, machine):
     open_session(page, "terminal")
     page.wait("the shell", lambda: machine.daemon.running_shells() == 1)

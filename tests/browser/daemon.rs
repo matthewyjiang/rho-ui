@@ -21,6 +21,7 @@ fn main() -> io::Result<()> {
         replay_turns: 20,
         ..Script::default()
     });
+    fake.enable_uploads();
     fake.save_session("tally", Path::new(&folder), "Count the words");
     let mut out = io::stdout().lock();
     writeln!(out, "{}", json!(fake.socket()))?;
@@ -38,6 +39,8 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
     match words[..] {
         // How many prompts session `id` got.
         ["prompts", id] => json!(fake.prompts(id)),
+        // The session each upload was for.
+        ["upload_sessions"] => json!(fake.upload_sessions()),
         // How many terminals' shells run.
         ["running_shells"] => json!(fake.running_shells()),
         _ => panic!("the browser test's daemon doesn't know {question:?}"),
