@@ -229,6 +229,8 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.shot("peer");
 
     ui.click("remove-machine-devbox");
+    shot_dialog(&mut ui, "Remove", "peer-remove");
+    ui.click("confirm-ok");
     ui.wait_until("the machine gone", |window, _, _| {
         !is_visible(window, "remove-machine-devbox")
     });

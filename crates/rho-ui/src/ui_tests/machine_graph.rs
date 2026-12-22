@@ -591,6 +591,7 @@ fn a_moved_machine_stays_where_it_was_put() {
     ui.act(|window, _| assert_revealed(window, &[node("box")], "machine-head-state-box"));
     to_details(&mut ui);
     ui.click("remove-machine-box");
+    ui.click("confirm-ok");
     ui.wait_until("box gone", |window, _, _| !is_visible(window, node("box")));
     assert_eq!(kept_places(&state), ["machine:local"]);
 }

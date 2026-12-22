@@ -3,7 +3,7 @@
 //! paired devices ([`super::devices`]), then its settings. Every machine has a name, an icon and a clone folder; an ssh
 //! machine has the `rho` it runs there, and a bridge machine its address,
 //! its token and its Rho ([`super::bridge`], [`super::rho`]). A remote
-//! machine ends with Remove. Each control is named for a screen reader by
+//! machine ends with Remove, which asks first. Each control is named for a screen reader by
 //! [`Machines::control_name`], after the machine it belongs to.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -18,6 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 
 use super::rows::{section, Row};
@@ -26,9 +27,10 @@ use super::{
     HIDE_ROOM,
 };
 use crate::{
+    confirm::{Confirmation, Stakes},
     design::space,
     machine_icon::{MachineIcon, GROUPS},
-    machines::{MachineId, Machines},
+    machines::{MachineId, Machines, Reach},
     settings::{update, Settings},
 };
 
@@ -113,7 +115,7 @@ impl SettingsView {
                         .danger()
                         .label("Remove machine")
                         .accessibility_label(format!("Remove {}", list::spoken_label(id, cx)))
-                        .on_click(move |_, _, cx| remove_machine(&remove_id, cx)),
+                        .on_click(move |_, window, cx| confirm_removal(&remove_id, window, cx)),
                 )
                 .into_any_element()
         });
@@ -127,6 +129,29 @@ impl SettingsView {
             .chain(remove)
             .collect()
     }
+}
+
+/// Asks before removing machine `id`, saying what goes with it; Remove
+/// does it.
+fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
+    let paired = cx
+        .global::<Settings>()
+        .machine(id.as_str())
+        .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }));
+    let lost = if paired {
+        "its settings, drafts and pairing. You'll need to pair it again to add it back"
+    } else {
+        "its settings and drafts"
+    };
+    let id = id.clone();
+    Confirmation {
+        icon: Lucide::Trash,
+        stakes: Stakes::Loss,
+        title: format!("Remove {}?", list::spoken_label(&id, cx)).into(),
+        consequence: format!("Rho UI forgets {lost}. Its sessions stay on the machine.").into(),
+        confirm: "Remove".into(),
+    }
+    .ask(window, cx, move |_, cx| remove_machine(&id, cx));
 }
 
 /// Machine `id`'s icon and name, with how it is doing and how it is

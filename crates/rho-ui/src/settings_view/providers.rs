@@ -45,6 +45,7 @@ use super::{
 };
 use crate::{
     auths::{Auths, Login, Profiles},
+    confirm::{Confirmation, Stakes},
     design::space,
     machines::{unreachable_note, MachineId, Machines},
     model_refresh::ModelRefresh,
@@ -603,7 +604,8 @@ fn profile_keyword(profile: &AuthSummary) -> SharedString {
     SharedString::from(format!("{} {}", profile.provider, profile.auth))
 }
 
-/// A signed-in profile's row: that it is, and Sign out at `size`.
+/// A signed-in profile's row: that it is, and Sign out at `size`, which
+/// asks before it deletes an API key: a login is easy to redo.
 fn signed_in(
     ids: &str,
     auths: &Entity<Auths>,
@@ -613,7 +615,8 @@ fn signed_in(
     cx: &App,
 ) -> gpui_kit::AnyElement {
     let busy = auths.read(cx).is_busy(machine, &profile.auth);
-    let (auths, machine, auth) = (auths.clone(), machine.clone(), profile.auth.clone());
+    let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
+    let label = format!("Sign out of {}", profile.label);
     h_flex()
         .gap_2()
         .justify_between()
@@ -629,11 +632,29 @@ fn signed_in(
                 .ghost()
                 .with_size(size)
                 .label("Sign out")
-                .accessibility_label(format!("Sign out of {}", profile.label))
+                .accessibility_label(label.clone())
                 .loading(busy)
                 .disabled(busy)
-                .on_click(move |_, _, cx| {
-                    auths.update(cx, |auths, cx| auths.logout(&machine, &auth, cx));
+                .on_click(move |_, window, cx| {
+                    let (auths, machine) = (auths.clone(), machine.clone());
+                    let auth = profile.auth.clone();
+                    let sign_out = move |_: &mut Window, cx: &mut App| {
+                        auths.update(cx, |auths, cx| auths.logout(&machine, &auth, cx));
+                    };
+                    if profile.kind != AuthKind::ApiKey {
+                        sign_out(window, cx);
+                        return;
+                    }
+                    Confirmation {
+                        icon: Lucide::KeyRound,
+                        stakes: Stakes::Loss,
+                        title: format!("{label}?").into(),
+                        consequence: "This deletes the saved API key. \
+                                      You'll need the key to sign in again."
+                            .into(),
+                        confirm: "Sign out".into(),
+                    }
+                    .ask(window, cx, sign_out);
                 }),
         )
         .into_any_element()

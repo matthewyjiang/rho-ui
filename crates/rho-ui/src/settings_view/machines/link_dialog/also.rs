@@ -18,8 +18,8 @@ use rho_ui_core::{Daemon, DaemonId, Grant, LinkState};
 use super::LinkDialog;
 use crate::machines::{KnownDaemons, MachineId, Machines};
 use crate::settings_view::machines::link_inspector::grant_words;
-use crate::settings_view::machines::words::{following, listed};
 use crate::settings_view::machines::{list, SettingsView};
+use crate::words::{following, listed};
 
 /// What the person unticked of "Also link": all of it, or some machines.
 #[derive(Clone, Debug, Default)]

@@ -25,8 +25,8 @@ use super::{confirm_unpair, daemon_label, DeviceFields, Doing, Unpair};
 use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Machines, Presence};
-use crate::settings_view::machines::words::{self, listed};
 use crate::settings_view::machines::{list, SettingsView};
+use crate::words::{self, listed};
 
 /// What Revoke everywhere… needs to ask before it revokes a client.
 #[derive(Clone)]

@@ -26,6 +26,19 @@ pub(super) const XTVERSION: &str = concat!("rho-ui ", env!("CARGO_PKG_VERSION"))
 /// 9.6 s with 1, 9.3 s with 16 and 8.8 s with 64.
 pub(super) const OUTPUT_QUEUE: usize = 16;
 
+/// Whether `program`, as the machine names a process, is a shell, which at
+/// its prompt loses nothing when its terminal closes. The machine doesn't
+/// say which one it started, and one started in another is as idle. A
+/// script it runs as `bash build.sh` bears its name too, and can't be told
+/// from the prompt.
+pub(super) fn is_shell(program: &str) -> bool {
+    [
+        "sh", "ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "mksh", "nu", "pwsh", "tcsh",
+        "xonsh", "zsh",
+    ]
+    .contains(&program)
+}
+
 /// Why the shell ended, for its pane: one that couldn't start, or stopped
 /// for another reason than its own.
 pub(super) fn why(error: ShellError) -> SharedString {

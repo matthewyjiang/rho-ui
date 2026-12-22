@@ -9,7 +9,8 @@
 //! there. Terminal opens as many tabs as asked, each named for the program
 //! it runs. Side chat opens one for each fork of the session the app makes
 //! and follows (see [`crate::session_view`]); closing its tab deletes the
-//! fork. Pull request opens one, named for the number of the PR it shows,
+//! fork. Closing a tab asks first when that would cut something short
+//! ([`RightPanel::ask_to_close`]). Pull request opens one, named for the number of the PR it shows,
 //! and switches between the session's PRs in place; the others open one.
 //! Agents lists the session's children, the subagents it runs and the
 //! sessions it started, and a lead's pull requests below them. Brief is a
@@ -96,11 +97,12 @@ use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::terminal::add_symbols_font;
+use self::terminal::{Closed, Closing, TerminalTab};
 pub(crate) use self::terminal::{Direction, PaneCommand};
-use self::terminal::{Emptied, TerminalTab};
 #[cfg(test)]
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
+    confirm::{Confirmation, Stakes},
     design::{space, CHROME, PANE_INSET, TOOL},
     machines::{Place, SessionKey},
     motion::{Heading, Openness, Pace, Shown, Toward},
@@ -1173,8 +1175,8 @@ impl RightPanel {
                 let session = session.clone();
                 let subscriptions = [
                     cx.observe(&tab, |_, _, cx| cx.notify()),
-                    cx.subscribe(&tab, move |this, _, _: &Emptied, cx| {
-                        this.close(&session, key, cx);
+                    cx.subscribe_in(&tab, window, move |this, _, _: &Closed, window, cx| {
+                        this.close_tab(&session, key, window, cx);
                     }),
                 ];
                 Tab::Terminal {
@@ -1302,6 +1304,61 @@ impl RightPanel {
         }
         self.sync_shown(cx);
         cx.notify();
+    }
+
+    /// Closes `session`'s tab `key` as its × asks: a side chat with
+    /// something under way, or a terminal running a program, only once the
+    /// user confirms.
+    fn ask_to_close(
+        &mut self,
+        session: &SessionKey,
+        key: TabKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let unfinished = match self.sets.get(session).and_then(|set| set.tab(key)) {
+            Some(Tab::Terminal { view, .. }) => {
+                view.clone()
+                    .update(cx, |tab, cx| tab.ask_to_close(Closing::Tab, window, cx));
+                return;
+            }
+            Some(Tab::SideChat { view, .. }) => view.read(cx).unfinished(cx),
+            _ => None,
+        };
+        let Some(unfinished) = unfinished else {
+            self.close_tab(session, key, window, cx);
+            return;
+        };
+        let (panel, session) = (cx.weak_entity(), session.clone());
+        Confirmation {
+            icon: Lucide::Trash,
+            stakes: Stakes::Loss,
+            title: "Delete this side chat?".into(),
+            consequence: format!("{unfinished} This can't be undone.").into(),
+            confirm: "Delete".into(),
+        }
+        .ask(window, cx, move |window, cx| {
+            let _ = panel.update(cx, |this, cx| this.close_tab(&session, key, window, cx));
+        });
+    }
+
+    /// [`Self::close`], with the keyboard following as
+    /// [`Self::change_tabs`] says while `session` is on screen.
+    fn close_tab(
+        &mut self,
+        session: &SessionKey,
+        key: TabKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.on_screen() == Some(session) {
+            self.change_tabs(window, cx, |this, _, cx| {
+                this.close(session, key, cx);
+                None
+            });
+        } else {
+            self.close(session, key, cx);
+        }
     }
 
     /// Closes `session`'s tab `key`. A side chat's view is discarded, which
@@ -1623,20 +1680,21 @@ impl RightPanel {
         let close = self.session.as_ref().filter(|_| self.hovered == Some(key));
         let lead = if let Some((session, _)) = close {
             let session = session.clone();
+            let does = match surface {
+                Surface::SideChat => "Close and delete",
+                _ => "Close",
+            };
             Button::new(SharedString::from(format!("close-panel-tab-{id}")))
                 .ghost()
                 .with_size(TAB.smaller())
                 .icon(IconName::Close)
-                .accessibility_label("Close")
-                .tooltip("Close")
+                .accessibility_label(does)
+                .tooltip(does)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // Kit's Button passes the click on, and the tab's own
                     // click would open the surface again.
                     cx.stop_propagation();
-                    this.change_tabs(window, cx, |this, _, cx| {
-                        this.close(&session, key, cx);
-                        None
-                    });
+                    this.ask_to_close(&session, key, window, cx);
                 }))
                 .into_any_element()
         } else {

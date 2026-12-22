@@ -8,13 +8,14 @@
 //! daemon lists ([`models`]). A daemon that can't list them shows the
 //! model's name alone.
 //! A setting the user's file sets can be reset to its default from the
-//! page's reset button.
+//! page's reset button, which asks first ([`SettingsView::offer_reset`]).
 //!
 //! Every machine has its own `config.toml`. With more than one machine, a
 //! picker heads the page; this machine shows first. One that can't be
 //! reached says so instead of showing settings.
 
 use crate::settings_view::{Destination, Section};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     input::{Input, InputEvent, InputState, NumberInput},
@@ -25,7 +26,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, Axis, Context, Entity, Focusable as _,
-    InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window,
+    InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     agent_settings::{
@@ -39,8 +41,10 @@ use super::model_picker::ModelPickers;
 use super::{machine_picker, PickedMachine, SettingsView, CONTROL_REMS};
 use crate::{
     brand,
+    confirm::{Confirmation, Stakes},
     machines::{unreachable_note, MachineId, Machines},
     rho_settings::{Loaded, RhoSettings},
+    words::listed,
 };
 
 pub(super) mod choices;
@@ -55,6 +59,11 @@ pub(super) struct RhoFields {
     models: ModelPickers<SettingKey>,
     /// The machine whose settings `inputs` and `models` hold.
     controls_for: Option<MachineId>,
+    /// The settings the reset button was just pressed for, by label, until
+    /// [`SettingsView::offer_reset`] asks about them.
+    resetting: Vec<(SharedString, SettingRef)>,
+    /// The page these are for.
+    view: WeakEntity<SettingsView>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -94,6 +103,8 @@ impl RhoFields {
             inputs: Vec::new(),
             models: ModelPickers::default(),
             controls_for: None,
+            resetting: Vec::new(),
+            view: cx.weak_entity(),
             _subscriptions: subscriptions,
         }
     }
@@ -389,6 +400,65 @@ impl SettingsView {
             .collect()
     }
 
+    /// Asks before resetting `setting`, called `label`. Kit's reset button
+    /// resets each changed setting it shows in turn, only those that match
+    /// while a search is typed, so this gathers them and asks once.
+    fn offer_reset(
+        &mut self,
+        label: SharedString,
+        setting: SettingRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.rho.resetting.push((label, setting));
+        if self.rho.resetting.len() > 1 {
+            return;
+        }
+        cx.defer_in(window, |this, window, cx| {
+            let (labels, settings): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut this.rho.resetting).into_iter().unzip();
+            let (title, go) = match labels.as_slice() {
+                [label] => (format!("Reset {label}?"), "goes back to its default"),
+                labels => (
+                    format!("Reset {} settings?", labels.len()),
+                    "go back to their defaults",
+                ),
+            };
+            Confirmation {
+                icon: Lucide::Undo2,
+                stakes: Stakes::Loss,
+                title: title.into(),
+                consequence: format!("{} {go}.", listed(&labels)).into(),
+                confirm: "Reset".into(),
+            }
+            .ask(window, cx, move |_, cx| {
+                for setting in settings {
+                    setting.reset(cx);
+                }
+            });
+        });
+    }
+
+    /// Whether the user's file sets `setting`, called `label`, and what
+    /// Kit's reset button does to it, for its item.
+    fn resets(
+        &self,
+        label: &str,
+        setting: &SettingRef,
+    ) -> (
+        impl Fn(&App) -> bool + 'static,
+        impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let (view, label) = (self.rho.view.clone(), SharedString::from(label.to_owned()));
+        let (dirty, reset) = (setting.clone(), setting.clone());
+        let offer = move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                this.offer_reset(label.clone(), reset.clone(), window, cx);
+            });
+        };
+        (move |cx: &App| dirty.is_set(cx), offer)
+    }
+
     /// The item for `spec`: its label, why the file's value isn't used if
     /// it isn't, that a change waits for a restart if it does, and the
     /// control for its kind; `None` for a kind this app doesn't know.
@@ -401,8 +471,8 @@ impl SettingsView {
         cx: &App,
     ) -> Option<SettingItem> {
         let mut axis = Axis::Horizontal;
-        let reset = setting.clone();
-        let dirty = setting.clone();
+        let machine = setting.machine.clone();
+        let (is_set, reset) = self.resets(&spec.label, &setting);
         let field = match &spec.kind {
             SettingKind::Bool => {
                 let id = SharedString::from(format!("setting-{}", spec.key));
@@ -436,7 +506,7 @@ impl SettingsView {
                 choices::field(
                     format!("setting-{}", spec.key).into(),
                     spec.label.clone().into(),
-                    &reset.machine,
+                    &machine,
                     items,
                     Some((current, layout)),
                     move |value, _, cx| setting.set(SettingValue::Text(value.to_string()), cx),
@@ -497,7 +567,7 @@ impl SettingsView {
             }
             _ => return None,
         }
-        .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
+        .on_reset(is_set, reset);
         Some(super::described(
             SettingItem::new(spec.label.clone(), field).layout(axis),
             setting_description(spec, settings),

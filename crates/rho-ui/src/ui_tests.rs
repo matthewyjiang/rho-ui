@@ -74,6 +74,7 @@ mod agents;
 mod agents_settings;
 mod agents_tab;
 mod approvals;
+mod ask_first;
 mod back;
 mod bridge;
 mod browser;
@@ -6965,7 +6966,8 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     ui.wait_for_daemon("the fork deleted", |fake| !fake.has_session("fork-1"));
     ui.act(|window, _| assert!(is_visible(window, "panel-surface-list")));
 
-    // One closed while its turn waits on an approval goes too.
+    // One closed while its turn waits on an approval goes too, once the
+    // user confirms.
     ui.send("/btw and then");
     ui.wait_until("the second side chat's approval", |window, cx, app| {
         let asked = app
@@ -6975,6 +6977,13 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     });
     ui.act(|window, cx| window.hover("panel-tab-side-chat-2", cx));
     ui.click("close-panel-tab-side-chat-2");
+    shot_dialog(&mut ui, "Delete", "ask");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert!(ui.fake().has_session("fork-2"), "Cancel keeps it");
+    ui.act(|window, cx| window.hover("panel-tab-side-chat-2", cx));
+    ui.click("close-panel-tab-side-chat-2");
+    ui.click("confirm-ok");
     ui.wait_for_daemon("the waiting fork deleted", |fake| {
         !fake.has_session("fork-2")
     });
@@ -6984,6 +6993,14 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
         app.side_chat(cx).is_some() && is_visible(window, "panel-tab-side-chat-3")
     });
     assert!(ui.fake().has_session("fork-3"));
+    // So does one that only holds a message not sent.
+    ui.act(|window, cx| window.input("one more thing", cx));
+    ui.act(|window, cx| window.hover("panel-tab-side-chat-3", cx));
+    ui.click("close-panel-tab-side-chat-3");
+    ui.click("confirm-ok");
+    ui.wait_for_daemon("the typed-in fork deleted", |fake| {
+        !fake.has_session("fork-3")
+    });
     assert_eq!(ui.fake().prompts("new-1"), 1, "the session took no prompt");
 }
 
@@ -11042,6 +11059,8 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     });
 
     ui.click("remove-machine-box");
+    shot_dialog(&mut ui, "Remove", "remove");
+    ui.click("confirm-ok");
     ui.wait_until("the box's sessions gone", |window, _, _| {
         !is_visible(window, "session-box-s1") && is_visible(window, "session-local-s1")
     });
@@ -11146,7 +11165,9 @@ fn source_control_shows_this_machines_gh() {
 
 /// rho's own settings show as a page drawn from its daemon's schema. A
 /// switch flipped there changes the daemon's `config.toml`, and a hand
-/// edit of the file shows up on the open page.
+/// edit of the file shows up on the open page. The reset button asks once
+/// for the settings it would reset, those the search shows, and resets no
+/// other.
 #[test]
 fn rho_settings_write_and_follow_the_daemon() {
     let fake = FakeDaemon::start(Script::default());
@@ -11195,6 +11216,28 @@ fn rho_settings_write_and_follow_the_daemon() {
             && fake.agent_setting("general.permission_mode")
                 == Some(SettingValue::Text("plan".into()))
     });
+    ui.act(|window, cx| window.hover("reset", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("reset-button");
+    ui.click("reset");
+    shot_dialog(&mut ui, "Reset", "reset-both");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("permission mode", cx));
+    ui.click("reset");
+    shot_dialog(&mut ui, "Reset", "reset-one");
+    ui.click("confirm-ok");
+    ui.wait_until("the permission mode reset", |_, _, _| {
+        fake.agent_setting("general.permission_mode").is_none()
+    });
+    assert_eq!(
+        fake.agent_setting("general.auto_compact"),
+        Some(SettingValue::Bool(true)),
+        "a setting the search hides stays, and Cancel reset neither"
+    );
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     scale_window(&mut ui, 125, (960., 720.));
     ui.shot("narrow");
     click_label(&mut ui, "Jump to section");
@@ -11314,7 +11357,8 @@ fn a_signed_out_session_signs_in_from_its_card() {
 /// Settings → Providers lists only the profiles signed in. Add provider
 /// offers the rest: an account's login starts as it is picked, showing
 /// its page until the provider approves it; a profile signed out leaves
-/// the list, and one picked but not signed in can be removed again.
+/// the list, an API key's once the user confirms, and one picked but not
+/// signed in can be removed again.
 #[test]
 fn providers_add_a_login_and_sign_out() {
     let fake = FakeDaemon::start(Script::default());
@@ -11358,7 +11402,19 @@ fn providers_add_a_login_and_sign_out() {
     });
     assert!(ui.fake().signed_in(LOGIN_AUTH));
 
+    ui.click("providers-fake-login-logout");
+    ui.wait_until("the login off the list", |window, _, _| {
+        !is_visible(window, "providers-fake-login")
+    });
+    assert!(!ui.fake().signed_in(LOGIN_AUTH));
+
     ui.click("providers-fake-api-key-logout");
+    shot_dialog(&mut ui, "Cancel", "sign-out");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert!(ui.fake().signed_in(KEY_AUTH), "Cancel keeps the key");
+    ui.click("providers-fake-api-key-logout");
+    ui.click("confirm-ok");
     ui.wait_until("the profile off the list", |window, _, _| {
         !is_visible(window, "providers-fake-api-key")
     });

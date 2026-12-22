@@ -76,7 +76,6 @@ mod rho;
 mod rows;
 mod spread;
 mod sync;
-mod words;
 
 /// The page's own state: what the inspector shows, the graph's state, this
 /// machine's name and clone folder, the machine being added, each remote

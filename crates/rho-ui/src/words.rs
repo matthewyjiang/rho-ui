@@ -1,9 +1,9 @@
-//! How the Machines page puts names and phrases into its sentences.
+//! How the app puts names and phrases into its sentences.
 
 use gpui_kit::SharedString;
 
 /// `names` as a sentence lists them: "a", "a and b", "a, b and c".
-pub(super) fn listed(names: &[SharedString]) -> String {
+pub(crate) fn listed(names: &[SharedString]) -> String {
     match names {
         [] => String::new(),
         [one] => one.to_string(),
@@ -15,7 +15,7 @@ pub(super) fn listed(names: &[SharedString]) -> String {
 }
 
 /// `words` with its first letter in upper case, to lead a sentence.
-pub(super) fn leading(words: &str) -> String {
+pub(crate) fn leading(words: &str) -> String {
     let mut chars = words.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -23,7 +23,7 @@ pub(super) fn leading(words: &str) -> String {
 }
 
 /// `words` with its first letter in lower case, to follow a comma.
-pub(super) fn following(words: &str) -> String {
+pub(crate) fn following(words: &str) -> String {
     let mut chars = words.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_lowercase().chain(chars).collect()
