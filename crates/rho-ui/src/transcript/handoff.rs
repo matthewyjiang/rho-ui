@@ -42,7 +42,8 @@ use crate::{link_menu, logos, path_links::PathLinks, usage};
 
 /// The least of a side a narrow pane keeps: its mark (12 px), the gap
 /// after it (4 px), and 20 px for the start of its name, a letter or two
-/// and the ellipsis at `text_xs` in the UI tests' Ubuntu.
+/// and the ellipsis at `text_xs` in the UI tests' Ubuntu. A name shorter
+/// than that, such as "o3", keeps the few pixels left over.
 const LEAST_SIDE: Rems = Rems(2.25);
 
 /// Hands the session off again, to the model a failed handoff was for:
@@ -77,6 +78,17 @@ pub(super) fn retry(entries: &[Entry], current: Option<&ModelRef>) -> Option<(us
 struct Side {
     mark: Option<Mark>,
     name: String,
+}
+
+/// The mark of the side at `ix` in a [`Label`], as
+/// `handoff-mark-{ix}-{name}`, "none" for the neutral glyph.
+fn side_mark(ix: usize, mark: Option<Mark>) -> impl IntoElement {
+    let name = mark.map_or("none", Mark::name);
+    div()
+        .id(SharedString::from(format!("handoff-mark-{ix}-{name}")))
+        .test_support()
+        .flex_shrink_0()
+        .child(mark_icon(mark))
 }
 
 /// `mark`, or the neutral glyph, at the notice's text size and in its
@@ -125,14 +137,14 @@ impl Label {
         h_flex()
             .min_w_0()
             .gap(space::PART)
-            .children(self.0.iter().map(|part| {
+            .children(self.0.iter().enumerate().map(|(ix, part)| {
                 match part {
                     Part::Text(words) => text(words),
                     Part::Side(side) => h_flex()
                         .flex_shrink(NAMES_FIRST)
                         .min_w(LEAST_SIDE)
                         .gap(space::PART)
-                        .child(mark_icon(side.mark))
+                        .child(side_mark(ix, side.mark))
                         .child(text(&side.name)),
                 }
             }))
@@ -144,10 +156,10 @@ impl Label {
     /// with its mark.
     pub(crate) fn wrapped(&self) -> AnyElement {
         let mut words: Vec<Div> = Vec::new();
-        for part in &self.0 {
+        for (ix, part) in self.0.iter().enumerate() {
             let (mut mark, text) = match part {
                 Part::Text(text) => (None, text),
-                Part::Side(side) => (Some(mark_icon(side.mark)), &side.name),
+                Part::Side(side) => (Some(side_mark(ix, side.mark)), &side.name),
             };
             words.extend(text.split_whitespace().map(|word| {
                 h_flex()

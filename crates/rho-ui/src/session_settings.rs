@@ -606,17 +606,16 @@ impl SessionSettings {
             .map(ModelChoice::label)
     }
 
-    /// Takes the providers the session's machine lists now.
+    /// Takes the providers the session's machine lists, once read. While
+    /// they are read again, or can't be, the last ones stay.
     fn read_providers(&mut self, cx: &App) {
         let Some(source) = &mut self.providers else {
             return;
         };
-        let entries = match source.auths.read(cx).providers(&source.machine) {
-            Some(Read::Ready(entries)) => entries.as_slice(),
-            _ => &[],
-        };
-        if *source.entries != *entries {
-            source.entries = Rc::from(entries);
+        if let Some(Read::Ready(entries)) = source.auths.read(cx).providers(&source.machine) {
+            if *source.entries != **entries {
+                source.entries = Rc::from(entries.as_slice());
+            }
         }
     }
 

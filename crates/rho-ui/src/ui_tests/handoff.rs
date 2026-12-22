@@ -78,8 +78,12 @@ fn a_model_switch_leaves_a_handoff_notice() {
     });
     let (first, _) = handoffs(&ui.session())[0];
     let notice = id(format!("handoff-{first}"));
-    ui.wait_until("the running notice", |window, _, _| {
+    // The machine's list signs in to `fake` as OpenAI, so its models take
+    // OpenAI's mark, as on the model button.
+    ui.wait_until("the running notice, both sides marked", |window, _, _| {
         is_visible(window, notice)
+            && is_visible(window, "handoff-mark-2-openai")
+            && is_visible(window, "handoff-mark-4-openai")
     });
     assert_eq!(
         ui.label(notice).as_deref(),
