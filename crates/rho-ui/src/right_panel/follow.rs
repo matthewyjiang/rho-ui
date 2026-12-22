@@ -3,7 +3,8 @@
 
 use std::{collections::HashMap, hash::Hash};
 
-/// Where [`follow`] found a line, from 0 in the new text.
+/// Where [`follow`] found a line, or [`follow_offset`] an offset, from 0 in
+/// the new text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Followed {
     /// The line itself.
@@ -14,16 +15,16 @@ pub(super) enum Followed {
 }
 
 impl Followed {
-    pub(super) fn line(self) -> usize {
+    pub(super) fn at(self) -> usize {
         match self {
-            Self::Same(line) | Self::Near(line) => line,
+            Self::Same(at) | Self::Near(at) => at,
         }
     }
 
-    /// The line itself, if it is still there.
+    /// Where the line itself is, if it is still there.
     pub(super) fn same(self) -> Option<usize> {
         match self {
-            Self::Same(line) => Some(line),
+            Self::Same(at) => Some(at),
             Self::Near(_) => None,
         }
     }
@@ -101,6 +102,22 @@ pub(super) fn follow<L: Copy + Eq + Hash>(old: &[L], new: &[L], at: usize) -> Op
         (None, None) => down.min(last),
     };
     Some(Followed::Near(near))
+}
+
+/// Where byte `offset` of `old` is in `new`: as far into its line, or at the
+/// start of the line [`follow`] gives instead.
+pub(super) fn follow_offset(old: &str, new: &str, offset: usize) -> Option<Followed> {
+    let before = &old[..offset];
+    let line = before.matches('\n').count();
+    let column = offset - before.rfind('\n').map_or(0, |at| at + 1);
+    let old: Vec<&str> = old.split('\n').collect();
+    let new: Vec<&str> = new.split('\n').collect();
+    let went = follow(&old, &new, line)?;
+    let start: usize = new[..went.at()].iter().map(|line| line.len() + 1).sum();
+    Some(match went {
+        Followed::Same(_) => Followed::Same(start + column),
+        Followed::Near(_) => Followed::Near(start),
+    })
 }
 
 #[cfg(test)]

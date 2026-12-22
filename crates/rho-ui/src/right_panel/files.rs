@@ -45,7 +45,7 @@ use rho_ui_core::{Files, Host, HostFile};
 use self::markdown::{Markdown, MarkdownPreview};
 use super::{
     failed_read,
-    follow::{follow, Followed},
+    follow::{follow, follow_offset, Followed},
     message, message_with_action, RefreshAt,
 };
 use crate::design::space;
@@ -814,27 +814,14 @@ fn replace_text(
             Some((row, follow(&old_lines, &new_lines, line)?, below))
         });
 
-    // An offset's line and column, and that place in the new text.
-    let went = |offset: usize| {
-        let line = old[..offset].matches('\n').count();
-        let start = old[..offset].rfind('\n').map_or(0, |at| at + 1);
-        let went = follow(&old_lines, &new_lines, line)?;
-        let new_start: usize = new_lines[..went.line()]
-            .iter()
-            .map(|line| line.len() + 1)
-            .sum();
-        Some(match went {
-            Followed::Same(_) => (new_start + offset - start, true),
-            Followed::Near(_) => (new_start, false),
-        })
-    };
-    let caret = went(editor.cursor()).map_or(0, |(offset, _)| offset);
+    let went = |offset| follow_offset(&old, text, offset);
+    let caret = went(editor.cursor()).map_or(0, Followed::at);
     let mut selections: Vec<_> = editor
         .selections()
         .into_iter()
         .filter_map(|(range, reversed)| {
-            let (start, end) = (went(range.start)?, went(range.end)?);
-            (start.1 && end.1 && start.0 <= end.0).then_some((start.0..end.0, reversed))
+            let (start, end) = (went(range.start)?.same()?, went(range.end)?.same()?);
+            (start <= end).then_some((start..end, reversed))
         })
         .collect();
     if selections.is_empty() {
@@ -849,7 +836,7 @@ fn replace_text(
             Followed::Same(_) => below,
             Followed::Near(_) => Pixels::ZERO,
         };
-        let start = editor.display_map().buffer_line_to_display_row(went.line());
+        let start = editor.display_map().buffer_line_to_display_row(went.at());
         below - row * start
     });
     editor.set_scroll_offset(point(scrolled.x, y), cx);

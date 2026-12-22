@@ -117,7 +117,7 @@ fn top_line(ui: &mut Harness) -> String {
 /// A turn that changes files leaves the reader of Changes at the line they
 /// were at, however far it moved, with the files they folded still folded;
 /// once that line is gone, at the nearest one, and once the file is, at the
-/// next.
+/// next, even if turns ended while another tab showed.
 #[test]
 fn changes_keep_the_readers_place() {
     let (_dir, repo, mut ui) = open("keep-place-changes");
@@ -184,16 +184,29 @@ fn changes_keep_the_readers_place() {
     let at: usize = near.split(['_', '(']).nth(1).unwrap().parse().unwrap();
     assert!(at.abs_diff(number) <= 20, "{near} is near {line}");
 
+    // Two turns end while another tab shows.
+    ui.click("panel-surfaces");
+    click_label(&mut ui, "Files");
     git(&repo, &["checkout", "z.rs"]);
     ui.send("background");
     ui.wait_until("the changes without z.rs", |_, cx, app| {
-        app.diff_place(cx) == Some((Some("zz.rs".to_owned()), vec!["m.rs".to_owned()]))
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 3)
     });
+    std::fs::write(repo.join("b.rs"), "fn b() {}\n").unwrap();
+    ui.send("background");
+    ui.wait_until("the changes with b.rs", |_, cx, app| {
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 4)
+    });
+    ui.click("panel-tab-diff");
+    ui.settle();
+    let next = (Some("zz.rs".to_owned()), vec!["m.rs".to_owned()]);
+    assert_eq!(changes_at(&mut ui), next);
 }
 
 /// A turn that changes the file open in Files leaves its reader at the line
 /// they were at, in text whose lines wrap and in Markdown, where the line
-/// can be partway through a block. The caret stays in the text it was in.
+/// can be partway through a block, even if turns ended while another tab
+/// showed. The caret stays in the text it was in.
 #[test]
 fn an_open_file_keeps_the_readers_place() {
     let (_dir, repo, mut ui) = open("keep-place-files");
@@ -245,6 +258,20 @@ fn an_open_file_keeps_the_readers_place() {
     ui.send("background");
     text(&mut ui, &edited);
     ui.shot("markdown-after");
+    assert_eq!(top_line(&mut ui), line);
+
+    // Two turns end while another tab shows.
+    ui.click("panel-surfaces");
+    click_label(&mut ui, "Changes");
+    let mut edited = edited;
+    for step in ["- Step 1 of", "- Step 3 of"] {
+        edited = insert(&edited, step, &"- One more step\n".repeat(40));
+        std::fs::write(repo.join("guide.md"), &edited).unwrap();
+        ui.send("background");
+        text(&mut ui, &edited);
+    }
+    ui.click("panel-tab-files");
+    ui.settle();
     assert_eq!(top_line(&mut ui), line);
 }
 

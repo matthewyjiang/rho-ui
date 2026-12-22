@@ -1,14 +1,14 @@
 //! A Markdown file as [`super::FilesSurface`] previews it: Kit's text view,
 //! which starts from the top on new text, kept at the reader's place.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use gpui_kit::component::text::{markdown_ast::Node, CaretAffinity, TextView, TextViewState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ListOffset, Pixels, Render, Subscription, Window,
 };
 
-use super::super::follow::{follow, Followed};
+use super::super::follow::{follow_offset, Followed};
 
 /// A Markdown file's text, and where its blocks start.
 #[derive(Debug)]
@@ -33,27 +33,54 @@ impl Markdown {
 }
 
 /// The line each top-level block of `source` starts on. Kit's text view
-/// lists one for each, the footnotes together after the rest. Text the
-/// parser can't read shows as one paragraph.
+/// lists one for each, the footnotes that are referenced together after the
+/// rest. Text the parser can't read shows as one paragraph.
 fn blocks(source: &str) -> Vec<usize> {
     // `markdown` 1.0.0 panics on some text (wooorm/markdown-rs#275).
     let parsed =
         std::panic::catch_unwind(|| markdown::to_mdast(source, &crate::figures::parse_options()));
-    let Ok(Ok(Node::Root(root))) = parsed else {
+    let Ok(Ok(root)) = parsed else {
         return vec![0];
     };
-    let is_footnote = |node: &Node| matches!(node, Node::FootnoteDefinition(_));
-    let footnotes = root.children.iter().any(is_footnote);
     let mut blocks: Vec<usize> = root
-        .children
-        .iter()
-        .filter(|node| !is_footnote(node))
+        .children()
+        .into_iter()
+        .flatten()
+        .filter(|node| !matches!(node, Node::FootnoteDefinition(_)))
         .filter_map(|node| Some(node.position()?.start.line - 1))
         .collect();
-    if footnotes {
+    let mut notes = Footnotes::default();
+    notes.collect(&root);
+    if !notes.defined.is_disjoint(&notes.referenced) {
         blocks.push(source.split('\n').count());
     }
     blocks
+}
+
+/// The footnotes a document defines, at any depth, and those its text
+/// outside them references.
+#[derive(Default)]
+struct Footnotes<'a> {
+    defined: HashSet<&'a str>,
+    referenced: HashSet<&'a str>,
+}
+
+impl<'a> Footnotes<'a> {
+    fn collect(&mut self, node: &'a Node) {
+        let mut inside = Footnotes::default();
+        let children = node.children().into_iter().flatten();
+        match node {
+            Node::FootnoteReference(note) => {
+                self.referenced.insert(&note.identifier);
+            }
+            Node::FootnoteDefinition(note) => {
+                self.defined.insert(&note.identifier);
+                children.for_each(|node| inside.collect(node));
+                self.defined.extend(inside.defined);
+            }
+            _ => children.for_each(|node| self.collect(node)),
+        }
+    }
 }
 
 /// A place in the source, and how far below the top of the view it is
@@ -65,23 +92,19 @@ struct Spot {
     below: Pixels,
 }
 
-/// Text given to the view, which it parses in its own time.
-struct Pending {
-    text: Arc<Markdown>,
-    /// What was at the top of the view as the text was given, if the view
-    /// was drawn.
-    top: Option<Spot>,
-}
-
 /// The preview of one Markdown file.
 pub(super) struct MarkdownPreview {
     view: Entity<TextViewState>,
     /// The text the view shows.
     shown: Arc<Markdown>,
-    pending: Option<Pending>,
-    /// Where to have the view exactly, once it has drawn new text at the
-    /// right block.
-    settle: Option<Spot>,
+    /// Text given to the view, which it parses in its own time.
+    pending: Option<Arc<Markdown>>,
+    /// What of [`Self::shown`] belongs at the top of the view: what the last
+    /// paint had there, followed through any text that came since.
+    top: Option<Spot>,
+    /// Whether the last paint had [`Self::top`] there. The next one may only
+    /// have its block there, and then the view scrolls by the rest.
+    settled: bool,
     _parsed: Subscription,
 }
 
@@ -93,7 +116,8 @@ impl MarkdownPreview {
             view,
             shown: text,
             pending: None,
-            settle: None,
+            top: None,
+            settled: true,
             _parsed: parsed,
         }
     }
@@ -101,60 +125,46 @@ impl MarkdownPreview {
     /// Shows `text` instead, with the line at the top of the view where it
     /// was.
     pub(super) fn set_text(&mut self, text: Arc<Markdown>, cx: &mut Context<'_, Self>) {
-        let top = match self.pending.take() {
-            Some(pending) => pending.top,
-            None => self.top(cx),
-        };
         self.view
             .update(cx, |view, cx| view.set_text(&text.source, cx));
-        self.pending = Some(Pending { text, top });
-    }
-
-    /// What is drawn at the top of the view.
-    fn top(&self, cx: &Context<'_, Self>) -> Option<Spot> {
-        let view = self.view.read(cx);
-        let corner = view.list_state().viewport_bounds().origin;
-        let hit = view.source_offset_for_point(corner)?;
-        let drawn = view.bounds_for_source_offset(hit.offset(), hit.affinity())?;
-        Some(Spot {
-            offset: hit.offset(),
-            affinity: hit.affinity(),
-            below: drawn.top() - corner.y,
-        })
+        self.pending = Some(text);
     }
 
     /// The view changed: once it has parsed the text it was given, scrolls
     /// it to the reader's place before it draws.
     fn parsed(&mut self, cx: &mut Context<'_, Self>) {
         let view = self.view.read(cx);
-        let Some(Pending { text, top }) = self
+        let Some(text) = self
             .pending
-            .take_if(|pending| view.rendered_text().source() == pending.text.source)
+            .take_if(|text| view.rendered_text().source() == text.source)
         else {
             return;
         };
         let list = view.list_state().clone();
         let at = list.logical_scroll_top();
         let old = std::mem::replace(&mut self.shown, Arc::clone(&text));
+        let top = self.top.take();
         // At the start of the file, the reader stays there.
-        if at.item_ix == 0 && at.offset_in_item <= Pixels::ZERO {
+        if self.settled && at.item_ix == 0 && at.offset_in_item <= Pixels::ZERO {
             return;
         }
-        let old_lines: Vec<&str> = old.source.split('\n').collect();
-        let new_lines: Vec<&str> = text.source.split('\n').collect();
-        let start = old.blocks.get(at.item_ix).copied();
-        let start = start.unwrap_or(old_lines.len() - 1);
-        let (line, column) = match top {
-            Some(top) => position(&old.source, top.offset),
-            None => (start, 0),
-        };
-        let Some(went) = follow(&old_lines, &new_lines, line) else {
+        let went = |offset| follow_offset(&old.source, &text.source, offset);
+        let line = |offset: usize| text.source[..offset].matches('\n').count();
+        let start = old
+            .blocks
+            .get(at.item_ix)
+            .map_or(old.source.len(), |&line| {
+                let lines = old.source.split('\n').take(line);
+                lines.map(|line| line.len() + 1).sum()
+            });
+        let start = start.min(old.source.len());
+        let Some(place) = went(top.map_or(start, |top| top.offset)) else {
             return;
         };
-        let block = text.block_at(went.line());
+        let block = text.block_at(line(place.at()));
         // The rest of a block it was partway through is where it was.
-        let same_block = follow(&old_lines, &new_lines, start).and_then(Followed::same)
-            == text.blocks.get(block).copied();
+        let same_block =
+            went(start).and_then(Followed::same).map(line) == text.blocks.get(block).copied();
         // The view starts from the top if the list doesn't have as many
         // items as the text has blocks.
         list.reset(text.blocks.len());
@@ -167,35 +177,45 @@ impl MarkdownPreview {
             },
         });
         // Lines may have come or gone inside the block, above the reader's.
-        self.settle = top.map(|top| {
-            let start: usize = new_lines[..went.line()].iter().map(|l| l.len() + 1).sum();
-            match went {
-                Followed::Same(_) => Spot {
-                    offset: start + column,
-                    ..top
-                },
-                Followed::Near(_) => Spot {
-                    offset: start,
-                    affinity: CaretAffinity::Downstream,
-                    ..top
-                },
-            }
+        self.top = top.map(|top| Spot {
+            offset: place.at(),
+            affinity: match place {
+                Followed::Same(_) => top.affinity,
+                Followed::Near(_) => CaretAffinity::Downstream,
+            },
+            ..top
         });
+        self.settled = false;
         cx.notify();
     }
 
-    /// Scrolls the view by however far `spot` was drawn from its place.
-    fn settle(&mut self, spot: Spot, cx: &mut Context<'_, Self>) {
+    /// The view painted: scrolls it by however far [`Self::top`] is from its
+    /// place, or else notes what is there.
+    fn painted(&mut self, cx: &mut Context<'_, Self>) {
         let view = self.view.read(cx);
         let list = view.list_state();
-        let Some(drawn) = view.bounds_for_source_offset(spot.offset, spot.affinity) else {
-            return;
+        let corner = list.viewport_bounds().origin;
+        let drawn = |offset, affinity| {
+            let drawn = view.bounds_for_source_offset(offset, affinity)?;
+            Some(drawn.top() - corner.y)
         };
-        let off = drawn.top() - list.viewport_bounds().top() - spot.below;
-        if off != Pixels::ZERO {
-            list.scroll_by(off);
-            cx.notify();
+        if !std::mem::replace(&mut self.settled, true) {
+            let off = self
+                .top
+                .and_then(|top| Some(drawn(top.offset, top.affinity)? - top.below));
+            if let Some(off) = off.filter(|off| *off != Pixels::ZERO) {
+                list.scroll_by(off);
+                cx.notify();
+                return;
+            }
         }
+        self.top = view.source_offset_for_point(corner).and_then(|hit| {
+            Some(Spot {
+                offset: hit.offset(),
+                affinity: hit.affinity(),
+                below: drawn(hit.offset(), hit.affinity())?,
+            })
+        });
     }
 
     /// The text the view shows, for UI tests.
@@ -222,23 +242,36 @@ impl MarkdownPreview {
     }
 }
 
-/// The line `offset` of `text` is on, from 0, and how far into it, in bytes.
-fn position(text: &str, offset: usize) -> (usize, usize) {
-    let before = &text[..offset];
-    let start = before.rfind('\n').map_or(0, |at| at + 1);
-    (before.matches('\n').count(), offset - start)
-}
-
 impl Render for MarkdownPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if let Some(spot) = self.settle.take() {
-            // Runs after this frame has painted, which finds the spot.
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |this, cx| this.settle(spot, cx)));
-        }
+        // Runs once this frame has painted.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, Self::painted);
+        });
         TextView::new(&self.view)
             .scrollable(true)
             .on_link_click(crate::web_link::open)
             .selectable(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blocks;
+
+    /// Footnotes add one block to the view's list only where one is
+    /// referenced, wherever it is defined. A count that differs from Kit's
+    /// sends the reader to the top.
+    #[test]
+    fn referenced_footnotes_are_one_block() {
+        for (source, want) in [
+            ("a\n\n[^1]: unused\n", vec![0]),
+            ("a[^1]\n\n[^1]: note\n\n[^2]: unused\n", vec![0, 6]),
+            ("a[^1]\n\n> [^1]: note\n", vec![0, 2, 4]),
+            ("a\n\n[^1]: note[^2]\n\n[^2]: note\n", vec![0]),
+        ] {
+            assert_eq!(blocks(source), want, "{source:?}");
+        }
     }
 }

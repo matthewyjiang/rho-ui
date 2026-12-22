@@ -23,9 +23,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, BackgroundExecutor, Context, Entity, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, AnyElement, App, AppContext as _, BackgroundExecutor, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use rho_ui_core::{Host, Patch};
@@ -77,9 +77,10 @@ pub(super) struct DiffSurface {
     place: Place,
     state: Entity<DiffState>,
     top_header: TopHeader,
-    /// The keyboard handle of the state that [`Self::state`] replaced, until
-    /// the next render hands the keyboard over if that one had it.
-    replaced: Option<FocusHandle>,
+    /// The files of [`Self::patch`] until the next render puts them in
+    /// [`Self::state`]. Where the reader is comes from how that was last
+    /// drawn, which may be several reads ago behind another tab.
+    unshown: Option<Vec<DiffFile>>,
     status: Status,
     /// The patch on screen, so a read that finds the same changes leaves
     /// the view, and its scroll position, alone.
@@ -101,7 +102,7 @@ impl DiffSurface {
             place,
             state: cx.new(|cx| DiffState::new([], cx)),
             top_header: TopHeader::default(),
-            replaced: None,
+            unshown: None,
             status: Status::Loading,
             patch: Patch::default(),
             load: Task::ready(()),
@@ -132,7 +133,7 @@ impl DiffSurface {
             Ok(Changes::NotGit) => Status::NotGit,
             Ok(Changes::Patch(patch, files)) => {
                 if patch != self.patch {
-                    self.show(files, cx);
+                    self.unshown = Some(files);
                     self.patch = patch;
                 }
                 Status::Ready { failed: None }
@@ -153,7 +154,7 @@ impl DiffSurface {
     /// They go in a state of their own: one that has been drawn can only
     /// scroll a line to under the pinned header, which would move the view
     /// by the header's height each time, while a new one puts it at the top.
-    fn show(&mut self, files: Vec<DiffFile>, cx: &mut Context<'_, Self>) {
+    fn show(&mut self, files: Vec<DiffFile>, window: &mut Window, cx: &mut Context<'_, Self>) {
         let old = self.state.read(cx);
         let folded: Vec<SharedString> = old
             .files()
@@ -166,7 +167,7 @@ impl DiffSurface {
             .and_then(|range| follow_range(&range, old.files(), &files));
         let spot = Spot::of(old, self.top_header.borrow().as_ref().map(|(_, path)| path))
             .and_then(|spot| spot.follow(old.files(), &files));
-        self.replaced.get_or_insert(old.focus_handle(cx));
+        let focused = old.focus_handle(cx).is_focused(window);
         self.state = cx.new(|cx| {
             let mut state = DiffState::new(files, cx);
             state.set_files_collapsed(folded, true, cx);
@@ -174,16 +175,25 @@ impl DiffSurface {
             match spot {
                 Some(Spot::Line(line)) => state.scroll_to_line(line, cx),
                 Some(Spot::File(path)) => state.scroll_to_file(&path, cx),
-                None => {}
+                // Folding scrolls to the first line of code.
+                None => {
+                    if let Some(path) = state.files().first().map(|file| file.path().clone()) {
+                        state.scroll_to_file(&path, cx);
+                    }
+                }
             }
             state
         });
+        if focused {
+            window.focus(&self.state.focus_handle(cx), cx);
+        }
     }
 
     /// The files changed, for UI tests.
     #[cfg(test)]
     pub(super) fn paths(&self, cx: &gpui_kit::App) -> Vec<String> {
-        let files = self.state.read(cx).files();
+        let shown = self.state.read(cx).files();
+        let files = self.unshown.as_deref().unwrap_or(shown);
         files.iter().map(|file| file.path().to_string()).collect()
     }
 
@@ -385,7 +395,7 @@ fn follow_line(
     let (old, new) = (lines(old)?, lines(new)?);
     let at = old.iter().position(|(at, _)| at == line)?;
     let went = follow(&texts(&old), &texts(&new), at)?;
-    Some((new[went.line()].0.clone(), went))
+    Some((new[went.at()].0.clone(), went))
 }
 
 /// What tells one line of a file's changes from another, wherever it is.
@@ -482,12 +492,10 @@ fn file_header(file: &DiffFile, top: &TopHeader, cx: &App) -> impl IntoElement {
 
 impl Render for DiffSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if self
-            .replaced
-            .take()
-            .is_some_and(|was| was.is_focused(window))
-        {
-            window.focus(&self.state.focus_handle(cx), cx);
+        if matches!(self.status, Status::Ready { .. }) {
+            if let Some(files) = self.unshown.take() {
+                self.show(files, window, cx);
+            }
         }
         match &self.status {
             Status::Loading => message(
