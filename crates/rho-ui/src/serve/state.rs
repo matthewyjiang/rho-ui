@@ -27,7 +27,7 @@ use serde::Deserialize;
 use crate::{
     settings::{self, Settings, NO_FOLDER},
     store::{self, StateDb},
-    themes::{self, folder::served::Stamp},
+    themes,
 };
 
 /// How long a write waits for the desktop app's to the same database to
@@ -133,10 +133,14 @@ impl Joined {
 }
 
 /// What a page opens `wire::STATE` with.
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 pub(crate) struct Resumed {
     /// The page's number, if it comes back.
     page: Option<u64>,
+    /// Whether it takes [`StateNews::Themes`]: 0.27 and older connect
+    /// again at news they don't know.
+    #[serde(default)]
+    themes: bool,
 }
 
 impl Shared {
@@ -169,8 +173,8 @@ pub(crate) fn open(
     match shared {
         Ok(shared) => {
             let shared = Arc::clone(shared);
-            let page = resumed.page;
-            upgrade.on_upgrade(move |socket| share(shared, page, socket))
+            let resumed = *resumed;
+            upgrade.on_upgrade(move |socket| share(shared, resumed, socket))
         }
         Err(why) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -180,10 +184,14 @@ pub(crate) fn open(
     }
 }
 
-async fn share(shared: Arc<Shared>, page: Option<u64>, mut socket: WebSocket) {
+async fn share(shared: Arc<Shared>, resumed: Resumed, mut socket: WebSocket) {
     // First, so the settings sent below have the old connection's writes.
-    let joined = shared.pages.lock().expect("the pages' lock").join(page);
-    serve(&shared, joined, &mut socket).await;
+    let joined = shared
+        .pages
+        .lock()
+        .expect("the pages' lock")
+        .join(resumed.page);
+    serve(&shared, joined, resumed.themes, &mut socket).await;
 }
 
 /// [`share`]s with the page connected as `joined`.
@@ -191,7 +199,7 @@ async fn share(shared: Arc<Shared>, page: Option<u64>, mut socket: WebSocket) {
     clippy::print_stderr,
     reason = "a server says what went wrong on its terminal"
 )]
-async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
+async fn serve(shared: &Shared, joined: Joined, takes_themes: bool, socket: &mut WebSocket) {
     // Before the settings are read: one turned off in between counts as new.
     let Some((_, trust_offs)) = trust_now(shared, joined) else {
         return;
@@ -202,7 +210,10 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         SettingsFile::Missing | SettingsFile::Text { .. } => None,
     };
     // One that came back may have missed a change.
-    let mut heard = Heard::default();
+    let mut heard = Heard {
+        takes_themes,
+        ..Heard::default()
+    };
     let mut themes = Vec::new();
     if !joined.came_back() {
         if let SettingsFile::Text { text } = &settings {
@@ -325,8 +336,10 @@ fn database(shared: &Shared) -> Option<Vec<u8>> {
 struct Heard {
     /// The settings file's text.
     settings: Option<String>,
+    /// [`Resumed::themes`].
+    takes_themes: bool,
     /// The theme files.
-    themes: Option<Vec<Stamp>>,
+    themes: Option<Vec<ThemeFile>>,
     /// How often others turned trust off ([`trust_now`]).
     trust_offs: Option<u64>,
 }
@@ -348,8 +361,12 @@ impl Heard {
         self.tell_themes(socket).await
     }
 
-    /// Says what the themes folder has now, if it changed.
+    /// Says what the themes folder has now, if it changed and the page
+    /// takes that.
     async fn tell_themes(&mut self, socket: &mut WebSocket) -> Result<(), axum::Error> {
+        if !self.takes_themes {
+            return Ok(());
+        }
         match self.changed_themes() {
             Some(themes) => say(socket, &StateNews::Themes { themes }).await,
             None => Ok(()),
@@ -370,24 +387,14 @@ impl Heard {
     }
 
     /// The custom theme files, if they changed; the page has them from here
-    /// on. One that can't be read is left out: a page has no last version of
-    /// it to keep.
+    /// on.
     fn changed_themes(&mut self) -> Option<Vec<ThemeFile>> {
-        let folder = themes::folder::path()?;
-        // Before the files are read, so a change meanwhile shows next time.
-        let now = themes::folder::served::stamps(&folder);
+        let now = themes::folder::served::files(&themes::folder::path()?);
         if self.themes.as_ref() == Some(&now) {
             return None;
         }
-        self.themes = Some(now);
-        let files = themes::folder::read(&folder).into_iter();
-        let files = files.filter_map(|file| {
-            Some(ThemeFile {
-                name: file.name,
-                text: file.text.ok()?,
-            })
-        });
-        Some(files.collect())
+        self.themes = Some(now.clone());
+        Some(now)
     }
 }
 

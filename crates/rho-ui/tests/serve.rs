@@ -801,6 +801,7 @@ fn a_theme_one_page_adds_reaches_every_page() {
         SharedNews::Themes(vec![wire::ThemeFile {
             name: "ink.json".to_owned(),
             text: text.to_owned(),
+            unreadable: None,
         }])
     };
     let add = |text: &str| block_on(pages[0].writer.add_theme(text.to_owned()));
@@ -811,8 +812,14 @@ fn a_theme_one_page_adds_reaches_every_page() {
     assert_eq!(first.ok(), Some(themes(ink)), "before the answer");
     assert_eq!(block_on(pages[1].news.next()), Some(themes(ink)));
 
-    let edited = ink.replace("14161c", "1b2a3a5f");
-    std::fs::write(folder.join("ink.json"), &edited).expect("an edit");
+    // As one from a tool that gives every file the same time.
+    let ink_file = folder.join("ink.json");
+    let time = std::fs::metadata(&ink_file).and_then(|file| file.modified());
+    let edited = ink.replace("14161c", "1b2a3a");
+    std::fs::write(&ink_file, &edited).expect("an edit");
+    let file = std::fs::File::open(&ink_file).expect("the file");
+    file.set_modified(time.expect("its time"))
+        .expect("set back");
     for page in &mut pages {
         // A look may come while the file is written.
         while block_on(page.news.next()).expect("news of the edit") != themes(&edited) {}

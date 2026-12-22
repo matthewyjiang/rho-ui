@@ -1,30 +1,29 @@
 //! What `rho-ui serve` does with the custom themes folder for its pages:
-//! looks whether it changed, and adds the themes they send.
+//! reads it, and adds the themes they send.
 
 use std::path::Path;
 
-use super::{json_files, read, write_new};
+use rho_ui_core::server::wire::ThemeFile;
+
+use super::{read, write_new};
 use crate::themes::{custom::Problem, too_long, Themes};
 
-/// A theme file as a look at the folder finds it: its name, length and when
-/// it changed.
-pub(crate) type Stamp = (std::ffi::OsString, u64, Option<std::time::SystemTime>);
-
-/// The `.json` files in `folder` as they are now, in order: they differ once
-/// one is added, saved or removed.
-pub(crate) fn stamps(folder: &Path) -> Vec<Stamp> {
-    let mut stamps: Vec<Stamp> = json_files(folder)
-        .filter_map(|path| {
-            let file = std::fs::metadata(&path).ok();
-            Some((
-                path.file_name()?.to_owned(),
-                file.as_ref().map_or(0, std::fs::Metadata::len),
-                file.and_then(|file| file.modified().ok()),
-            ))
-        })
-        .collect();
-    stamps.sort();
-    stamps
+/// The theme files in `folder` as they are now, by name.
+pub(crate) fn files(folder: &Path) -> Vec<ThemeFile> {
+    let files = read(folder).into_iter().map(|file| {
+        let (text, unreadable) = match file.text {
+            Ok(text) => (text, None),
+            Err(why) => (String::new(), Some(why)),
+        };
+        ThemeFile {
+            name: file.name,
+            text,
+            unreadable,
+        }
+    });
+    let mut files: Vec<ThemeFile> = files.collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
 }
 
 /// Adds a page's theme file, `text`, to `folder`, unless a file there has

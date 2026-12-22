@@ -88,7 +88,7 @@ pub enum Ending {
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
 /// page's old connection, whose last writes may yet arrive, and sends the
-/// settings alone.
+/// settings alone. One that takes [`StateNews::Themes`] says `themes=true`.
 pub const STATE: &str = "/state";
 
 /// What `/state` sends first.
@@ -121,8 +121,11 @@ pub const MAX_THEME_BYTES: usize = 128 * 1024;
 pub struct ThemeFile {
     /// Its name in the folder.
     pub name: String,
-    /// Its text.
+    /// Its text; empty if it is `unreadable`.
     pub text: String,
+    /// Why it couldn't be read, if it couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// The settings file, as read.

@@ -31,18 +31,16 @@ pub(crate) fn path() -> Option<PathBuf> {
     platform::app_dir(AppDir::Config).map(|dir| dir.join("themes"))
 }
 
-/// The paths of the `.json` files in `folder`, in no order.
-fn json_files(folder: &Path) -> impl Iterator<Item = PathBuf> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    entries
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-}
-
 /// The `.json` files in `folder`, each with its text, less a leading byte
 /// order mark, or why it couldn't be read. No folder is no files.
 pub(crate) fn read(folder: &Path) -> Vec<CustomText> {
-    json_files(folder)
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| {
             let name = path.file_name()?.to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&path).map_err(|error| error.to_string());
@@ -249,30 +247,30 @@ pub(crate) fn add(name: &str, text: &str, cx: &mut App) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Writes `text` to a new file in `folder` named after `name`, whole or not
-/// at all, and never over another or through a link by that name. Returns
-/// its path.
+/// Writes `text` to a new file in `folder` named after `name`, never over
+/// another or through a link by that name, and leaves none if it can't write
+/// it all. Returns its path.
 fn write_new(folder: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
-    // Not a `.json` file until it is whole, so nothing reads it.
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".theme-").suffix(".tmp");
-    // What any new file gets, less the umask: a temporary one is private.
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut file = builder.tempfile_in(folder)?;
-    io::Write::write_all(&mut file, text.as_bytes())?;
-    file.as_file().sync_all()?;
     let stem = slug(name);
     for n in 1.. {
         let path = match n {
             1 => folder.join(format!("{stem}.json")),
             n => folder.join(format!("{stem}-{n}.json")),
         };
-        match file.persist_noclobber(&path) {
-            Ok(_) => return Ok(path),
-            Err(taken) if taken.error.kind() == io::ErrorKind::AlreadyExists => file = taken.file,
-            Err(failed) => return Err(failed.error),
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        // A full disk may show only once it is there.
+        let written =
+            io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
         }
+        return Ok(path);
     }
     unreachable!("some number is free")
 }

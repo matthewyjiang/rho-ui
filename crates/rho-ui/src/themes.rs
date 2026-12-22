@@ -122,7 +122,7 @@ impl From<ThemeFile> for CustomText {
     fn from(file: ThemeFile) -> Self {
         Self {
             name: file.name,
-            text: Ok(file.text),
+            text: file.unreadable.map_or(Ok(file.text), Err),
         }
     }
 }

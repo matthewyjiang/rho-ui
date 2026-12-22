@@ -9,6 +9,7 @@ mod view;
 use std::{future::Future, path::PathBuf, rc::Rc};
 
 use gpui_kit::component::{
+    dialog::{DialogEntrance, DialogId},
     input::{InputEvent, TextareaState},
     ThemeConfig, WindowExt as _,
 };
@@ -32,6 +33,8 @@ enum Check {
 }
 
 pub(super) struct Import {
+    /// Its own dialog, to close.
+    dialog: Option<DialogId>,
     /// The file dropped or chosen, which the paste field gives way to.
     file: Option<CustomText>,
     /// Whether the paste field shows.
@@ -63,6 +66,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
             }
         });
         Import {
+            dialog: None,
             file: None,
             pasting: false,
             paste,
@@ -73,13 +77,15 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
             _edits: edits,
         }
     });
-    crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
+    let importer = view.clone();
+    let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
         let content = view.clone();
         dialog
-            .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
+            .entrance(DialogEntrance::Fade)
             .title("Import a theme")
             .content(move |body, _, _| body.child(content.clone()))
     });
+    importer.update(cx, |this, _| this.dialog = Some(dialog));
 }
 
 impl Import {
@@ -244,7 +250,11 @@ impl Import {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.adding = None;
                 match added {
-                    Ok(()) => window.close_dialog(cx),
+                    Ok(()) => {
+                        if let Some(dialog) = this.dialog {
+                            window.close_dialog_by_id(dialog, cx);
+                        }
+                    }
                     Err(why) => this.trouble = Some(format!("Couldn't add it: {why}.")),
                 }
                 cx.notify();

@@ -42,6 +42,10 @@ use crate::{
 /// takes the server about 10 ms.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
+/// The slowest a theme may go to the server before the connection counts as
+/// lost, in bytes a second: GPRS, at 40 kbit/s. The largest then has 31 s.
+const SLOWEST: u64 = 5_000;
+
 /// The state on the server's machine, as it was when opened, and where to
 /// send changes to it.
 #[derive(Debug)]
@@ -285,8 +289,11 @@ impl ServerTarget {
             let trust = HookTrustNow::default();
             socket.hear_trust(&trust, Some(0));
             let hears = trust.clone();
+            let mut outbox = Outbox::default();
+            outbox.themes.clone_from(&snapshot.themes);
             spawn_io(async move {
-                let saved = Box::pin(save(&server, socket, queued, tell, hears)).await;
+                let saved = save(&server, socket, outbox, queued, tell, hears);
+                let saved = Box::pin(saved).await;
                 if saved.is_ok() {
                     let _ = finished.send(());
                 }
@@ -381,7 +388,8 @@ impl Socket {
 /// [`Unopened::Refused`] also if the server sent something else.
 async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSnapshot), Unopened> {
     let page = page.map(|page| page.to_string());
-    let query: Vec<_> = page.iter().map(|page| ("page", page.as_str())).collect();
+    let mut query = vec![("themes", "true")];
+    query.extend(page.iter().map(|page| ("page", page.as_str())));
     let (send, mut receive) =
         ws::open(&server.url(wire::STATE, &query), &server.target.token).await?;
     let closed = || Unopened::Away("it closed before it sent the state".to_owned());
@@ -423,6 +431,8 @@ struct Outbox {
     trust_offs: u64,
     /// How many changes of the settings came, ever.
     settings: u64,
+    /// The custom theme files as the page has them.
+    themes: Vec<ThemeFile>,
     /// Why settings, then why anything else, isn't saved.
     problems: [Option<String>; 2],
 }
@@ -521,6 +531,15 @@ impl Outbox {
         (!self.settings_wait() && self.latest.is_none()).then_some(self.settings)
     }
 
+    /// How long the themes it sends take over the slowest link ([`SLOWEST`]).
+    fn themes_on_the_way(&self) -> Duration {
+        let bytes = self.waiting.iter().map(|change| match &change.write {
+            StateWrite::Theme { text } => text.len() as u64,
+            StateWrite::Sql { .. } | StateWrite::Settings { .. } => 0,
+        });
+        Duration::from_millis(bytes.sum::<u64>() * 1000 / SLOWEST)
+    }
+
     /// Whether a change of the settings is under way.
     fn settings_wait(&self) -> bool {
         let mut waiting = self.waiting.iter();
@@ -593,13 +612,13 @@ enum Next {
 async fn save(
     server: &ServerLink,
     socket: Socket,
+    mut outbox: Outbox,
     mut writes: mpsc::UnboundedReceiver<Change>,
     tell: mpsc::UnboundedSender<SharedNews>,
     trust: HookTrustNow,
 ) -> Result<(), Unopened> {
     let page = socket.page;
     let mut socket = Some(socket);
-    let mut outbox = Outbox::default();
     let mut writers_left = true;
     while writers_left || !outbox.is_empty() {
         if socket.is_none() {
@@ -655,8 +674,9 @@ async fn save(
         }
         let news = async {
             let owes = !outbox.waiting.is_empty() || trust.is_given();
+            let wait = ANSWER_WAIT + outbox.themes_on_the_way();
             match &mut socket {
-                Some(socket) => socket.hear(owes.then_some(ANSWER_WAIT)).await,
+                Some(socket) => socket.hear(owes.then_some(wait)).await,
                 None => future::pending().await,
             }
         };
@@ -708,7 +728,11 @@ fn heard(
         StateNews::HookTrust { lines, trust_offs } => trust
             .hear(lines, trust_offs, outbox.settled(), SystemTime::now())
             .then_some(SharedNews::HookTrust),
-        StateNews::Themes { themes } => Some(SharedNews::Themes(themes)),
+        // The server says them again over a new connection.
+        StateNews::Themes { themes } => (themes != outbox.themes).then(|| {
+            outbox.themes.clone_from(&themes);
+            SharedNews::Themes(themes)
+        }),
         StateNews::Unknown => None,
     };
     if let Some(news) = news {
