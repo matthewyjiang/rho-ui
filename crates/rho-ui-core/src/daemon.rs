@@ -46,7 +46,7 @@ use rho_protocol::{
     SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
     SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionPromptParams,
     SessionRenameParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
-    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
+    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
     UnsteerOutcome,
 };
 use tokio::{
@@ -70,8 +70,8 @@ use crate::{
     input::{Answer, InputId},
     link::Link,
     options::{
-        ModelChoice, OptionChange, PermissionMode, SessionOptions, StartedMode, StartedReasoning,
-        StartedSessionChange, StartedSessionDefaults,
+        ModelChoice, ModelRef, OptionChange, PermissionMode, SessionOptions, StartedMode,
+        StartedReasoning, StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
     runtime::{OptionsListed, Runtime, RuntimeInfo},
@@ -566,6 +566,11 @@ pub struct OpenWith {
     /// The options of the runtime's agent, by id, such as Devin's
     /// `platform`; one left out keeps the agent's default.
     pub runtime_options: BTreeMap<String, String>,
+    /// The model a session on rho's own loop opens on in place of rho's
+    /// conversation model, without which rho refuses to open one that
+    /// names none. A daemon that doesn't name `setup_models` ignores it:
+    /// switch the session once it opened.
+    pub model: Option<ModelRef>,
 }
 
 impl OpenWith {
@@ -1705,8 +1710,8 @@ impl Daemon {
     /// for a session whose tools reach `added_dirs` besides `cwd`, opened
     /// `with` what it names. The mode goes only to a daemon that opens a
     /// session in the one asked for, and the runtime's options only to one
-    /// that takes them, for another runtime than rho's: an earlier one
-    /// ignores them.
+    /// that takes them, for another runtime than rho's, and the model only
+    /// to one that opens a session on it: an earlier one ignores them.
     async fn open_session(
         &self,
         cwd: &Path,
@@ -1715,19 +1720,23 @@ impl Daemon {
         added_dirs: &[PathBuf],
         with: OpenWith,
     ) -> Result<SessionSetup, DaemonError> {
+        let features = &self.info().features;
+        let mut setup = session_setup();
+        setup.additional_directories = added_dirs.to_vec();
+        setup.model = with
+            .model
+            .filter(|_| with.runtime == Runtime::Rho)
+            .filter(|_| features.contains(&DaemonFeature::SetupModels))
+            .map(|model| SetupModel::new(model.into_wire()));
         let params = SessionNewParams {
             cwd: cwd.to_path_buf(),
             environment: ClientEnvironment::clone(&self.environment),
             agent: agent.map(str::to_owned),
-            setup: rho_protocol::SessionSetup {
-                additional_directories: added_dirs.to_vec(),
-                ..session_setup()
-            },
+            setup,
             parent: None,
             grant: None,
             worktree: checkout == Checkout::NewWorktree,
         };
-        let features = &self.info().features;
         let mode = with
             .mode
             .filter(|_| features.contains(&DaemonFeature::NewSessionPermissionMode));

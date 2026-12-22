@@ -76,7 +76,6 @@ mod side_chat;
 use attention::Attention;
 
 use crate::machines::RemoteMachine;
-use crate::previews;
 use crate::{
     attention::Notifier,
     auths::Auths,
@@ -92,7 +91,7 @@ use crate::{
     },
     motion::{self, Anchor, Pace},
     no_project::Root,
-    onboarding::{self, Onboarding, OnboardingEvent},
+    onboarding::{self, Onboarding, OnboardingEvent, SetupAgents, Stuck},
     project_picker::Pick,
     projects::Projects,
     pull_requests::{Focus, PullRequests},
@@ -675,7 +674,7 @@ impl RhoApp {
                 cx,
             )
         });
-        let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, cx);
+        let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, window, cx);
         let notifier = launch.notifier.clone();
         let panel =
             cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
@@ -779,6 +778,7 @@ impl RhoApp {
             self.installs
                 .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
             crate::machines::JoinStore::forget(&gone.machine, cx);
+            SetupAgents::set(&gone.machine, None, cx);
             self.workspaces
                 .update(cx, |spaces, _| spaces.forget(&gone.machine));
             self.projects.update(cx, |projects, cx| {
@@ -1042,7 +1042,9 @@ impl RhoApp {
         });
         self.find_projects(machine, cx);
         self.find_scratch_root(machine, cx);
-        previews::learn(daemon.clone(), cx);
+        self.onboarding.update(cx, |onboarding, cx| {
+            onboarding.connected(machine, daemon.clone(), window, cx);
+        });
         let status = MachineStatus::Ready {
             version: info.version().to_owned().into(),
             pid: info.pid(),
@@ -2023,6 +2025,15 @@ impl RhoApp {
         Some(root)
     }
 
+    /// The project the sidebar's filter keeps to, on a machine still there.
+    fn filtered_project(&self, cx: &App) -> Option<Place> {
+        self.sidebar
+            .read(cx)
+            .filtered_project()
+            .cloned()
+            .filter(|project| self.machines.read(cx).get(&project.machine).is_some())
+    }
+
     /// Shows a draft for a new session and opens the session right away;
     /// see [`DraftView`]. The project window opens over it, its search on
     /// the project the draft is in, so Enter keeps it. Not with the sidebar
@@ -2031,15 +2042,9 @@ impl RhoApp {
     /// in; nor with no project yet to pick, nor while the draft's machine
     /// sets up, whose onboarding shows in the draft's place.
     pub(crate) fn new_session(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let filtered = self
-            .sidebar
-            .read(cx)
-            .filtered_project()
-            .cloned()
-            .filter(|project| self.machines.read(cx).get(&project.machine).is_some());
-        let start = filtered.or_else(|| self.first_project(cx));
+        let start = self.filtered_project(cx).or_else(|| self.first_project(cx));
         let skip_window = start.is_some();
-        self.new_draft(Kind::Session, Runtime::Rho, start, window, cx);
+        self.new_draft(Kind::Session, None, start, window, cx);
         if !skip_window {
             self.choose_draft_project(window, cx);
         }
@@ -2061,25 +2066,25 @@ impl RhoApp {
     /// draft on screen, with no project window: the session title bar's
     /// project does.
     fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Session, Runtime::Rho, None, window, cx);
+        self.new_draft(Kind::Session, None, None, window, cx);
     }
 
     /// Shows a draft for a new lead and opens its session right away, with
     /// the project window over it to pick the lead's projects, as for a new
     /// session.
     fn new_lead(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Lead, Runtime::Rho, None, window, cx);
+        self.new_draft(Kind::Lead, None, None, window, cx);
         self.choose_draft_project(window, cx);
     }
 
     /// Shows a draft of `kind` and opens its session right away, on
-    /// `runtime`, in `start` if given, else where a new session starts
+    /// `runtime`, or what the machine starts sessions on, in `start` if given, else where a new session starts
     /// ([`Self::new_session_start`]): a lead's on that machine. An empty
     /// draft reused moves to `start`.
     fn new_draft(
         &mut self,
         kind: Kind,
-        runtime: Runtime,
+        runtime: Option<Runtime>,
         start: Option<Place>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2100,7 +2105,13 @@ impl RhoApp {
             let draft = view.read(cx);
             let replace_scratch = draft.no_project_root(cx) == Some(Root::Scratch)
                 && fresh != Pick::NoProject(draft.cwd().machine.clone());
-            let same_runtime = draft.runtime() == runtime;
+            let wanted = runtime.unwrap_or_else(|| match kind {
+                Kind::Session => {
+                    onboarding::starts_on(fresh.machine(), self.rho_settings.read(cx), cx)
+                }
+                Kind::Lead => Runtime::Rho,
+            });
+            let same_runtime = draft.runtime() == wanted;
             if draft.kind() == kind && !draft.has_message(cx) && !replace_scratch && same_runtime {
                 let view = view.clone();
                 if let Some(start) = start {
@@ -2114,7 +2125,9 @@ impl RhoApp {
     }
 
     /// Starts a session in `cwd` whose first message is `text`, as
-    /// Settings → Agents' New agent… does, and shows it.
+    /// Settings → Agents' New agent… does, and shows it. It runs on rho's
+    /// own loop whatever new sessions start on: the message is one of rho's
+    /// commands.
     pub(crate) fn new_session_sending(
         &mut self,
         cwd: Place,
@@ -2122,16 +2135,20 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let view = self.make_draft(Kind::Session, Runtime::Rho, Pick::Folder(cwd), window, cx);
-        view.update(cx, |draft, cx| draft.send_in_checkout(text, window, cx));
+        let (rho, start) = (Some(Runtime::Rho), Pick::Folder(cwd));
+        let view = self.make_draft(Kind::Session, rho, start, window, cx);
+        view.update(cx, |draft, cx| {
+            draft.send_command_in_checkout(text, window, cx);
+        });
     }
 
     /// Shows a new draft of `kind` in `start`, a lead's on its machine, and
-    /// opens its session right away, on `runtime`.
+    /// opens its session right away, on `runtime`, or what the machine
+    /// starts sessions on.
     fn make_draft(
         &mut self,
         kind: Kind,
-        runtime: Runtime,
+        runtime: Option<Runtime>,
         start: Pick,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2145,7 +2162,7 @@ impl RhoApp {
     fn register_draft(
         &mut self,
         kind: Kind,
-        runtime: Runtime,
+        runtime: Option<Runtime>,
         start: Pick,
         recovered: Option<Entity<ComposerState>>,
         window: &mut Window,
@@ -2175,7 +2192,7 @@ impl RhoApp {
                     cx,
                 ),
             }
-            .with_rho_settings(rho_settings)
+            .with_rho_settings(rho_settings, cx)
         });
         let subscriptions = [
             cx.subscribe_in(
@@ -2197,6 +2214,19 @@ impl RhoApp {
                         this.start_in(draft, Rc::clone(settings), prompt.clone(), window, cx);
                     }
                     DraftEvent::OpenSession => this.open_draft_session(draft, window, cx),
+                    DraftEvent::OpenSetup => {
+                        let (machine, stuck) = {
+                            let draft = draft.read(cx);
+                            let stuck = Stuck {
+                                needs_rho: draft.needs_rho(),
+                                mode: draft.open_with(cx).mode,
+                            };
+                            (draft.cwd().machine.clone(), stuck)
+                        };
+                        this.onboarding.update(cx, |onboarding, cx| {
+                            onboarding.reopen(&machine, stuck, window, cx);
+                        });
+                    }
                 },
             ),
             // A listed draft's row follows its message and project.
@@ -2207,8 +2237,8 @@ impl RhoApp {
             standing: Standing::New,
             _subscriptions: subscriptions,
         });
-        if runtime != Runtime::Rho {
-            view.update(cx, |draft, cx| draft.set_runtime(runtime, window, cx));
+        if let Some(runtime) = runtime {
+            view.update(cx, |draft, cx| draft.pick_runtime(runtime, window, cx));
         }
         view
     }
@@ -2223,14 +2253,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
-        let view = self.register_draft(
-            Kind::Session,
-            Runtime::Rho,
-            start,
-            Some(composer),
-            window,
-            cx,
-        );
+        let view = self.register_draft(Kind::Session, None, start, Some(composer), window, cx);
         view.update(cx, |draft, cx| {
             draft.fail(
                 "The destination changed. Check the conversation and choose where to send again."
@@ -2486,7 +2509,9 @@ impl RhoApp {
     /// Opens the session for `draft` and follows it. The draft takes the
     /// session before the attach is sent, so the events that follow the
     /// attach always have somewhere to go. While its machine connects, the
-    /// draft waits, and [`Self::connected`] opens it.
+    /// draft waits, and [`Self::connected`] opens it. While rho's settings
+    /// are read there, it waits too where an agent is remembered: they say
+    /// whether the session starts on it.
     fn open_draft_session(
         &mut self,
         draft: &Entity<DraftView>,
@@ -2495,7 +2520,6 @@ impl RhoApp {
     ) {
         let (cwd, request) = draft.read(cx).request();
         let machine = cwd.machine.clone();
-        let opening = self.opening(draft.read(cx), /*first*/ None, cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             let machines = self.machines.read(cx);
             if machines.status(&machine) == Some(&MachineStatus::Connecting) {
@@ -2507,6 +2531,28 @@ impl RhoApp {
             });
             return;
         };
+        let reading = SetupAgents::of(&machine, cx).and_then(|_| {
+            self.rho_settings
+                .update(cx, |settings, _| settings.reading(&machine))
+        });
+        if let Some(read) = reading {
+            let draft = draft.downgrade();
+            cx.spawn_in(window, async move |this, cx| {
+                let _ = read.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let waiting = draft.upgrade().filter(|draft| {
+                        this.is_current(&machine, epoch) && draft.read(cx).awaits(request)
+                    });
+                    if let Some(draft) = waiting {
+                        this.open_draft_session(&draft, window, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        draft.update(cx, |draft, cx| draft.settle_runtime(window, cx));
+        let opening = self.opening(draft.read(cx), /*first*/ None, cx);
         let draft = draft.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let setup = opening.open(&daemon, &cwd.path).await;
@@ -3551,7 +3597,7 @@ impl RhoApp {
                 // new one starts in its project.
                 SessionEvent::NewSession => this.new_session_here(window, cx),
                 SessionEvent::StartFresh(runtime) => {
-                    this.new_draft(Kind::Session, *runtime, None, window, cx);
+                    this.new_draft(Kind::Session, Some(*runtime), None, window, cx);
                 }
                 SessionEvent::FollowAgain => {
                     let id = view.read(cx).key();
@@ -3590,22 +3636,64 @@ impl RhoApp {
 
     /// What the app follows of the onboarding: its steps, which it draws,
     /// and each machine set up, whose drafts rho refused for want of a
-    /// model open again.
+    /// model open again, with a new session on an agent chosen there.
     fn onboarding_subscriptions(
         onboarding: &Entity<Onboarding>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> [Subscription; 2] {
         [
             cx.observe(onboarding, |_, _, cx| cx.notify()),
-            cx.subscribe(
+            cx.subscribe_in(
                 onboarding,
-                |this, _, OnboardingEvent::SetUp(machine), cx| {
-                    for draft in this.drafts_on(machine, cx) {
-                        draft.update(cx, DraftView::set_up);
+                window,
+                |this, _, event, window, cx| match event {
+                    OnboardingEvent::SetUp(machine) => {
+                        for draft in this.drafts_on(machine, cx) {
+                            draft.update(cx, DraftView::set_up);
+                        }
+                    }
+                    OnboardingEvent::AgentChosen(machine) => {
+                        this.start_on_agent(machine, window, cx);
                     }
                 },
             ),
         ]
+    }
+
+    /// Lands in a new session on the agent just chosen for `machine`: the
+    /// draft on screen there, else a new one. Every draft there that
+    /// failed opens again on it, but one that needs rho.
+    fn start_on_agent(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for draft in self.drafts_on(machine, cx) {
+            if !draft.read(cx).needs_rho() {
+                draft.update(cx, DraftView::set_up);
+            }
+        }
+        let shown = match &self.pane {
+            Pane::Draft(view) => {
+                let draft = view.read(cx);
+                !draft.needs_rho() && draft.cwd().machine == *machine
+            }
+            Pane::Empty | Pane::Session(_) => false,
+        };
+        if shown {
+            return;
+        }
+        // As New session does, unless that starts on another machine.
+        let filtered = self.filtered_project(cx);
+        let there = filtered.map_or_else(|| self.new_session_start(cx), Pick::Folder);
+        if there.machine() == machine {
+            self.new_session(window, cx);
+        } else {
+            let start = Pick::NoProject(machine.clone());
+            self.make_draft(Kind::Session, None, start, window, cx);
+        }
     }
 
     /// What the app follows of its window and the global settings.

@@ -36,6 +36,20 @@ impl PermissionMode {
         }
     }
 
+    /// The mode rho's config names `slug`, as `behavior.permission_mode`
+    /// does; `None` for one a newer rho added.
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        [
+            Self::Bypass,
+            Self::Auto,
+            Self::AllowEdits,
+            Self::Plan,
+            Self::Supervised,
+        ]
+        .into_iter()
+        .find(|mode| mode.slug() == slug)
+    }
+
     pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Bypass => "bypass",

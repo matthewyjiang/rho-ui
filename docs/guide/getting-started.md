@@ -2,7 +2,7 @@
 title: Getting started
 ---
 
-Rho UI is a window onto the [Rho](https://matthewyjiang.github.io/rho/) daemon. The daemon runs the sessions; Rho UI lists them, shows them, and sends what you type. So sessions keep running after you close Rho UI, and a session you start in Rho's terminal UI shows up in Rho UI too (see [How sessions run](./sessions)).
+Rho UI is a window onto the [Rho](https://matthewyjiang.github.io/rho/) daemon. The daemon runs the sessions; Rho UI lists them, shows them, and sends what you type. So sessions keep running after you close Rho UI, and ones started in Rho's terminal UI show up too (see [How sessions run](./sessions)).
 
 [Install](./install) Rho UI first.
 
@@ -19,7 +19,7 @@ rho-ui [DIR] [--rho PROGRAM]
 
 With neither argument, Rho UI reopens your last session without restarting work. Select its row to join a running turn, or send a message when idle.
 
-If the machine changes, Rho UI keeps pending input in a local draft. Check the original conversation before resending: a message may have arrived before the connection dropped.
+If the machine changes, Rho UI keeps pending input in a local draft. Check the original conversation before resending: the message may have arrived.
 
 Opened from the Finder, the macOS app gets the system's `PATH`, not your shell's. It finds `rho` only in `~/.local/bin`, where Rho's installer puts it, or in `/usr/bin` and the other folders of that `PATH`. Opened from a Linux app menu, it gets the menu's `PATH`. For a `rho` in neither, such as Homebrew's, link it into `~/.local/bin`:
 
@@ -29,7 +29,10 @@ mkdir -p ~/.local/bin && ln -s "$(command -v rho)" ~/.local/bin/rho
 
 ## First run
 
-Until Rho has a model, Rho UI sets it up: it installs Rho if it isn't there, then you pick a provider, sign in, and pick the model new sessions use. Rho UI writes that model to Rho's `config.toml`, so Rho's terminal UI uses it too. A remote machine sets up the first time you start a session there. See [Providers and sign-in](./providers) for servers you run, such as Ollama.
+Until Rho has a model, Rho UI sets it up, installing Rho if it isn't there. A remote machine sets up the first time you start a session there. Then either:
+
+- **Continue with an agent already on that machine**: [Claude Code, Antigravity or Devin](./runtimes#starting-with-an-agent).
+- **Pick a provider**, sign in, and pick the model new sessions use. Rho UI writes it to Rho's `config.toml`, so Rho's terminal UI uses it too. See [Providers and sign-in](./providers) for servers you run, such as Ollama.
 
 ## Your first session
 

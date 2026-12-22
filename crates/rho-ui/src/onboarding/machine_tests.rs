@@ -102,7 +102,34 @@ fn fresh(place: Place) -> Facts {
         model: Model::Unchosen,
         signed_in: BTreeSet::new(),
         models: Vec::new(),
+        agents: Some(Vec::new()),
+        mode: Some(PermissionMode::Bypass),
+        remembered: false,
+        reopened: false,
     }
+}
+
+/// `runtime`, found on the machine, taking `modes`.
+fn found(runtime: Runtime, modes: &[PermissionMode]) -> Agent {
+    Agent {
+        runtime,
+        preview: runtime == Runtime::Devin,
+        modes: Some(modes.to_vec()),
+    }
+}
+
+/// Every agent, as rho 3.27 lists them.
+fn agents() -> Vec<Agent> {
+    use PermissionMode::{Bypass, Plan, Supervised};
+    vec![
+        found(Runtime::ClaudeCode, &[Plan, Supervised, Bypass]),
+        found(Runtime::Antigravity, &[Plan, Bypass]),
+        found(Runtime::Devin, &[Bypass]),
+    ]
+}
+
+fn agent_picked(runtime: Runtime) -> Step {
+    Step::providers(Some(Picked::Agent(runtime)))
 }
 
 fn providers() -> Step {
@@ -110,7 +137,7 @@ fn providers() -> Step {
 }
 
 fn picked() -> Step {
-    Step::providers(Some(openai()))
+    Step::providers(Some(Picked::Provider(openai())))
 }
 
 fn signing(method: Method, state: SignIn) -> Step {
@@ -249,6 +276,29 @@ fn start_follows_the_machine() {
             None,
         ),
         (fresh(Place::Remote), Some(providers())),
+        // Its agents come before anything shows, and go before its models.
+        (
+            Facts {
+                agents: None,
+                ..fresh(Place::Remote)
+            },
+            None,
+        ),
+        (
+            Facts {
+                agents: Some(agents()),
+                models: models(),
+                ..fresh(Place::Remote)
+            },
+            Some(agent_picked(Runtime::ClaudeCode)),
+        ),
+        (
+            Facts {
+                remembered: true,
+                ..fresh(Place::Local)
+            },
+            None,
+        ),
         (
             Facts {
                 models: models(),
@@ -275,6 +325,92 @@ fn start_follows_the_machine() {
             "{facts:?}"
         );
     }
+}
+
+/// The agent picked for the user is the first that takes the mode new
+/// sessions open in, never a preview.
+#[test]
+fn the_first_agent_that_runs_is_picked() {
+    let cases = [
+        (PermissionMode::Bypass, Some(Runtime::ClaudeCode)),
+        (PermissionMode::Supervised, Some(Runtime::ClaudeCode)),
+        (PermissionMode::Auto, None),
+    ];
+    for (mode, runtime) in cases {
+        let facts = Facts {
+            mode: Some(mode),
+            agents: Some(agents()),
+            ..fresh(Place::Remote)
+        };
+        let journey = start(&facts).expect("an onboarding");
+        let step = runtime.map_or_else(providers, agent_picked);
+        assert_eq!(journey.step(), &step, "{mode:?}");
+    }
+    let only = |agent| Facts {
+        agents: Some(vec![agent]),
+        ..fresh(Place::Remote)
+    };
+    let devin = only(found(Runtime::Devin, &[PermissionMode::Bypass]));
+    let journey = start(&devin).expect("an onboarding");
+    assert_eq!(
+        journey.step(),
+        &providers(),
+        "a preview is the user's to pick"
+    );
+}
+
+/// Welcome waits for the machine's agents, so none are put in above the
+/// providers. Continuing with one ends the onboarding; one that doesn't
+/// take the mode new sessions open in can't be picked, nor stays picked as
+/// the mode changes.
+#[test]
+fn an_agent_ends_the_onboarding() {
+    let mut walk = Walk::start(Facts {
+        agents: None,
+        ..fresh(Place::Local)
+    });
+    walk.go(&Event::Continue, None, Some(&Step::Welcome));
+    walk.facts.agents = Some(agents());
+    let claude = agent_picked(Runtime::ClaudeCode);
+    walk.go(&Event::Continue, None, Some(&claude));
+    let antigravity = agent_picked(Runtime::Antigravity);
+    let pick = Event::PickAgent(Runtime::Antigravity);
+    walk.go(&pick, None, Some(&antigravity));
+    walk.facts.mode = Some(PermissionMode::Supervised);
+    walk.go(&Event::FactsChanged, None, Some(&providers()));
+    walk.go(&pick, None, Some(&providers()));
+    walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
+    walk.go(&Event::PickAgent(Runtime::ClaudeCode), None, Some(&claude));
+    walk.go(
+        &Event::Continue,
+        Some(&Effect::UseAgent(Runtime::ClaudeCode)),
+        None,
+    );
+}
+
+/// The user can open it again on a machine with an agent remembered, while
+/// its rho has no model; Back at its first step then closes it, on this
+/// machine too, but goes back to it from a sign-in.
+#[test]
+fn a_reopened_onboarding_closes_with_back() {
+    let facts = Facts {
+        remembered: true,
+        reopened: true,
+        ..fresh(Place::Local)
+    };
+    let mut walk = Walk {
+        journey: reopen(&facts),
+        facts,
+    };
+    walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
+    walk.go(&Event::Continue, None, Some(&keying()));
+    walk.go(&Event::Back, None, Some(&picked()));
+    walk.go(&Event::Back, None, None);
+    let chosen = Facts {
+        model: Model::Chosen,
+        ..walk.facts
+    };
+    assert_eq!(reopen(&chosen), None);
 }
 
 /// The dots count the steps the onboarding started with, and a step
@@ -320,7 +456,7 @@ fn a_key_signs_in_and_a_model_is_saved() {
     walk.go(
         &Event::PickProvider(openai()),
         None,
-        Some(&more(Some(openai()))),
+        Some(&more(Some(Picked::Provider(openai())))),
     );
     walk.go(&Event::Continue, None, Some(&keying()));
     let save = Effect::SaveKey {
@@ -684,7 +820,7 @@ fn a_server_connects_at_its_address_and_lists_its_models() {
     let mut walk = Walk::start(fresh(Place::Local));
     walk.facts.signed_in.insert("ollama-api-key".to_owned());
     walk.go(&Event::Continue, None, Some(&providers()));
-    let picked = Step::providers(Some(ollama()));
+    let picked = Step::providers(Some(Picked::Provider(ollama())));
     walk.go(&Event::PickProvider(ollama()), None, Some(&picked));
     let idle = |method| reaching(method, Connect::Idle { failed: None });
     walk.go(&Event::Continue, None, Some(&idle(keyless())));

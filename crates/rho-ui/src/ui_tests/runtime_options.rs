@@ -151,7 +151,7 @@ fn a_draft_on_devin_keeps_its_platform_and_mode() {
 fn the_platform_is_fixed_once_a_turn_started() {
     let mut ui = Harness::start("runtime-options-started", Script::default());
     ui.fake().edit_agent_setting(
-        "general.permission_mode",
+        "behavior.permission_mode",
         SettingValue::Text("bypass".to_owned()),
     );
     ui.open_draft();
@@ -193,7 +193,7 @@ fn rho_3_18_shows_no_options() {
     };
     let mut ui = Harness::start("runtime-options-3-18", script);
     ui.fake().edit_agent_setting(
-        "general.permission_mode",
+        "behavior.permission_mode",
         SettingValue::Text("bypass".to_owned()),
     );
     ui.open_draft();

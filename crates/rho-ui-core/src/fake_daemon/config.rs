@@ -74,7 +74,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
                 Applies::NextTurn,
             ),
             spec(
-                "general.permission_mode",
+                "behavior.permission_mode",
                 SettingKind::Choice {
                     choices: vec![
                         choice("bypass", "Bypass"),

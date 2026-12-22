@@ -1,12 +1,13 @@
 //! Which runtimes rho ships as a preview, as the daemons' runtime lists
 //! mark them: rho-ui names such a runtime "Devin preview" wherever it names
 //! what runs a session. Each connection reads its daemon's list as it
-//! starts, and each list a session's settings read updates the marks. A
+//! starts, for the onboarding ([`crate::onboarding::Onboarding::connected`]),
+//! and each list a session's settings read updates the marks too. A
 //! runtime any daemon marked stays marked for the run; a daemon before rho
 //! 3.19 marks none.
 
 use gpui_kit::{App, Global, SharedString};
-use rho_ui_core::{Daemon, Runtime, RuntimeInfo};
+use rho_ui_core::{Runtime, RuntimeInfo};
 
 /// The runtimes a daemon's list marked a preview, as a set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,16 +64,4 @@ pub(crate) fn note(runtimes: &[RuntimeInfo], cx: &mut App) {
         cx.set_global(after);
         cx.refresh_windows();
     }
-}
-
-/// Reads which runtimes `daemon`'s rho ships as previews, for a connection
-/// that starts, before any session's settings list them. A list that fails
-/// marks nothing.
-pub(crate) fn learn(daemon: Daemon, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        if let Ok(Some(runtimes)) = daemon.list_runtimes().await {
-            cx.update(|cx| note(&runtimes, cx));
-        }
-    })
-    .detach();
 }

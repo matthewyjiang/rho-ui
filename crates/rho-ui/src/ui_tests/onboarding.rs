@@ -3,16 +3,22 @@
 //! which rho-ui writes to the agent setting `model`.
 
 use futures::channel::oneshot;
-use rho_ui_core::fake_daemon::{ConversationModel, OLLAMA_ADDRESS};
+use rho_ui_core::fake_daemon::{
+    Antigravity, ClaudeCode, ConversationModel, DevinOptions, OLLAMA_ADDRESS,
+};
 use rho_ui_core::{ConfigTable, DaemonError};
 
 use super::*;
 use crate::onboarding::machine::{Install, Journey, Step};
 use crate::rho_install::{Installs, Offer};
 
-/// A rho no one has set up: no model, nothing signed in.
-fn unset() -> Script {
+/// A rho no one has set up: no model, nothing signed in, and no agent
+/// found on its machine.
+pub(super) fn unset() -> Script {
     Script {
+        claude_code: ClaudeCode::Missing,
+        antigravity: Antigravity::Missing,
+        devin: DevinOptions::Missing,
         signed_out: true,
         conversation_model: ConversationModel::Unchosen,
         ..Script::default()
@@ -28,18 +34,18 @@ fn fake_model(model: &str) -> SettingValue {
 }
 
 /// Whether `machine` is being onboarded.
-fn onboarding(cx: &App, app: &RhoApp, machine: &MachineId) -> bool {
+pub(super) fn onboarding(cx: &App, app: &RhoApp, machine: &MachineId) -> bool {
     app.onboarding().read(cx).journey(machine).is_some()
 }
 
 /// Waits for `id`, then shoots `step`.
-fn shoot_at(ui: &mut Harness, id: &'static str, step: &str) {
+pub(super) fn shoot_at(ui: &mut Harness, id: &'static str, step: &str) {
     ui.wait_until(id, |window, _, _| is_visible(window, id));
     ui.shot(step);
 }
 
 /// Clicks Continue once it takes a click.
-fn next(ui: &mut Harness) {
+pub(super) fn next(ui: &mut Harness) {
     ui.click("onboarding-continue");
 }
 

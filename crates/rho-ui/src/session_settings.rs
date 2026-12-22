@@ -88,11 +88,11 @@ use crate::previews;
 use crate::rho_settings::{Loaded, RhoSettings};
 use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
-pub(crate) use model_list::Scope;
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
 };
+pub(crate) use model_list::{runtime_id, Scope};
 use panel::{render_panel, Band, Panel, Room, PANEL_INSET};
 use providers::ProviderNames;
 use started::Applies;
@@ -722,6 +722,11 @@ impl SessionSettings {
     /// opened on.
     pub(crate) fn runtime(&self) -> Runtime {
         self.engine.runtime().unwrap_or(self.opened_on)
+    }
+
+    /// The model the controls show, once the session has options.
+    pub(crate) fn shown_model(&self) -> Option<&ModelRef> {
+        Some(self.shown.as_ref()?.model().current())
     }
 
     /// The mode the controls show, once the session has options.

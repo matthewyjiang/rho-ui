@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use rho_protocol::{AgentRuntime, SessionCapability, SessionCapabilityStatus};
 
-use crate::{ModelChoice, ModelRef};
+use crate::{ModelChoice, ModelRef, PermissionMode};
 
 /// What runs a session's turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -77,6 +77,7 @@ pub struct RuntimeInfo {
     unavailable: Option<String>,
     models: RuntimeModels,
     preview: bool,
+    permission_modes: Option<Vec<PermissionMode>>,
     options: Vec<RuntimeOption>,
 }
 
@@ -101,6 +102,13 @@ impl RuntimeInfo {
     /// service; never from a daemon before rho 3.19, which doesn't say.
     pub fn preview(&self) -> bool {
         self.preview
+    }
+
+    /// The permission modes a new session on it takes, strictest first;
+    /// `None` from a daemon that can't tell or an earlier one. rho refuses
+    /// to open one in any other.
+    pub fn permission_modes(&self) -> Option<&[PermissionMode]> {
+        self.permission_modes.as_deref()
     }
 
     /// The options of its agent a person chooses for a session on it, such
@@ -144,6 +152,12 @@ impl RuntimeInfo {
             unavailable: info.unavailable.clone(),
             models,
             preview: info.preview,
+            permission_modes: info.permission_modes.as_ref().map(|modes| {
+                modes
+                    .iter()
+                    .filter_map(|mode| PermissionMode::from_wire(*mode))
+                    .collect()
+            }),
             options,
         })
     }
