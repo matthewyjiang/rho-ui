@@ -29,7 +29,7 @@ fn stays_down(ui: &mut Harness, hellos: usize) {
 /// followed again by themselves, the replacement after its daemon turned
 /// connections away; a crash waits for Retry and a stop for Start. A daemon
 /// from before 3.8 says nothing, so its restart waits for Retry, and isn't
-/// taken for a crash.
+/// taken for a crash. The collapsed sidebar shows a crash too.
 #[test]
 fn each_way_the_daemon_ends_is_answered_as_it_says() {
     let fake = FakeDaemon::start(Script::default());
@@ -67,6 +67,11 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
     });
     stays_down(&mut ui, hellos);
     ui.shot("crashed");
+    // Collapsed, the sidebar still shows it, and leads to Retry.
+    ui.act(|window, _| assert!(!is_visible(window, "rail-machines")));
+    ui.toggle_pane("toggle-sidebar");
+    shots(&mut ui, "crashed-rail");
+    ui.toggle_pane("rail-machines");
     ui.click("retry-local");
     back(&mut ui, hellos, "back on Retry");
 

@@ -157,6 +157,10 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
             && !is_visible(window, "unreachable-mac")
     });
     ui.shot("footer");
+    ui.toggle_pane("toggle-sidebar");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "rail-machines"), "nor in the rail");
+    });
     drop(ui);
 
     let unreachable = LinkState::Unreachable { since };
@@ -165,6 +169,10 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
         is_visible(window, "unreachable-mac")
             && is_visible(window, "retry-mac")
             && !is_visible(window, "machine-asleep-mac")
+    });
+    ui.toggle_pane("toggle-sidebar");
+    ui.wait_until("the error in the rail", |window, _, _| {
+        is_visible(window, "rail-machines")
     });
 }
 
