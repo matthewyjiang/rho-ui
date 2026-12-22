@@ -758,7 +758,7 @@ fn hears(page: &mut SharedState, text: &str) -> u64 {
         loop {
             match page.news.next().await.expect("news of the settings") {
                 SharedNews::Settings { text: now, writes } if now == text => break writes,
-                SharedNews::Settings { .. } => {}
+                SharedNews::Settings { .. } | SharedNews::HookTrust => {}
                 SharedNews::Unsaved(why) => panic!("not saved: {why:?}"),
             }
         }
@@ -860,6 +860,78 @@ fn two_pages_keep_each_others_settings_and_hear_of_them() {
         assert!(!page.writer.wrote_since(heard));
     }
     assert_eq!(std::fs::read_to_string(&file).expect("settings"), after);
+}
+
+/// Trust in projects' hooks that the desktop app turns off is gone in an
+/// open page too, though a change of its own that didn't save keeps other
+/// news from it; and so when the settings file is deleted or can't be read.
+#[test]
+fn a_page_trusts_projects_hooks_only_while_the_settings_file_does() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    let blocked = file.with_extension("tmp");
+    std::fs::create_dir_all(&blocked).expect("a folder in the way");
+    let trust = "local.trust_project_hooks = true\nmachine.box.ssh = box\n\
+                 machine.box.trust_project_hooks = true\n";
+    let trusting = format!("ui_scale = 100\n{trust}");
+    std::fs::write(&file, &trusting).expect("settings");
+    let server = Server::start(&home);
+    let mut page = block_on(server.target().open_state()).expect("the state loads");
+    assert_eq!(page.writer.hook_trust().as_deref(), Some(trust));
+
+    let larger = trusting.replace("100", "125");
+    page.writer.write(settings(&trusting, &larger));
+    assert_eq!(page.writer.settled_hook_trust(), None, "it may change it");
+    while !matches!(
+        block_on(page.news.next()).expect("news of the write"),
+        SharedNews::Unsaved(Some(_))
+    ) {}
+    let mut hears_trust = |lines: &str| {
+        while page.writer.settled_hook_trust().as_deref() != Some(lines) {
+            block_on(page.news.next()).expect("news of the trust");
+        }
+    };
+    std::fs::write(&file, "ui_scale = 100\nmachine.box.ssh = box\n").expect("turned off");
+    hears_trust("");
+    std::fs::write(&file, &trusting).expect("turned on");
+    hears_trust(trust);
+    std::fs::remove_file(&file).expect("the settings file");
+    hears_trust("");
+    std::fs::write(&file, &trusting).expect("turned on");
+    hears_trust(trust);
+    std::fs::write(&file, b"\xff").expect("a file that can't be read");
+    hears_trust("");
+}
+
+/// Trust in projects' hooks that a page turns on counts there only once
+/// the server saved it.
+#[test]
+fn a_page_trusts_projects_hooks_only_once_that_is_saved() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    let blocked = file.with_extension("tmp");
+    std::fs::create_dir_all(&blocked).expect("a folder in the way");
+    let off = "ui_scale = 100\n";
+    let trust = "local.trust_project_hooks = true\n";
+    let on = format!("{off}{trust}");
+    std::fs::write(&file, off).expect("settings");
+    let server = Server::start(&home);
+    let mut page = block_on(server.target().open_state()).expect("the state loads");
+    page.writer.write(settings(off, &on));
+    assert_eq!(page.writer.hook_trust().as_deref(), Some(""), "unanswered");
+    while !matches!(
+        block_on(page.news.next()).expect("news of the write"),
+        SharedNews::Unsaved(Some(_))
+    ) {}
+    assert_eq!(page.writer.hook_trust().as_deref(), Some(""), "not saved");
+    std::fs::remove_dir(&blocked).expect("nothing in the way");
+    page.writer.write(settings(off, &on));
+    while page.writer.hook_trust().as_deref() != Some(trust) {
+        block_on(page.news.next()).expect("news of the trust");
+    }
+    assert_eq!(std::fs::read_to_string(&file).expect("settings"), on);
 }
 
 /// A page is told why the server couldn't save its settings, and hears

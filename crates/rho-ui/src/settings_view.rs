@@ -116,17 +116,31 @@ const CONTROL_REMS: f32 = 14.;
 /// Room on the right of the page title for the dialog's close button.
 const CLOSE_ROOM_REMS: f32 = 3.;
 
-/// Opens settings in a dialog, unless a dialog is already open. The dialog
+/// Where Settings opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    FirstPage,
+    /// The switch that trusts projects' hooks, on MCP & hooks.
+    HookTrust,
+}
+
+/// Opens settings at `start`, unless a dialog is already open. The dialog
 /// owns the view: Escape, its close button, or a click outside drops it, and
 /// the keyboard goes back where it was. The dialog has no title or padding:
 /// the panel fills it, and the page title heads it. `app` holds what the
 /// pages read of each machine.
-pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
+pub(crate) fn open(app: AppState, start: Start, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
     app.installs.update(cx, Installs::check_bridges);
-    let view = cx.new(|cx| SettingsView::new(app, window, cx));
+    let view = cx.new(|cx| {
+        let mut view = SettingsView::new(app, window, cx);
+        if start == Start::HookTrust {
+            view.reveal_hook_trust(cx);
+        }
+        view
+    });
     let shown = view.clone();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let view = view.clone();
@@ -1087,6 +1101,15 @@ impl Render for SettingsView {
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let finish = |page: Destination| page.finish(front, &self.panel);
+        let app = [appearance, notifications, machines, finish(about)];
+        let by_machine = [
+            finish(rho),
+            finish(providers),
+            finish(source_control),
+            finish(worktrees),
+        ];
+        let extensions = [finish(configured), finish(plugins), finish(agents)];
+        self.keep_hook_trust_revealed(app.len() + by_machine.len(), cx);
         let theme = cx.theme();
         // The page list is tinted, and rounded where it meets the dialog's
         // corners, since the dialog has no padding to keep it inside.
@@ -1121,23 +1144,9 @@ impl Render for SettingsView {
                     .panel(pages, search, window, cx)
                     .state(&self.panel)
                     .with_group_variant(GroupBoxVariant::Fill)
-                    .section(SettingSection::new("App").pages([
-                        appearance,
-                        notifications,
-                        machines,
-                        finish(about),
-                    ]))
-                    .section(SettingSection::new("By machine").pages([
-                        finish(rho),
-                        finish(providers),
-                        finish(source_control),
-                        finish(worktrees),
-                    ]))
-                    .section(SettingSection::new("Extensions").pages([
-                        finish(configured),
-                        finish(plugins),
-                        finish(agents),
-                    ])),
+                    .section(SettingSection::new("App").pages(app))
+                    .section(SettingSection::new("By machine").pages(by_machine))
+                    .section(SettingSection::new("Extensions").pages(extensions)),
             );
         self.narrowed(view, front, cx)
     }

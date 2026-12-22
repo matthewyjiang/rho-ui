@@ -95,6 +95,7 @@ mod devices;
 pub(crate) mod export;
 pub(crate) mod guest;
 mod history;
+pub(crate) mod hook_trust;
 mod hooks_config;
 mod jobs;
 mod join;
@@ -129,6 +130,7 @@ pub use cliproxyapi::ProxySetupError;
 pub use config_files::{HooksFileRead, TableRead};
 pub use devices::{DeviceError, PairedDevice};
 pub use history::HistoryError;
+pub use hook_trust::HookTrust;
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
@@ -992,6 +994,9 @@ pub struct Daemon {
     /// What every request that carries an environment sends, which rho
     /// makes the session's whole process environment.
     environment: Arc<ClientEnvironment>,
+    /// Whether the sessions it opens trust their projects' hooks, unless
+    /// `environment` says.
+    trusts_hooks: hook_trust::Choice,
     link: Option<Link>,
     /// The WebSocket under a daemon reached over its bridge.
     #[cfg(not(target_family = "wasm"))]
@@ -1062,11 +1067,16 @@ impl Machine {
                 .find(|(name, _)| *name == "PATH")
                 .map(|(_, path)| path)
         });
+        let environment = ClientEnvironment::of_this_process();
+        // Tests may run in a shell whose session trusts its project's
+        // hooks, which would fix every test's trust.
+        #[cfg(feature = "test-support")]
+        let environment = environment
+            .into_iter()
+            .filter(|(name, _)| *name != hook_trust::TRUST_PROJECT_HOOKS)
+            .collect();
         Ok(Self {
-            environment: crate::host::local_environment(
-                ClientEnvironment::of_this_process(),
-                login_path,
-            ),
+            environment: crate::host::local_environment(environment, login_path),
             home: platform::home_dir(),
             paths: crate::HostPathStyle::native(),
             link: None,
@@ -1286,6 +1296,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         client,
         info: Arc::new(info),
         environment,
+        trusts_hooks: hook_trust::Choice::default(),
         link: machine.link,
         #[cfg(not(target_family = "wasm"))]
         wire: machine.wire,
@@ -1748,7 +1759,7 @@ impl Daemon {
             .map(|model| SetupModel::new(model.into_wire()));
         let params = SessionNewParams {
             cwd: cwd.to_path_buf(),
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             agent: agent.map(str::to_owned),
             setup,
             parent: None,
@@ -1804,7 +1815,7 @@ impl Daemon {
     pub async fn fork_session(&self, id: &SessionId) -> Result<SessionSetup, DaemonError> {
         let params = SessionForkParams {
             session: id.to_wire(),
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             setup: session_setup(),
         };
         let response = self.client.request::<methods::SessionFork>(&params).await?;
@@ -1840,7 +1851,7 @@ impl Daemon {
         let params = SessionAttachParams {
             session: id.to_wire(),
             after,
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             setup: session_setup(),
         };
         let mut query = SessionAttachQuery::new(params).with_window(window());
@@ -1952,7 +1963,7 @@ impl Daemon {
             session: id.to_wire(),
             content,
             timeout_ms: None,
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             grant: None,
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
@@ -1982,11 +1993,7 @@ impl Daemon {
         key: &PromptKey,
     ) -> Result<TurnId, DaemonError> {
         let params = self.prompt_params(id, prompt.to_wire(), key);
-        let response = self
-            .client
-            .request::<methods::SessionPrompt>(&params)
-            .await
-            .map_err(message_error)?;
+        let response = self.send_prompt(&params).await.map_err(message_error)?;
         Ok(TurnId::from_wire(&response.turn))
     }
 

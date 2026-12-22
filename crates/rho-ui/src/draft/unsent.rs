@@ -185,6 +185,15 @@ impl DraftView {
 }
 
 impl Kept {
+    /// Whether a session with `options` runs a message as these settings
+    /// showed it: in the same mode, on the same model.
+    pub(super) fn fits(&self, options: Option<&SessionOptions>) -> bool {
+        let mode = options.and_then(SessionOptions::permission_mode);
+        let model = options.map(|options| options.model().current());
+        (self.mode).is_none_or(|kept| mode.is_some_and(|now| now.current() == kept))
+            && (self.model.as_ref()).is_none_or(|kept| model == Some(kept))
+    }
+
     /// Gives `session`, just opened with its runtime and options, the rest
     /// of these settings. One the daemon refuses, as a model no longer on
     /// offer, stays as it opened, which the draft's controls show.
