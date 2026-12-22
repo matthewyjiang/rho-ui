@@ -158,6 +158,7 @@ pub(super) fn hook_item(
         });
         h_flex()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .justify_between()
             .child(status)
             .children(controls)

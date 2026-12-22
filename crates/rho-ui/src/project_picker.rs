@@ -64,9 +64,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, px, rems, AnyElement, App, AppContext as _, BorrowAppContext as _,
-    Context, Div, Entity, EventEmitter, Focusable as _, Global, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, Global,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window,
 };
 
 use rho_ui_core::{Checkout, Kind};
@@ -249,6 +250,8 @@ pub(crate) struct ProjectPicker {
     projects: Entity<Projects>,
     /// Whether a session's draft's project window is open.
     window_open: bool,
+    /// The project window's own, which has the keyboard when no field does.
+    window_focus: FocusHandle,
     /// How many times a session's draft has moved, by any way: a clone or
     /// folder that lands after it moved again only joins the list.
     moves: u64,
@@ -347,6 +350,7 @@ impl ProjectPicker {
             list,
             projects: projects.clone(),
             window_open: false,
+            window_focus: cx.focus_handle(),
             moves: 0,
             _subscriptions: subscriptions,
         }

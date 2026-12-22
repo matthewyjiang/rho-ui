@@ -27,9 +27,9 @@ impl Seen {
         })
     }
 
-    /// Whether session `id`'s last turn failed, seen or not.
-    pub(super) fn failed(&self, id: &SessionKey) -> bool {
-        self.daemon.get(id).is_some_and(|turn| turn.failed)
+    /// Session `id`'s last turn, as its daemon last said.
+    pub(super) fn last_turn(&self, id: &SessionKey) -> LastTurn {
+        self.daemon.get(id).copied().unwrap_or_default()
     }
 
     /// Replaces what `machine`'s daemon says. Returns whether that changed.

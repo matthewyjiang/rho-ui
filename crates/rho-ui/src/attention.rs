@@ -1,8 +1,9 @@
-//! What tells the user that a main session, one directly in the sidebar,
-//! wants them while rho-ui is in the background: a desktop notification when
-//! it or a session under it starts to need them or its own turn ends (its
-//! sidebar row turns Done or Failed), and the count of the main sessions that do in
-//! the window's title, `(2) Rho`, and on macOS on the Dock icon.
+//! What tells the user that a session wants them while rho-ui is in the
+//! background: a desktop notification when one starts to need them or a turn
+//! they wait on ends, Done or failed ([`Row::audience`]), and the count of
+//! the main sessions, those directly in the sidebar, that do or have one
+//! under them that does, in the window's title, `(2) Rho`, and on macOS on
+//! the Dock icon.
 //!
 //! [`Watch`] tells which sessions newly want the user from the sidebar's
 //! list as it changes, so a session on a remote machine counts as one here
@@ -21,21 +22,30 @@
 //!   manager clears on focus, one bounce of the Dock icon on macOS, and one
 //!   flash of the title bar and the taskbar button on Windows
 //!   (`FlashWindowEx`). On Wayland it does nothing.
+//! - In a browser, neither: the page posts through the browser itself
+//!   (`web/notifications.rs`), which has to allow it ([`browser`]).
 //! - No badge. The Dock's is set here through `AppKit` ([`set_dock_badge`]),
 //!   which GPUI's Mac platform builds already; Linux has no common one.
+
+#[cfg_attr(
+    not(any(target_family = "wasm", test)),
+    expect(dead_code, reason = "only a page has a browser to set it")
+)]
+pub(crate) mod browser;
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{App, SharedString, SystemNotification};
+use rho_ui_core::LastTurn;
 
 use crate::{
     machines::{MachineId, SessionKey},
-    session_list::Status,
+    session_list::{Audience, Ended, Row, Status},
 };
 
-/// What a session wants of the user, as its sidebar row says.
+/// What a session wants of the user.
 /// In the order a notification says them, and opens the first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Call {
@@ -49,11 +59,13 @@ pub(crate) enum Call {
 }
 
 impl Call {
-    /// What a row whose status is `status` wants, if anything.
-    pub(crate) fn of(status: Option<Status>) -> Option<Self> {
-        match status {
+    /// What `row` says, whomever it is news to.
+    fn said_by(row: &Row) -> Option<Self> {
+        match row.status() {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Some(Call::NeedsYou),
-            Some(Status::Failed) => Some(Call::Failed),
+            Some(Status::Failed) if row.ended == (Ended::Failed { unseen: true }) => {
+                Some(Call::Failed)
+            }
             Some(Status::Done) => Some(Call::Done),
             Some(
                 Status::Working(_)
@@ -61,6 +73,7 @@ impl Call {
                 | Status::Background
                 | Status::Watching
                 | Status::Queued(_)
+                | Status::Failed
                 | Status::Ended(_),
             )
             | None => None,
@@ -77,7 +90,74 @@ impl Call {
     }
 }
 
-/// What each listed session wanted at the last look, to tell which start
+/// What a session's row says at one look.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    /// What it says, whomever it is news to.
+    says: Option<Call>,
+    /// Whom its turn's end is news to.
+    audience: Audience,
+    turn: LastTurn,
+    /// No turn runs, but work its last one started does, whose result a
+    /// later turn gives.
+    background: bool,
+}
+
+impl Look {
+    pub(crate) fn at(row: &Row) -> Self {
+        Self {
+            says: Call::said_by(row),
+            audience: row.audience(),
+            turn: row.last_turn,
+            background: row.status() == Some(Status::Background),
+        }
+    }
+
+    /// What it wants of the user: a request always is theirs, and a turn's
+    /// end only when it is news to them.
+    pub(crate) fn wants(self) -> Option<Call> {
+        self.says.filter(|call| match call {
+            Call::NeedsYou => true,
+            Call::Failed | Call::Done => self.audience == Audience::Person,
+        })
+    }
+
+    /// The turn's end it says, by when it was, unless that may be news to
+    /// the user yet.
+    fn end_dealt_with(self) -> Option<u64> {
+        let ended = matches!(self.says, Some(Call::Failed | Call::Done));
+        self.turn
+            .seen
+            .turn_ended_at_ms
+            .filter(|_| ended && self.audience != Audience::PersonLater)
+    }
+}
+
+/// A call a session starts to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct News {
+    pub(crate) call: Call,
+    turn: Turn,
+}
+
+/// Whose turn a [`News`] is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    /// One a person is behind, which left no work running: its end is news
+    /// though another turn follows.
+    Persons,
+    /// Any other: the next one makes its end old.
+    Other,
+}
+
+impl News {
+    /// Whether it is still news once its session looks like `look`.
+    pub(crate) fn stands(self, look: Look) -> bool {
+        look.wants() == Some(self.call) || (self.turn == Turn::Persons && look.turn.is_anothers())
+    }
+}
+
+/// What each listed session said at the last look, to tell which start
 /// to want the user.
 ///
 /// A machine's sessions only call once it is primed ([`Self::prime`]):
@@ -85,36 +165,133 @@ impl Call {
 /// waited before, is where it starts, not news.
 #[derive(Debug, Default)]
 pub(crate) struct Watch {
-    /// Every listed session, with what it wants.
-    last: HashMap<SessionKey, Option<Call>>,
+    /// Every listed session.
+    last: HashMap<SessionKey, Known>,
     primed: HashSet<MachineId>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    look: Look,
+    /// The last turn's end that left work of the session's own running, by
+    /// when it was: the turn that gives its result is the one to hear of.
+    left_work: Option<u64>,
+    /// The last turn's end that called, or was another's to hear of, by
+    /// when it was: it doesn't call again, as when what is under a main
+    /// session starts and stops, or a session loses its starter.
+    dealt_with: Option<u64>,
+}
+
+impl Known {
+    /// Takes `look`, after `before` if it was listed.
+    fn new(look: Look, before: Option<&Self>) -> Self {
+        Self {
+            look,
+            left_work: (look.background)
+                .then_some(look.turn.seen.turn_ended_at_ms)
+                .flatten()
+                .or_else(|| before.and_then(|before| before.left_work)),
+            dealt_with: before.and_then(|before| before.dealt_with),
+        }
+    }
+
+    /// Notes that the end its row says, if any, is dealt with.
+    fn dealt(self) -> Self {
+        Self {
+            dealt_with: self.look.end_dealt_with().or(self.dealt_with),
+            ..self
+        }
+    }
+
+    /// Whether the turn's end `look` says left work running.
+    fn left_work(&self, look: Look) -> bool {
+        self.left_work.is_some() && self.left_work == look.turn.seen.turn_ended_at_ms
+    }
+
+    /// Whether a person waits on its turn, which runs, or ended and no row
+    /// said so: an open session's row works on the next turn before its
+    /// daemon's jobs say who is behind that one.
+    fn person_waits(&self) -> bool {
+        let LastTurn { seen, .. } = self.look.turn;
+        let untold = seen.ended_unseen() && seen.turn_ended_at_ms != self.dealt_with;
+        self.look.turn.is_persons()
+            && !self.look.background
+            && (seen.turn_ended_at_ms.is_none() || untold && !self.left_work(self.look))
+    }
+}
+
 impl Watch {
-    /// Takes what every listed session wants now; returns the ones that
-    /// started to. A session that needs the user calls once until it stops;
-    /// one Done or failed calls only when it was listed before as something
-    /// else, as a session Done before rho-ui started lists Done from the
-    /// first.
+    /// Takes a look at every listed session; returns those that started to
+    /// want the user. A session that needs the user calls once until it
+    /// stops; a turn's end calls once, in a session listed before, as one
+    /// Done before rho-ui started lists Done from the first.
     pub(crate) fn update<'a>(
         &mut self,
-        now: impl IntoIterator<Item = (&'a SessionKey, Option<Call>)>,
-    ) -> Vec<(SessionKey, Call)> {
+        now: impl IntoIterator<Item = (&'a SessionKey, Look)>,
+    ) -> Vec<(SessionKey, News)> {
         let mut calls = Vec::new();
         let mut next = HashMap::with_capacity(self.last.len());
-        for (id, call) in now {
-            let before = self.last.get(id).copied();
-            let started = call.filter(|call| match call {
-                Call::NeedsYou => before != Some(Some(Call::NeedsYou)),
-                Call::Failed | Call::Done => before.is_some_and(|before| before != Some(*call)),
-            });
-            if let Some(call) = started.filter(|_| self.primed.contains(&id.machine)) {
-                calls.push((id.clone(), call));
+        for (id, look) in now {
+            let before = self.last.get(id);
+            if let Some(news) =
+                Self::news(before, look).filter(|_| self.primed.contains(&id.machine))
+            {
+                calls.push((id.clone(), news));
             }
-            next.insert(id.clone(), call);
+            let known = Known::new(look, before);
+            // What a lost connection leaves of its rows deals with nothing.
+            let known = if self.primed.contains(&id.machine) {
+                known.dealt()
+            } else {
+                known
+            };
+            next.insert(id.clone(), known);
         }
         self.last = next;
         calls
+    }
+
+    /// What a session that looked like `before`, if it was listed, starts
+    /// to want by `look`.
+    fn news(before: Option<&Known>, look: Look) -> Option<News> {
+        let wants = look.wants();
+        let started = match wants {
+            Some(Call::NeedsYou) => {
+                before.is_none_or(|before| before.look.wants() != Some(Call::NeedsYou))
+            }
+            Some(Call::Failed | Call::Done) => {
+                before.is_some_and(|before| before.dealt_with != look.turn.seen.turn_ended_at_ms)
+            }
+            None => false,
+        };
+        if let Some(call) = wants.filter(|_| started) {
+            let persons =
+                look.turn.is_persons() && !before.is_some_and(|before| before.left_work(look));
+            let turn = if persons && call != Call::NeedsYou {
+                Turn::Persons
+            } else {
+                Turn::Other
+            };
+            return Some(News { call, turn });
+        }
+        // The next turn started before any look at the user's ended one.
+        let overtaken = before.is_some_and(Known::person_waits) && look.turn.is_anothers();
+        overtaken.then_some(News {
+            call: Call::Done,
+            turn: Turn::Persons,
+        })
+    }
+
+    /// Session `id`'s turn's end, which called, was not told, as a session
+    /// under it is under way again: it calls once none is.
+    pub(crate) fn not_told(&mut self, id: &SessionKey) {
+        if let Some(known) = self
+            .last
+            .get_mut(id)
+            .filter(|known| known.look.audience == Audience::PersonLater)
+        {
+            known.dealt_with = None;
+        }
     }
 
     /// Whether `machine`'s sessions call.
@@ -122,17 +299,18 @@ impl Watch {
         self.primed.contains(machine)
     }
 
-    /// Takes what `machine`'s sessions want now, `now`, as where they
+    /// Takes a look at `machine`'s sessions among `now` as where they
     /// start, and from here on lets them call: once its daemon's first jobs
     /// listing on a connection is in the list.
     pub(crate) fn prime<'a>(
         &mut self,
         machine: &MachineId,
-        now: impl IntoIterator<Item = (&'a SessionKey, Option<Call>)>,
+        now: impl IntoIterator<Item = (&'a SessionKey, Look)>,
     ) {
-        for (id, call) in now {
+        for (id, look) in now {
             if id.machine == *machine {
-                self.last.insert(id.clone(), call);
+                let known = Known::new(look, self.last.get(id)).dealt();
+                self.last.insert(id.clone(), known);
             }
         }
         self.primed.insert(machine.clone());
@@ -145,12 +323,12 @@ impl Watch {
     }
 }
 
-/// A main session in a notification.
+/// A session in a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Called {
     /// The element ID of the row to open, which the notification's tag
-    /// carries back when it is clicked: its own, or that of the session
-    /// under it that asks.
+    /// carries back when it is clicked: for a main session, that of the
+    /// session under it that asks, if one does.
     pub(crate) row: SharedString,
     pub(crate) title: SharedString,
     pub(crate) call: Call,
@@ -235,12 +413,14 @@ pub(crate) fn set_dock_badge(count: usize) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn set_dock_badge(_count: usize) {}
 
-/// Where notifications go: the desktop's, except in UI tests, which keep
-/// them to check.
+/// Where notifications go: the desktop's, a page's browser's, or a list UI
+/// tests check.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum Notifier {
     #[default]
     System,
+    #[cfg(target_family = "wasm")]
+    Page(crate::web::PageNotifier),
     #[cfg(test)]
     Kept(Rc<RefCell<Vec<SystemNotification>>>),
 }
@@ -249,22 +429,71 @@ impl Notifier {
     pub(crate) fn post(&self, notification: SystemNotification, cx: &App) {
         match self {
             Notifier::System => cx.show_system_notification(notification),
+            #[cfg(target_family = "wasm")]
+            Notifier::Page(page) => page.post(&notification),
             #[cfg(test)]
             Notifier::Kept(kept) => kept.borrow_mut().push(notification),
+        }
+    }
+
+    /// Has `clicked` answer a click on one, by its tag, from now on.
+    pub(crate) fn on_click(&self, clicked: impl Fn(&str, &mut App) + 'static, cx: &App) {
+        match self {
+            Notifier::System => {
+                cx.on_system_notification_response(move |response, cx| clicked(&response.tag, cx));
+            }
+            #[cfg(target_family = "wasm")]
+            Notifier::Page(page) => page.on_click(clicked, cx),
+            // A test calls what a click does itself.
+            #[cfg(test)]
+            Notifier::Kept(_) => {}
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use rho_ui_core::{PromptedBy, SessionSeen};
+
     use super::*;
 
     fn key(machine: &str, id: &str) -> SessionKey {
         SessionKey::new(MachineId::from(machine), id.into())
     }
 
-    /// One list of the sidebar's: each session's machine, ID and call.
-    type Step<'a> = &'a [(&'a str, &'a str, Option<Call>)];
+    /// A row that says `says` of a turn `by` is behind, which ended at
+    /// `ended`, and whose end is news to `audience`.
+    fn look(
+        says: Option<Call>,
+        by: Option<PromptedBy>,
+        ended: Option<u64>,
+        audience: Audience,
+    ) -> Look {
+        let turn = LastTurn {
+            seen: SessionSeen::new(ended, None),
+            prompted_by: by,
+            ..LastTurn::default()
+        };
+        Look {
+            says,
+            audience,
+            turn,
+            background: false,
+        }
+    }
+
+    /// At work on a turn `by` is behind.
+    fn works(by: PromptedBy) -> Look {
+        look(None, Some(by), None, Audience::Person)
+    }
+
+    /// Done at `ended`, to `audience`, by a turn `by` is behind.
+    fn done(by: PromptedBy, ended: u64, audience: Audience) -> Look {
+        look(Some(Call::Done), Some(by), Some(ended), audience)
+    }
+
+    /// A list of the sidebar's: each session's machine, ID and look.
+    type Step<'a> = &'a [(&'a str, &'a str, Look)];
 
     /// A case: its name, its lists, the list from which `box` is primed,
     /// and the calls each list makes.
@@ -278,11 +507,11 @@ mod tests {
         watch.prime(&MachineId::from("local"), []);
         let mut out = Vec::new();
         for (ix, step) in steps.iter().enumerate() {
-            let keys: Vec<(SessionKey, Option<Call>)> = step
+            let keys: Vec<(SessionKey, Look)> = step
                 .iter()
-                .map(|&(machine, id, call)| (key(machine, id), call))
+                .map(|&(machine, id, look)| (key(machine, id), look))
                 .collect();
-            let listed = || keys.iter().map(|(id, call)| (id, *call));
+            let listed = || keys.iter().map(|(id, look)| (id, *look));
             if ix == prime_box {
                 watch.prime(&MachineId::from("box"), listed());
             }
@@ -290,59 +519,192 @@ mod tests {
             out.push(
                 called
                     .into_iter()
-                    .map(|(id, call)| format!("{} {call:?}", id.id))
+                    .map(|(id, news)| format!("{} {:?}", id.id, news.call))
                     .collect(),
             );
         }
         out
     }
 
-    /// Which list changes call: a session that starts to need the user,
-    /// once; one whose turn ends while listed; never a session Done when
-    /// it is first listed, nor anything a machine says before it is
-    /// primed, as a question that waited across a reconnect.
-    #[test]
-    fn a_session_calls_when_it_starts_to_want_the_user() {
-        use Call::{Done, NeedsYou};
-        let cases: &[Case<'_>] = &[
-            (
-                "asks, then is answered and ends",
-                &[
-                    &[("local", "a", None)],
-                    &[("local", "a", Some(NeedsYou))],
-                    &[("local", "a", Some(NeedsYou))],
-                    &[("local", "a", None)],
-                    &[("local", "a", Some(Done))],
-                    &[("local", "a", Some(Done))],
-                ],
-                0,
-                &[&[], &["a NeedsYou"], &[], &[], &["a Done"], &[]],
-            ),
-            (
-                "listed already asking, and already Done",
-                &[&[("local", "a", Some(NeedsYou)), ("local", "b", Some(Done))]],
-                0,
-                &[&["a NeedsYou"]],
-            ),
-            (
-                "a machine says nothing until primed",
-                &[
-                    &[("box", "a", None)],
-                    &[("box", "a", Some(NeedsYou))],
-                    &[("box", "a", None)],
-                    &[("box", "a", Some(NeedsYou))],
-                    &[("box", "a", Some(NeedsYou)), ("box", "b", Some(NeedsYou))],
-                ],
-                3,
-                &[&[], &[], &[], &[], &["b NeedsYou"]],
-            ),
-        ];
+    /// Checks that each case's lists make its calls.
+    fn check(cases: &[Case<'_>]) {
         for &(case, steps, prime_box, want) in cases {
             let want: Vec<Vec<String>> = want
                 .iter()
                 .map(|step| step.iter().map(|&call| call.to_owned()).collect())
                 .collect();
             assert_eq!(calls(steps, prime_box), want, "{case}");
+        }
+    }
+
+    /// Which looks call: a session that starts to need the user, once; a
+    /// turn's end that is news to the user, once, in a session listed
+    /// before; never what a machine says before it is primed, as a question
+    /// that waited across a reconnect.
+    #[test]
+    fn a_session_calls_when_it_starts_to_want_the_user() {
+        use Audience::Person;
+        let rests = look(None, None, None, Person);
+        let asks = look(Some(Call::NeedsYou), None, None, Person);
+        // From a daemon that doesn't say who is behind a turn.
+        let ended = look(Some(Call::Done), None, Some(1), Person);
+        let cases: &[Case<'_>] = &[
+            (
+                "asks, then is answered and ends",
+                &[
+                    &[("local", "a", rests)],
+                    &[("local", "a", asks)],
+                    &[("local", "a", asks)],
+                    &[("local", "a", rests)],
+                    &[("local", "a", ended)],
+                    &[("local", "a", ended)],
+                ],
+                0,
+                &[&[], &["a NeedsYou"], &[], &[], &["a Done"], &[]],
+            ),
+            (
+                "listed already asking, and already Done",
+                &[&[("local", "a", asks), ("local", "b", ended)]],
+                0,
+                &[&["a NeedsYou"]],
+            ),
+            (
+                "a machine says nothing until primed",
+                &[
+                    &[("box", "a", rests)],
+                    &[("box", "a", asks)],
+                    &[("box", "a", rests)],
+                    &[("box", "a", asks)],
+                    &[("box", "a", asks), ("box", "b", asks)],
+                ],
+                3,
+                &[&[], &[], &[], &[], &["b NeedsYou"]],
+            ),
+        ];
+        check(cases);
+    }
+
+    /// Whom a turn's end is news to decides whether it calls: once, when it
+    /// first is news to the user, and though another turn follows a
+    /// person's before any row said it ended.
+    #[test]
+    fn a_turns_end_calls_once_it_is_news_to_the_user() {
+        use Audience::{Person, PersonLater, Starter};
+        let by = PromptedBy::Agent;
+        // The person's turn ended, and an open session's row says the next
+        // before the jobs do.
+        let next_begins = look(None, Some(PromptedBy::Person), Some(1), Person);
+        let left_work = Look {
+            background: true,
+            ..next_begins
+        };
+        let cases: &[Case<'_>] = &[
+            (
+                "Done once its agents rest, and not again as they work and rest",
+                &[
+                    &[("local", "a", works(by))],
+                    &[("local", "a", done(by, 1, PersonLater))],
+                    &[("local", "a", done(by, 1, Person))],
+                    &[("local", "a", done(by, 1, PersonLater))],
+                    &[("local", "a", done(by, 1, Person))],
+                    &[("local", "a", done(by, 2, Person))],
+                ],
+                0,
+                &[&[], &[], &["a Done"], &[], &[], &["a Done"]],
+            ),
+            (
+                "its starter's to hear of, and then without a starter",
+                &[
+                    &[("local", "a", works(by))],
+                    &[("local", "a", done(by, 1, Starter))],
+                    &[("local", "a", done(by, 1, Person))],
+                ],
+                0,
+                &[&[], &[], &[]],
+            ),
+            (
+                "a report's turn starts as the person's ends",
+                &[
+                    &[("local", "a", works(PromptedBy::Person))],
+                    &[("local", "a", works(by))],
+                    &[("local", "a", done(by, 2, PersonLater))],
+                ],
+                0,
+                &[&[], &["a Done"], &[]],
+            ),
+            (
+                "an open session works on the next turn before the jobs say so",
+                &[
+                    &[("local", "a", works(PromptedBy::Person))],
+                    &[("local", "a", next_begins)],
+                    &[("local", "a", works(PromptedBy::Unknown))],
+                ],
+                0,
+                &[&[], &[], &["a Done"]],
+            ),
+            (
+                "a turn that left work running, then the one that gives its result",
+                &[
+                    &[("local", "a", works(PromptedBy::Person))],
+                    &[("local", "a", left_work)],
+                    &[("local", "a", next_begins)],
+                    &[("local", "a", works(PromptedBy::Rho))],
+                    &[("local", "a", done(PromptedBy::Person, 2, Person))],
+                ],
+                0,
+                &[&[], &[], &[], &[], &["a Done"]],
+            ),
+            (
+                "a report's turn starts after the person's ended",
+                &[
+                    &[("local", "a", works(PromptedBy::Person))],
+                    &[("local", "a", done(PromptedBy::Person, 1, Person))],
+                    &[("local", "a", works(by))],
+                ],
+                0,
+                &[&[], &["a Done"], &[]],
+            ),
+        ];
+        check(cases);
+    }
+
+    /// A lead's end that called as its last worker rested, but wasn't told
+    /// as another started first, calls once that one rests.
+    #[test]
+    fn an_end_not_told_calls_again() {
+        let id = key("local", "a");
+        let mut watch = Watch::default();
+        watch.prime(&id.machine, []);
+        let calls = |watch: &mut Watch, look| watch.update([(&id, look)]).len();
+        let ended = |audience| done(PromptedBy::Agent, 1, audience);
+        assert_eq!(calls(&mut watch, ended(Audience::PersonLater)), 0);
+        assert_eq!(calls(&mut watch, ended(Audience::Person)), 1);
+        assert_eq!(calls(&mut watch, ended(Audience::PersonLater)), 0);
+        watch.not_told(&id);
+        assert_eq!(calls(&mut watch, ended(Audience::Person)), 1);
+    }
+
+    /// The end of a person's turn is news though another turn follows, unless
+    /// it left work running, whose result that turn gives.
+    #[test]
+    fn a_persons_end_outlasts_the_next_turn_unless_it_left_work() {
+        let id = key("local", "a");
+        let ended = done(PromptedBy::Person, 1, Audience::Person);
+        for left_work in [false, true] {
+            let mut watch = Watch::default();
+            watch.prime(&id.machine, []);
+            let ends = Look {
+                says: None,
+                background: left_work,
+                ..ended
+            };
+            assert_eq!(watch.update([(&id, ends)]), []);
+            let calls = watch.update([(&id, ended)]);
+            let [(_, news)] = calls.as_slice() else {
+                panic!("one call: {calls:?}");
+            };
+            let stands = news.stands(works(PromptedBy::Rho));
+            assert_eq!(stands, !left_work, "left work: {left_work}");
         }
     }
 

@@ -495,6 +495,7 @@ pub(super) fn address_row(
     let control = v_flex()
         .gap_1()
         .w(rems(CONTROL_REMS))
+        .max_w_full()
         .child(
             Input::new(address)
                 .id(SharedString::from(format!("{}-{id}", Field::Address.id())))
@@ -536,6 +537,7 @@ pub(super) fn token_row(
         h_flex()
             .gap_2()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .children(children)
             .into_any_element()
     };
@@ -643,7 +645,7 @@ fn token_box(
     name: SharedString,
     save: Button,
 ) -> gpui_kit::Div {
-    v_flex().gap_1().w(rems(CONTROL_REMS)).child(
+    v_flex().gap_1().w(rems(CONTROL_REMS)).max_w_full().child(
         h_flex()
             .gap_2()
             .child(

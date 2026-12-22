@@ -612,7 +612,7 @@ fn revert_section(
     cx: &App,
 ) -> AnyElement {
     let changed: Vec<&RevertRow> = revert.review.changed().collect();
-    let at = sync.revertible(cx).map_or_default(clock);
+    let at = clock(revert.at);
     let header = Row::new(
         format!(
             "{target} changed {} of these since the sync at {at}",

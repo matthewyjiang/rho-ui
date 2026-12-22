@@ -2,7 +2,8 @@
 //! up for a session in the chosen project (see [`crate::configured`]). Its
 //! MCP servers, from `config.toml` and the plugins that apply, each with
 //! how a session reaches it and how it stands, which `config.toml`'s can
-//! be added, edited, turned on or off and removed ([`mcp`]); then its
+//! be added, edited, turned on or off and removed ([`mcp`]); then, for
+//! hooks, the switch that trusts projects' ([`hooks::trust`]) and its
 //! hooks files, the user's and the project's, each saying whether it loads
 //! and, when it doesn't, why, and their hooks by event,
 //! which can be added, edited, turned on or off and removed ([`hooks`]).
@@ -18,7 +19,6 @@ pub(super) mod form;
 mod hooks;
 mod mcp;
 
-use gpui_kit::Focusable as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -31,6 +31,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     Disableable as _, IconName, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -38,8 +39,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, outdated_item, status_mark, unreachable_item, value,
-    Mark, SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, narrow::menu_width, outdated_item, status_mark,
+    unreachable_item, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -47,6 +48,7 @@ use crate::{
     mcp_status::McpStatus,
     projects::Projects,
     session_view::SessionView,
+    window_fit::Room,
     workspaces::{tilde, Workspaces},
 };
 
@@ -128,6 +130,10 @@ pub(super) struct ConfiguredFields {
     /// catches up, and anew after a reconnect, so this follows it, with
     /// what redraws the page as it changes.
     session_mcp: Option<(Entity<McpStatus>, Subscription)>,
+    /// Whether Settings opened at the switch that trusts projects' hooks
+    /// and the page's read isn't in yet
+    /// ([`SettingsView::keep_hook_trust_revealed`]).
+    revealing_trust: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +174,7 @@ impl ConfiguredFields {
             shown,
             picked: Vec::new(),
             session_mcp: None,
+            revealing_trust: false,
         };
         fields.follow_mark(mark, cx);
         fields
@@ -213,6 +220,33 @@ impl SettingsView {
         let machine = self.machine(cx);
         let workspace = self.configured.workspace(&machine);
         Spot { machine, workspace }
+    }
+
+    /// Shows the switch that trusts projects' hooks.
+    pub(super) fn reveal_hook_trust(&mut self, cx: &mut Context<'_, Self>) {
+        self.configured.revealing_trust = true;
+        self.show_page();
+        self.panel
+            .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
+    }
+
+    /// Shows the switch again once the page's read is in, whose MCP servers
+    /// push it down, unless the user went to a page other than `page_ix`,
+    /// this one, meanwhile.
+    pub(super) fn keep_hook_trust_revealed(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
+        let Spot { machine, workspace } = self.configured_target(cx);
+        let read = self.configured.configured.read(cx);
+        if !self.configured.revealing_trust
+            || read.asking(&machine)
+            || read.reading_in(&machine, workspace.as_deref()).is_none()
+        {
+            return;
+        }
+        self.configured.revealing_trust = false;
+        if self.panel.read(cx).selected_index().page_ix == page_ix {
+            self.panel
+                .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
+        }
     }
 
     /// Reads the machine shown for `workspace`, and keeps it picked there.
@@ -283,9 +317,20 @@ impl SettingsView {
     pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new("MCP & hooks", Lucide::Plug);
+        let trust = {
+            let machine = self.machine(cx);
+            let shown = Shown {
+                machine: &machine,
+                label: &self.machine_list.read(cx).label(&machine),
+                home: None,
+            };
+            hooks::trust::item(&machine, &shown.place(), &self.configured.configured, cx)
+        };
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
-            Err(page) => return *page,
+            Err(page) => {
+                return page.groups(trust.map(|trust| Section::named("Hooks").item(trust)))
+            }
         };
         let reading = head.reading;
         if let Reading {
@@ -295,7 +340,8 @@ impl SettingsView {
         } = reading
         {
             let status = too_old(&head.shown(), "its MCP servers and hooks");
-            return head.page([Section::named("Status").item(status)]);
+            let hooks = trust.map(|trust| Section::named("Hooks").item(trust));
+            return head.page(std::iter::once(Section::named("Status").item(status)).chain(hooks));
         }
         let fields = &self.configured;
         let machine = &head.spot.machine;
@@ -326,6 +372,7 @@ impl SettingsView {
                 held: head.configured.hooks_busy(machine),
                 entries: &reading.hook_entries,
             },
+            trust,
             cx,
         );
         head.page(std::iter::once(mcp).chain(hooks))
@@ -385,6 +432,10 @@ struct ProjectPicker {
     _subscription: Subscription,
 }
 
+/// The project picker's width in a narrow window before it grows: enough for
+/// "No project" and its caret.
+const PROJECT_REMS: f32 = 7.;
+
 /// The picker of the project to read for, among `machine`'s projects,
 /// set to `workspace`; "No project" shows only user settings.
 fn project_picker(
@@ -442,7 +493,7 @@ fn project_picker(
                     if let SelectEvent::Confirm(Some(path)) = event {
                         let _ = view.update(cx, |this, cx| {
                             this.pick_configured_project(path.clone(), cx);
-                            window.focus(&this.panel.focus_handle(cx), cx);
+                            this.focus_view(window, cx);
                         });
                     }
                 },
@@ -472,11 +523,16 @@ fn project_picker(
             });
         }
         div()
-            .w(rems(CONTROL_REMS))
+            .min_w_0()
+            .map(|this| match Room::of(window) {
+                Room::Sides => this.w(rems(CONTROL_REMS)).max_w_full(),
+                // On the machine's line, it takes the room the name leaves.
+                Room::Page => this.flex_basis(rems(PROJECT_REMS)).flex_grow(1.),
+            })
             .child(
                 Select::new(&state)
                     .id("configured-project")
-                    .menu_width(rems(31.25))
+                    .menu_width(menu_width(31.25, window))
                     .accessibility_label("Project")
                     .search_placeholder("Find a project…")
                     .small(),

@@ -214,3 +214,159 @@ const BROKEN: &str =
 /// [`BROKEN`], fixed.
 const FIXED: &str = "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
                      command = [\"notify-send\"]\ntimeout = \"5s\"\n";
+
+/// Saves the window at the width of half a laptop's screen, then widens it.
+fn shot_narrow(ui: &mut Harness, step: &str) {
+    scale_window(ui, 100, (720., 640.));
+    ui.shot(step);
+    scale_window(ui, 100, (1200., 800.));
+}
+
+/// Picks the model Large in the draft on screen, and closes the picker.
+fn pick_large(ui: &mut Harness) {
+    ui.click("config-panel");
+    ui.click("model-fake/large");
+    ui.wait_until("the model picked", |window, _, _| {
+        window
+            .try_find("config-panel")
+            .and_then(|button| button.label().map(str::to_owned))
+            .is_some_and(|label| label.starts_with("Large"))
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+}
+
+/// On a phone, the link to the switch that trusts projects' hooks goes past
+/// Settings' list of pages.
+fn leads_to_the_switch_on_a_phone(ui: &mut Harness) {
+    scale_window(ui, 100, (390., 844.));
+    ui.act(|window, cx| window.dispatch_action(Box::new(crate::OpenHookTrust), cx));
+    ui.wait_until("the page read, and the switch on it", |window, _, _| {
+        window.try_find("hooks-file-user").is_some()
+            && is_visible(window, "settings-back")
+            && is_visible(window, "hook-trust-switch")
+    });
+    // Past the dialog's entrance.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("phone");
+    ui.act(|window, cx| window.press("escape", cx));
+    wait_gone(ui, "settings-view");
+    scale_window(ui, 100, (1200., 800.));
+}
+
+/// The Hooks tab of a session that skips its project's hooks leads to the
+/// switch that trusts them, past the servers listed above it. Turning it
+/// on asks first, and Cancel leaves it off; on, the project's file loads,
+/// and still does once the daemon restarts, when the session opens with
+/// it too. Turning it off doesn't ask, and reaches a draft, whose session
+/// is open before its first message: that runs in one that skips them, on
+/// the model picked.
+#[test]
+fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
+    use rho_ui_core::{fake_daemon::ProjectHooks, HookTrust};
+    const SWITCH: &str = "hook-trust-switch";
+    let daemon = FakeDaemon::start(Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..Script::default()
+    });
+    keep(&daemon, &["s1"]);
+    let target = daemon.target();
+    let projects = Projects::of(["/w/a"]);
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let machines = Machines {
+        projects,
+        // The switch counts only as the settings file has it.
+        settings: Settings::load_from(dir.path().join("settings")),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("hook-trust", target, Some(daemon), machines);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
+    let key = active_key(&mut ui);
+    ui.fake().set_hooks_file(&key.id, ProjectHooks::Untrusted);
+    leads_to_the_switch_on_a_phone(&mut ui);
+    ui.toggle_panel_key();
+    open_from_menu(&mut ui, "Hooks");
+    ui.wait_until("the link to the switch", |window, _, _| {
+        is_visible(window, "hooks-trust")
+    });
+    // Past the panel's reveal.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "tab-untrusted");
+
+    ui.click("hooks-trust");
+    ui.wait_until("the page read, and the switch on screen", |window, _, _| {
+        window.try_find("hooks-file-user").is_some() && is_visible(window, SWITCH)
+    });
+    // Past the dialog's entrance.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "off");
+    let checked = |ui: &mut Harness| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| window.find(SWITCH).checked())
+            .expect("window is open")
+    };
+    ui.click(SWITCH);
+    shot_dialog(&mut ui, "Trust hooks", "asks");
+    ui.click("confirm-cancel");
+    wait_gone(&mut ui, "confirm-ok");
+    assert_eq!(checked(&mut ui), Some(false), "Cancel leaves it off");
+
+    ui.click(SWITCH);
+    ui.wait_until("the question", |window, _, _| {
+        is_visible(window, "confirm-ok")
+    });
+    ui.click("confirm-ok");
+    ui.wait_for_label("hooks-file-project", "/w/a/.rho/hooks.toml: Loaded");
+    assert_eq!(checked(&mut ui), Some(true));
+    shot_narrow(&mut ui, "on-narrow");
+    assert_eq!(
+        ui.fake().session_hook_trust("s1"),
+        Some(HookTrust::Untrusted),
+        "the open session keeps the trust it opened with"
+    );
+
+    ui.act(|window, cx| window.press("escape", cx));
+    wait_gone(&mut ui, "settings-view");
+    ui.wait_until("no link once trusted", |window, _, _| {
+        is_visible(window, "hooks-untrusted") && !is_visible(window, "hooks-trust")
+    });
+    ui.shot("tab-trusted-since");
+    ui.fake().restart();
+    ui.wait_for_daemon("s1 opened again, trusting", |fake| {
+        fake.session_hook_trust("s1") == Some(HookTrust::Trusted)
+    });
+
+    ui.open_draft();
+    let before = draft_session(&mut ui).expect("the draft's session");
+    assert_eq!(
+        ui.fake().session_hook_trust(before.id.as_str()),
+        Some(HookTrust::Trusted)
+    );
+    pick_large(&mut ui);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "MCP & hooks");
+    reveal(&mut ui, SWITCH);
+    ui.click(SWITCH);
+    reveal(&mut ui, "hooks-file-project");
+    ui.wait_for_label("hooks-file-project", "/w/a/.rho/hooks.toml: Untrusted");
+    assert_eq!(checked(&mut ui), Some(false), "off without a question");
+    ui.act(|window, cx| window.press("escape", cx));
+    wait_gone(&mut ui, "settings-view");
+    ui.send("list files");
+    let large = ModelRef::new("fake", "large");
+    ui.wait_for_session("the message sent on the model picked", |session| {
+        *session.id() != before.id
+            && session.state() == &RunState::NeedsAction
+            && session
+                .options()
+                .is_some_and(|options| options.model().current() == &large)
+    });
+    let sent = active_key(&mut ui);
+    assert_eq!(
+        ui.fake().session_hook_trust(sent.id.as_str()),
+        Some(HookTrust::Untrusted)
+    );
+}

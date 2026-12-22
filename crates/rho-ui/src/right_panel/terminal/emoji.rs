@@ -1,6 +1,6 @@
 //! Emoji, drawn as images on Linux. GPUI's Linux text system draws a glyph
 //! from its COLR v0 layers, a bitmap or its outline (swash, in
-//! `gpui-pre-wgpu`'s `cosmic_text_system.rs`), and a COLR v1 emoji font has
+//! `gpui_renderer_wgpu`'s `cosmic_text_system.rs`), and a COLR v1 emoji font has
 //! none of them: Fedora's only emoji font, Noto Color Emoji in COLR v1,
 //! draws every emoji blank. GPUI's SVG renderer (usvg) draws COLR v0 and
 //! v1, and bitmap fonts too, so an emoji cell is drawn from an SVG `<text>`

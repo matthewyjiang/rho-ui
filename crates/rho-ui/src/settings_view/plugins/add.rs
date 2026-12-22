@@ -176,7 +176,7 @@ pub(super) fn open(
         }
     });
     let initial_focus = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             input.focus_handle(cx).focus(window, cx);
         }

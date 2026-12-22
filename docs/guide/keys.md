@@ -2,7 +2,7 @@
 title: Keyboard shortcuts
 ---
 
-On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the menu bar lists them, with <kbd>Cmd</kbd>+<kbd>H</kbd> to hide and <kbd>Cmd</kbd>+<kbd>M</kbd> to minimize. A browser [keeps some](./browser#keyboard).
+On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lists them. A browser [keeps some](./browser#keyboard).
 
 ## App
 
@@ -54,7 +54,11 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> move to the next and previous match, <kbd>Escape</kbd> closes. With no session open, it goes to the sidebar's search |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search every saved conversation |
 
-In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom, and <kbd>Escape</kbd> closes it.
+In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom; <kbd>Escape</kbd> closes it.
+
+## Lists
+
+Sidebar, Agents and Files: one <kbd>Tab</kbd> stop each. Arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves.
 
 ## Terminal
 

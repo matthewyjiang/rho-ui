@@ -50,7 +50,8 @@ struct MachineSettings {
     /// Whether they show changes that didn't save, until they are read
     /// again: their revision is old too, so writes wait.
     stale: bool,
-    /// Who waits for the first read to end, landed or not.
+    /// Who waits for the read shown as [`Loaded::Reading`] to end, landed
+    /// or not.
     readers: Vec<oneshot::Sender<()>>,
     read_task: Task<()>,
     write_task: Task<()>,
@@ -299,6 +300,17 @@ impl RhoSettings {
         self.machines.retain(|entry| entry.id != *machine);
         self.problems.retain(|problem| problem.machine != *machine);
         cx.notify();
+    }
+
+    /// Reads `machine`'s settings again as the user asks, showing that they
+    /// are being read: the daemon says nothing more of models it couldn't
+    /// list until it is asked again.
+    pub(crate) fn read_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if let Some(entry) = self.entry_mut(machine) {
+            entry.loaded = Loaded::Reading;
+            self.read(machine, cx);
+            cx.notify();
+        }
     }
 
     /// Reads `machine`'s settings afresh. What is shown stays until they

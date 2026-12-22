@@ -82,6 +82,7 @@ use super::{
     browser::BrowserCall,
     devices::DeviceMethods,
     hold::{self, Answers},
+    hook_trust,
     host::HostMethods,
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
@@ -1148,6 +1149,7 @@ fn open_session(
     let mut session = FakeSession::new(&cwd.to_string_lossy(), None, 0);
     session.saved = false;
     session.settings = settings;
+    session.hook_trust = Some(hook_trust::of(&params.environment));
     session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
     if let Some(agent) = params.agent {
@@ -1400,7 +1402,8 @@ impl Service for Fake {
                 "a fork or a subagent's session can't be forked",
             ));
         }
-        let fork = parent.fork(params.session.as_str());
+        let mut fork = parent.fork(params.session.as_str());
+        fork.hook_trust = Some(hook_trust::of(&params.environment));
         let options = fork.settings.options();
         state.forks += 1;
         let id = format!("fork-{}", state.forks);
@@ -1452,6 +1455,7 @@ impl Service for Fake {
         let mut state = self.lock();
         let retain_receipts = state.uploads.is_some();
         let session = state.session(&params.session)?;
+        session.refuse_other_hook_trust(&params.environment)?;
         let again = session
             .last_prompt
             .as_ref()
@@ -1787,6 +1791,9 @@ impl Service for Fake {
             ));
         }
         session.attaches += 1;
+        session
+            .hook_trust
+            .get_or_insert(hook_trust::of(&params.environment));
         let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
@@ -2618,7 +2625,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         worktree_stale: false,
         child: child(session),
         seen: session.seen,
-        prompted_by: None,
+        prompted_by: session.prompted_by.filter(|_| !session.subagent),
         // rho follows a subagent's run only while it is under way.
         live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),
@@ -2788,7 +2795,12 @@ impl SettingsService for Fake {
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
-        Ok(ModelWatch::new(self.lock().models.subscribe()))
+        let mut state = self.lock();
+        refuse(
+            &mut state.model_refresh.failed_lists,
+            "models.json: permission denied",
+        )?;
+        Ok(ModelWatch::new(state.models.subscribe()))
     }
 
     async fn refresh_models(

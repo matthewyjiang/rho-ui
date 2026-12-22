@@ -9,7 +9,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{Input, InputState},
-    v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
@@ -25,28 +25,12 @@ use rho_ui_core::{
 };
 
 use super::{Link, SessionView};
-use crate::{design::space, store::StateDb};
+use crate::{design::space, keys::in_page, store::StateDb};
 
 mod pack;
 
 pub(crate) struct GuestOrigins(pub(crate) StateDb);
 impl Global for GuestOrigins {}
-
-/// Makes a headless test's app a page: only GPUI's other test context can
-/// set the platform.
-#[cfg(test)]
-pub(crate) struct AsPage;
-#[cfg(test)]
-impl Global for AsPage {}
-
-/// [`crate::keys::in_page`], or a test's page.
-fn in_page(cx: &App) -> bool {
-    #[cfg(test)]
-    if cx.has_global::<AsPage>() {
-        return true;
-    }
-    crate::keys::in_page(cx)
-}
 
 struct Host {
     machine: String,
@@ -200,7 +184,7 @@ impl SessionView {
         });
         content.update(cx, |form, cx| form.request(Request::Status, cx));
         let focus = content.read(cx).focus.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
             let content = content.clone();
             let closing = content.clone();
             dialog

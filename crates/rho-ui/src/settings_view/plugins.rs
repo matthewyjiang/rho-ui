@@ -571,6 +571,7 @@ fn row_controls(
         };
         h_flex()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .justify_between()
             .child(status)
             .child(h_flex().gap(space::SIBLING).children(toggle).child(menu))

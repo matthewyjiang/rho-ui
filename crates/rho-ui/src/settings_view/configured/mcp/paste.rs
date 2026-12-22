@@ -53,7 +53,7 @@ pub(super) fn open(target: Where, window: &mut Window, cx: &mut App) {
         text: text.clone(),
     });
     let initial_focus = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             text.focus_handle(cx).focus(window, cx);
         }

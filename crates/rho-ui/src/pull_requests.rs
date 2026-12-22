@@ -51,7 +51,8 @@ const SHOW_EVERY: Duration = Duration::from_secs(30);
 /// 0.2 s of `git` a minute for 30 rows. Nothing pushes a change to a
 /// session rho-ui lists but doesn't follow, so this is how far a row
 /// trails the daemon's read; it renews the daemon's 5-minute lease five
-/// times over.
+/// times over. Unfocused, only a change in the work lists
+/// ([`PullRequests::work_changed`]).
 const LIST_EVERY: Duration = Duration::from_secs(60);
 
 /// How often a machine is listed again instead of [`LIST_EVERY`] while
@@ -705,7 +706,8 @@ impl PullRequests {
     }
 
     /// The window gained the focus or lost it: requests wait while it is
-    /// unfocused, and whatever is due goes when it comes back.
+    /// unfocused, but for [`Self::work_changed`]'s, and whatever is due goes
+    /// when it comes back.
     pub(crate) fn set_focus(&mut self, focus: Focus, cx: &mut Context<'_, Self>) {
         if self.focus == focus {
             return;
@@ -717,6 +719,16 @@ impl PullRequests {
             for machine in machines {
                 self.list_when_due(&machine, cx);
             }
+        }
+    }
+
+    /// The sessions at work on `machine` changed. While the window is
+    /// unfocused it is listed for that alone: whether a lead's turn is news
+    /// to the user depends on what its sessions watch, which changes as
+    /// they work.
+    pub(crate) fn work_changed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if self.focus == Focus::Unfocused {
+            self.list_unfocused_too(machine, cx);
         }
     }
 
@@ -1340,23 +1352,25 @@ impl PullRequests {
     }
 
     /// Lists `machine`'s listed sessions now, or once the list under way
-    /// ends.
+    /// ends, unless the window is unfocused.
     fn list_now(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if self.focus == Focus::Focused {
+            self.list_unfocused_too(machine, cx);
+        }
+    }
+
+    /// [`Self::list_now`], whether or not the window has the focus.
+    fn list_unfocused_too(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let sessions: Vec<SessionId> = self
             .listed
             .iter()
             .filter(|session| session.machine == *machine)
             .map(|session| session.id.clone())
             .collect();
-        let focused = self.focus == Focus::Focused;
         let Some(entry) = self.machines.get_mut(machine) else {
             return;
         };
-        if entry.list.again()
-            || !focused
-            || entry.serving == Serving::Unserved
-            || sessions.is_empty()
-        {
+        if entry.list.again() || entry.serving == Serving::Unserved || sessions.is_empty() {
             return;
         }
         let (daemon, asked) = (entry.daemon.clone(), entry.asked());
@@ -1404,7 +1418,7 @@ impl PullRequests {
             self.show_if_moved(&SessionKey::new(machine.clone(), session), cx);
         }
         if again {
-            self.list_now(machine, cx);
+            self.list_unfocused_too(machine, cx);
         } else {
             self.list_when_due(machine, cx);
         }

@@ -1195,6 +1195,35 @@ fn options_become_the_settings_the_ui_lays_out() {
     assert_eq!(config.fast_mode(), Some(true));
 }
 
+/// The daemon can read the settings for an attach before it takes a change,
+/// and answer the attach after it: what the change was answered with stays,
+/// until an event brings newer ones. A later attach's settings are newer.
+#[test]
+fn an_attach_answered_late_keeps_the_settings_changed_meanwhile() {
+    let model = |session: &Session| session.options().map(|o| o.model().current().clone());
+    let on = |name: &str| {
+        let mut options = options();
+        options.model.current.model = name.to_owned();
+        options
+    };
+    let picked = SessionOptions::from_wire(&on("picked"));
+    let newer = json!({"type": "options_changed", "options": on("newer")});
+
+    let mut session = Session::new(SessionId::from("s1"));
+    session.set_options(picked.clone());
+    session.attached(attach_response(JobState::Idle, 0));
+    assert_eq!(model(&session), Some(ModelRef::new("a", "picked")));
+    session.reattach();
+    session.attached(attach_response(JobState::Idle, 0));
+    assert_eq!(model(&session), Some(ModelRef::new("a", "org/x")));
+
+    session.reattach();
+    session.set_options(picked);
+    session.apply(update(newer));
+    session.attached(attach_response(JobState::Idle, 0));
+    assert_eq!(model(&session), Some(ModelRef::new("a", "newer")));
+}
+
 fn approval(id: u64) -> serde_json::Value {
     json!({"type": "input_requested", "request": {"id": id, "ask": {
         "kind": "approval",

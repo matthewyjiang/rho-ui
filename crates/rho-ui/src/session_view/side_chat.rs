@@ -73,7 +73,6 @@ impl SessionView {
             .update(cx, |composer, cx| composer.take(window, cx))
             .into_parts();
         let prompt = Rc::new(Prompt::new(question, attachments));
-        #[cfg(not(target_family = "wasm"))]
         if self.needs_upload(&prompt) {
             self.outgoing = Some(Outgoing::Fork(Rc::clone(&prompt)));
             cx.notify();
@@ -86,7 +85,6 @@ impl SessionView {
     }
 
     /// A fork may answer after the question was returned on disconnect.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn release_question(
         &mut self,
         question: &Rc<Prompt>,
@@ -114,9 +112,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(mut prompt) = prompt {
-            if !self.cwd.machine.is_local()
-                && prompt.attachments().iter().any(crate::composer::by_path)
-            {
+            if self.needs_upload(&prompt) {
                 let (question, files) = prompt.into_parts();
                 prompt = Prompt::new(format!("/side {question}"), files);
             }
@@ -167,7 +163,6 @@ impl SessionView {
         }
         self.discarding = Discarding::WhenIdle { cancelling: false };
         self.opening = None;
-        #[cfg(not(target_family = "wasm"))]
         if self.preparing() {
             self.outgoing = None;
         }

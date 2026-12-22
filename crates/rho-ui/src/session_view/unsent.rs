@@ -23,13 +23,11 @@ impl SessionView {
                 ..Message::from(&waiting.prompt)
             }),
             Some(Outgoing::Sent(prompt)) => Some(answerless(prompt)),
-            #[cfg(not(target_family = "wasm"))]
             Some(Outgoing::Fork(question)) => {
                 let mut asked = Message::from(&**question);
                 asked.text.insert_str(0, "/side ");
                 Some(asked)
             }
-            #[cfg(not(target_family = "wasm"))]
             Some(Outgoing::Upload(upload)) => upload.unsent(),
         };
         let in_flight = self.in_flight.iter().map(|prompt| answerless(prompt));
@@ -39,6 +37,13 @@ impl SessionView {
             .chain(held)
             .chain(self.composer.read(cx).unsent(cx))
             .reduce(Message::then)
+    }
+
+    /// Whether files are attached to the message it opens with, which waits
+    /// for the session to load.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn opens_with_files(&self) -> bool {
+        (self.opening.as_ref()).is_some_and(|prompt| !prompt.attachments().is_empty())
     }
 
     /// Whether the daemon took a message in the session: before, it saves
@@ -62,7 +67,6 @@ impl SessionView {
     /// message that would come back unsent, or a side chat in use, which
     /// wouldn't come back.
     pub(crate) fn holds_restart(&self, cx: &App) -> Option<Hold> {
-        #[cfg(not(target_family = "wasm"))]
         if let Some(Outgoing::Upload(upload)) = &self.outgoing {
             // One already back in the composer is kept there.
             let uploads = upload.unsent().is_some();

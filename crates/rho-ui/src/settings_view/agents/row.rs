@@ -18,6 +18,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -34,8 +35,10 @@ use crate::{
     configured::{AgentChange, ChangeState, Configured, Outcome},
     design::space,
     settings_view::{
-        configured::Shown, detailed::DetailedRow, model_picker::ModelSelect, CONTROL_REMS,
+        configured::Shown, detailed::DetailedRow, model_picker::ModelSelect, narrow::menu_width,
+        CONTROL_REMS,
     },
+    window_fit::Room,
     workspaces::tilde,
 };
 
@@ -109,8 +112,9 @@ pub(super) fn item(
         picker,
         row,
     };
-    let controls =
-        move |options: &RenderOptions, _: &mut Window, cx: &mut App| controls.render(options, cx);
+    let controls = move |options: &RenderOptions, window: &mut Window, cx: &mut App| {
+        controls.render(options, window, cx)
+    };
     let mut detailed =
         DetailedRow::new(details, agent.id.clone(), warnings, lines, controls).facts(facts);
     if let Some(keyword) = keyword(agent) {
@@ -204,11 +208,15 @@ struct Controls {
 }
 
 impl Controls {
-    fn render(&self, options: &RenderOptions, cx: &App) -> Div {
+    fn render(&self, options: &RenderOptions, window: &Window, cx: &App) -> Div {
         let controls = h_flex()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .gap(space::SIBLING)
-            .justify_end();
+            .map(|this| match Room::of(window) {
+                Room::Sides => this.justify_end(),
+                Room::Page => this,
+            });
         let name = &self.row.agent.key.id;
         if self.busy == Some(AgentChange::Delete) {
             let status = h_flex()
@@ -227,7 +235,12 @@ impl Controls {
                 let view = (self.access == AgentAccess::ModelOnly && self.has_file)
                     .then(|| self.opener("view", "View…", options));
                 controls
-                    .child(div().flex_1().min_w_0().child(self.picker(options, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.picker(options, window, cx)),
+                    )
                     .children(view)
             }
             AgentAccess::Editable => {
@@ -250,7 +263,7 @@ impl Controls {
     }
 
     /// The model picker, or the model alone when the daemon lists none.
-    fn picker(&self, options: &RenderOptions, cx: &App) -> AnyElement {
+    fn picker(&self, options: &RenderOptions, window: &Window, cx: &App) -> AnyElement {
         let id = self.row.id("model");
         match &self.picker {
             Some(state) => Select::new(state)
@@ -259,7 +272,7 @@ impl Controls {
                 .accessibility_label(format!("{} model", self.row.agent.key.id))
                 .placeholder("Not set")
                 .disabled(self.busy.is_some())
-                .menu_width(rems(20.))
+                .menu_width(menu_width(20., window))
                 .into_any_element(),
             None => div()
                 .id(id)

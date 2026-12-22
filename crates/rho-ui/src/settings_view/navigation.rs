@@ -1,7 +1,10 @@
 //! Local section navigation. Kit turns every named group into a sidebar
 //! branch. Keep the heading with its contents instead and use Kit's own
 //! page selection and group scrolling for jumps.
-use super::{page_header, space};
+use super::{
+    narrow::{self, Front},
+    page_header, space,
+};
 use gpui_kit::component::text::Text;
 use gpui_kit::component::{
     button::Button,
@@ -35,14 +38,14 @@ impl Section {
         }
     }
 
-    fn into_group(mut self, scope: &[&'static str]) -> SettingGroup {
+    fn into_group(mut self, front: Front, scope: &[&'static str]) -> SettingGroup {
         // Scope lives outside Kit's search surface now. A search for a
         // target should still lead to the settings it controls.
         for item in &mut self.items {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
             keywords.extend(scope.iter().copied().map(SharedString::from));
         }
-        let mut group = SettingGroup::new();
+        let mut group = front.group();
         if let Some(title) = self.title {
             group = group.item(heading(title, &self.items));
         }
@@ -131,14 +134,18 @@ impl Destination {
         self
     }
 
-    pub(super) fn finish(self, panel: &Entity<SettingsState>) -> SettingPage {
-        let mut page = self.page;
+    pub(super) fn finish(self, front: Front, panel: &Entity<SettingsState>) -> SettingPage {
+        let mut page = front.page(self.page);
+        let below = self.tools.is_some() && front == Front::Page;
+        if below {
+            page = page.header_style(&narrow::header_over_tools());
+        }
         let mut links = Vec::new();
         for (index, section) in self.sections.into_iter().enumerate() {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group(self.scope));
+            page = page.group(section.into_group(front, self.scope));
         }
         let panel = panel.clone();
         page.title_suffix(move |window, cx| {
@@ -200,10 +207,14 @@ impl Destination {
                         }),
                 );
             }
-            if let Some(tools) = &self.tools {
-                row = row.child(tools(window, cx));
+            match &self.tools {
+                Some(tools) if below => {
+                    let tools = tools(window, cx).flex_1().flex_nowrap();
+                    narrow::under_title(h_flex().child(tools).child(row), window, cx)
+                }
+                Some(tools) => row.child(tools(window, cx)),
+                None => row,
             }
-            row
         })
     }
 }

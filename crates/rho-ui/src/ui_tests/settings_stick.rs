@@ -1,6 +1,6 @@
 //! Settings that don't save say so, and Settings keeps one machine.
 
-use rho_ui_core::fake_daemon::Answers;
+use rho_ui_core::{fake_daemon::Answers, HookTrust, Prompt};
 
 use super::*;
 
@@ -62,6 +62,206 @@ fn settings_that_cannot_be_written_say_so_once() {
     std::fs::remove_dir(&blocked).expect("nothing in the way");
     rescale(&mut ui, 110);
     assert_eq!(notices(&mut ui), 0, "saved after all");
+}
+
+/// What another app wrote to the settings file since this one read it
+/// stays, a setting this version doesn't know too. A change that didn't
+/// save goes along with the next that does.
+#[test]
+fn a_change_undoes_nothing_another_app_saved() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, "ui_scale = 100\nappearance = dark\n").expect("a settings file");
+    let mut ui = open_on_file("settings-shared", &path);
+    let elsewhere = "ui_scale = 100\nappearance = light\nsend_key = mod_enter\nfrom_later = yes\nmachine.box.ssh = box\n";
+    std::fs::write(&path, elsewhere).expect("another app's change");
+    let blocked = path.with_extension("tmp");
+    std::fs::create_dir(&blocked).expect("a folder in the way");
+    rescale(&mut ui, 125);
+    std::fs::remove_dir(&blocked).expect("nothing in the way");
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.warn_other_builds = false);
+    });
+    // What the harness itself set after the start follows.
+    let saved = std::fs::read_to_string(&path).expect("the settings file");
+    let kept = elsewhere.replace("100", "125");
+    let expected = format!("{kept}warn_other_builds = false\n");
+    assert!(saved.starts_with(&expected), "{saved}");
+}
+
+/// What another app changed in the settings shows, but the streaming this
+/// one switched to for now stays, and the next change here starts from it.
+#[test]
+fn settings_changed_by_another_app_show() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, "ui_scale = 100\n").expect("a settings file");
+    let mut ui = open_on_file("settings-taken-over", &path);
+    let elsewhere =
+        "ui_scale = 110\nsend_key = mod_enter\nmachine.box.label = Box\nmachine.box.ssh = box\n";
+    let streaming = ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        let streaming = settings.cycle_streaming();
+        cx.set_global(settings);
+        std::fs::write(&path, elsewhere).expect("another app's change");
+        Settings::take_over(elsewhere.to_owned(), cx);
+        let settings = cx.global::<Settings>();
+        assert_eq!(settings.ui_scale.percent(), 110);
+        assert_eq!(settings.send_key, SendKey::ModEnter);
+        assert_eq!(settings.machines.len(), 1);
+        streaming
+    });
+    rescale(&mut ui, 100);
+    ui.cx.update(|cx| {
+        assert_eq!(cx.global::<Settings>().streaming(), streaming);
+    });
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the settings file"),
+        elsewhere.replace("110", "100")
+    );
+}
+
+/// How a session started now trusts its project's hooks.
+fn trust_of_a_new_session(ui: &mut Harness) -> Option<HookTrust> {
+    ui.open_draft();
+    ui.send("hello");
+    ui.wait_for_session("the session started", |session| {
+        session.state() == &RunState::NeedsAction
+    });
+    let session = active_key(ui);
+    ui.fake().session_hook_trust(session.id.as_str())
+}
+
+/// Trust in projects' hooks taken back in one app stays so with another
+/// open, which still had it: for the sessions that one opens next, and in
+/// the file when it saves something else. There it can be given again.
+#[test]
+fn trust_taken_back_in_one_app_stays_so_in_another() {
+    const TRUSTING: &str = "ui_scale = 100\nlocal.trust_project_hooks = true\n\
+                            machine.box.ssh = box\nmachine.box.trust_project_hooks = true\n";
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, TRUSTING).expect("a settings file");
+    let mut one = open_on_file("trust-taken-back-one", &path);
+    let mut other = open_on_file("trust-taken-back-other", &path);
+    assert_eq!(trust_of_a_new_session(&mut other), Some(HookTrust::Trusted));
+    let choose = |ui: &mut Harness, trust| {
+        ui.cx.update(|cx| {
+            crate::settings::update(cx, |settings| {
+                for machine in [MachineId::local(), MachineId::remote("box")] {
+                    settings.set_hook_trust(&machine, trust);
+                }
+            });
+        });
+        ui.settle();
+    };
+    choose(&mut one, HookTrust::Untrusted);
+    for ui in [&mut one, &mut other] {
+        assert_eq!(trust_of_a_new_session(ui), Some(HookTrust::Untrusted));
+    }
+    rescale(&mut other, 125);
+    let trusts = || {
+        let file = Settings::load_from(path.clone());
+        [MachineId::local(), MachineId::remote("box")].map(|machine| file.hook_trust(&machine))
+    };
+    assert_eq!(trusts(), [HookTrust::Untrusted; 2], "not saved back");
+    for ui in [&mut one, &mut other] {
+        assert_eq!(trust_of_a_new_session(ui), Some(HookTrust::Untrusted));
+    }
+
+    // From memory that still has it, too.
+    choose(&mut one, HookTrust::Trusted);
+    std::fs::write(&path, "ui_scale = 100\nmachine.box.ssh = box\n").expect("taken back");
+    choose(&mut one, HookTrust::Trusted);
+    assert_eq!(trusts(), [HookTrust::Trusted; 2], "given again");
+    assert_eq!(trust_of_a_new_session(&mut one), Some(HookTrust::Trusted));
+    std::fs::remove_file(&path).expect("the settings file");
+    std::fs::create_dir(&path).expect("a file that can't be read");
+    assert_eq!(trust_of_a_new_session(&mut one), Some(HookTrust::Untrusted));
+}
+
+/// A message sent after the trust in projects' hooks changed goes to a new
+/// session, unless the daemon refuses that one the mode the draft showed:
+/// it stays in the composer.
+#[test]
+fn a_message_never_runs_in_a_mode_its_draft_did_not_show() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut ui = open_on_file("trust-other-mode", &dir.path().join("settings"));
+    ui.open_draft();
+    let before = draft_session(&mut ui).expect("the draft's session");
+    let other = SettingValue::Text("supervised".to_owned());
+    ui.fake()
+        .edit_agent_setting("behavior.permission_mode", other);
+    ui.fake().refuse_mode(rho_ui_core::PermissionMode::Auto);
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            settings.set_hook_trust(&MachineId::local(), HookTrust::Trusted);
+        });
+    });
+    ui.settle();
+    ui.send("hello");
+    ui.poll(
+        WAIT,
+        "the draft on another session",
+        |ui| {
+            ui.frame();
+            draft_session(ui).is_some_and(|now| now.id != before.id)
+        },
+        Harness::labels_seen,
+    );
+    ui.settle();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let draft = app.read(cx).draft().expect("the draft is on screen");
+        assert!(!draft.read(cx).waits_to_send());
+        assert_eq!(draft.read(cx).composer_prompt(cx), Prompt::from("hello"));
+    });
+}
+
+/// Trust in projects' hooks turned off while the settings file can't be
+/// read is off at once, and in the file with the next change that saves.
+#[test]
+fn trust_turned_off_while_the_file_cannot_be_read_is_saved_later() {
+    let trusting = "ui_scale = 100\nlocal.trust_project_hooks = true\n";
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, trusting).expect("a settings file");
+    let mut ui = open_on_file("trust-off-unreadable", &path);
+    std::fs::write(&path, b"\xff").expect("a file that can't be read");
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            settings.set_hook_trust(&MachineId::local(), HookTrust::Untrusted);
+        });
+    });
+    ui.settle();
+    std::fs::write(&path, trusting).expect("readable again");
+    assert_eq!(trust_of_a_new_session(&mut ui), Some(HookTrust::Untrusted));
+    rescale(&mut ui, 125);
+    let saved = std::fs::read_to_string(&path).expect("the settings file");
+    assert!(saved.starts_with("ui_scale = 125\n"), "{saved}");
+    assert!(!saved.contains("trust_project_hooks"), "{saved}");
+}
+
+/// Trust in projects' hooks that couldn't be saved is none, for a session
+/// opened then as after the next change that saves.
+#[test]
+fn trust_that_did_not_save_is_none() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, "ui_scale = 100\n").expect("a settings file");
+    let mut ui = open_on_file("trust-unsaved", &path);
+    let blocked = path.with_extension("tmp");
+    std::fs::create_dir(&blocked).expect("a folder in the way");
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            settings.set_hook_trust(&MachineId::local(), HookTrust::Trusted);
+        });
+    });
+    ui.settle();
+    assert_eq!(trust_of_a_new_session(&mut ui), Some(HookTrust::Untrusted));
+    std::fs::remove_dir(&blocked).expect("nothing in the way");
+    rescale(&mut ui, 125);
+    assert_eq!(trust_of_a_new_session(&mut ui), Some(HookTrust::Untrusted));
 }
 
 /// A settings file that can't be read is said at start, and no change

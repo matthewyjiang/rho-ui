@@ -5,8 +5,8 @@
 
 use rho_ui_core::{
     fake_bridge::{FakeBridge, DEVICE},
-    fake_daemon::DeviceMethods,
-    redeem, BridgePaste, BridgeRoute,
+    fake_daemon::{DeviceMethods, MeshMethods},
+    redeem, BridgePaste, BridgeRoute, ListenRefusal,
 };
 
 use super::*;
@@ -34,6 +34,13 @@ pub(super) fn redeem_as(pairing: &str, name: &str) {
 /// The Machines page of an app whose daemon is `local`, as `name`'s UI
 /// test.
 fn open_machines(name: &'static str, local: FakeDaemon) -> Harness {
+    let mut ui = open_page(name, local);
+    super::machines::inspect_machine(&mut ui, "local");
+    ui
+}
+
+/// The Machines page of [`open_machines`], with no machine selected.
+fn open_page(name: &'static str, local: FakeDaemon) -> Harness {
     let mut ui = Harness::open_with(
         name,
         local.target(),
@@ -45,7 +52,6 @@ fn open_machines(name: &'static str, local: FakeDaemon) -> Harness {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
-    super::machines::inspect_machine(&mut ui, "local");
     ui
 }
 
@@ -248,4 +254,150 @@ fn a_machine_that_cant_pair_says_why() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "devices-problem-box"), "said once");
     });
+}
+
+/// This machine in the Machines page of an app whose Rho links machines,
+/// as [`open_machines`] shows it: the page opens on its graph there.
+fn open_linking(name: &'static str, local: FakeDaemon) -> Harness {
+    let mut ui = open_page(name, local);
+    ui.wait_until("the graph", |window, _, _| {
+        is_visible(window, "machines-view-list")
+    });
+    ui.click("machines-view-list");
+    super::machines::inspect_machine(&mut ui, "local");
+    ui
+}
+
+/// Turn on… opens a network listener, so nothing listens until the user
+/// says yes; then the pairing carries on to its code, and the machine shows
+/// where it listens.
+#[test]
+fn turning_on_the_bridge_asks_then_pairs() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    let bridge = FakeBridge::set_up_by_listen(&local, TOKEN);
+    let mut ui = open_linking("pair-turn-on", local);
+    ui.click("machines-pair");
+    ui.wait_until("the bridge off", |window, _, _| {
+        is_visible(window, "pairing-turn-on-local")
+    });
+    ui.shot("off");
+
+    ui.click("pairing-turn-on-local");
+    shot_dialog(&mut ui, "Turn on", "question");
+    ui.click("confirm-cancel");
+    super::configured::wait_gone(&mut ui, "confirm-cancel");
+    // Pairing again finds the bridge as it was: the question changed nothing.
+    ui.click("machines-pair");
+    ui.wait_until("the bridge still off", |window, _, _| {
+        is_visible(window, "pairing-turn-on-local")
+    });
+
+    ui.click("pairing-turn-on-local");
+    ui.wait_until("the question", |window, _, _| {
+        is_visible(window, "confirm-ok")
+    });
+    ui.click("confirm-ok");
+    ui.wait_until("a code", |window, _, _| {
+        is_visible(window, "pairing-string-local")
+    });
+    let listening = format!("Listening at {}", bridge.address());
+    ui.wait_until("where it listens", |window, _, _| {
+        window
+            .try_find("bridge-listening-local")
+            .is_some_and(|row| row.label() == Some(listening.as_str()))
+    });
+    ui.shot("on");
+
+    let pairing = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            window
+                .find("pairing-string-local")
+                .label()
+                .map(str::to_owned)
+        })
+        .expect("window is open");
+    redeem_as(&pairing.expect("the string is named"), "Pixel-7");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the phone, and the daemon's note kept", |window, _, _| {
+        is_visible(window, "device-local=Pixel-7") && is_visible(window, "bridge-note-local=0")
+    });
+}
+
+/// A machine that can't turn its bridge on says what to enable there.
+#[test]
+fn a_bridge_that_cant_turn_on_says_why() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    let why = "no Tailscale or NetBird address found on devbox: connect it to one";
+    local.refuse_listen(
+        ListenRefusal::NoOverlayAddress {
+            why: "Tailscale: not installed".to_owned(),
+        },
+        why,
+    );
+    let mut ui = open_linking("pair-turn-on-refused", local);
+    ui.click("machines-pair");
+    ui.wait_until("the bridge off", |window, _, _| {
+        is_visible(window, "pairing-turn-on-local")
+    });
+    ui.click("pairing-turn-on-local");
+    ui.wait_until("the question", |window, _, _| {
+        is_visible(window, "confirm-ok")
+    });
+    ui.click("confirm-ok");
+    ui.wait_until("why it stays off", |window, _, _| {
+        window
+            .try_find("devices-failed-local")
+            .and_then(|problem| problem.label().map(|label| label.ends_with(why)))
+            .unwrap_or(false)
+            && is_visible(window, "pairing-turn-on-local")
+    });
+    ui.shot("refused");
+}
+
+/// A yes turns on only the bridge its question named: one set up on another
+/// address meanwhile is asked about anew, and one on a LAN gets the
+/// daemon's message and no button.
+#[test]
+fn a_yes_turns_on_only_the_bridge_asked_about() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    // Shows on the page, should the daemon be asked to listen.
+    local.refuse_listen(ListenRefusal::Unsupported, "asked to listen");
+    let mut ui = open_linking("pair-turn-on-elsewhere", local);
+    ui.click("machines-pair");
+    for (url, offered) in [
+        ("ws://100.64.0.7:8766/ws", true),
+        ("ws://192.168.1.20:8766/ws", false),
+    ] {
+        ui.wait_until("the bridge off", |window, _, _| {
+            is_visible(window, "pairing-turn-on-local")
+        });
+        ui.click("pairing-turn-on-local");
+        ui.wait_until("the question", |window, _, _| {
+            is_visible(window, "confirm-ok")
+        });
+        ui.fake().set_stopped_bridge(url);
+        ui.click("confirm-ok");
+        super::configured::wait_gone(&mut ui, "confirm-ok");
+        ui.wait_until("how the bridge is now", |window, _, _| {
+            is_visible(window, "pairing-problem-local")
+                && is_visible(window, "pairing-turn-on-local") == offered
+        });
+        ui.act(|window, _| {
+            assert!(
+                !is_visible(window, "devices-failed-local"),
+                "the daemon isn't asked to listen at {url}"
+            );
+        });
+    }
+    ui.shot("elsewhere");
 }

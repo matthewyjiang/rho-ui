@@ -76,6 +76,7 @@ fn reaching(method: Method, state: Connect) -> Step {
         provider: ollama(),
         method,
         state: SignIn::Endpoint(state),
+        entry: Entry::First,
     }
 }
 
@@ -101,7 +102,7 @@ fn fresh(place: Place) -> Facts {
         rho: Rho::Installed,
         model: Model::Unchosen,
         signed_in: BTreeSet::new(),
-        models: Vec::new(),
+        models: Models::Listed(Vec::new()),
         agents: Some(Vec::new()),
         mode: Some(PermissionMode::Bypass),
         remembered: false,
@@ -145,6 +146,7 @@ fn signing(method: Method, state: SignIn) -> Step {
         provider: openai(),
         method,
         state,
+        entry: Entry::First,
     }
 }
 
@@ -164,9 +166,17 @@ fn choosing(scope: Scope, picked: Option<ModelRef>, save: Save) -> Step {
     }
 }
 
+/// The models `method` of `provider` reaches.
+fn reached(provider: Provider, method: Method) -> Scope {
+    Scope::SignedIn {
+        provider: Box::new(provider),
+        method,
+    }
+}
+
 fn openai_models(picked: &str, save: Save) -> Step {
     choosing(
-        Scope::Provider("openai".to_owned()),
+        reached(openai(), key()),
         Some(model("openai", picked)),
         save,
     )
@@ -287,7 +297,7 @@ fn start_follows_the_machine() {
         (
             Facts {
                 agents: Some(agents()),
-                models: models(),
+                models: Models::Listed(models()),
                 ..fresh(Place::Remote)
             },
             Some(agent_picked(Runtime::ClaudeCode)),
@@ -301,7 +311,7 @@ fn start_follows_the_machine() {
         ),
         (
             Facts {
-                models: models(),
+                models: Models::Listed(models()),
                 ..fresh(Place::Remote)
             },
             Some(choosing(
@@ -477,7 +487,7 @@ fn a_key_signs_in_and_a_model_is_saved() {
     walk.go(&Event::Continue, Some(&save), Some(&saving));
     walk.go(&key_answered("anthropic", Ok(())), None, Some(&saving));
     walk.facts.signed_in.insert("openai".to_owned());
-    walk.facts.models = models();
+    walk.facts.models = Models::Listed(models());
     walk.go(
         &key_answered("openai", Ok(())),
         None,
@@ -555,12 +565,12 @@ fn a_login_signs_in_cancels_and_fails() {
     walk.go(&Event::Continue, Some(&start), Some(&starting));
     walk.go(&prompted("openai-codex"), None, Some(&shown));
     walk.facts.signed_in.insert("openai-codex".to_owned());
-    walk.facts.models = models();
+    walk.facts.models = Models::Listed(models());
     walk.go(
         &login_ended("openai-codex", Ok(())),
         None,
         Some(&choosing(
-            Scope::Provider("openai-codex".to_owned()),
+            reached(openai(), login()),
             Some(model("openai-codex", "gpt-5.5-codex")),
             Save::Idle,
         )),
@@ -582,11 +592,11 @@ fn changes_elsewhere_move_the_step() {
     };
     let signed_in = Facts {
         signed_in: BTreeSet::from(["openai".to_owned()]),
-        models: models(),
+        models: Models::Listed(models()),
         ..fresh(Place::Local)
     };
     let listed = Facts {
-        models: models(),
+        models: Models::Listed(models()),
         ..fresh(Place::Local)
     };
     let installed = fresh(Place::Local);
@@ -651,7 +661,7 @@ fn changes_elsewhere_move_the_step() {
             stop,
         ),
         (
-            choosing(Scope::Provider("openai".to_owned()), None, Save::Idle),
+            choosing(reached(openai(), key()), None, Save::Idle),
             &listed,
             Some(openai_models("gpt-5.5", Save::Idle)),
             None,
@@ -763,6 +773,51 @@ fn back_leads_to_the_step_before() {
     }
 }
 
+/// A model list that failed is read again on coming to it, however the user
+/// comes, and on Try again. Back from it leads to the key, which stays
+/// through other changes though the provider is signed in, on either way to
+/// sign in; only another key goes on.
+#[test]
+fn a_failed_model_list_leads_back_to_the_key() {
+    let mut walk = Walk::start(Facts {
+        models: Models::Failed,
+        signed_in: BTreeSet::from(["openai".to_owned()]),
+        ..fresh(Place::Remote)
+    });
+    let again = |method, state| Step::SignIn {
+        provider: openai(),
+        method,
+        state,
+        entry: Entry::Again,
+    };
+    let keying = again(key(), SignIn::Key { refused: None });
+    let unlisted = choosing(reached(openai(), key()), None, Save::Idle);
+    walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
+    walk.go(&Event::Continue, Some(&Effect::ReadModels), Some(&unlisted));
+    walk.go(&Event::FactsChanged, None, Some(&unlisted));
+    walk.go(&Event::Continue, Some(&Effect::ReadModels), Some(&unlisted));
+    walk.go(&Event::Back, None, Some(&keying));
+    walk.go(&Event::FactsChanged, None, Some(&keying));
+    let account = again(login(), SignIn::Login(Login::Idle { failed: None }));
+    walk.go(&Event::PickMethod(login()), None, Some(&account));
+    walk.go(&Event::FactsChanged, None, Some(&account));
+    walk.go(&Event::PickMethod(key()), None, Some(&keying));
+    let save = Effect::SaveKey {
+        auth: "openai".to_owned(),
+    };
+    let saving = again(key(), SignIn::Saving);
+    walk.go(&Event::Continue, Some(&save), Some(&saving));
+    walk.go(
+        &key_answered("openai", Ok(())),
+        Some(&Effect::ReadModels),
+        Some(&unlisted),
+    );
+    walk.facts.models = Models::Listed(models());
+    let listed = openai_models("gpt-5.5", Save::Idle);
+    walk.go(&Event::FactsChanged, None, Some(&listed));
+    walk.go(&Event::Back, None, Some(&providers()));
+}
+
 /// A failed install can be tried again; once rho is there, a provider
 /// already signed in skips signing in.
 #[test]
@@ -802,11 +857,7 @@ fn an_install_retries_then_skips_a_signed_in_provider() {
     walk.go(
         &Event::Continue,
         None,
-        Some(&choosing(
-            Scope::Provider("openai".to_owned()),
-            None,
-            Save::Idle,
-        )),
+        Some(&choosing(reached(openai(), key()), None, Save::Idle)),
     );
 }
 
@@ -850,12 +901,15 @@ fn a_server_connects_at_its_address_and_lists_its_models() {
         )),
     );
     walk.go(&Event::Continue, Some(&connect), Some(&connecting));
-    walk.facts.models = vec![model("openai", "gpt-5.5"), model("ollama", "llama3.2")];
+    walk.facts.models = Models::Listed(vec![
+        model("openai", "gpt-5.5"),
+        model("ollama", "llama3.2"),
+    ]);
     walk.go(
         &Event::EndpointAnswered(Ok(())),
         None,
         Some(&choosing(
-            Scope::Provider("ollama".to_owned()),
+            reached(ollama(), ollama_key()),
             Some(model("ollama", "llama3.2")),
             Save::Idle,
         )),
@@ -867,7 +921,7 @@ fn a_server_connects_at_its_address_and_lists_its_models() {
 #[test]
 fn a_pick_the_list_dropped_goes() {
     let mut walk = Walk::start(Facts {
-        models: models(),
+        models: Models::Listed(models()),
         ..fresh(Place::Local)
     });
     walk.go(
@@ -888,7 +942,7 @@ fn a_pick_the_list_dropped_goes() {
             Save::Idle,
         )),
     );
-    walk.facts.models.retain(|m| m.provider() != "openai");
+    walk.facts.models = Models::Listed(vec![model("anthropic", "claude-opus")]);
     walk.go(
         &Event::FactsChanged,
         None,

@@ -26,14 +26,14 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     presentation, Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus,
-    HookTools, HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
+    HookTools, HookTrust, HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
 };
 
 use super::report_read::{Placeholder, ReportRead};
 use super::{context::status_line, message};
 use crate::design::space;
 use crate::{
-    configured::{event_name, trust_hint, warning_line},
+    configured::{event_name, warning_line},
     design::{Pill as _, TOOL},
     machines::MachineId,
     workspaces::tilde,
@@ -86,7 +86,7 @@ pub(super) struct HooksSurface {
     reads: ReportRead<Read>,
     /// The daemon and session the latest read asked, which Reload asks.
     target: Option<(Daemon, SessionId)>,
-    /// The session's machine, for how to trust its projects' hooks.
+    /// The session's machine, whose Rho may be too old for the report.
     machine: MachineId,
     /// The hooks shown open, by their id and status: rho lists an edited
     /// hook twice under its id.
@@ -327,30 +327,40 @@ impl HooksSurface {
                 .small(),
             )
         });
-        let place = if self.machine.is_local() {
-            "rho-ui's environment"
-        } else {
-            "the login environment on the session's machine"
-        };
         let skipped = read.report.skipped_untrusted.as_ref().map(|file| {
-            let hint = trust_hint(
-                place,
-                "RHO_TRUST_PROJECT_HOOKS",
-                "every project's hooks file",
-            );
             let error = file
                 .error
                 .as_ref()
                 .map_or_else(String::new, |error| format!(" It can't be loaded: {error}"));
-            let text = format!(
-                "The session doesn't trust its project's hooks. To trust them, {hint}{error}"
-            );
-            tested(
-                "hooks-untrusted",
-                Alert::warning("hooks-untrusted-alert", text)
-                    .title(format!("Skipped {}", tilde(&file.path, home)))
-                    .small(),
-            )
+            let trusted = self
+                .target
+                .as_ref()
+                .is_some_and(|(daemon, _)| daemon.hook_trust() == HookTrust::Trusted);
+            let why = if trusted {
+                "The session opened without trusting its project's hooks. They load when it is \
+                 opened again."
+            } else {
+                "The session doesn't trust its project's hooks."
+            };
+            let alert = Alert::warning("hooks-untrusted-alert", format!("{why}{error}"))
+                .title(format!("Skipped {}", tilde(&file.path, home)))
+                .small();
+            v_flex()
+                .gap(space::PART)
+                .child(tested("hooks-untrusted", alert))
+                .children((!trusted).then(|| {
+                    // In a row, so it keeps its own width.
+                    h_flex().child(
+                        Button::new("hooks-trust")
+                            .outline()
+                            .with_size(TOOL)
+                            .label("Trust hooks…")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::OpenHookTrust), cx);
+                            }),
+                    )
+                }))
+                .into_any_element()
         });
         invalid.into_iter().chain(skipped)
     }

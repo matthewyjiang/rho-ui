@@ -1,15 +1,18 @@
-//! An opt-in upload peer. Acknowledges chunks without keeping file data.
+//! An opt-in upload peer. Checks chunks' order and digests without keeping
+//! file data.
 
 use std::collections::HashMap;
 
 use rho_protocol::{
     methods::{
         UploadAbortParams, UploadAbortResponse, UploadBeginParams, UploadBeginResponse,
-        UploadFinishParams, UploadFinishResponse, UploadId, UploadWriteParams, UploadWriteResponse,
-        UploadedAttachment,
+        UploadBudget, UploadDigest, UploadFinishParams, UploadFinishResponse, UploadId,
+        UploadLimit, UploadWriteParams, UploadWriteResponse, UploadedAttachment,
     },
     Caller, ErrorCode, HostPath, RpcError, UploadService,
 };
+
+use sha2::{Digest as _, Sha256};
 
 use super::{hold, service::Fake, Answers, FakeDaemon};
 
@@ -19,7 +22,15 @@ pub(super) struct Uploads {
     pub(super) lose_prompt_reply: bool,
     pub(super) looked_up: bool,
     sessions: Vec<String>,
-    active: HashMap<UploadId, Vec<UploadedAttachment>>,
+    session_bytes: Option<u64>,
+    active: HashMap<UploadId, Vec<Receiving>>,
+}
+
+#[derive(Debug)]
+struct Receiving {
+    file: UploadedAttachment,
+    received: u64,
+    hash: Sha256,
 }
 
 impl FakeDaemon {
@@ -30,6 +41,24 @@ impl FakeDaemon {
             .uploads
             .as_ref()
             .map_or_else(Vec::new, |uploads| uploads.sessions.clone())
+    }
+
+    /// How many uploads are neither finished nor given up.
+    pub fn open_uploads(&self) -> usize {
+        self.service
+            .lock()
+            .uploads
+            .as_ref()
+            .map_or(0, |uploads| uploads.active.len())
+    }
+
+    /// Refuse a batch of more than `bytes`, as a session's budget does.
+    pub fn limit_uploads(&self, bytes: u64) {
+        self.service
+            .lock()
+            .uploads
+            .get_or_insert_default()
+            .session_bytes = Some(bytes);
     }
 
     /// Return an ambiguous error after accepting the next prompt.
@@ -73,6 +102,12 @@ impl UploadService for Fake {
     ) -> Result<UploadBeginResponse, RpcError> {
         let mut state = self.lock();
         let uploads = state.uploads.as_mut().ok_or_else(refused)?;
+        let asked = params.files.iter().map(|file| file.bytes).sum();
+        if let Some(limit) = uploads.session_bytes.filter(|limit| asked > *limit) {
+            let name = UploadBudget::SessionBytes;
+            let limit = UploadLimit::Exceeded { name, asked, limit };
+            return Err(refused().with_data(serde_json::json!(limit)));
+        }
         uploads.next += 1;
         uploads.sessions.push(params.session.as_str().to_owned());
         let upload = UploadId::try_from(format!("00000000-0000-0000-0000-{:012x}", uploads.next))
@@ -86,7 +121,12 @@ impl UploadService for Fake {
                     .extension
                     .map_or_else(String::new, |ext| format!(".{ext}"));
                 let path = format!(r"C:\Rho UI\{}\{i}{suffix}", uploads.next);
-                UploadedAttachment::new(HostPath::new(path), file.bytes).map_err(|_| refused())
+                let file = UploadedAttachment::new(HostPath::new(path), file.bytes);
+                file.map_err(|_| refused()).map(|file| Receiving {
+                    file,
+                    received: 0,
+                    hash: Sha256::new(),
+                })
             })
             .collect::<Result<_, _>>()?;
         uploads.active.insert(upload.clone(), files);
@@ -101,9 +141,18 @@ impl UploadService for Fake {
         _: Caller,
         params: UploadWriteParams,
     ) -> Result<UploadWriteResponse, RpcError> {
-        let bytes = u64::try_from(params.data.as_bytes().len()).map_err(|_| refused())?;
+        let data = params.data.as_bytes();
+        let bytes = u64::try_from(data.len()).map_err(|_| refused())?;
+        let mut state = self.lock();
+        let file = (state.uploads.as_mut())
+            .and_then(|uploads| uploads.active.get_mut(&params.upload))
+            .and_then(|files| files.get_mut(usize::try_from(params.file).ok()?))
+            .filter(|file| file.received == params.offset)
+            .ok_or_else(refused)?;
+        file.received += bytes;
+        file.hash.update(data);
         Ok(UploadWriteResponse {
-            next_offset: params.offset + bytes,
+            next_offset: file.received,
         })
     }
 
@@ -120,6 +169,12 @@ impl UploadService for Fake {
             .as_mut()
             .and_then(|u| u.active.remove(&params.upload))
             .ok_or_else(refused)?;
+        let sent =
+            |file: &Receiving| UploadDigest::from(<[u8; 32]>::from(file.hash.clone().finalize()));
+        if !files.iter().map(sent).eq(params.sha256) {
+            return Err(refused());
+        }
+        let files = files.into_iter().map(|receiving| receiving.file).collect();
         Ok(UploadFinishResponse { files })
     }
 

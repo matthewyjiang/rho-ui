@@ -28,13 +28,7 @@
 //! card holds it either way ([`InputCardEvent::Hold`]), so it waits for
 //! them.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    path::Path,
-    rc::Rc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use web_time::SystemTime;
 
@@ -63,10 +57,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
+    div, relative, rems, AnyElement, App, AppContext as _, Autocapitalize, Context, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
+    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, Task, TextInputAction, Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions,
@@ -75,6 +69,8 @@ use rho_ui_core::{
 
 use crate::{
     design::{problem_line, space, Pill as _, TOOL},
+    in_view::InView,
+    keys,
     path_links::PathLinks,
     sign_in,
     workspaces::tilde,
@@ -90,15 +86,6 @@ const TICK: Duration = Duration::from_secs(1);
 /// transcript 30 px, cutting its last line; 55% keeps the prompt and the
 /// line under it there, and at 100% shows five of a question's choices.
 pub(crate) const CARD_MAX_SHARE: f32 = 0.55;
-
-/// Room left around a control the keyboard scrolls into view, for Kit's
-/// focus ring, which it draws 3 px outside the control (its private
-/// `FOCUS_RING_WIDTH`, to check when Kit changes); the middle clips it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Kit draws the ring in pixels, whatever the UI scale"
-)]
-const RING_ROOM: Pixels = gpui_kit::px(4.);
 
 /// The narrowest a card's text box gets beside its buttons, in rems: 192
 /// px at 100%, room for a short reason or a pasted key's first characters.
@@ -140,7 +127,8 @@ enum Body {
     Questions {
         state: Entity<QuestionnaireState>,
         minimized: bool,
-        last_answer: Option<FocusHandle>,
+        /// The answer that last had the keyboard.
+        last_answer: Option<(Control, FocusHandle)>,
         decline: InputChoice,
     },
     Secret {
@@ -194,7 +182,10 @@ pub(crate) struct InputCard {
     links: Entity<PathLinks>,
     /// The folder a command to approve runs in, with home as `~`.
     folder: Option<SharedString>,
-    middle: Middle,
+    /// The card's middle, which scrolls between its header and its answers.
+    middle: InView<Control>,
+    /// The middle's height in the last frame.
+    middle_height: Pixels,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
     /// An approval takes the keyboard here.
     focus_handle: FocusHandle,
@@ -226,7 +217,7 @@ impl InputCard {
         let body = match request.form() {
             Form::Choices { choices, text } => {
                 let text = text.as_ref().map(|text| {
-                    let state = cx.new(|cx| InputState::new(window, cx).placeholder(text.hint));
+                    let state = cx.new(|cx| own_text(text.hint, window, cx));
                     subscriptions.push(cx.subscribe_in(
                         &state,
                         window,
@@ -255,20 +246,13 @@ impl InputCard {
                         // The next question starts at the top.
                         QuestionnaireEvent::CurrentItemChanged { .. } => {
                             this.remember_answer(None);
-                            this.middle.scroll.set_offset(Point::default());
+                            this.middle.scroll_to_top();
                             cx.notify();
                         }
                         _ => {}
                     },
                 ));
-                for (control, focus) in answer_focus(&state, questions, cx) {
-                    subscriptions.push(cx.on_focus(&focus, window, move |this, window, cx| {
-                        this.remember_answer(window.focused(cx));
-                        if this.middle.reveal(&control) {
-                            cx.notify();
-                        }
-                    }));
-                }
+                subscriptions.extend(follow_answers(&state, questions, window, cx));
                 Body::Questions {
                     state,
                     minimized: false,
@@ -311,7 +295,8 @@ impl InputCard {
             prose,
             links,
             folder,
-            middle: Middle::default(),
+            middle: InView::default(),
+            middle_height: Pixels::ZERO,
             focus_handle: cx.focus_handle(),
             toggle_focus: cx.focus_handle(),
             sending: false,
@@ -375,8 +360,13 @@ impl InputCard {
 
     /// Moves the keyboard into the card: to the current question, or its
     /// choice the agent marked, or a secret's box, or else the card itself,
-    /// from which Tab goes to the first answer.
+    /// from which Tab goes to the first answer, and which has it after a tap
+    /// in a page ([`keys::raises_keyboard`]).
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        if keys::raises_keyboard(window, cx) {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
         let state = match &self.body {
             Body::Questions {
                 state,
@@ -539,9 +529,25 @@ impl InputCard {
         }
     }
 
-    fn remember_answer(&mut self, focus: Option<FocusHandle>) {
+    fn remember_answer(&mut self, answer: Option<(Control, FocusHandle)>) {
         if let Body::Questions { last_answer, .. } = &mut self.body {
-            *last_answer = focus;
+            *last_answer = answer;
+        }
+    }
+
+    /// Keeps the answer with the keyboard in view as the middle loses
+    /// height, as when a phone's own keyboard rises over the page.
+    fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
+        let before = std::mem::replace(&mut self.middle_height, height);
+        let Body::Questions {
+            last_answer: Some((control, focus)),
+            ..
+        } = &self.body
+        else {
+            return;
+        };
+        if height < before && focus.is_focused(window) && self.middle.reveal(control) {
+            cx.notify();
         }
     }
 
@@ -557,7 +563,7 @@ impl InputCard {
         *minimized = !*minimized;
         if *minimized {
             window.focus(&self.toggle_focus, cx);
-        } else if let Some(answer) = last_answer {
+        } else if let Some((_, answer)) = last_answer {
             window.focus(answer, cx);
         } else {
             self.focus(window, cx);
@@ -941,10 +947,14 @@ impl InputCard {
     /// `parts` in the card's middle, which scrolls when the card has less
     /// room than they take, between the header and the answers, which stay
     /// put. It is Kit's `overflow_y_scrollbar` taken apart, as that keeps
-    /// its scroll handle to itself, and [`Middle::reveal`] needs it. The
+    /// its scroll handle to itself, and [`InView::reveal`] needs it. The
     /// scrollbar rides on a wrapper: on the scrolled part, it would scroll
     /// away.
-    fn render_middle(&self, parts: Vec<AnyElement>) -> Option<AnyElement> {
+    fn render_middle(
+        &self,
+        parts: Vec<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
         if parts.is_empty() {
             return None;
         }
@@ -957,8 +967,20 @@ impl InputCard {
             .px_3()
             .gap(space::SIBLING)
             .children(parts);
+        let (card, height) = (cx.entity().downgrade(), self.middle_height);
         Some(
             div()
+                .on_prepaint(move |bounds, window, cx| {
+                    if bounds.size.height != height {
+                        // Once the frame is drawn, so where each answer is
+                        // now is known.
+                        window.defer(cx, move |window, cx| {
+                            let _ = card.update(cx, |this, cx| {
+                                this.middle_resized(bounds.size.height, window, cx);
+                            });
+                        });
+                    }
+                })
                 .id("input-card-body")
                 .relative()
                 .flex()
@@ -976,6 +998,19 @@ impl InputCard {
 fn folder(request: &InputRequest, home: Option<&Path>) -> Option<SharedString> {
     let folder = request.subject()?.folder.as_deref()?;
     Some(tilde(folder, home).into())
+}
+
+/// The box for the user's own words in place of a choice, which Enter sends.
+fn own_text(
+    hint: &'static str,
+    window: &mut Window,
+    cx: &mut Context<'_, InputState>,
+) -> InputState {
+    InputState::new(window, cx)
+        .placeholder(hint)
+        .autocorrect(true)
+        .autocapitalize(Autocapitalize::Sentences)
+        .input_action(TextInputAction::Send)
 }
 
 /// The Markdown the user reads to answer `request`: why the agent asks, or
@@ -1009,52 +1044,25 @@ impl Control {
     }
 }
 
-/// The card's middle, which scrolls between its header and its answers,
-/// and where each control in it was last drawn, so the one that takes the
-/// keyboard scrolls into view.
-#[derive(Default)]
-struct Middle {
-    scroll: ScrollHandle,
-    /// The bounds of each control in the last frame.
-    drawn: Rc<RefCell<HashMap<Control, Bounds<Pixels>>>>,
-}
-
-impl Middle {
-    /// The element that holds `control`, noting where it is drawn.
-    fn holder(&self, control: Control) -> Stateful<Div> {
-        let drawn = Rc::clone(&self.drawn);
-        let id = control.element_id();
-        div()
-            .on_prepaint(move |bounds, _, _| {
-                drawn.borrow_mut().insert(control, bounds);
+/// Remembers and shows whichever answer to `questions` takes the keyboard.
+fn follow_answers(
+    state: &Entity<QuestionnaireState>,
+    questions: &Questions,
+    window: &mut Window,
+    cx: &mut Context<'_, InputCard>,
+) -> Vec<Subscription> {
+    answer_focus(state, questions, cx)
+        .into_iter()
+        .map(|(control, focus)| {
+            let answer = focus.clone();
+            cx.on_focus(&focus, window, move |this, _, cx| {
+                this.remember_answer(Some((control.clone(), answer.clone())));
+                if this.middle.reveal(&control) {
+                    cx.notify();
+                }
             })
-            .id(id)
-    }
-
-    /// Scrolls the least that shows `control` whole with room for its
-    /// focus ring, or its top if it is taller than the middle. Says
-    /// whether it scrolled.
-    fn reveal(&self, control: &Control) -> bool {
-        let Some(control) = self.drawn.borrow().get(control).copied() else {
-            return false;
-        };
-        let shown = self.scroll.bounds();
-        let shown = Bounds::from_corners(
-            gpui_kit::point(shown.left(), shown.top() + RING_ROOM),
-            gpui_kit::point(shown.right(), shown.bottom() - RING_ROOM),
-        );
-        let mut offset = self.scroll.offset();
-        if control.top() < shown.top() || control.size.height > shown.size.height {
-            offset.y += shown.top() - control.top();
-        } else if control.bottom() > shown.bottom() {
-            offset.y -= control.bottom() - shown.bottom();
-        } else {
-            return false;
-        }
-        // GPUI keeps the offset within the content as it lays it out.
-        self.scroll.set_offset(offset);
-        true
-    }
+        })
+        .collect()
 }
 
 /// Each control that answers `questions`, a choice or a box for the
@@ -1099,7 +1107,7 @@ fn render_question(
     state: &Entity<QuestionnaireState>,
     question: &Question,
     text: Pixels,
-    middle: &Middle,
+    middle: &InView<Control>,
     cx: &App,
 ) -> QuestionnaireItem {
     let item = SharedString::from(question.id.clone());
@@ -1130,7 +1138,8 @@ fn render_question(
             .clone()
             .map(|description| div().text_color(muted).child(description));
         let control = Control::Choice(item.clone(), choice.value.clone().into());
-        middle.holder(control).test_support().w_full().child(
+        let holder = div().id(control.element_id());
+        middle.note(holder, control).test_support().w_full().child(
             // Kit's text column is a flex item as wide as its
             // unwrapped text; letting it shrink wraps a long
             // description instead of spilling out of the card.
@@ -1172,8 +1181,9 @@ fn render_question(
             let input = QuestionnaireInput::new(state, item.clone())
                 .with_size(Size::Medium)
                 .pl(text * CHOICE_INSET);
-            let holder = middle.holder(Control::Other(item.clone()));
-            this.child(holder.test_support().child(input))
+            let control = Control::Other(item.clone());
+            let holder = div().id(control.element_id()).test_support();
+            this.child(middle.note(holder, control).child(input))
         })
         .child(QuestionnaireError::new(state, item))
 }
@@ -1296,7 +1306,7 @@ impl Render for InputCard {
             .capture_key_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .child(pinned(self.render_header(cx).into_any_element()))
-            .children(self.render_middle(parts))
+            .children(self.render_middle(parts, cx))
             .children(self.render_timeout(cx).map(pinned))
             .children(actions.map(pinned))
     }
@@ -1380,7 +1390,9 @@ fn item(question: &Question, window: &mut Window, cx: &mut App) -> Questionnaire
         let picked = picked.and_then(|suggestion| suggestion.own.clone());
         let marked = marked.and_then(|suggestion| suggestion.own.as_deref());
         let state = cx.new(|cx| {
-            let state = InputState::new(window, cx);
+            let state = InputState::new(window, cx)
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences);
             match (picked, marked) {
                 (Some(own), _) => state.placeholder(placeholder).default_value(own),
                 (None, Some(own)) => state.placeholder(format!("Suggested: {own}")),

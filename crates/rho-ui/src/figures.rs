@@ -18,7 +18,7 @@ use gpui_kit::component::text::{
 use gpui_kit::component::{h_flex, ActiveTheme as _, Theme};
 use gpui_kit::{base::TestSupportExt as _, InteractiveElement as _};
 
-use crate::pele;
+use crate::{decoded, pele};
 use gpui_kit::{
     div, img, px, size, AnyElement, App, Hsla, Image, ImageFormat, IntoElement, ParentElement as _,
     Pixels, Rgba, SharedString, Size, Styled as _, Window,
@@ -159,7 +159,7 @@ fn byte(channel: f32) -> u8 {
 /// A block figure, centered, at its own size or scaled down to fit its
 /// text's column, keeping its proportions. `id` names its row, the
 /// column's width; the figure in it is `picture`.
-fn block(id: SharedString, drawn: Drawn) -> AnyElement {
+fn block(id: SharedString, drawn: &Drawn) -> AnyElement {
     let Size { width, height } = drawn.size;
     h_flex()
         .id(id)
@@ -174,7 +174,7 @@ fn block(id: SharedString, drawn: Drawn) -> AnyElement {
                 .w_full()
                 .max_w(width)
                 .aspect_ratio(width / height)
-                .child(img(drawn.image).size_full()),
+                .child(img(decoded::source(&drawn.image)).size_full()),
         )
         .into_any_element()
 }
@@ -279,7 +279,7 @@ impl MarkdownPlugin for Diagrams {
             })
         });
         match drawn {
-            Some(drawn) => block(figure_id("diagram", node), drawn),
+            Some(drawn) => block(figure_id("diagram", node), &drawn),
             None => div().into_any_element(),
         }
     }
@@ -475,7 +475,7 @@ impl MarkdownPlugin for DisplayMath {
         let theme = cx.theme();
         let ink = Ink::new(theme.foreground, theme.font_size * MATH_SCALE);
         match node.data::<Formula>().and_then(|formula| formula.draw(ink)) {
-            Some((drawn, _)) => block(figure_id("formula", node), drawn),
+            Some((drawn, _)) => block(figure_id("formula", node), &drawn),
             None => div().into_any_element(),
         }
     }
@@ -518,7 +518,7 @@ impl MarkdownPlugin for InlineMath {
         let ink = Ink::new(context.text_style().color, context.font_size() * MATH_SCALE);
         let (drawn, baseline) = node.data::<Formula>()?.draw(ink)?;
         let Size { width, height } = drawn.size;
-        let image = img(drawn.image).w(width).h(height);
+        let image = img(decoded::source(&drawn.image)).w(width).h(height);
         Some(InlineElement::new(image).with_baseline(baseline))
     }
 }

@@ -8,6 +8,7 @@
 //! runs as `sh -s` there.
 
 mod heartbeat;
+pub mod settings;
 mod state;
 mod stream;
 pub mod wire;
@@ -19,7 +20,7 @@ use futures::future::{pending, select, Either};
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 use tokio::sync::watch;
 
-pub use self::state::{SharedState, StateDone, StateWriter};
+pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER};
 pub(crate) use self::stream::WsStream;
 use self::ws::{Frame, Unopened};
 use crate::{

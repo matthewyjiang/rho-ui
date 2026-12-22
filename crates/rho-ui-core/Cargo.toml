@@ -39,6 +39,12 @@ ssh = ["dep:gethostname", "dep:ring", "dep:russh"]
 # With `keychain`, `Keychain::memory`: a keychain in memory.
 test-support = ["local", "dep:image", "dep:portable-pty", "dep:tempfile", "tokio/time"]
 
+# The daemon behind the browser test's page.
+[[example]]
+name = "browser-test-daemon"
+path = "../../tests/browser/daemon.rs"
+required-features = ["test-support"]
+
 [dependencies]
 # rho versions: whether a rho-ui release is newer than this one and the Rho
 # it needs (`release.rs`), and whether a daemon serves a report read-only
@@ -76,6 +82,10 @@ rho-protocol.workspace = true
 # enumerated properties (`surface/build.rs`).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Checks a selected file's bytes against those read for its upload, and in a
+# browser, digests an upload (`daemon/page_upload.rs`). Same as rho-protocol;
+# the web build has it already, under ratex-svg.
+sha2 = "0.11"
 similar = "2"
 # Splits an MCP server's command line into its arguments, and joins them
 # back, for Settings' form (`mcp_draft.rs`). Already in the lock, under
@@ -99,8 +109,6 @@ tokio = { version = "1.36", features = ["io-util", "macros", "sync"] }
 tempfile = { version = "3", optional = true }
 # File reads off the caller and socket threads, on the pool GPUI already uses.
 blocking = "1"
-# Check the selection sample against bytes read for upload. Same as rho-protocol.
-sha2 = "0.11"
 # This machine's hostname, for the `%l`, `%L` and `%C` tokens of an ssh
 # config's `IdentityFile` (`ssh/config.rs`). Already in the lock, under GPUI.
 gethostname = { version = "1", optional = true }
@@ -171,7 +179,7 @@ secret-service = { version = "5.2", default-features = false, features = ["crypt
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "MessageEvent", "RequestCache", "RequestInit", "Response", "WebSocket", "Window"] }
+web-sys = { version = "0.3", features = ["BinaryType", "Blob", "CloseEvent", "Event", "File", "MessageEvent", "RequestCache", "RequestInit", "Response", "WebSocket", "Window"] }
 
 # `build.rs` names the cfgs `ssh`, `local`, `keychain` and `lan_trust`.
 # Already in the lock.

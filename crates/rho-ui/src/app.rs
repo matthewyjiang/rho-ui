@@ -70,12 +70,15 @@ mod links;
 pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
+#[cfg(any(target_family = "wasm", test))]
+mod reload;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
 mod server_notice;
 mod side_chat;
 mod unsaved;
 mod unsent;
+pub(crate) mod views;
 
 use attention::Attention;
 
@@ -531,6 +534,8 @@ struct OpenSession {
     /// [`RhoApp::sync_following`]). Following it again waits for it, so the
     /// daemon can't take the attach first and then end it.
     let_go: Option<Task<()>>,
+    /// Higher the later it was last shown ([`RhoApp::drop_views`]).
+    last_shown: u64,
     _subscriptions: [Subscription; 2],
 }
 
@@ -597,13 +602,14 @@ pub(crate) struct RhoApp {
     /// the sides the user held open ([`window_fit`]).
     row: Option<f32>,
     /// Sessions opened in this run, with the subagents' opened under them.
-    /// Each keeps its view for the rest of the run, so switching back to
-    /// one shows it at once; only its deletion, a reread, or the end of its
-    /// connection drops it. Once one is off screen with nothing under way,
-    /// the app stops following it in its daemon (see
+    /// Those shown last keep their view, so switching back to one shows it
+    /// at once ([`views`]); its deletion, a reread, or the end of its
+    /// connection drops it too. Once one is off screen with nothing under
+    /// way, the app stops following it in its daemon (see
     /// [`Self::sync_following`]). Lookups by ID scan: the list grows only
     /// as the user opens sessions by hand.
     sessions: Vec<OpenSession>,
+    views: views::Views,
     /// The draft on screen, if any, those left with a message, the one
     /// left last at the end, and those whose discard can be undone. An
     /// empty draft goes once it is left.
@@ -625,7 +631,7 @@ pub(crate) struct RhoApp {
     over_focus: FocusHandle,
     _subscriptions: [Subscription; 5],
     _onboarding: [Subscription; 2],
-    _window: [Subscription; 6],
+    _window: [Subscription; 7],
 }
 
 /// Acts on what `machines` asks of a daemon, returning that subscription
@@ -739,6 +745,7 @@ impl RhoApp {
             panel,
             row: None,
             sessions: Vec::new(),
+            views: views::Views::default(),
             drafts: Vec::new(),
             unsent: unsent::Saving::default(),
             pane: Pane::Empty,
@@ -758,7 +765,10 @@ impl RhoApp {
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
         };
-        Self::answer_notifications(window, cx);
+        app.answer_notifications(window, cx);
+        // A page can open behind another, and nothing says so later.
+        #[cfg(target_family = "wasm")]
+        app.focus_changed(Focus::of(window), cx);
         app.sync_machines(window, cx);
         app.resume(window, cx);
         app
@@ -1086,6 +1096,8 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let info = daemon.info();
+        // Before any request opens a session.
+        cx.global::<Settings>().give_hook_trust(machine, daemon);
         // Its open sessions follow first: reattach's tasks are spawned
         // first, and the foreground executor runs them, sending their
         // attaches, before the requests below. Asked after those, an
@@ -1309,6 +1321,7 @@ impl RhoApp {
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_jobs(machine, active, &jobs.children, cx);
         });
+        self.prs.update(cx, |prs, cx| prs.work_changed(machine, cx));
         self.sessions_changed(machine, cx);
         true
     }
@@ -1394,10 +1407,7 @@ impl RhoApp {
         if shown {
             self.replace_pane(Pane::Empty, window, cx);
         }
-        #[cfg(not(target_family = "wasm"))]
         let moved = self.move_uploads(machine, window, cx);
-        #[cfg(target_family = "wasm")]
-        let moved: Vec<SessionKey> = Vec::new();
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
         // Once dropped: a save while a session is open keeps its message.
         for id in &moved {
@@ -1416,7 +1426,6 @@ impl RhoApp {
 
     /// Moves each message with files here, unsent in a session on
     /// `machine`, to a draft on this one. Returns the sessions it left.
-    #[cfg(not(target_family = "wasm"))]
     fn move_uploads(
         &mut self,
         machine: &MachineId,
@@ -1638,6 +1647,15 @@ impl RhoApp {
     /// Opens Settings over the window, with rho's own settings on each
     /// machine.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.open_settings_at(settings_view::Start::FirstPage, window, cx);
+    }
+
+    fn open_settings_at(
+        &mut self,
+        start: settings_view::Start,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.close_limits(window, cx);
         self.uncover(window, cx);
         let app = settings_view::AppState {
@@ -1667,7 +1685,7 @@ impl RhoApp {
                 })
             },
         };
-        settings_view::open(app, window, cx);
+        settings_view::open(app, start, window, cx);
     }
 
     /// The machine of the session or draft on screen, which Settings shows
@@ -2045,6 +2063,7 @@ impl RhoApp {
     ) {
         self.forget_session(id, window, cx);
         self.forget_unsent(id);
+        self.views.forget(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
         self.refresh_sessions(&id.machine, cx);
@@ -2417,7 +2436,6 @@ impl RhoApp {
 
     /// A discarded first session or removed machine can't own the message
     /// any more. Don't create another session until the person sends again.
-    #[cfg(not(target_family = "wasm"))]
     fn recover_upload(
         &mut self,
         composer: Entity<ComposerState>,
@@ -2532,7 +2550,6 @@ impl RhoApp {
     ) {
         self.drop_discarded(machine, window, cx);
         let gone = self.drafts_on(machine, cx);
-        #[cfg(not(target_family = "wasm"))]
         for draft in &gone {
             if let Some(prompt) = draft.read(cx).recoverable(cx) {
                 self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
@@ -2746,6 +2763,9 @@ impl RhoApp {
         let opening = self.opening(draft.read(cx), /*first*/ None, cx);
         let restored = draft.read(cx).restored_settings();
         let draft = draft.downgrade();
+        // Read before the request goes: a change on its way reads as
+        // outdated, and the draft opens another.
+        let hook_trust = daemon.hook_trust();
         cx.spawn_in(window, async move |this, cx| {
             let opened = match opening.open(&daemon, &cwd.path).await {
                 Ok((setup, dir)) => {
@@ -2769,7 +2789,8 @@ impl RhoApp {
                         this.opened_in(&opening, &machine, &dir, cx);
                         let id = SessionKey::new(machine.clone(), session.id().clone());
                         let daemon = daemon.clone();
-                        draft.update(cx, |draft, cx| draft.open(daemon, session, dir, window, cx));
+                        let opened = (session, hook_trust);
+                        draft.update(cx, |draft, cx| draft.open(daemon, opened, dir, window, cx));
                         Some(id)
                     }
                     Err(error) => {
@@ -2808,7 +2829,6 @@ impl RhoApp {
         if !self.is_current(&id.machine, epoch) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         let missing = matches!(attached, Err(DaemonError::SessionMissing(_)));
         let followed = attached.is_ok();
         if let Some(draft) = self.draft_with(id, cx) {
@@ -2820,7 +2840,6 @@ impl RhoApp {
             if followed && matches!(&self.pane, Pane::Session(active) if *active == view) {
                 self.remember_session(cx);
             }
-            #[cfg(not(target_family = "wasm"))]
             if let Some(cwd) = view.read(cx).lost_first_session().filter(|_| missing) {
                 if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
                     let shown = matches!(&self.pane,Pane::Session(active) if *active==view);
@@ -3213,21 +3232,22 @@ impl RhoApp {
     /// Follows the session on screen again if the app let it go, and lets
     /// go of each one off screen that can go (see
     /// [`SessionView::can_let_go`]), so its daemon can unload it. One let go
-    /// keeps its view, and its sidebar row follows the daemon's jobs until
-    /// the view catches up again. Reopening a session from its daemon took
-    /// 115 to 310 ms for saved sessions of 12 to 68 MB on a local rho 3.3
-    /// daemon, while keeping four of those loaded held about 300 MB of the
+    /// keeps its view while it is among the last shown ([`views`]), and
+    /// its sidebar row follows the daemon's jobs until the view catches
+    /// up again. Reopening a session from its daemon took 115 to 310 ms
+    /// for saved sessions of 12 to 68 MB on a local rho 3.3 daemon,
+    /// while keeping four of those loaded held about 300 MB of the
     /// daemon's memory, and a session it holds can't be opened in rho's
     /// terminal UI.
     fn sync_following(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let shown = match &self.pane {
-            Pane::Session(view) => Some(view),
+            Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
         };
         let mut follow = None;
         let mut let_go = Vec::new();
         for (ix, open) in self.sessions.iter().enumerate() {
-            match (&open.let_go, shown == Some(&open.view)) {
+            match (&open.let_go, shown.as_ref() == Some(&open.view)) {
                 (Some(_), true) => follow = Some(open.id.clone()),
                 (None, false) if open.view.read(cx).can_let_go() => {
                     if let Some((daemon, _)) = self
@@ -3255,6 +3275,7 @@ impl RhoApp {
         if let Some(id) = follow {
             self.reattach(&id, window, cx);
         }
+        self.drop_views(shown.as_ref(), cx);
     }
 
     /// Shows `pane` in the main area and puts the keyboard in it. Gone to
@@ -3430,8 +3451,9 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// Puts the keyboard in the main pane's composer, unless a dialog such
-    /// as settings is open: it keeps the keyboard until it closes.
+    /// Puts the keyboard in the main pane's composer, or after a tap in a
+    /// page, on its view ([`crate::keys::field_or_view`]), unless a dialog such as
+    /// settings is open: it keeps the keyboard until it closes.
     fn focus_pane(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) || self.keep_in_side(window, cx) {
             return;
@@ -3441,11 +3463,24 @@ impl RhoApp {
             return;
         }
         let handle = match &self.pane {
-            Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
-            Pane::Session(view) => view.read(cx).focus_target(cx),
+            Pane::Draft(view) => view.read(cx).focus_target(window, cx),
+            Pane::Session(view) => view.read(cx).focus_target(window, cx),
             Pane::Empty => self.focus_handle.clone(),
         };
         window.focus(&handle, cx);
+    }
+
+    /// Puts the keyboard in the main pane's composer, however it was asked
+    /// for.
+    fn focus_prompt(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let composer = match &self.pane {
+            Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
+            Pane::Session(view) => view.read(cx).composer_focus_handle(cx),
+            Pane::Empty => return,
+        };
+        if !window.has_active_dialog(cx) {
+            window.focus(&composer, cx);
+        }
     }
 
     /// Puts the keyboard on the main pane's view but in none of its fields,
@@ -3560,9 +3595,9 @@ impl RhoApp {
                     self.not_connected(&id.machine, "Couldn't open the session", window, cx);
                     return;
                 }
-                let typed = open
-                    .view
-                    .update(cx, |view, cx| view.take_message(window, cx));
+                let view = open.view.clone();
+                let typed = view.update(cx, |view, cx| view.take_message(window, cx));
+                self.keep_place(id.clone(), &view, cx);
                 self.forget_session(&id, window, cx);
                 Some(typed)
             }
@@ -3731,6 +3766,7 @@ impl RhoApp {
             // One that couldn't be observed, or whose events stopped as its
             // run ended, is read afresh, unless the user may follow it up.
             Some(view) if view.read(cx).opens_afresh() => {
+                self.keep_place(id.clone(), &view, cx);
                 self.forget_session(&id, window, cx);
             }
             Some(view) => {
@@ -3882,6 +3918,7 @@ impl RhoApp {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
         }
+        self.take_up(&id, &view, cx);
         self.sessions.push_mut(OpenSession {
             id,
             follow: Rc::new(()),
@@ -3891,6 +3928,7 @@ impl RhoApp {
             draft: None,
             view,
             let_go: None,
+            last_shown: 0,
             _subscriptions: [subscription, typed],
         })
     }
@@ -3958,10 +3996,14 @@ impl RhoApp {
     }
 
     /// What the app follows of its window and the global settings.
-    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 6] {
+    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 7] {
         // What the settings said at start, once the window can show it.
         cx.defer_in(window, Self::tell_unsaved);
+        window_fit::fit_notices(window, cx);
         [
+            cx.observe_window_bounds(window, |_, window, cx| {
+                window_fit::fit_notices(window, cx);
+            }),
             // With the system appearance, follow the desktop from light
             // to dark and back.
             cx.observe_window_appearance(window, |_, _, cx| {
@@ -3970,9 +4012,18 @@ impl RhoApp {
                     settings.apply(cx);
                 }
             }),
-            // Machines added, removed or changed in the settings.
+            // Machines added, removed or changed in the settings, and trust
+            // in projects' hooks, which another app may have changed.
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                // First, as it lets go of the daemon of a machine that moved.
                 this.sync_machines(window, cx);
+                for connection in &this.connections {
+                    if let Some(daemon) = &connection.daemon {
+                        cx.global::<Settings>()
+                            .give_hook_trust(&connection.machine, daemon);
+                    }
+                }
+                this.configured.update(cx, Configured::follow_hook_trust);
                 this.tell_unsaved(window, cx);
             }),
             // The UI scale sets the top row's height, which the traffic
@@ -3980,7 +4031,7 @@ impl RhoApp {
             cx.observe_global_in::<Settings>(window, |_, window, cx| {
                 window_chrome::place_traffic_lights(window, cx);
             }),
-            // Pull requests wait while the window is unfocused, and
+            // Pull requests mostly wait while the window is unfocused, and
             // notifications are sent only then.
             cx.observe_window_activation(window, |this, window, cx| {
                 let focus = Focus::of(window);
@@ -4309,6 +4360,9 @@ impl RhoApp {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {
+                this.open_settings_at(settings_view::Start::HookTrust, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
             }))
@@ -4423,7 +4477,7 @@ impl Render for RhoApp {
             .when(self.has_prompt(cx), |root| {
                 root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
                     this.uncover(window, cx);
-                    this.focus_pane(window, cx);
+                    this.focus_prompt(window, cx);
                 }))
             });
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();

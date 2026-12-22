@@ -26,9 +26,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{link_machines, Daemon, Grant, LinkError, LinkSide, MeshError};
 
@@ -115,7 +115,7 @@ pub(super) fn open(
         dialog
     });
     let confirm = (!picking).then(|| content.read(cx).confirm.clone());
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let content_now = content.read(cx);
         let title = content_now.title(&content_now.mesh(cx), cx);
         let content = content.clone();
@@ -411,7 +411,6 @@ impl Render for LinkDialog {
                     )
                     .child(opened_on(confirm, &self.confirm, window, cx)),
             )
-            .min_w(rems(20.))
     }
 }
 

@@ -7,19 +7,22 @@
 //! machine, as `rho-ui serve` shares it. The look applies to GPUI Kit's
 //! theme; the app follows the machines.
 
+use std::fmt::Display;
 #[cfg(not(target_family = "wasm"))]
 use std::io;
-use std::{fmt::Write as _, path::PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
-use rho_ui_core::server::{
-    wire::{SettingsFile, StateWrite},
-    StateWriter,
-};
-use rho_ui_core::{BridgeAddress, LocalNetwork};
+#[cfg(not(target_family = "wasm"))]
+use rho_ui_core::server::settings::{with_changes, without_late_trust};
+use rho_ui_core::server::wire::SettingsFile;
+#[cfg(target_family = "wasm")]
+use rho_ui_core::server::{wire::StateWrite, StateWriter, NO_SERVER};
+use rho_ui_core::{BridgeAddress, Daemon, HookTrust, LocalNetwork};
 
 use crate::{
     attention::Call,
@@ -27,8 +30,12 @@ use crate::{
     keys::mac_keys,
     machine_icon::MachineIcon,
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
-    store, themes,
+    themes,
 };
+
+/// Why nothing is saved without a config folder.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const NO_FOLDER: &str = "found no config folder (set HOME)";
 
 /// The UI font when none is set: the system's own on macOS and Windows.
 /// Linux has no one system font, and a browser has only the fonts the page
@@ -378,10 +385,15 @@ pub(crate) struct Settings {
     pub(crate) local_clone_folder: String,
     /// This machine's forge CLIs' programs; see [`CliPaths`].
     pub(crate) local_cli: CliPaths,
+    /// Whether this machine's sessions trust their projects' hooks.
+    pub(crate) local_hook_trust: HookTrust,
     /// The remote machines, in the order added.
     pub(crate) machines: Vec<RemoteMachine>,
     /// Where [`Self::save`] writes.
     saved: Saved,
+    /// [`Self::to_text`] as last loaded or saved: what changed since is all
+    /// that a save writes, as other apps share the file.
+    written: String,
     /// Why changes last only until rho-ui closes, as "couldn't read …",
     /// while they do: the settings file can't be read, or the last write
     /// of it failed. The app says so.
@@ -391,21 +403,15 @@ pub(crate) struct Settings {
 /// Where [`Settings::save`] writes.
 #[derive(Clone, Debug, Default)]
 enum Saved {
-    /// Nowhere: changes last until rho-ui quits (tests, and a file that
-    /// couldn't be read).
+    /// Nowhere: changes last until rho-ui quits, and projects' hooks aren't
+    /// trusted (tests, and a file that couldn't be read).
     #[default]
     Nowhere,
     /// The settings file.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a browser has no files")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     File(PathBuf),
     /// In a browser, the settings file on the server's machine.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only a browser shares them")
-    )]
+    #[cfg(target_family = "wasm")]
     Server(StateWriter),
 }
 
@@ -428,8 +434,10 @@ impl Default for Settings {
             local_icon: None,
             local_clone_folder: String::new(),
             local_cli: CliPaths::default(),
+            local_hook_trust: HookTrust::default(),
             machines: Vec::new(),
             saved: Saved::Nowhere,
+            written: String::new(),
             unsaved: None,
         }
     }
@@ -462,10 +470,7 @@ impl Settings {
     /// Reads the settings file; see [`Self::load_from`].
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn load() -> Self {
-        Self::file().map_or_else(
-            || Self::unreadable("found no config folder (set HOME)"),
-            Self::load_from,
-        )
+        Self::file().map_or_else(|| Self::unreadable(NO_FOLDER), Self::load_from)
     }
 
     /// Reads the settings file at `path`. A missing file, or a value it
@@ -474,41 +479,63 @@ impl Settings {
     /// only until the app quits.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn load_from(path: PathBuf) -> Self {
-        match read(&path) {
-            SettingsFile::Missing => Self {
-                saved: Saved::File(path),
-                ..Self::default()
-            },
-            SettingsFile::Text { text } => Self {
-                saved: Saved::File(path),
-                ..parse(&text)
-            },
-            SettingsFile::Unreadable { why } => Self::unreadable(why),
+        let file = read(&path);
+        Self::from_file(file, Saved::File(path))
+    }
+
+    /// The settings `file` holds, to save to `saved`.
+    fn from_file(file: SettingsFile, saved: Saved) -> Self {
+        let loaded = match file {
+            SettingsFile::Missing => Self::default(),
+            SettingsFile::Text { text } => parse(&text),
+            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        };
+        Self {
+            saved,
+            written: loaded.to_text(),
+            ..loaded
         }
     }
 
     /// The defaults, in place of settings that can't be read, because of
     /// `why`, and aren't written over.
-    fn unreadable(why: impl Into<SharedString>) -> Self {
+    pub(crate) fn unreadable(why: impl Into<SharedString>) -> Self {
         Self {
             unsaved: Some(why.into()),
             ..Self::default()
         }
     }
 
-    /// Writes the settings file. A write that fails leaves why in
-    /// [`Self::unsaved`], until one lands.
+    /// Writes what changed to the settings file. A write that fails leaves
+    /// why in [`Self::unsaved`], until one lands, which brings its changes
+    /// along.
     fn save(&mut self) {
+        let text = self.to_text();
         match &self.saved {
             Saved::Nowhere => {}
+            #[cfg(not(target_family = "wasm"))]
             Saved::File(path) => {
-                self.unsaved = store::write_atomic(path, &self.to_text())
-                    .err()
-                    .map(|error| format!("couldn't write {}: {error}", path.display()).into());
+                let written = write_changes(path, &self.written, &text);
+                self.unsaved = written.err().map(Into::into);
+                self.written = if self.unsaved.is_none() {
+                    text
+                } else {
+                    without_late_trust(&self.written, &text)
+                };
             }
-            Saved::Server(writer) => writer.write(StateWrite::Settings {
-                text: self.to_text(),
-            }),
+            #[cfg(target_family = "wasm")]
+            Saved::Server(writer) => {
+                let was = std::mem::replace(&mut self.written, text.clone());
+                let sent = writer.write(StateWrite::Settings {
+                    was: Some(was),
+                    text,
+                    // The writer numbers them.
+                    number: 0,
+                });
+                if !sent {
+                    self.unsaved = Some(NO_SERVER.into());
+                }
+            }
         }
     }
 
@@ -517,15 +544,27 @@ impl Settings {
     /// defaults, as [`Self::load`] does.
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
-        let loaded = match file {
-            SettingsFile::Missing => Self::default(),
-            SettingsFile::Text { text } => parse(&text),
-            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        Self::from_file(file, Saved::Server(writer))
+    }
+
+    /// Whether the page changed a setting after the `heard` changes that
+    /// news of the settings knows of ([`StateWriter::wrote_since`]).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn wrote_since(&self, heard: u64) -> bool {
+        matches!(&self.saved, Saved::Server(writer) if writer.wrote_since(heard))
+    }
+
+    /// Shows the settings file's `text`, which another app changed.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn take_over(text: String, cx: &mut App) {
+        let current = cx.global::<Self>();
+        let new = Self {
+            temporary_streaming: current.temporary_streaming,
+            unsaved: current.unsaved.clone(),
+            ..Self::from_file(SettingsFile::Text { text }, current.saved.clone())
         };
-        writer.loaded(loaded.to_text());
-        Self {
-            saved: Saved::Server(writer),
-            ..loaded
+        if new.written != current.written {
+            new.apply(cx);
         }
     }
 
@@ -584,6 +623,105 @@ impl Settings {
         }
     }
 
+    /// Whether the user chose to have `machine`'s sessions trust their
+    /// projects' hooks. The environment they run in may say otherwise:
+    /// [`rho_ui_core::Daemon::hook_trust`].
+    pub(crate) fn hook_trust(&self, machine: &MachineId) -> HookTrust {
+        if machine.is_local() {
+            return self.local_hook_trust;
+        }
+        self.machine(machine.as_str())
+            .map_or_else(HookTrust::default, |remote| remote.hook_trust)
+    }
+
+    /// Chooses whether `machine`'s sessions trust their projects' hooks.
+    pub(crate) fn set_hook_trust(&mut self, machine: &MachineId, trust: HookTrust) {
+        if machine.is_local() {
+            self.local_hook_trust = trust;
+        } else if let Some(remote) = self.machine_mut(machine.as_str()) {
+            remote.hook_trust = trust;
+        }
+    }
+
+    /// Has the sessions `daemon` opens on `machine` from now on trust their
+    /// projects' hooks as the user chose, for as long as
+    /// [`Self::hook_trust_now`] does.
+    pub(crate) fn give_hook_trust(&self, machine: &MachineId, daemon: &Daemon) {
+        let (settings, machine) = (self.clone(), machine.clone());
+        daemon.set_hook_trust(move || settings.hook_trust_now(&machine));
+    }
+
+    /// [`Self::hook_trust`], unless the settings file doesn't say so now:
+    /// another app may have taken it back since. A file that is gone or
+    /// can't be read gives none.
+    fn hook_trust_now(&self, machine: &MachineId) -> HookTrust {
+        if self.hook_trust(machine) == HookTrust::Untrusted {
+            return HookTrust::Untrusted;
+        }
+        self.trust_in_file()
+            .is_some_and(|text| self.is_trusted_in(&parse(&text), machine))
+            .into()
+    }
+
+    /// The settings file as it is now, or in a browser its lines that say
+    /// where projects' hooks are trusted; `None` if that can't be known.
+    fn trust_in_file(&self) -> Option<String> {
+        match &self.saved {
+            Saved::Nowhere => None,
+            #[cfg(not(target_family = "wasm"))]
+            Saved::File(path) => match read(path) {
+                SettingsFile::Text { text } => Some(text),
+                SettingsFile::Missing => Some(String::new()),
+                SettingsFile::Unreadable { .. } => None,
+            },
+            #[cfg(target_family = "wasm")]
+            Saved::Server(writer) => writer.hook_trust(),
+        }
+    }
+
+    /// Whether `file` trusts projects' hooks on `machine`, meaning the one
+    /// that has the same address here: another app may have moved the ID to
+    /// another machine.
+    fn is_trusted_in(&self, file: &Self, machine: &MachineId) -> bool {
+        let address = |settings: &Self| {
+            let remote = settings.machine(machine.as_str())?;
+            Some(remote.reach.address().to_owned())
+        };
+        file.hook_trust(machine) == HookTrust::Trusted && address(file) == address(self)
+    }
+
+    /// Forgets the trust in projects' hooks that the settings file's `text`
+    /// no longer has: another app took it back. It counts as not written
+    /// either, so trusting them here again is a change to save.
+    fn drop_hook_trust(&mut self, text: &str) {
+        let file = parse(text);
+        let machines = self.machines.iter().map(RemoteMachine::id);
+        for machine in machines.chain([MachineId::local()]).collect::<Vec<_>>() {
+            if self.is_trusted_in(&file, &machine) {
+                continue;
+            }
+            self.set_hook_trust(&machine, HookTrust::Untrusted);
+            let place = if machine.is_local() {
+                machine.to_string()
+            } else {
+                format!("machine.{machine}")
+            };
+            let trusts = format!("{place}.trust_project_hooks = true");
+            let lines = self.written.lines().filter(|line| *line != trusts);
+            self.written = lines.flat_map(|line| [line, "\n"]).collect();
+        }
+    }
+
+    /// Shows trust in projects' hooks as the server says the settings file
+    /// has it now ([`Self::hook_trust_now`]), also while a dialog keeps
+    /// [`Self::take_over`] waiting.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn show_hook_trust(cx: &mut App) {
+        let settings = cx.global::<Self>().clone();
+        cx.set_global(settings);
+        cx.refresh_windows();
+    }
+
     /// The icon `machine` shows: the one chosen, else its default.
     pub(crate) fn icon(&self, machine: &MachineId) -> MachineIcon {
         let chosen = if machine.is_local() {
@@ -608,58 +746,59 @@ impl Settings {
     /// each of this machine's CLIs with a program set, and for each remote
     /// machine `machine.<id>.label`, how it is reached (`.ssh` and `.rho`,
     /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
-    /// `local.icon` and `machine.<id>.icon` once one is chosen.
+    /// `local.icon` and `machine.<id>.icon` once one is chosen, and
+    /// `local.trust_project_hooks` and `machine.<id>.trust_project_hooks`
+    /// while on.
     fn to_text(&self) -> String {
-        let mut text = format!(
-            "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\nsend_key = {}\noutput_streaming = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
-            self.appearance.name(),
-            self.light_theme,
-            self.dark_theme,
-            self.ui_scale.percent(),
-            self.smooth_scroll.name(),
-            self.send_key.name(),
-            self.streaming.name(),
-            self.notifications.name(),
-            self.ui_font,
-            self.code_font,
-            self.warn_other_builds,
-            self.local_label,
-            self.local_clone_folder,
-        );
-        // Writing to a String can't fail.
+        let mut text = String::new();
+        let mut line = |key: &str, value: &dyn Display| write_line(&mut text, key, value);
+        line("appearance", &self.appearance.name());
+        line("light_theme", &self.light_theme);
+        line("dark_theme", &self.dark_theme);
+        line("ui_scale", &self.ui_scale.percent());
+        line("smooth_scroll", &self.smooth_scroll.name());
+        line("send_key", &self.send_key.name());
+        line("output_streaming", &self.streaming.name());
+        line("notifications", &self.notifications.name());
+        line("ui_font", &self.ui_font);
+        line("code_font", &self.code_font);
+        line("warn_other_builds", &self.warn_other_builds);
+        line("local.label", &self.local_label);
+        line("local.clone_folder", &self.local_clone_folder);
         if let Some(icon) = self.local_icon {
-            let _ = writeln!(text, "local.icon = {}", icon.name());
+            line("local.icon", &icon.name());
+        }
+        if self.local_hook_trust == HookTrust::Trusted {
+            line("local.trust_project_hooks", &true);
         }
         for (cli, path) in self.local_cli.iter() {
-            let _ = writeln!(text, "local.{} = {path}", cli.program());
+            line(&format!("local.{}", cli.program()), &path);
         }
         for machine in &self.machines {
-            let id = &machine.id;
-            let (label, folder) = (&machine.label, &machine.clone_folder);
-            // Writing to a String can't fail.
-            let _ = writeln!(text, "machine.{id}.label = {label}");
-            let _ = match &machine.reach {
+            let mut line = |field: &str, value: &dyn Display| {
+                line(&format!("machine.{}.{field}", machine.id), value);
+            };
+            line("label", &machine.label);
+            match &machine.reach {
                 Reach::Ssh { host, rho } => {
-                    write!(
-                        text,
-                        "machine.{id}.ssh = {host}\nmachine.{id}.rho = {rho}\n"
-                    )
+                    line("ssh", host);
+                    line("rho", rho);
                 }
                 Reach::Bridge { address, trusted } => {
                     let trusted: Vec<String> = trusted.iter().map(ToString::to_string).collect();
-                    write!(
-                        text,
-                        "machine.{id}.bridge = {address}\nmachine.{id}.trusted = {}\n",
-                        trusted.join("; ")
-                    )
+                    line("bridge", address);
+                    line("trusted", &trusted.join("; "));
                 }
-            };
-            let _ = writeln!(text, "machine.{id}.clone_folder = {folder}");
+            }
+            line("clone_folder", &machine.clone_folder);
             if let Some(icon) = machine.icon {
-                let _ = writeln!(text, "machine.{id}.icon = {}", icon.name());
+                line("icon", &icon.name());
+            }
+            if machine.hook_trust == HookTrust::Trusted {
+                line("trust_project_hooks", &true);
             }
             for (cli, path) in machine.cli.iter() {
-                let _ = writeln!(text, "machine.{id}.{} = {path}", cli.program());
+                line(cli.program(), &path);
             }
         }
         text
@@ -740,6 +879,18 @@ pub(crate) fn font_families(cx: &App) -> Vec<String> {
 /// [`Settings::unsaved`].
 pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let mut settings = cx.global::<Settings>().clone();
+    // First, so that trusting projects' hooks again is a change. A page
+    // waits for what the server says of its last one, which this would undo.
+    #[cfg(target_family = "wasm")]
+    let trust = match &settings.saved {
+        Saved::Server(writer) => writer.settled_hook_trust(),
+        Saved::Nowhere => None,
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let trust = settings.trust_in_file();
+    if let Some(text) = trust {
+        settings.drop_hook_trust(&text);
+    }
     change(&mut settings);
     settings.save();
     settings.apply(cx);
@@ -756,6 +907,54 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
             why: format!("couldn't read {}: {error}", path.display()),
         },
     }
+}
+
+/// Writes to the settings file at `path` what an app changed in its own
+/// settings, from `was` to `now`. One that can't be read isn't written
+/// over.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    let _lock = lock(path);
+    let file = match read(path) {
+        SettingsFile::Missing => String::new(),
+        SettingsFile::Text { text } => text,
+        SettingsFile::Unreadable { why } => return Err(why),
+    };
+    write_file(path, &with_changes(&file, was, now))
+}
+
+/// Writes `text` over the settings file at `path`, for `rho-ui serve`,
+/// which is Unix only.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(unix)]
+pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let _lock = lock(path);
+    write_file(path, text)
+}
+
+/// Keeps other apps from writing the settings file at `path` until the lock
+/// is dropped, so none writes over what it didn't read. Where the system
+/// can't lock, there is none. Another file has it, as each write replaces
+/// the settings file.
+#[cfg(not(target_family = "wasm"))]
+fn lock(path: &std::path::Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(path.parent()?);
+    let lock = std::fs::File::create(path.with_extension("lock")).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_file(path: &std::path::Path, text: &str) -> Result<(), String> {
+    crate::store::write_atomic(path, text)
+        .map_err(|error| format!("couldn't write {}: {error}", path.display()))
 }
 
 /// Reads `key = value` lines. Unknown keys and bad values are skipped. A
@@ -814,6 +1013,7 @@ fn parse(text: &str) -> Settings {
             }
             "local.label" if !value.is_empty() => settings.local_label = value.to_owned().into(),
             "local.icon" => settings.local_icon = MachineIcon::from_name(value),
+            "local.trust_project_hooks" => settings.local_hook_trust = (value == "true").into(),
             "local.clone_folder" => value.clone_into(&mut settings.local_clone_folder),
             key => {
                 if let Some(cli) = key.strip_prefix("local.").and_then(ForgeCli::from_program) {
@@ -854,6 +1054,7 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
     match (field, &mut machine.reach) {
         ("label", _) => value.clone_into(&mut machine.label),
         ("icon", _) => machine.icon = MachineIcon::from_name(value),
+        ("trust_project_hooks", _) => machine.hook_trust = (value == "true").into(),
         ("clone_folder", _) => value.clone_into(&mut machine.clone_folder),
         ("ssh", Reach::Ssh { host, .. }) if !value.is_empty() => value.clone_into(host),
         ("rho", Reach::Ssh { rho, .. }) if !value.is_empty() => value.clone_into(rho),
@@ -877,6 +1078,16 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
         }
     }
     true
+}
+
+/// Adds the line that sets `key` to `value`, without control characters: a
+/// machine's name or a folder can come from another machine, and a line
+/// break in it would start a setting of its own.
+fn write_line(text: &mut String, key: &str, value: &dyn Display) {
+    let value = value.to_string();
+    let shown = value.chars().filter(|c| !c.is_control());
+    text.extend(key.chars().chain(" = ".chars()).chain(shown));
+    text.push('\n');
 }
 
 #[cfg(test)]
@@ -925,6 +1136,57 @@ mod tests {
         assert_eq!(parse(&settings.to_text()).streaming(), Streaming::Live);
     }
 
+    /// Trust counts only while the settings file gives it to the machine at
+    /// the address this app has for it, wherever another app moved its ID;
+    /// an app that couldn't read the file at its start gives none.
+    #[test]
+    fn trust_in_projects_hooks_is_the_settings_files_now() {
+        use HookTrust::{Trusted, Untrusted};
+        const TRUSTING: &str = "local.trust_project_hooks = true\n\
+                                machine.box.bridge = ws://127.0.0.1:8766\n\
+                                machine.box.trust_project_hooks = true\n";
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("settings");
+        std::fs::write(&path, TRUSTING).expect("a settings file");
+        let mut settings = Settings::load_from(path.clone());
+        let machines = [MachineId::local(), MachineId::remote("box")];
+        let now = |settings: &Settings| machines.clone().map(|it| settings.hook_trust_now(&it));
+        assert_eq!(now(&settings), [Trusted; 2]);
+        let moved = TRUSTING.replace("8766", "9000");
+        std::fs::write(&path, &moved).expect("another app's change");
+        assert_eq!(now(&settings), [Trusted, Untrusted]);
+        for gone in ["", "local.trust_project_hooks = false\n"] {
+            std::fs::write(&path, gone).expect("another app's change");
+            assert_eq!(now(&settings), [Untrusted; 2]);
+        }
+        std::fs::remove_file(&path).expect("the settings file");
+        assert_eq!(now(&settings), [Untrusted; 2]);
+
+        std::fs::write(&path, b"\xff").expect("a file that can't be read");
+        assert_eq!(now(&settings), [Untrusted; 2]);
+        settings = Settings::load_from(path);
+        settings.set_hook_trust(&MachineId::local(), Trusted);
+        assert_eq!(now(&settings), [Untrusted; 2]);
+    }
+
+    /// A renamed machine's Rho answers the name it kept.
+    #[test]
+    fn a_machines_name_sets_nothing_else() {
+        let mut machine = RemoteMachine::new("box");
+        machine.label = "box\nlocal.label = other\nui_scale = 125".to_owned();
+        let settings = Settings {
+            machines: vec![machine],
+            ..Settings::default()
+        };
+        let read = parse(&settings.to_text());
+        assert_eq!(read.local_label, LOCAL);
+        assert_eq!(read.ui_scale, UiScale::default());
+        assert_eq!(
+            read.machines[0].label,
+            "boxlocal.label = otherui_scale = 125"
+        );
+    }
+
     #[test]
     fn machines_survive_a_save_in_the_order_added() {
         let mut settings = Settings {
@@ -936,6 +1198,7 @@ mod tests {
             local_label: "laptop".into(),
             local_icon: Some(MachineIcon::Desktop),
             local_clone_folder: "~/code".to_owned(),
+            local_hook_trust: HookTrust::Trusted,
             ..Settings::default()
         };
         settings
@@ -949,6 +1212,7 @@ mod tests {
         };
         workstation.clone_folder = "/scratch/me".to_owned();
         workstation.icon = Some(MachineIcon::Gpu);
+        workstation.hook_trust = HookTrust::Trusted;
         workstation
             .cli
             .set(ForgeCli::Gh, "~/.local/bin/gh".to_owned());
@@ -979,6 +1243,7 @@ mod tests {
         assert_eq!(read.local_icon, Some(MachineIcon::Desktop));
         assert_eq!(read.local_clone_folder, "~/code");
         assert_eq!(read.local_cli, settings.local_cli);
+        assert_eq!(read.local_hook_trust, HookTrust::Trusted);
         assert_eq!(read.machines[1].shown_label(), "me@node0.example.edu");
         assert!(
             parse("machine.local.label = x\nmachine.-x.rho = y\n")

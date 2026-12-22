@@ -1,14 +1,16 @@
-//! The page's hooks: a group with Add hook… and each hooks file, the
-//! user's and the project's, saying whether it loads and, when it doesn't,
-//! why; then a group per event, in the order a session meets
-//! them, of the hooks that run on it. Each hook of a file its rho reads
-//! (`rho/hooks/config/get`) has a switch and a menu to edit or remove it
-//! ([`row`]); the dialog that adds and edits one is [`edit`], and the
-//! user's file as text is [`file`].
+//! The page's hooks: a group with the switch that trusts projects'
+//! ([`trust`]), Add hook… and each hooks file, the user's and the
+//! project's, saying whether it loads and, when it doesn't, why; then a
+//! group per event, in the order a session meets them, of the hooks that
+//! run on it. Each hook of a file its rho reads (`rho/hooks/config/get`)
+//! has a switch and a menu to edit or remove it ([`row`]); the dialog that
+//! adds and edits one is [`edit`], and the user's file as text is
+//! [`file`].
 
 mod edit;
 mod file;
 mod row;
+pub(super) mod trust;
 
 use std::path::Path;
 
@@ -105,9 +107,10 @@ fn heading(event: HookEvent) -> &'static str {
 pub(super) fn hooks_groups(
     listed: &Answer<HooksListResponse>,
     page: &HooksPage<'_>,
+    trust: Option<SettingItem>,
     cx: &App,
 ) -> Vec<Section> {
-    let group = Section::named("Hooks");
+    let group = Section::named("Hooks").items(trust);
     if let Some(item) = unlisted(listed, "hooks", page.shown) {
         return vec![group.item(item)];
     }
@@ -195,6 +198,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
             (machine.clone(), configured.clone(), file_title.clone());
         h_flex()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .justify_between()
             .child(status_mark(
                 "hooks-file-user".into(),

@@ -69,11 +69,22 @@ pub(super) struct History {
     /// Where the transcript goes once the replay the last select set off
     /// has caught up: the select replaced every row it drew.
     land: Option<Viewport>,
+    /// Where the user left the view dropped before this one, until the
+    /// session's rows are there ([`SessionView::take_place`]).
+    pub(super) left: Option<Viewport>,
     /// What the last move left to say, above the composer.
     notice: Option<Notice>,
     /// What each prompt's message on the current path can do, by the
     /// message's ID, as the tree last read says ([`marks_of`]).
     marks: Rc<HashMap<String, Marks>>,
+}
+
+impl History {
+    /// Whether no move is on its way, and none left something to say or
+    /// undo.
+    pub(super) fn is_settled(&self) -> bool {
+        !matches!(self.phase, Phase::Moving) && self.notice.is_none() && self.land.is_none()
+    }
 }
 
 /// The session's tree, as far as the view knows it.
@@ -120,6 +131,7 @@ impl Default for History {
             stale: true,
             phase: Phase::Idle,
             land: None,
+            left: None,
             notice: None,
             marks: Rc::default(),
         }
@@ -768,9 +780,18 @@ impl SessionView {
     /// Puts the transcript where the last select asked, once its replay has
     /// caught up and the rows are drawn again.
     pub(super) fn land_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(viewport) = self.history.land.take() else {
-            return;
-        };
+        if let Some(viewport) = self.history.land.take() {
+            self.land_at(viewport, window, cx);
+        }
+    }
+
+    /// Puts the transcript at `viewport`, once its row is loaded.
+    pub(super) fn land_at(
+        &mut self,
+        viewport: Viewport,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(viewport) = self.seek_landing(viewport, window, cx) {
             self.transcript
                 .restore_viewport(viewport, self.session.entries(), cx);
