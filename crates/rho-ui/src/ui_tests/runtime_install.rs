@@ -227,7 +227,15 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     ui.act(|window, cx| window.press("enter", cx));
     ui.fake().release(Answers::RuntimeInstalls);
     ui.wait_until("Claude Code's models", |window, _, _| offers_models(window));
-    ui.act(|window, cx| window.input(" opus", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.frame();
+    ui.act(|window, cx| {
+        assert!(
+            is_visible(window, "config-panel-content"),
+            "Enter meant for the button picks nothing"
+        );
+        window.input(" opus", cx);
+    });
     ui.wait_until("the search has the keyboard", |window, _, _| {
         is_visible(window, OPUS) && !is_visible(window, "model-claude-code/sonnet")
     });
@@ -262,22 +270,28 @@ fn what_an_install_cannot_fix_says_why() {
     shoot_sizes(&mut ui, "needs-node");
 }
 
-/// A connection lost mid-install fails nothing: the install goes on, and a
-/// picker left open shows what the next connection's list says of it.
+/// A connection lost mid-install fails nothing: the install ends without
+/// it, and a picker left open shows what the next connection's list says,
+/// though the session resumes there with nothing replayed.
+#[cfg(unix)]
 #[test]
 fn a_connection_lost_mid_install_is_no_failure() {
-    let mut ui = without_adapter("runtime-install-dropped", FakeInstall::Works);
-    open_session(&mut ui);
-    search_claude(&mut ui);
-    ui.fake().hold(Answers::RuntimeInstalls);
-    ui.click(INSTALL);
-    ui.wait_for_daemon("the install", |fake| {
-        fake.waiting(Answers::RuntimeInstalls) == 1
+    let (_dir, remote, sshd, mut ui) =
+        reconnect::open_old_on_box("runtime-install-dropped", Script::default());
+    remote.lose_claude_code(FakeInstall::Works);
+    remote.hold(Answers::RuntimeInstalls);
+    ui.wait_until("the session settings, open to change", |window, _, _| {
+        is_usable(window, "config-panel")
     });
-    let hellos = ui.fake().hellos();
-    ui.fake().restart();
-    ui.wait_for_daemon("the next connection", |fake| fake.hellos() > hellos);
+    search_claude(&mut ui);
+    ui.click(INSTALL);
+    ui.wait_until("the install", |_, _, _| {
+        remote.waiting(Answers::RuntimeInstalls) == 1
+    });
+    sshd.stall();
+    remote.release(Answers::RuntimeInstalls);
     ui.wait_until("Claude Code's models, no reopening", |window, _, _| {
         offers_models(window)
     });
+    assert_eq!(remote.tails("old"), 1, "it resumed rather than replayed");
 }

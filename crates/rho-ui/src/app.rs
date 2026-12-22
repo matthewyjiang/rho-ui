@@ -1920,10 +1920,10 @@ impl RhoApp {
                     return;
                 }
             }
-            let follow = this.update(cx, |this, cx| {
+            let follow = this.update_in(cx, |this, window, cx| {
                 let open = this.following(&attempt)?;
                 open.view
-                    .update(cx, |view, cx| view.reattach(daemon.clone(), cx))
+                    .update(cx, |view, cx| view.reattach(daemon.clone(), window, cx))
             });
             let Ok(Some(follow)) = follow else {
                 return;

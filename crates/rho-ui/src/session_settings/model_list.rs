@@ -289,6 +289,8 @@ enum Tone {
     State,
     /// Something the user started that failed.
     Failure,
+    /// What it printed, which the list shows on request.
+    Output,
 }
 
 /// The rows of one runtime, under its heading; an untitled section for
@@ -511,7 +513,7 @@ impl Catalog {
 /// Why this machine can't run the runtime of `info`, if it can't: the
 /// daemon's reason, or where the daemon can install what is missing, the
 /// row that does, with why the last of `attempts` at it failed over it and
-/// what the installer printed under it.
+/// what the installer printed under it ([`Tone::Output`]).
 fn unavailable_rows(info: &RuntimeInfo, attempts: &[(Runtime, Attempt)]) -> Vec<Row> {
     let Some(why) = info.unavailable() else {
         return Vec::new();
@@ -528,10 +530,7 @@ fn unavailable_rows(info: &RuntimeInfo, attempts: &[(Runtime, Attempt)]) -> Vec<
         Some(Attempt::Failed(failure)) => Some(failure.clone()),
         Some(Attempt::Running) | None => None,
     };
-    let (why, output) = failure.map_or((None, None), |failure| {
-        let output = failure.output.filter(|_| failure.shows_output);
-        (Some(failure.why), output)
-    });
+    let (why, output) = failure.map_or((None, None), |failure| (Some(failure.why), failure.output));
     let offer = Row::Install(Offer {
         runtime,
         command: command.to_owned().into(),
@@ -540,7 +539,7 @@ fn unavailable_rows(info: &RuntimeInfo, attempts: &[(Runtime, Attempt)]) -> Vec<
     why.map(|why| Row::Reason(why, Tone::Failure))
         .into_iter()
         .chain([offer])
-        .chain(output.map(|output| Row::Reason(output, Tone::State)))
+        .chain(output.map(|output| Row::Reason(output, Tone::Output)))
         .collect()
 }
 
@@ -1143,7 +1142,7 @@ fn reason_item(
                 .text_size(REASON_TEXT)
                 .line_height(REASON_LEADING)
                 .text_color(match tone {
-                    Tone::State => theme.muted_foreground,
+                    Tone::State | Tone::Output => theme.muted_foreground,
                     Tone::Failure => theme.danger,
                 })
                 .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
@@ -1297,6 +1296,8 @@ pub(super) struct ModelList {
     providers: Vec<SharedString>,
     /// The focus of the button that installs a runtime's program.
     install_focus: FocusHandle,
+    /// Whether it shows what a failed install printed.
+    shows_output: bool,
 }
 
 impl ModelList {
@@ -1317,6 +1318,7 @@ impl ModelList {
             dragged: None,
             providers: Vec::new(),
             install_focus: cx.focus_handle(),
+            shows_output: false,
         };
         list.show(window, cx);
         list
@@ -1353,7 +1355,13 @@ impl ModelList {
             (Some(_), true) => Browse::Dragging,
             (None, true) => Browse::AsLeft,
         };
-        let sections = self.wrap.lines(search(&self.sections, &self.query), cx);
+        let mut sections = search(&self.sections, &self.query);
+        if !self.shows_output {
+            for section in &mut sections {
+                (section.rows).retain(|row| !matches!(row, Row::Reason(_, Tone::Output)));
+            }
+        }
+        let sections = self.wrap.lines(sections, cx);
         self.shown = arrange(sections, browse, cx.try_global(), &self.catalog);
         if browse != Browse::Searching {
             self.providers = self
@@ -1445,6 +1453,11 @@ impl ModelList {
         })
     }
 
+    /// Whether a row that installs shows.
+    pub(super) fn installs(&self) -> bool {
+        (self.shown.iter().flatten()).any(|row| matches!(row, Row::Install(_)))
+    }
+
     /// Whether the keyboard is on the button that installs.
     pub(super) fn install_focused(&self, window: &Window) -> bool {
         self.install_focus.is_focused(window)
@@ -1457,11 +1470,10 @@ impl ModelList {
             .update(cx, |settings, cx| settings.install(runtime, cx));
     }
 
-    /// Shows or hides what a failed install of `runtime`'s program printed.
-    pub(super) fn toggle_install_output(&self, runtime: Runtime, cx: &mut App) {
-        let _ = self.settings.update(cx, |settings, cx| {
-            settings.toggle_install_output(runtime, cx);
-        });
+    /// Shows or hides what a failed install printed.
+    pub(super) fn toggle_install_output(&mut self, window: &Window, cx: &App) {
+        self.shows_output = !self.shows_output;
+        self.show(window, cx);
     }
 
     /// What Enter on the row at `ix` picks: a model's pick, and `None` for
@@ -1566,7 +1578,8 @@ impl ListDelegate for ModelList {
                 provider_item(&provider, fold, at, dragged.as_ref(), cx)
             }
             Row::Install(offer) => {
-                install_item(offer, self.catalog.availability, &self.install_focus, cx)
+                let (focus, shown) = (&self.install_focus, self.shows_output);
+                install_item(offer, self.catalog.availability, focus, shown, cx)
             }
             Row::Reason(lines, tone) => {
                 reason_item(runtime, ix.row.saturating_sub(1), lines, *tone, cx)

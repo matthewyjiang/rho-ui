@@ -58,8 +58,6 @@ pub(super) struct Failure {
     pub(super) why: SharedString,
     /// The end of what the installer printed, if anything.
     pub(super) output: Option<SharedString>,
-    /// Whether the pickers show the output.
-    pub(super) shows_output: bool,
 }
 
 impl Failure {
@@ -70,7 +68,6 @@ impl Failure {
         Self {
             why: why.trim_end().to_owned().into(),
             output: (!output.is_empty()).then(|| output.to_owned().into()),
-            shows_output: false,
         }
     }
 }
@@ -90,7 +87,7 @@ struct Shared(Entity<RuntimeInstalls>);
 
 impl Global for Shared {}
 
-/// An install on `on` started, ended or shows otherwise.
+/// An install on `on` started or ended.
 pub(super) struct InstallChanged {
     pub(super) on: Connection,
     /// The runtimes as listed after an install that worked.
@@ -143,23 +140,30 @@ impl RuntimeInstalls {
             listed: None,
         });
         cx.spawn(async move |this, cx| {
-            let ended = daemon.install_runtime(runtime).await;
-            let listed = match ended {
-                Ok(()) => Some(Fetched::read(&daemon).await),
-                Err(_) => None,
+            let ended = match daemon.install_runtime(runtime).await {
+                Ok(()) => match Fetched::read(&daemon).await {
+                    // Trying again lists them again: the install is there.
+                    Fetched::Failed(error) => Err(error),
+                    listed => Ok(listed),
+                },
+                Err(error) => Err(error),
             };
             let _ = this.update(cx, |this, cx| {
                 this.0
                     .retain(|install| !(install.runtime == runtime && install.on.is_of(&daemon)));
-                match ended {
+                let listed = match ended {
+                    Ok(listed) => Some(listed),
                     // The connection went, not the install.
-                    Ok(()) | Err(DaemonError::Closed | DaemonError::Stopping(_)) => {}
-                    Err(error) => this.0.push(Install {
-                        on: daemon.connection(),
-                        runtime,
-                        attempt: Attempt::Failed(Failure::new(&error.to_string())),
-                    }),
-                }
+                    Err(DaemonError::Closed | DaemonError::Stopping(_)) => None,
+                    Err(error) => {
+                        this.0.push(Install {
+                            on: daemon.connection(),
+                            runtime,
+                            attempt: Attempt::Failed(Failure::new(&error.to_string())),
+                        });
+                        None
+                    }
+                };
                 cx.emit(InstallChanged {
                     on: daemon.connection(),
                     listed,
@@ -167,22 +171,6 @@ impl RuntimeInstalls {
             });
         })
         .detach();
-    }
-
-    /// Shows or hides what the installer of `runtime`'s program printed.
-    pub(super) fn toggle_output(
-        &mut self,
-        runtime: Runtime,
-        daemon: &Daemon,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(Attempt::Failed(failure)) = self.attempt_mut(daemon, runtime) {
-            failure.shows_output = !failure.shows_output;
-            cx.emit(InstallChanged {
-                on: daemon.connection(),
-                listed: None,
-            });
-        }
     }
 }
 
@@ -198,11 +186,13 @@ pub(super) struct Offer {
 /// The row that installs `offer`'s runtime, on the rows' text lane. Enter
 /// on the row, which the list confirms, does as its first button does;
 /// `focus` is that button's, which keeps the keyboard as the row moves. A
-/// click counts on the buttons alone.
+/// click counts on the buttons alone. `shows_output` is whether the list
+/// shows what the installer printed.
 pub(super) fn install_item(
     offer: &Offer,
     availability: Availability,
     focus: &FocusHandle,
+    shows_output: bool,
     cx: &Context<'_, ListState<ModelList>>,
 ) -> ListItem {
     let runtime = offer.runtime;
@@ -248,9 +238,10 @@ pub(super) fn install_item(
                         .ghost()
                         .with_size(TOOL)
                         .label("Details")
-                        .aria_expanded(failure.shows_output)
-                        .on_click(cx.listener(move |list, _, _, cx| {
-                            list.delegate().toggle_install_output(runtime, cx);
+                        .aria_expanded(shows_output)
+                        .on_click(cx.listener(|list, _, window, cx| {
+                            list.delegate_mut().toggle_install_output(window, cx);
+                            cx.notify();
                         })),
                 )
             })
