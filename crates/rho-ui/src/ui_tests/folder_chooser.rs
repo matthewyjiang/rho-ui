@@ -84,6 +84,24 @@ fn unreadable(ui: &mut Harness, denied: &Locked) {
     ui.click("folder-up");
 }
 
+/// Pastes `path` with a line break, a space in the path bar, at its end: it
+/// is no part of the folder's name, though the name of `longer`, beside it,
+/// goes on with a space and a `c`. Leaves the path bar empty.
+fn paste_a_path(ui: &mut Harness, path: &Path, longer: &Path) {
+    let pasted = format!("{}\n", path.display());
+    ui.act(|window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(pasted));
+        window.press("secondary-v", cx);
+    });
+    ui.wait_until("the pasted folder", adds_path(path));
+    ui.act(|window, cx| window.input("c", cx));
+    ui.wait_until("the longer name, typed on", adds_path(longer));
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+}
+
 /// Enter on the Up button presses it, and opens no folder in `shown`. Goes
 /// back there.
 fn enter_on_up(ui: &mut Harness, shown: &Path) {
@@ -202,22 +220,8 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     });
     ui.shot("here");
 
-    // A pasted path's line break, a space in the path bar, is no part of
-    // the folder's name, though "work copy" goes on with one.
-    let pasted = format!("{}\n", work.display());
-    ui.act(|window, cx| {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(pasted));
-        window.press("secondary-v", cx);
-    });
-    ui.wait_until("work, pasted", adds_path(&work));
-    ui.act(|window, cx| window.input("c", cx));
-    ui.wait_until("work copy, typed on", adds_path(&work_copy));
-    ui.act(|window, cx| {
-        window.press("secondary-a", cx);
-        window.press("backspace", cx);
-    });
+    paste_a_path(&mut ui, &work, &work_copy);
     ui.wait_until("code again", adds_path(&code));
-
     enter_on_up(&mut ui, &code);
 
     // `no` and Tab go into notes.

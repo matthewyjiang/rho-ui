@@ -323,13 +323,9 @@ fn each_machines_fields_are_named_after_it() {
 
     // A name's words are typed one after another, and the space at its end,
     // which a pasted line break leaves, isn't saved.
+    ui.act(|window, cx| window.press("secondary-a", cx));
     for (typed, saved) in [("my ", "my"), ("mac ", "my mac")] {
-        ui.act(|window, cx| {
-            if typed == "my " {
-                window.press("secondary-a", cx);
-            }
-            window.input(typed, cx);
-        });
+        ui.act(|window, cx| window.input(typed, cx));
         ui.cx
             .update(|cx| assert_eq!(cx.global::<Settings>().local_label, saved));
     }

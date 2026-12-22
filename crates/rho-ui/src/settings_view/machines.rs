@@ -405,7 +405,7 @@ impl SettingsView {
 
     /// Shows this machine's name: the one it goes by unnamed
     /// ([`machines::local_label`]) once the field is emptied. The field keeps
-    /// the spaces trimmed off as it applies, which may come before a word.
+    /// a space typed at its end, as another word may follow.
     fn sync_local_name(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let label = machines::local_label(cx);
         self.machines.local_name.update(cx, |input, cx| {

@@ -1,6 +1,6 @@
-//! Enter in a dialog is the focused control's: it presses the button that
-//! has the keyboard, and in a field submits that field (`confirm.rs` opens
-//! every dialog so).
+//! How `confirm.rs` opens dialogs. Enter in one is the focused control's: it
+//! presses the button that has the keyboard, and in a field submits that
+//! field. A dialog opened over another dims it.
 
 use super::*;
 
@@ -72,7 +72,8 @@ fn enter_in_settings_submits_the_field_and_settings_stays() {
     configured::wait_gone(&mut ui, "settings-view");
 }
 
-/// A question over another dialog dims that one with the page.
+/// A question over another dialog dims that one with the page. GPUI Kit
+/// 1.1.0 dims only the page, so `confirm::dims_below` makes up for it.
 #[test]
 fn a_question_dims_the_dialog_below_it() {
     let mut ui = Harness::start("question-dims", Script::default());
@@ -105,12 +106,9 @@ fn brightness(ui: &mut Harness, at: gpui_kit::Point<Pixels>) -> u32 {
         .cx
         .update_window(ui.window, |_, window, _| window.scale_factor())
         .expect("window is open");
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a place inside the window"
-    )]
-    let device = |logical: Pixels| (f32::from(logical) * scale) as u32;
+    let device = |logical: Pixels| {
+        u32::try_from((logical * scale).round().to_i32()).expect("a place inside the window")
+    };
     let pixel = shot.get_pixel(device(at.x), device(at.y));
     pixel.0[..3].iter().map(|&channel| u32::from(channel)).sum()
 }

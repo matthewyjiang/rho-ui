@@ -260,9 +260,9 @@ fn scrolling_away_calls_off_a_jump_to_older_history() {
         });
         ui.settle();
     };
-    // Kit's scroller tells its observers of leaving the end, and of no
-    // scroll after it unless that draws a new row. Off the end now, and by
-    // a little below, the scroll that calls the jump off is one it doesn't.
+    // Kit tells the view when the transcript leaves the end, and not of a
+    // short scroll after that. It leaves the end first, so that the scroll
+    // below goes untold.
     wheel(&mut ui, 300.);
 
     ui.search_sidebar("walk");
@@ -289,7 +289,7 @@ fn scrolling_away_calls_off_a_jump_to_older_history() {
         })
     };
     let waiting = place(&mut ui);
-    wheel(&mut ui, -40.);
+    wheel(&mut ui, -20.);
     let away = place(&mut ui);
     assert_ne!(away, waiting, "scrolled away");
 

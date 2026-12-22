@@ -142,7 +142,10 @@ impl FolderList {
         // folders' names can say is part of it: it isn't when none goes on
         // with it, or when one is just what comes before it.
         if let Contents::Listed(listing) = &self.contents {
-            let is_name = |typed: &str| listing.subfolders.iter().any(|s| s.name == *typed);
+            let is_name = |typed: &str| {
+                let mut names = listing.subfolders.iter().map(|s| &s.name);
+                names.any(|name| folders::matches_name(name, typed))
+            };
             let typed = self.filter.trim_end();
             if self.matching().is_empty() || (is_name(typed) && !is_name(&self.filter)) {
                 let typed = typed.len();
