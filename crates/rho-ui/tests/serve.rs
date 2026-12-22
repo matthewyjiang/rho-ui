@@ -791,9 +791,10 @@ fn a_theme_one_page_adds_reaches_every_page() {
     let home = dir.path().join("home");
     let folder = home.join(".config/rho-ui/themes");
     let server = Server::start(&home);
-    let mut pages: Vec<_> = (0..2)
-        .map(|_| block_on(server.target().open_state()).expect("the state loads"))
-        .collect();
+    let proxy = Proxy::start(server.address.clone());
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let mut pages = [proxied, server.target()]
+        .map(|target| block_on(target.open_state()).expect("the state loads"));
     assert_eq!(pages[0].themes_folder.as_deref(), folder.to_str());
 
     let ink = r##"{"themes": [{"name": "Ink", "colors": {"background": "#14161c"}}]}"##;
@@ -808,9 +809,10 @@ fn a_theme_one_page_adds_reaches_every_page() {
     assert_eq!(add(ink), Ok(()));
     let refused = add(&format!("{ink} "));
     assert!(refused.is_err(), "its name is taken");
-    let first = pages[0].news.try_recv();
-    assert_eq!(first.ok(), Some(themes(ink)), "before the answer");
-    assert_eq!(block_on(pages[1].news.next()), Some(themes(ink)));
+    for page in &mut pages {
+        // A look may come while the file is written.
+        while block_on(page.news.next()).expect("news of it") != themes(ink) {}
+    }
 
     // As one from a tool that gives every file the same time.
     let ink_file = folder.join("ink.json");
@@ -824,6 +826,12 @@ fn a_theme_one_page_adds_reaches_every_page() {
         // A look may come while the file is written.
         while block_on(page.news.next()).expect("news of the edit") != themes(&edited) {}
     }
+
+    // One made while a page's connection was away is all it hears.
+    let last = ink.replace("14161c", "2c1b3a");
+    proxy.cut_during(|| std::fs::write(&ink_file, &last).expect("an edit"));
+    let news = block_on(pages[0].news.next()).expect("news of the last edit");
+    assert_eq!(news, themes(&last));
 }
 
 /// Trust in projects' hooks that a person turned off stays off, though a

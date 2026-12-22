@@ -262,9 +262,7 @@ fn write_new(folder: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
-        // A full disk may show only once it is there.
-        let written =
-            io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all());
+        let written = io::Write::write_all(&mut file, text.as_bytes());
         drop(file);
         if let Err(error) = written {
             let _ = std::fs::remove_file(&path);

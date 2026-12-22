@@ -219,10 +219,8 @@ impl Import {
 
     /// Lets go of the file, for another or the paste field.
     fn clear(&mut self, cx: &mut Context<'_, Self>) {
-        if self.adding.is_none() {
-            self.file = None;
-            self.recheck(cx);
-        }
+        self.file = None;
+        self.recheck(cx);
     }
 
     fn toggle_paste(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

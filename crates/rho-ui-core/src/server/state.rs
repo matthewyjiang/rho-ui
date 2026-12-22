@@ -25,7 +25,7 @@ use web_time::SystemTime;
 
 use super::{
     settings::{trust_lines, with_changes, with_new_trust, without_late_trust, without_trust},
-    wire::{self, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+    wire::{self, themes_digest, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
     ws::{self, Frame, Unopened},
     ServerLink, ServerTarget,
 };
@@ -278,7 +278,7 @@ impl ServerTarget {
                     "couldn't load Rho UI's state through {name}: {why}"
                 ))
             };
-            let (mut socket, snapshot) = Box::pin(open(&server, None))
+            let (mut socket, snapshot) = Box::pin(open(&server, None, 0))
                 .await
                 .map_err(|error| failed(&error))?;
             let Some(Frame::Binary(database)) = socket.receive.recv().await else {
@@ -290,8 +290,10 @@ impl ServerTarget {
             let trust = HookTrustNow::default();
             socket.hear_trust(&trust, Some(0));
             let hears = trust.clone();
-            let mut outbox = Outbox::default();
-            outbox.themes.clone_from(&snapshot.themes);
+            let outbox = Outbox {
+                themes: themes_digest(&snapshot.themes),
+                ..Outbox::default()
+            };
             spawn_io(async move {
                 let saved = save(&server, socket, outbox, queued, tell, hears);
                 let saved = Box::pin(saved).await;
@@ -381,15 +383,20 @@ impl Socket {
     }
 }
 
-/// Opens one, in place of the page's last if it is `page`, and returns what
-/// it sent first.
+/// Opens one, in place of the page's last if it is `page`, which has the
+/// `themes` of that digest, and returns what it sent first.
 ///
 /// # Errors
 ///
 /// [`Unopened::Refused`] also if the server sent something else.
-async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSnapshot), Unopened> {
+async fn open(
+    server: &ServerLink,
+    page: Option<u64>,
+    themes: u64,
+) -> Result<(Socket, StateSnapshot), Unopened> {
     let page = page.map(|page| page.to_string());
-    let mut query = vec![("themes", "true")];
+    let themes = themes.to_string();
+    let mut query = vec![("themes", themes.as_str())];
     query.extend(page.iter().map(|page| ("page", page.as_str())));
     let (send, mut receive) =
         ws::open(&server.url(wire::STATE, &query), &server.target.token).await?;
@@ -432,8 +439,8 @@ struct Outbox {
     trust_offs: u64,
     /// How many changes of the settings came, ever.
     settings: u64,
-    /// The custom theme files as the page has them.
-    themes: Vec<ThemeFile>,
+    /// The [`themes_digest`] of the custom theme files the page has.
+    themes: u64,
     /// Why settings, then why anything else, isn't saved.
     problems: [Option<String>; 2],
 }
@@ -629,7 +636,8 @@ async fn save(
         // A server that answers nothing has no news either.
         if socket.is_none() && (page.is_some() || !outbox.is_empty()) {
             // A network that goes dark again closes nothing.
-            let resumed = within(CONNECT_TIMEOUT, Box::pin(open(server, page))).await;
+            let resumed =
+                within(CONNECT_TIMEOUT, Box::pin(open(server, page, outbox.themes))).await;
             // What changed meanwhile was for the connection that went.
             while let Some(Some(change)) = writes.next().now_or_never() {
                 outbox.add(change);
@@ -676,7 +684,12 @@ async fn save(
         }
         let news = async {
             let owes = !outbox.waiting.is_empty() || trust.is_given();
-            let wait = ANSWER_WAIT + outbox.themes_on_the_way();
+            // While trust is given the server speaks every second anyway.
+            let wait = if trust.is_given() {
+                ANSWER_WAIT
+            } else {
+                ANSWER_WAIT + outbox.themes_on_the_way()
+            };
             match &mut socket {
                 Some(socket) => socket.hear(owes.then_some(wait)).await,
                 None => future::pending().await,
@@ -730,11 +743,10 @@ fn heard(
         StateNews::HookTrust { lines, trust_offs } => trust
             .hear(lines, trust_offs, outbox.settled(), SystemTime::now())
             .then_some(SharedNews::HookTrust),
-        // The server says them again over a new connection.
-        StateNews::Themes { themes } => (themes != outbox.themes).then(|| {
-            outbox.themes.clone_from(&themes);
-            SharedNews::Themes(themes)
-        }),
+        StateNews::Themes { themes } => {
+            outbox.themes = themes_digest(&themes);
+            Some(SharedNews::Themes(themes))
+        }
         StateNews::Unknown => None,
     };
     if let Some(news) = news {

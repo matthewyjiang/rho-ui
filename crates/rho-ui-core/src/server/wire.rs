@@ -2,6 +2,8 @@
 //! WebSocket of its own, opened per use, as an ssh session channel is: one
 //! per script or daemon connection.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{DaemonError, Redial};
@@ -88,7 +90,8 @@ pub enum Ending {
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
 /// page's old connection, whose last writes may yet arrive, and sends the
-/// settings alone. One that takes [`StateNews::Themes`] says `themes=true`.
+/// settings alone. One that takes [`StateNews::Themes`] says which it
+/// has: `themes=`[`themes_digest`].
 pub const STATE: &str = "/state";
 
 /// What `/state` sends first.
@@ -126,6 +129,20 @@ pub struct ThemeFile {
     /// Why it couldn't be read, if it couldn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
+}
+
+/// A number that differs once `files` do, for a page to say what it has. It
+/// is the same on every platform: no length goes in, as a `usize` is smaller
+/// in a browser.
+#[must_use]
+pub fn themes_digest(files: &[ThemeFile]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for file in files {
+        file.name.hash(&mut hasher);
+        file.text.hash(&mut hasher);
+        file.unreadable.as_deref().unwrap_or("").hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The settings file, as read.

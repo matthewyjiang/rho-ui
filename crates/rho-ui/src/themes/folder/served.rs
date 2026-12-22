@@ -8,9 +8,10 @@ use rho_ui_core::server::wire::ThemeFile;
 use super::{read, write_new};
 use crate::themes::{custom::Problem, too_long, Themes};
 
-/// The theme files in `folder` as they are now, by name.
-pub(crate) fn files(folder: &Path) -> Vec<ThemeFile> {
-    let files = read(folder).into_iter().map(|file| {
+/// The theme files as they are now, by name; none without a config folder.
+pub(crate) fn files() -> Vec<ThemeFile> {
+    let files = super::path().map_or_default(|folder| read(&folder));
+    let files = files.into_iter().map(|file| {
         let (text, unreadable) = match file.text {
             Ok(text) => (text, None),
             Err(why) => (String::new(), Some(why)),

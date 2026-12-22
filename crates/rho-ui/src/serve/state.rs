@@ -19,7 +19,7 @@ use axum::{
 use futures::{SinkExt as _, StreamExt as _};
 use rho_ui_core::server::{
     settings::{trust_lines, turns_trust_off, with_changes, without_late_trust, without_trust},
-    wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+    wire::{themes_digest, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
 };
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -137,10 +137,10 @@ impl Joined {
 pub(crate) struct Resumed {
     /// The page's number, if it comes back.
     page: Option<u64>,
-    /// Whether it takes [`StateNews::Themes`]: 0.27 and older connect
-    /// again at news they don't know.
-    #[serde(default)]
-    themes: bool,
+    /// The [`themes_digest`] of the theme files it has. One of 0.27 or older
+    /// says none: it connects again at news it doesn't know, as
+    /// [`StateNews::Themes`].
+    themes: Option<u64>,
 }
 
 impl Shared {
@@ -191,7 +191,7 @@ async fn share(shared: Arc<Shared>, resumed: Resumed, mut socket: WebSocket) {
         .lock()
         .expect("the pages' lock")
         .join(resumed.page);
-    serve(&shared, joined, resumed.themes, &mut socket).await;
+    serve(&shared, joined, resumed, &mut socket).await;
 }
 
 /// [`share`]s with the page connected as `joined`.
@@ -199,7 +199,7 @@ async fn share(shared: Arc<Shared>, resumed: Resumed, mut socket: WebSocket) {
     clippy::print_stderr,
     reason = "a server says what went wrong on its terminal"
 )]
-async fn serve(shared: &Shared, joined: Joined, takes_themes: bool, socket: &mut WebSocket) {
+async fn serve(shared: &Shared, joined: Joined, resumed: Resumed, socket: &mut WebSocket) {
     // Before the settings are read: one turned off in between counts as new.
     let Some((_, trust_offs)) = trust_now(shared, joined) else {
         return;
@@ -209,18 +209,7 @@ async fn serve(shared: &Shared, joined: Joined, takes_themes: bool, socket: &mut
         SettingsFile::Unreadable { why } => Some(why.clone()),
         SettingsFile::Missing | SettingsFile::Text { .. } => None,
     };
-    // One that came back may have missed a change.
-    let mut heard = Heard {
-        takes_themes,
-        ..Heard::default()
-    };
-    let mut themes = Vec::new();
-    if !joined.came_back() {
-        if let SettingsFile::Text { text } = &settings {
-            heard.settings = Some(text.clone());
-        }
-        themes = heard.changed_themes().unwrap_or_default();
-    }
+    let (mut heard, themes) = Heard::opened(joined, resumed, &settings);
     let snapshot = serde_json::to_string(&StateSnapshot {
         settings,
         themes,
@@ -285,12 +274,12 @@ async fn serve(shared: &Shared, joined: Joined, takes_themes: bool, socket: &mut
         if let Some(why) = &unsaved {
             eprintln!("rho-ui serve: {why}");
         }
-        // Before the answer, so the page has the theme once it hears that.
-        if adds_theme && heard.tell_themes(socket).await.is_err() {
-            break;
-        }
         // Applied, or never will be: either way the page is done with it.
         if say(socket, &StateNews::Answer { unsaved }).await.is_err() {
+            break;
+        }
+        // After the answer, which the page waits only so long for.
+        if adds_theme && heard.tell_themes(socket).await.is_err() {
             break;
         }
         if wrote_settings {
@@ -336,15 +325,35 @@ fn database(shared: &Shared) -> Option<Vec<u8>> {
 struct Heard {
     /// The settings file's text.
     settings: Option<String>,
-    /// [`Resumed::themes`].
-    takes_themes: bool,
-    /// The theme files.
-    themes: Option<Vec<ThemeFile>>,
+    /// The theme files' digest, but `None` is never told ([`Resumed::themes`]).
+    themes: Option<u64>,
     /// How often others turned trust off ([`trust_now`]).
     trust_offs: Option<u64>,
 }
 
 impl Heard {
+    /// What a page has once it opened with `settings`, and the theme files
+    /// to send it with them. One that came back may have missed a change.
+    fn opened(joined: Joined, resumed: Resumed, settings: &SettingsFile) -> (Self, Vec<ThemeFile>) {
+        let mut heard = Self {
+            themes: resumed.themes,
+            ..Self::default()
+        };
+        if joined.came_back() {
+            return (heard, Vec::new());
+        }
+        if let SettingsFile::Text { text } = settings {
+            heard.settings = Some(text.clone());
+        }
+        let mut themes = themes::folder::served::files();
+        match &mut heard.themes {
+            Some(known) => *known = themes_digest(&themes),
+            // It would read one that can't be read as empty.
+            None => themes.retain(|file| file.unreadable.is_none()),
+        }
+        (heard, themes)
+    }
+
     /// Says what changed in the settings file and the themes folder, and
     /// what of trust ([`Self::confirm_trust`]).
     async fn tell_changes(
@@ -361,16 +370,17 @@ impl Heard {
         self.tell_themes(socket).await
     }
 
-    /// Says what the themes folder has now, if it changed and the page
-    /// takes that.
+    /// Says what the themes folder has now, if it changed.
     async fn tell_themes(&mut self, socket: &mut WebSocket) -> Result<(), axum::Error> {
-        if !self.takes_themes {
+        let Some(known) = &mut self.themes else {
+            return Ok(());
+        };
+        let themes = themes::folder::served::files();
+        let now = themes_digest(&themes);
+        if std::mem::replace(known, now) == now {
             return Ok(());
         }
-        match self.changed_themes() {
-            Some(themes) => say(socket, &StateNews::Themes { themes }).await,
-            None => Ok(()),
-        }
+        say(socket, &StateNews::Themes { themes }).await
     }
 
     /// Says what [`trust_now`] found, if any machine's Rho trusts, or
@@ -384,17 +394,6 @@ impl Heard {
             say(socket, &StateNews::HookTrust { lines, trust_offs }).await?;
         }
         Ok(())
-    }
-
-    /// The custom theme files, if they changed; the page has them from here
-    /// on.
-    fn changed_themes(&mut self) -> Option<Vec<ThemeFile>> {
-        let now = themes::folder::served::files(&themes::folder::path()?);
-        if self.themes.as_ref() == Some(&now) {
-            return None;
-        }
-        self.themes = Some(now.clone());
-        Some(now)
     }
 }
 

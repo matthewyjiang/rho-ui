@@ -30,7 +30,7 @@ impl Render for Import {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let reads = matches!(self.check, Check::Reads { .. });
         let source = match &self.file {
-            None => Self::drop_zone(cx),
+            None => self.drop_zone(cx),
             Some(file) => self.picked(file, cx),
         };
         let paste = self.file.is_none().then(|| self.paste_field(cx));
@@ -81,7 +81,7 @@ impl Render for Import {
 
 impl Import {
     /// Where to drop the file, with a button to choose it instead.
-    fn drop_zone(cx: &mut Context<'_, Self>) -> AnyElement {
+    fn drop_zone(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         v_flex()
             .items_center()
@@ -100,6 +100,7 @@ impl Import {
                     .outline()
                     .with_size(TOOL)
                     .label("Choose file…")
+                    .disabled(self.adding.is_some())
                     .on_click(cx.listener(|_, _, _, cx| Self::choose(cx))),
             )
             .into_any_element()
@@ -130,6 +131,7 @@ impl Import {
                         .icon(gpui_kit::component::IconName::Close)
                         .accessibility_label("Choose another")
                         .tooltip("Choose another")
+                        .disabled(self.adding.is_some())
                         .on_click(clear),
                 )
                 .into_any_element(),
@@ -148,6 +150,7 @@ impl Import {
                         .ghost()
                         .with_size(TOOL)
                         .label("Choose another or paste JSON")
+                        .disabled(self.adding.is_some())
                         .on_click(clear),
                 )
                 .into_any_element(),
