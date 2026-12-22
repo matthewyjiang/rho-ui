@@ -19,20 +19,11 @@ pub(crate) struct Back {
     pub(crate) title: SharedString,
 }
 
-/// The session's way back, as last found.
-#[derive(Default)]
-pub(super) struct BackRoute {
-    /// The session on screen when the user opened this one, if any.
-    opened_from: Option<SessionKey>,
-    /// Where Back goes, by the sidebar's list.
-    back: Option<Back>,
-}
-
 impl Back {
     /// The way back from `session`, opened from `from`, by what `list`
     /// holds: none from the top of a family, nor to a starter that no
     /// daemon rho-ui reaches has.
-    fn from_list(
+    pub(super) fn from_list(
         list: &SessionList,
         session: &SessionKey,
         from: Option<&SessionKey>,
@@ -62,7 +53,7 @@ impl SessionView {
     /// Where Back goes from here, if anywhere. A subagent the list doesn't
     /// hold goes to its parent.
     pub(crate) fn back(&self, cx: &App) -> Option<Back> {
-        self.listed.route.back.clone().or_else(|| {
+        self.listed.back.clone().or_else(|| {
             let parent = self.parent()?;
             let parent = parent.read(cx);
             Some(Back {
@@ -72,24 +63,15 @@ impl SessionView {
         })
     }
 
+    /// The session on screen when the user opened this one, if any.
+    pub(crate) fn opened_from(&self) -> Option<&SessionKey> {
+        self.opened_from.as_ref()
+    }
+
     /// Notes that the user opened the session from `from`, the one on
     /// screen then, if any.
     pub(crate) fn set_opened_from(&mut self, from: Option<SessionKey>, cx: &mut Context<'_, Self>) {
-        self.listed.route.opened_from = from;
-        self.sync_back(cx);
-    }
-
-    /// Finds the way back again, redrawing only when it changed, as
-    /// [`Self::sync_children`] does.
-    pub(super) fn sync_back(&mut self, cx: &mut Context<'_, Self>) {
-        let Some((sidebar, _)) = &self.session_list else {
-            return;
-        };
-        let list = sidebar.read(cx).list();
-        let back = Back::from_list(list, &self.key(), self.listed.route.opened_from.as_ref());
-        if back != self.listed.route.back {
-            self.listed.route.back = back;
-            cx.notify();
-        }
+        self.opened_from = from;
+        self.sync_listed(cx);
     }
 }

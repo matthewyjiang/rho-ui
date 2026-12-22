@@ -275,6 +275,9 @@ impl RenderOnce for TitleBar {
             None => (None, None, None),
         };
         let stand_in = StandIn::new(&tools, mark.as_ref(), window, cx);
+        // At the narrowest, Back leaves the parts right of it the room it
+        // can: a tighter inset, and one gap between them, not two.
+        let closes_up = back.is_some() && !step.shows_path();
         // The parts that never shrink: they keep their width past the
         // bar's edge, so the probe reads what they need.
         let right = h_flex()
@@ -296,12 +299,18 @@ impl RenderOnce for TitleBar {
             .h(rems(TOP_ROW_REMS))
             .gap(space::SIBLING)
             .map(|bar| match back {
-                Some((title, go)) => bar.pl(PANE_INSET).child(back_button(&title, go)),
+                Some((title, go)) => bar
+                    .pl(if closes_up { space::PART } else { PANE_INSET })
+                    .child(back_button(&title, go)),
                 None => bar.pl_4(),
             })
             .border_b_1()
             .border_color(cx.theme().title_bar_border)
-            .child(path.render(step, window, cx).children(path_probe))
+            .child(
+                path.render(step, window, cx)
+                    .when(closes_up, |path| path.ml(-space::SIBLING))
+                    .children(path_probe),
+            )
             .child(right)
             // Last, so it reads what the other probes measured first.
             .children(bar_probe)

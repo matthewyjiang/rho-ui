@@ -23,17 +23,19 @@ fn wait_for_shown(ui: &mut Harness, id: &str) {
 fn back_goes_to_the_session_above_that_opened_the_child() {
     let (mut ui, _home) = start_lead("back");
     let fake = ui.fake();
+    let mut pr = linked_pr("github.com", 1234, "Lexer", PullRequestLinkOrigin::Agent);
+    pr.watched = true;
     let others: Vec<String> = (0..30).map(|ix| format!("task-{ix}")).collect();
     for id in &others {
         fake.start_session("new-2", id, id, Started::Idle);
     }
     fake.start_session("new-2", "parser", "Write the parser", Started::Idle);
     fake.start_session("parser", "lexer", "Write the lexer", Started::Working);
+    fake.edit_pull_requests(&SessionId::from("lexer"), |set| set.linked.push(pr));
     ui.click("approval-allow-once");
     ui.wait_for_session("the lead's turn to end", |session| {
         session.state() == &RunState::Idle
     });
-    let to_lead = format!("Back to {}", ui.label("session-title").expect("a title"));
     ui.toggle_panel_key();
     advance_until(&mut ui, Duration::from_secs(1), "the tree", |ui| {
         ui.label("panel-tab-agents").as_deref() == Some("Agents · 31")
@@ -56,7 +58,11 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     ui.settle();
     ui.click(agent_row("lexer"));
     wait_for_shown(&mut ui, "lexer");
-    ui.wait_for_label("title-back", &to_lead);
+    // Opened again from its own row, it still goes back there.
+    ui.search_sidebar("lexer");
+    ui.click("session-local-lexer");
+    ui.settle();
+    ui.search_sidebar("");
     ui.settle();
     shots(&mut ui, "worker");
     ui.act(|window, cx| window.hover("title-back", cx));
@@ -70,12 +76,10 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     wait_for_shown(&mut ui, "parser");
     ui.click(agent_row("lexer"));
     wait_for_shown(&mut ui, "lexer");
-    ui.wait_for_label("title-back", "Back to Write the parser");
     // From the composer, which has the keyboard, with a message in it.
     ui.type_in("half a message");
     ui.act(|window, cx| window.press(BACK, cx));
     wait_for_shown(&mut ui, "parser");
-    ui.wait_for_label("title-back", &to_lead);
     ui.act(|window, cx| window.press(BACK, cx));
     wait_for_shown(&mut ui, "new-2");
     ui.act(|window, cx| window.press(BACK, cx));
@@ -88,8 +92,11 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
     ui.search_sidebar("lexer");
     ui.click("session-local-lexer");
     wait_for_shown(&mut ui, "lexer");
-    ui.wait_for_label("title-back", "Back to Write the parser");
     assert_eq!(ui.composer_text(), "half a message");
+    ui.click("title-back");
+    wait_for_shown(&mut ui, "parser");
+    ui.click(agent_row("lexer"));
+    wait_for_shown(&mut ui, "lexer");
 
     ui.search_sidebar("Write the parser");
     ui.act(|window, cx| window.right_click("session-local-parser", cx));
@@ -102,7 +109,8 @@ fn back_goes_to_the_session_above_that_opened_the_child() {
 }
 
 /// At the narrowest window, between the sidebar and the panel held open,
-/// the bar gives up its path but not Back. Leaves the window wide again.
+/// the bar gives up its path but not Back, which leaves its PR and menu
+/// their room. Leaves the window wide again.
 fn stays_in_a_narrow_bar(ui: &mut Harness) {
     let resize = |ui: &mut Harness, width| {
         ui.act(|window, cx| {
@@ -122,8 +130,12 @@ fn stays_in_a_narrow_bar(ui: &mut Harness) {
         !is_visible(window, "title-text")
     });
     let (bar, back) = (ui.bounds_of("title-bar"), ui.bounds_of("title-back"));
-    assert!(bar.left() <= back.left() && back.right() <= bar.right());
-    ui.act(|window, _| assert!(is_usable(window, "title-back")));
+    let menu = ui.bounds_of("session-menu");
+    assert!(bar.left() <= back.left(), "{back:?} in {bar:?}");
+    assert!(menu.right() <= bar.right(), "{menu:?} in {bar:?}");
+    ui.act(|window, _| {
+        assert!(is_usable(window, "title-back") && is_visible(window, "title-pr"));
+    });
     ui.shot("narrow");
     resize(ui, 1200.);
 }

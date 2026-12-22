@@ -21,7 +21,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{AccordionTrigger, ScrollBounce, TestSupportExt as _};
 use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex, ActiveTheme as _, GlobalState, Icon, IconName,
-    Sizable as _, Size, StyledExt as _, ThemeStyled as _,
+    InteractiveElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -474,6 +474,7 @@ impl AgentsSurface {
             .size_full()
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
+            .lock_scroll_axis()
             .child(content);
         let bounce = (ElementId::View(cx.entity_id()), "agents-bounce");
         div()

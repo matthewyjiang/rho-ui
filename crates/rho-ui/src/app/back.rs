@@ -5,7 +5,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Window};
 use rho_ui_core::SessionId;
 
 use super::{Pane, RhoApp};
-use crate::{machines::SessionKey, session_list::Row, session_view::SessionView};
+use crate::{machines::SessionKey, session_view::SessionView};
 
 impl RhoApp {
     /// Opens session `id`, as the user asked with `open`, and notes the
@@ -18,14 +18,27 @@ impl RhoApp {
         open: impl FnOnce(&mut Self, &mut Window, &mut Context<'_, Self>),
     ) {
         let from = match &self.pane {
+            // Opened again while on screen, as a failed one is to retry, it
+            // was still opened from where it was.
+            Pane::Session(view) if view.read(cx).key() == *id => self.opened_from(id, cx),
             Pane::Session(view) if self.limits.is_none() => Some(view.read(cx).key()),
             Pane::Session(_) | Pane::Draft(_) | Pane::Empty => None,
         };
         open(self, window, cx);
-        // Opened again while on screen, it was still opened from where it was.
-        if from.as_ref() == Some(id) {
-            return;
-        }
+        self.set_opened_from(id, from, cx);
+    }
+
+    /// Where the user opened session `id` from, as its view keeps it.
+    fn opened_from(&self, id: &SessionKey, cx: &App) -> Option<SessionKey> {
+        self.opened(id)?.view.read(cx).opened_from().cloned()
+    }
+
+    fn set_opened_from(
+        &self,
+        id: &SessionKey,
+        from: Option<SessionKey>,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(view) = self.opened(id).map(|open| open.view.clone()) {
             view.update(cx, |view, cx| view.set_opened_from(from, cx));
         }
@@ -63,8 +76,11 @@ impl RhoApp {
             return;
         };
         let row = self.sidebar.read(cx).row(&back.to);
-        if row.is_some_and(Row::listed) {
+        if row.is_some_and(|row| row.listed() && !row.only_heard()) {
+            // Which may make its view again.
+            let from = self.opened_from(&back.to, cx);
             self.open_listed(&back.to, window, cx);
+            self.set_opened_from(&back.to, from, cx);
         } else if let Some(view) = self.opened(&back.to).map(|open| open.view.clone()) {
             // A subagent's parent the list doesn't hold.
             self.show(Pane::Session(view), window, cx);

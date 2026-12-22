@@ -11,7 +11,7 @@ A session can start two kinds of children:
 
 If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
 
-**Back**, at the left of a child's title bar, returns to the session above it that you opened it from. Opened any other way, as from search or a notification, the child goes back to its starter.
+**Back**, at the left of a child's title bar, returns to the session above it that was on screen when you opened it, which can skip a level. If none was, as when you open a notification from an unrelated session, it goes to the starter.
 
 ## In the transcript
 
