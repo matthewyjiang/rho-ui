@@ -53,9 +53,9 @@ use gpui_kit::{
     ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityId,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformTarget,
+    Point, Render, RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
 };
 use libghostty_vt::{
     color::Rgb,
@@ -82,7 +82,7 @@ use self::symbols::{IconFont, Symbol};
 pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
 use crate::design::TOOL;
-use crate::{folders::NoHost, machines::Place, workspaces::Workspaces};
+use crate::{folders::NoHost, keys::browser_types, machines::Place, workspaces::Workspaces};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal
 /// counts as hidden: 8 ticks of 15 ms is 120 ms, where a shown terminal,
@@ -529,6 +529,9 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
+        if browser_types(keystroke, cx) {
+            return;
+        }
         if keystroke.key_char.is_some() {
             // A dead key's accent, composed by the platform rather than an
             // input method, ends with a keystroke typing the letter: as the
@@ -540,7 +543,13 @@ impl TerminalView {
         } else {
             key::Action::Press
         };
-        let bytes = self.keys.encode(&self.terminal, keystroke, action);
+        let mut encoded = keystroke.clone();
+        if keystroke.key == "enter" && cx.platform_info().target == PlatformTarget::Web {
+            // The text `web/typing.rs` gives a page's Enter would hide its
+            // Shift from a program that asks for modifiers.
+            encoded.key_char = None;
+        }
+        let bytes = self.keys.encode(&self.terminal, &encoded, action);
         self.send(&bytes);
         if keystroke.key == "enter" {
             // A command may start, or the one running end.

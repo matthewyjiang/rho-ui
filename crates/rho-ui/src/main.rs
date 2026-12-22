@@ -40,6 +40,7 @@ mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
 mod input_card;
+mod keys;
 mod kinetic;
 mod lightbox;
 mod link_menu;
