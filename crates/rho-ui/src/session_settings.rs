@@ -1459,8 +1459,9 @@ impl Cut {
 }
 
 /// How much faster the model's name gives way than the reasoning level
-/// beside it: enough that the level stays whole until the name is gone.
-const NAME_SHRINK: f32 = 1_000_000.;
+/// beside it: so much that the level's share rounds to nothing until the
+/// name is gone, as text a hair short of its room is cut.
+const NAME_SHRINK: f32 = 1e9;
 
 /// Keep the provider whole. The model's name gives way when space is tight,
 /// and only then the reasoning level. One child keeps the button's gap off

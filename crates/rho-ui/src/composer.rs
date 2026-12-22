@@ -49,10 +49,11 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
-    container_query, deferred, div, relative, rems, Action, AnyElement, App, AppContext as _,
+    container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
     ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Rems, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Rems,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use rho_ui_core::{
     check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
@@ -979,6 +980,14 @@ impl ComposerMode {
 /// The footer's height, a [`CHROME`] button's.
 const FOOTER_HEIGHT: Rems = Rems(2.);
 
+/// How far Kit's focus ring reaches past a button (gpui-component 0.13.0's
+/// `FOCUS_RING_WIDTH`), under the footer's closest gap.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit draws keyboard focus as a 3 px ring"
+)]
+const FOCUS_RING: Pixels = px(3.);
+
 /// The narrowest footer that names the mode: 403px at the default scale.
 /// Attach, "Supervised", Stop and the gaps take 227px of it, and leave
 /// 176px for the MCP mark, the context ring and a few letters of the model
@@ -1431,10 +1440,13 @@ impl RenderOnce for Composer {
                         .children(leading.map(|draw| draw(fit, cx))),
                 )
                 .child(
-                    // Clipped, so what has no room left never lies under Stop.
+                    // Clipped, so what has no room left never lies under
+                    // Stop, past the room a focus ring takes.
                     h_flex()
                         .min_w_0()
-                        .overflow_x_hidden()
+                        .overflow_hidden()
+                        .p(FOCUS_RING)
+                        .m(-FOCUS_RING)
                         .gap(gap)
                         .children(status)
                         .children(usage)
