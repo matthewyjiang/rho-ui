@@ -99,7 +99,7 @@ impl Facts {
 
     /// Whether what says where to go past the install has been read.
     fn is_read(&self) -> bool {
-        self.model != Model::Unread && self.agents.is_some()
+        self.model != Model::Unread && self.models != Models::Reading && self.agents.is_some()
     }
 
     /// The agents read so far.

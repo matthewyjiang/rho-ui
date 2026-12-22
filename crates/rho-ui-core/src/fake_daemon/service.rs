@@ -2839,6 +2839,8 @@ impl SettingsService for Fake {
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::ModelLists).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         refuse(
             &mut state.model_refresh.failed_lists,
