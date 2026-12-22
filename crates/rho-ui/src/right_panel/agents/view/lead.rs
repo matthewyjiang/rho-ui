@@ -12,6 +12,7 @@ use rho_ui_core::PullRequestState;
 
 use super::*;
 use crate::design::CHROME;
+use crate::session_list::Status;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Filters {
@@ -144,7 +145,10 @@ impl AgentsSurface {
         let row_id: SharedString = format!("agents-item-{}", agent.id).into();
         let id = agent.id.clone();
         let state = Self::agent_state(agent, &row_id, cx);
-        let asks = row.asks.iter().enumerate().map(|(ix, ask)| {
+        // The job list can still hold a request its open view saw answered.
+        let waits = matches!(agent.status, Some(Status::NeedsYou(_)));
+        let asks = row.asks.iter().filter(|_| waits);
+        let asks = asks.enumerate().map(|(ix, ask)| {
             question_text(format!("{row_id}-ask-{ix}").into(), sidebar::question(ask))
         });
         let asks: Vec<_> = asks.collect();

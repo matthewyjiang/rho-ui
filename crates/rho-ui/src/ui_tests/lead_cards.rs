@@ -250,6 +250,10 @@ struct Tree {
 }
 
 fn open(name: &'static str, rems: f32) -> Tree {
+    open_with(name, rems, Script::default())
+}
+
+fn open_with(name: &'static str, rems: f32, script: Script) -> Tree {
     let (leads, plain) = &busy();
     let home = tempfile::tempdir().expect("a rho home");
     let projects = tempfile::tempdir().expect("projects");
@@ -258,7 +262,7 @@ fn open(name: &'static str, rems: f32) -> Tree {
         std::fs::create_dir_all(&dir).expect("a project");
         platform::canonicalize(&dir).expect("the project")
     };
-    let daemon = FakeDaemon::start(Script::default());
+    let daemon = FakeDaemon::start(script);
     let fake = &daemon;
     let act = |node: &N| match node.state {
         S::Idle => {}
@@ -708,6 +712,37 @@ fn a_waiting_session_is_on_the_board_once() {
     ui.click("agents-item-local-w-fold-ask-0");
     ui.wait_for_session("the asking worker", |session| {
         session.id().as_str() == "w-fold" && session.waits_on_person()
+    });
+}
+
+/// Once its open view saw a worker's request answered, its card drops it,
+/// though the job list, which this daemon doesn't push, has yet to.
+#[test]
+fn an_answered_question_leaves_its_card_at_once() {
+    let script = Script {
+        jobs: JobLists::Polled,
+        ..Script::default()
+    };
+    let mut tree = open_with("lead-answered", WIDE_REMS, script);
+    let ui = &mut tree.ui;
+    open_agents(ui, "lead-ui");
+    ui.click("agents-layout");
+    let ask = "agents-item-local-w-keys-ask-0";
+    ui.wait_until("the question in its card", |window, _, _| {
+        is_visible(window, ask)
+    });
+    ui.click(ask);
+    ui.wait_until("the approval", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the answer taken", |session| !session.waits_on_person());
+    ui.click("title-back");
+    ui.wait_for_session("the lead", |session| session.id().as_str() == "lead-ui");
+    // Not waited for: the next read of the jobs would drop it too.
+    ui.act(|window, _| {
+        assert!(is_visible(window, "agents-item-local-w-keys"));
+        assert!(!is_visible(window, ask), "answered");
     });
 }
 

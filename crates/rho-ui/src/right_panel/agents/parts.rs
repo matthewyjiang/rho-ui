@@ -102,7 +102,8 @@ pub(super) fn ask_row(
         )
 }
 
-/// `question` as element `id`, on up to three lines, and whole in a tooltip.
+/// `question` as element `id`, on up to three lines, and whole in a tooltip
+/// that cuts only a script ([`QUESTION_LINES`]).
 pub(super) fn question_text(id: SharedString, question: SharedString) -> impl IntoElement {
     let whole = question.clone();
     div()
@@ -112,6 +113,8 @@ pub(super) fn question_text(id: SharedString, question: SharedString) -> impl In
         .tooltip(move |window, cx| {
             Tooltip::new(whole.clone())
                 .max_w(QUESTION_WIDTH)
+                .line_clamp(QUESTION_LINES)
+                .text_ellipsis()
                 .build(window, cx)
         })
         .text_sm()
@@ -124,6 +127,11 @@ pub(super) fn question_text(id: SharedString, question: SharedString) -> impl In
 
 /// The widest a question's tooltip gets before it wraps.
 const QUESTION_WIDTH: Rems = Rems(24.);
+
+/// The most lines of it the tooltip shows, as an approval asks with its whole
+/// script and a tooltip doesn't scroll: 18 lines of 22.5 px fit the
+/// window at its least height, 480 px.
+const QUESTION_LINES: usize = 18;
 
 /// A part's plain header, `label`, as element `id`.
 pub(super) fn part_header(id: &'static str, label: &'static str, cx: &App) -> AnyElement {

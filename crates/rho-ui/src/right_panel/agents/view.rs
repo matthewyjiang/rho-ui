@@ -14,7 +14,7 @@ use crate::{
     machines::SessionKey,
     pr_mark::state_icon,
     pull_requests::PullRequests,
-    session_list::{AskLine, Rollup, Row, SessionList, Stream},
+    session_list::{AskLine, Progress, Rollup, Row, SessionList, Stream},
     sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
 };
@@ -333,10 +333,12 @@ impl AgentsSurface {
                 let pr = prs.mark(&head.id).map(|mark| mark.pr.id.clone());
                 (head.rollup(sidebar::pr_state(prs, &head.id)), pr)
             } else {
-                // It says a number only when its session links one PR.
+                let rollup = list.linked_rollup(stream, |id| prs.of(id));
                 let links = prs.of(&head.id).map_or(&[][..], |set| &set.linked);
-                let pr = links.first().map(|link| link.id.clone());
-                (list.linked_rollup(stream, |id| prs.of(id)), pr)
+                let shown = links
+                    .iter()
+                    .find(|link| rollup.progress == Some(Progress::Pr(link.id.number)));
+                (rollup, shown.map(|link| link.id.clone()))
             };
             let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
             Self::tree_row(head, glyph, rollup, pr, cx)
