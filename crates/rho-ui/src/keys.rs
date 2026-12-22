@@ -365,9 +365,9 @@ mod tests {
         }
     }
 
-    /// The binding Kit shows for an action, its last, is the key as its
-    /// computer names it, paste's too, which the browser keeps, and a key
-    /// the page doesn't take is shown nowhere.
+    /// Kit shows an action's last binding: the key's own name, not what
+    /// Option types with it; paste's, though the browser keeps that key; and
+    /// nothing for a key the page doesn't take.
     #[test]
     fn a_page_shows_its_computers_shortcuts() {
         let shown = |action: &dyn Action, cx: &App| {

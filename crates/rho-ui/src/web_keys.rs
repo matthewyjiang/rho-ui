@@ -2,7 +2,7 @@
 //! fields' keys and its Copy when it is compiled, so its web build has
 //! Linux's wherever it runs.
 //!
-//! Delete this module, and its call, once Kit picks them by
+//! Delete this module, and its calls, once Kit picks them by
 //! `App::platform_info`.
 
 use gpui_kit::base::input::{

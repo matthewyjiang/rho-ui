@@ -88,7 +88,6 @@ mod devices;
 mod devin;
 mod diagram_viewer;
 mod dialog_enter;
-mod dialog_layers;
 mod draft_settings;
 mod ended_background;
 mod endings;
@@ -5467,7 +5466,7 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.shot("another-build");
     // The warning's X drops it, with its restart, until the setting is
     // back.
-    ui.click("close");
+    ui.act(|window, cx| window.within("skew-local").click("close", cx));
     ui.wait_until("the warning hidden", |window, cx, _| {
         !is_visible(window, "skew-local") && !cx.global::<Settings>().warn_other_builds
     });
