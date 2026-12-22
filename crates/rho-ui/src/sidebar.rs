@@ -1284,6 +1284,8 @@ impl SidebarView {
                         cx.stop_propagation();
                     }
                 }))
+                // As heavy as the title it stands in for.
+                .font_medium()
                 .child(Input::new(&renaming.input).xsmall())
                 .into_any_element(),
         )

@@ -7,7 +7,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     h_flex, scroll::ScrollableElement as _, v_flex, ActiveTheme as _, Icon, Sizable as _,
-    StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -128,7 +127,7 @@ fn steps(steps: Vec<(SharedString, PlanStatus)>, foreground: Hsla) -> impl IntoE
                         .truncate()
                         .map(|this| match status {
                             PlanStatus::Done => this.line_through(),
-                            PlanStatus::InProgress => this.text_color(foreground).font_medium(),
+                            PlanStatus::InProgress => this.text_color(foreground),
                             PlanStatus::Pending => this,
                         })
                         .child(text),

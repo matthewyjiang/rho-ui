@@ -954,7 +954,9 @@ impl Render for SettingsView {
         // corners, since the dialog has no padding to keep it inside.
         let pages = StyleRefinement::default()
             .bg(theme.tokens.sidebar)
-            .rounded_l(theme.radius_lg);
+            .rounded_l(theme.radius_lg)
+            // Kit makes the selected page's name medium, so all are.
+            .font_weight(FontWeight::MEDIUM);
         div()
             .id("settings-view")
             // Kit exposes focus on SettingsState but has no Find action for Settings.
@@ -979,6 +981,7 @@ impl Render for SettingsView {
                     .state(&self.panel)
                     .sidebar_width(window.rem_size() * PAGES_REMS)
                     .sidebar_style(&pages)
+                    .header_style(&StyleRefinement::default().font_weight(FontWeight::NORMAL))
                     .with_group_variant(GroupBoxVariant::Fill)
                     .section(SettingSection::new("App").pages([
                         appearance,

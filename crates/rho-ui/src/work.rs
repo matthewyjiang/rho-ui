@@ -22,7 +22,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     text::{RenderedText, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -927,7 +927,6 @@ pub(crate) fn turn_header(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let running = matches!(header, Header::Working { .. });
     let (label, fold) = match header {
         Header::Working { running, delay } => {
             let running = format!("Working for {}", presentation::running(running));
@@ -947,7 +946,6 @@ pub(crate) fn turn_header(
         .id(SharedString::from(format!("worked-{turn}")))
         .test_support()
         .aria_label(label)
-        .when(running, StyledExt::font_medium)
         .child(Separator::horizontal().flex_1())
         .when(fold.is_some(), |this| {
             this.w_auto()
