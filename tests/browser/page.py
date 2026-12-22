@@ -42,6 +42,10 @@ class Page:
         self.console, self.problems = [], []
         self.tab.on("console", lambda said: self._heard(said.type, said.text, said.location["url"]))
         self.tab.on("pageerror", lambda error: self._heard("uncaught", error.stack or error.message))
+        # Listened for from the start: a click just after a listener is added
+        # can open a picker that never says so.
+        self.pickers = []
+        self.tab.on("filechooser", self.pickers.append)
         self.tab.on("crash", lambda _: self._heard("crash", "the browser's tab crashed"))
         self.mac = computer == "mac"
         system, platform = COMPUTERS[computer]
@@ -129,6 +133,12 @@ class Page:
     def click(self, id):
         found = self.wait_still(f"{id} to click", lambda: self.find(id))
         self.tab.mouse.click(*middle(found["box"]))
+
+    def choose(self, id, *files):
+        """Clicks `id`, and chooses `files` in the browser's file picker."""
+        self.click(id)
+        self.wait("the file picker", lambda: self.pickers)
+        self.pickers.pop().set_files(list(files))
 
     def type(self, text):
         self.tab.keyboard.type(text)
