@@ -293,11 +293,15 @@ fn a_terminal_running_a_program_asks_before_it_closes() {
     assert!(!asking(&mut ui));
     assert_eq!(ui.terminal_panes(), 1, "Cancel keeps it");
 
-    ui.click("panel-surfaces");
-    click_menu_item(&mut ui, "Files");
-    ui.wait_until("Files in its place", |window, _, _| {
-        !is_visible(window, "terminal")
-    });
+    // Behind another terminal, it is asked about no more. That one's shell
+    // running means the daemon answered what was asked before.
+    let open_another = |ui: &mut Harness| {
+        ui.click("panel-surfaces");
+        click_menu_item(ui, "Terminal");
+        ui.wait_for_shell();
+        ui.click("terminal");
+    };
+    open_another(&mut ui);
     std::fs::write(&pipe, "").expect("cat reads the pipe's end");
     wait_for_file(&mut ui, &ended, "cat ended");
     assert_eq!(ui.label("panel-tab-terminal").as_deref(), Some("cat"));
@@ -316,24 +320,21 @@ fn a_terminal_running_a_program_asks_before_it_closes() {
         .status()
         .expect("mkfifo runs");
     assert!(made.success(), "mkfifo made the pipe");
-    ui.click("panel-surfaces");
-    click_menu_item(&mut ui, "Terminal");
-    ui.wait_for_shell();
-    ui.click("terminal");
     let command = format!("read go < {}; cat {}", pipe.display(), held.display());
     ui.input_method(|input, cx| input.commit_text(&command, cx));
     ui.act(|window, cx| window.press("enter", cx));
-    // Past the polls that name the shell.
-    let look = |ui: &mut Harness| {
-        for _ in 0..6 {
-            ui.cx.advance_clock(Duration::from_secs(1));
-            ui.settle();
-        }
-    };
-    look(&mut ui);
+    ui.wait_for_shell_name("panel-tab-terminal-2");
     let shell = ui.label("panel-tab-terminal-2");
-    ui.click("panel-tab-files");
-    look(&mut ui);
+    open_another(&mut ui);
+    // Past the last look at it, which the daemon answers before the echo.
+    for _ in 0..3 {
+        ui.settle();
+    }
+    ui.input_method(|input, cx| input.commit_text("echo answered", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_terminal("the echo", |lines| {
+        lines.iter().any(|line| line == "answered")
+    });
     std::fs::write(&pipe, "go\n").expect("the shell reads the pipe");
     // Opens once `cat` has it open, and holds `cat` until it is dropped.
     let _held = std::fs::File::create(&held).expect("cat reads the pipe");
@@ -345,5 +346,5 @@ fn a_terminal_running_a_program_asks_before_it_closes() {
     ui.act(|window, cx| window.hover("panel-tab-terminal-2", cx));
     ui.click("close-panel-tab-terminal-2");
     ui.click("confirm-ok");
-    ui.wait_for_daemon("no shell left", |fake| fake.running_shells() == 0);
+    ui.wait_for_daemon("its shell gone", |fake| fake.running_shells() == 1);
 }

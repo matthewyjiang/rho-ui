@@ -697,6 +697,22 @@ impl Harness {
         );
     }
 
+    /// Waits for terminal tab `id` to be named for the test shell, as
+    /// [`Self::wait_for_label`] does. macOS may run `sh` as bash.
+    #[cfg(unix)]
+    fn wait_for_shell_name(&mut self, id: &'static str) {
+        self.poll(
+            WAIT,
+            &format!("{id} to name its shell"),
+            |ui| {
+                ui.cx.advance_clock(Duration::from_millis(500));
+                ui.frame();
+                matches!(ui.label(id).as_deref(), Some("sh" | "bash"))
+            },
+            |ui| format!("it says {:?}", ui.label(id)),
+        );
+    }
+
     /// The number of panes in the right panel's terminal tab on screen.
     fn terminal_panes(&mut self) -> usize {
         let app = self.app.clone();
@@ -8518,19 +8534,17 @@ fn terminal_tabs_split_and_name_their_programs() {
     const SPLIT_DOWN: &str = key("ctrl-shift-e", "cmd-shift-d");
     const CLOSE: &str = key("ctrl-shift-w", "cmd-w");
     let mut ui = Harness::with_terminal("terminal-tabs");
-    // As the daemon names it: a Windows console has no foreground job, and
-    // macOS runs `sh` as bash.
+    // As the daemon names it: a Windows console has no foreground job.
     #[cfg(unix)]
     {
-        #[cfg(target_os = "linux")]
-        ui.wait_for_label("panel-tab-terminal", "sh");
+        ui.wait_for_shell_name("panel-tab-terminal");
         ui.input_method(|input, cx| input.commit_text("sleep 30", cx));
         ui.act(|window, cx| window.press("enter", cx));
         ui.wait_for_label("panel-tab-terminal", "sleep");
         ui.shot("program");
         ui.act(|window, cx| window.press("ctrl-c", cx));
-        #[cfg(target_os = "linux")]
-        ui.wait_for_label("panel-tab-terminal", "sh");
+        // Until then, closing the pane asks the daemon first.
+        ui.wait_for_shell_name("panel-tab-terminal");
     }
 
     // The pane's menu splits it; the new pane runs a shell of its own and
