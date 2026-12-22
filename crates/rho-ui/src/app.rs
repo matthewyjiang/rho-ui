@@ -53,7 +53,7 @@ use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
     NewSessionMark, PendingUpgrade, Prompt, Redial, Runtime, Session, SessionId, SessionListing,
-    Start, StartedSessionDefaults, LEAD_AGENT,
+    Start, LEAD_AGENT,
 };
 
 mod attention;
@@ -3035,11 +3035,9 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let DraftSettings { options, started } = settings.as_ref().clone();
         let cwd = draft.read(cx).cwd().clone();
         let machine = cwd.machine.clone();
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
-        let runtime = draft.read(cx).runtime();
         let Some((daemon, epoch)) = self.ready(&machine) else {
             draft.update(cx, |draft, cx| {
                 draft.launch_failed("Reconnect and send again.".to_owned(), window, cx);
@@ -3054,28 +3052,8 @@ impl RhoApp {
                 let id = session.id().clone();
                 // Nothing follows the session yet, so its events about these
                 // changes go nowhere; the answers carry the settings.
-                let matched = match (options, session.options().cloned()) {
-                    (Some(wanted), Some(current)) => daemon
-                        .match_options(session.id(), &wanted, current)
-                        .await
-                        .map(Some),
-                    _ => Ok(None),
-                };
-                let matched = match (matched, &started) {
-                    (Ok(options), Some(wanted)) => {
-                        let current = StartedSessionDefaults::of_new(session.agent(), runtime);
-                        daemon
-                            .match_started_session_defaults(session.id(), &current, wanted)
-                            .await
-                            .map(|()| options)
-                    }
-                    (matched, _) => matched,
-                };
-                let attached = match matched {
-                    Ok(options) => {
-                        if let Some(options) = options {
-                            session.set_options(options);
-                        }
+                let attached = match settings.give(&daemon, &mut session).await {
+                    Ok(()) => {
                         // Held first: the replay may beat the attach's answer.
                         // With no connection to hold it, there is none to use.
                         let held = this.update(cx, |this, _| {
