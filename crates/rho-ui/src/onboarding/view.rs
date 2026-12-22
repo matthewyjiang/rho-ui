@@ -10,10 +10,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    clipboard::Clipboard,
     h_flex,
     input::{Input, InputGroup, InputState},
-    popover::Popover,
     radio::Radio,
     scroll::ScrollableElement as _,
     spinner::Spinner,
@@ -38,7 +36,7 @@ use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
-use crate::session_settings::{runtime_id, Attempt};
+use crate::session_settings::{failure_buttons, runtime_id, Attempt};
 use crate::sign_in::{browser_elsewhere, prompt_details};
 
 /// The column every step's content sits in.
@@ -815,49 +813,13 @@ fn install_failed(agent: &Agent, cx: &App) -> Option<AnyElement> {
         .flex_shrink_0()
         .gap(space::SIBLING)
         .child(problem(failure.why.to_string(), cx))
-        .child(
-            h_flex()
-                .gap(space::SIBLING)
-                .child(
-                    Clipboard::new("onboarding-install-copy")
-                        .small()
-                        .label("Copy command")
-                        .value(SharedString::from(command.clone())),
-                )
-                .when_some(failure.output.clone(), |this, output| {
-                    this.child(
-                        Popover::new("onboarding-install-details")
-                            .trigger(
-                                Button::new("onboarding-install-output")
-                                    .ghost()
-                                    .small()
-                                    .label("Details"),
-                            )
-                            .content(move |_, window, cx| {
-                                installer_output(output.clone(), window, cx)
-                            }),
-                    )
-                }),
-        )
+        .child(failure_buttons(
+            "onboarding",
+            &command.clone().into(),
+            failure,
+        ))
         .into_any_element();
     Some(step)
-}
-
-/// What an installer printed, which scrolls, no larger than the window
-/// has room for.
-fn installer_output(output: SharedString, window: &Window, cx: &App) -> impl IntoElement {
-    let room = window.viewport_size();
-    let tallest = rems(14.)
-        .to_pixels(window.rem_size())
-        .min(room.height * 0.5);
-    div()
-        .id("onboarding-install-printed")
-        .test_support()
-        .w(COLUMN)
-        .max_w(room.width * 0.85)
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_xs()
-        .child(v_flex().max_h(tallest).child(output).overflow_y_scrollbar())
 }
 
 /// A spinner and what is under way.

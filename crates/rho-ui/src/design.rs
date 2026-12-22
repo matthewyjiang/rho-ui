@@ -18,8 +18,9 @@ use gpui_kit::component::{
     button::ButtonCustomVariant, h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Rems, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, font, AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window,
 };
 
 /// Space by the relationship it expresses.
@@ -146,7 +147,11 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
 /// danger color, as element `id`, which assistive technology and UI tests
 /// read `text` from: a settings dialog's field, a secret's box, the New
 /// session page's machine. A long one wraps.
-pub(crate) fn problem_line(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement {
+pub(crate) fn problem_line(
+    id: impl Into<ElementId>,
+    text: SharedString,
+    cx: &App,
+) -> impl IntoElement {
     h_flex()
         .id(id)
         .test_support()

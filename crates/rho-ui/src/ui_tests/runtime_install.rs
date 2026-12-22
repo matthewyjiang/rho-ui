@@ -88,15 +88,23 @@ fn open_session(ui: &mut Harness) {
 
 /// Tabs from the search to `button`.
 fn tab_to(ui: &mut Harness, button: &'static str) {
+    press_to(ui, "tab", button);
+}
+
+/// Presses `key`, Tab or Shift+Tab, until `button` has the keyboard.
+pub(super) fn press_to(ui: &mut Harness, key: &str, button: &'static str) {
     for _ in 0..8 {
         ui.act(|window, cx| {
             if window.find(button).focused() != Some(true) {
-                window.press("tab", cx);
+                window.press(key, cx);
             }
         });
         ui.frame();
     }
-    ui.act(|window, _| assert_eq!(window.find(button).focused(), Some(true), "Tab reaches it"));
+    ui.act(|window, _| {
+        let focused = window.find(button).focused();
+        assert_eq!(focused, Some(true), "{key} reaches {button}");
+    });
 }
 
 /// Whether Claude Code's models show with nothing left to install.

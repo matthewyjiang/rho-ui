@@ -293,6 +293,7 @@ pub(super) fn start_prompt(
     let turn = state.next_turn();
     let holders = state.holders;
     let runtimes = state.runtimes;
+    let claude_lacks = state.claude_lacks();
     let turn_id = turn.id.clone();
     let engine = state.session(&params.session)?.engine();
     let signed_out = state.agent_logins.fails_turn(engine);
@@ -316,7 +317,7 @@ pub(super) fn start_prompt(
     if prompt == "agents" {
         return agents_turn(state, params, turn);
     }
-    if let Some(outcome) = runtimes::fails_at_once(&prompt, engine).or(signed_out) {
+    if let Some(outcome) = runtimes::fails_at_once(&prompt, engine, claude_lacks).or(signed_out) {
         session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse { turn: turn_id });
     }

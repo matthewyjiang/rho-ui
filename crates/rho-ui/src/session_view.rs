@@ -526,6 +526,8 @@ pub(crate) struct SessionView {
     /// handoff's until the transcript says why
     /// ([`Self::drop_explained_error`]).
     refused_switch: Option<(String, RefusedSwitch)>,
+    /// What was checked of the last turn's failure.
+    failed_turn: Option<recovery::FailedTurn>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -686,6 +688,7 @@ impl SessionView {
             hint: Kind::Session.placeholder().into(),
             error: None,
             refused_switch: None,
+            failed_turn: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             selected: None,
@@ -2073,12 +2076,10 @@ impl SessionView {
         } else if self.waits == Waits::Nothing {
             self.waits = Waits::Since(now);
         }
-        // A stop that took leaves the work no longer running.
-        let work = self.session.background();
-        self.stopping
-            .retain(|id| work.iter().any(|work| work.id() == id && work.can_stop()));
+        self.drop_stopped();
         self.report_live(cx);
         self.follow_model(cx);
+        self.check_failure(window, cx);
         self.drop_explained_error();
         cx.notify();
         if matches!(self.loading, Loading::Ready) {
@@ -2092,6 +2093,13 @@ impl SessionView {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
         }
+    }
+
+    /// Forgets the stops that took: their work no longer runs.
+    fn drop_stopped(&mut self) {
+        let work = self.session.background();
+        self.stopping
+            .retain(|id| work.iter().any(|work| work.id() == id && work.can_stop()));
     }
 
     /// Follows the session's models: tells the app when the session moved

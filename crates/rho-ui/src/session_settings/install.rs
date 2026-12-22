@@ -1,7 +1,8 @@
 //! Installing the program a runtime's sessions run, Claude Code's adapter,
-//! from the model list, where the daemon offers to
-//! ([`rho_ui_core::RuntimeInfo::install`]): the installs on each connection
-//! ([`RuntimeInstalls`]), and the row that starts one and says how it went.
+//! where the daemon offers to ([`rho_ui_core::RuntimeInfo::install`]): the
+//! installs on each connection ([`RuntimeInstalls`]), the button that starts
+//! one, and the model list's row for it. [`super::install_notice`] offers it
+//! beside the messages that the program is missing.
 //!
 //! An install is the machine's, not one picker's, so every picker on a
 //! connection shows the same one, as does the machine's first-run setup
@@ -24,7 +25,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, KeyBinding, MouseButton, NoAction, ParentElement as _, SharedString,
-    Styled as _,
+    Styled as _, Window,
 };
 use rho_ui_core::{Connection, Daemon, DaemonError, Runtime};
 
@@ -56,7 +57,7 @@ pub(crate) enum Attempt {
 
 impl Attempt {
     /// What the button that installs `name` does after `attempt`, the last
-    /// one if any, in the model picker and in first-run setup alike.
+    /// one if any, wherever Rho UI offers it.
     pub(crate) fn says(attempt: Option<&Self>, name: &str) -> String {
         match attempt {
             None => format!("Install {name}"),
@@ -131,6 +132,15 @@ impl RuntimeInstalls {
             .collect()
     }
 
+    /// How installing `runtime`'s program on `daemon`'s connection goes, if
+    /// it was tried.
+    pub(super) fn attempt(&self, daemon: &Daemon, runtime: Runtime) -> Option<Attempt> {
+        self.0
+            .iter()
+            .find(|install| install.runtime == runtime && install.on.is_of(daemon))
+            .map(|install| install.attempt.clone())
+    }
+
     fn attempt_mut(&mut self, daemon: &Daemon, runtime: Runtime) -> Option<&mut Attempt> {
         self.0
             .iter_mut()
@@ -189,13 +199,56 @@ impl RuntimeInstalls {
     }
 }
 
-/// What the list offers to install, and how the last try went, if any.
+/// What a daemon offers to install, and how the last try went, if any.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Offer {
     pub(super) runtime: Runtime,
     /// What a person runs to install it by hand.
     pub(super) command: SharedString,
     pub(super) attempt: Option<Attempt>,
+}
+
+impl Offer {
+    /// Why the last try failed, until the next.
+    pub(super) fn failure(&self) -> Option<&Failure> {
+        match &self.attempt {
+            Some(Attempt::Failed(failure)) => Some(failure),
+            None | Some(Attempt::Running) => None,
+        }
+    }
+
+    /// The button that starts the install and says how it goes.
+    pub(super) fn start_button(
+        &self,
+        id: SharedString,
+        says: SharedString,
+        availability: Availability,
+        focus: &InstallFocus,
+    ) -> Button {
+        let (label, icon) = match self.attempt {
+            None => ("Install", Lucide::Download),
+            Some(Attempt::Running) => ("Installing…", Lucide::Download),
+            Some(Attempt::Failed(_)) => ("Retry", Lucide::RotateCw),
+        };
+        let running = self.attempt == Some(Attempt::Running);
+        Button::new(id)
+            .outline()
+            .with_size(TOOL)
+            .icon(icon)
+            .label(label)
+            .accessibility_label(says)
+            .track_focus(&focus.start)
+            .loading(running)
+            .disabled(running || availability == Availability::Disabled)
+    }
+}
+
+/// Copies the command that installs a program by hand.
+pub(super) fn copy_command(id: SharedString, command: &SharedString) -> Clipboard {
+    Clipboard::new(id)
+        .with_size(TOOL)
+        .label("Copy command")
+        .value(command.clone())
 }
 
 /// Whether the list shows what a failed install printed.
@@ -206,11 +259,30 @@ pub(super) enum Output {
 }
 
 /// The keyboard's places in the install row.
+#[derive(Clone)]
 pub(super) struct InstallFocus {
     /// All its buttons.
     pub(super) row: FocusHandle,
     /// The one that starts an install, there in every state.
     pub(super) start: FocusHandle,
+}
+
+impl InstallFocus {
+    pub(super) fn new(cx: &App) -> Self {
+        Self {
+            row: cx.focus_handle(),
+            start: cx.focus_handle(),
+        }
+    }
+
+    /// Keeps the keyboard, if a button of the row has it, on one the row
+    /// still has at `attempt`: only a failure shows more than the first.
+    pub(super) fn keep(&self, attempt: Option<&Attempt>, window: &mut Window, cx: &mut App) {
+        let failed = matches!(attempt, Some(Attempt::Failed(_)));
+        if !failed && self.row.contains_focused(window, cx) {
+            self.start.focus(window, cx);
+        }
+    }
 }
 
 /// The row that installs `offer`'s runtime, on the rows' text lane. Enter
@@ -227,30 +299,11 @@ pub(super) fn install_item(
     let runtime = offer.runtime;
     let id = |part: &str| SharedString::from(format!("{part}-{}", runtime_id(runtime)));
     let name = previews::label(runtime, cx);
-    let says = Attempt::says(offer.attempt.as_ref(), &name);
-    let label = match &offer.attempt {
-        None => "Install",
-        Some(Attempt::Running) => "Installing…",
-        Some(Attempt::Failed(_)) => "Retry",
-    };
-    let running = offer.attempt == Some(Attempt::Running);
-    let start = Button::new(id("runtime-install"))
-        .outline()
-        .with_size(TOOL)
-        .icon(match offer.attempt {
-            Some(Attempt::Failed(_)) => Lucide::RotateCw,
-            None | Some(Attempt::Running) => Lucide::Download,
-        })
-        .label(label)
-        .accessibility_label(says.clone())
-        .track_focus(&focus.start)
-        .loading(running)
-        .disabled(running || availability == Availability::Disabled)
+    let says = SharedString::from(Attempt::says(offer.attempt.as_ref(), &name));
+    let start = offer
+        .start_button(id("runtime-install"), says.clone(), availability, focus)
         .on_click(cx.listener(move |list, _, _, cx| list.delegate().install(runtime, cx)));
-    let failure = match &offer.attempt {
-        Some(Attempt::Failed(failure)) => Some(failure),
-        None | Some(Attempt::Running) => None,
-    };
+    let failure = offer.failure();
     let buttons = h_flex()
         .key_context(CONTEXT)
         // Tells whether one of its buttons has the keyboard; a press beside
@@ -260,25 +313,20 @@ pub(super) fn install_item(
         .gap(space::PART)
         .child(start)
         .when_some(failure, |row, failure| {
-            row.child(
-                Clipboard::new(id("runtime-install-copy"))
-                    .with_size(TOOL)
-                    .label("Copy command")
-                    .value(offer.command.clone()),
-            )
-            .when(failure.output.is_some(), |row| {
-                row.child(
-                    Button::new(id("runtime-install-output"))
-                        .ghost()
-                        .with_size(TOOL)
-                        .label("Details")
-                        .aria_expanded(output == Output::Shown)
-                        .on_click(cx.listener(|list, _, window, cx| {
-                            list.delegate_mut().toggle_install_output(window, cx);
-                            cx.notify();
-                        })),
-                )
-            })
+            row.child(copy_command(id("runtime-install-copy"), &offer.command))
+                .when(failure.output.is_some(), |row| {
+                    row.child(
+                        Button::new(id("runtime-install-output"))
+                            .ghost()
+                            .with_size(TOOL)
+                            .label("Details")
+                            .aria_expanded(output == Output::Shown)
+                            .on_click(cx.listener(|list, _, window, cx| {
+                                list.delegate_mut().toggle_install_output(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                })
         });
     let row = ListItem::new(id("model-install"))
         .rounded(cx.theme().radius)

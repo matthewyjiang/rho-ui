@@ -578,12 +578,18 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
 /// before its agent answers, if it is one that does: [`LOST_PROMPT`]'s as
 /// its agent could not resume its conversation, and on Devin
 /// [`DEVIN_SIGNED_OUT_PROMPT`]'s as rho fails a turn whose `devin` is
-/// signed out.
-pub(super) fn fails_at_once(prompt: &str, engine: AgentRuntime) -> Option<TurnOutcome> {
+/// signed out; on Claude Code any does, for the reason `claude_lacks`
+/// gives ([`State::claude_lacks`]).
+pub(super) fn fails_at_once(
+    prompt: &str,
+    engine: AgentRuntime,
+    claude_lacks: Option<&'static str>,
+) -> Option<TurnOutcome> {
     let (kind, message) = match (prompt, engine) {
         (LOST_PROMPT, _) => (TurnErrorKind::ConversationNotRestored, LOST_CONVERSATION),
         // rho fails an agent's run as `Other` unless it lost its conversation.
         (DEVIN_SIGNED_OUT_PROMPT, AgentRuntime::Devin) => (TurnErrorKind::Other, DEVIN_SIGNED_OUT),
+        (_, AgentRuntime::ClaudeCli) => (TurnErrorKind::Other, claude_lacks?),
         _ => return None,
     };
     Some(TurnOutcome::Failed {
@@ -731,9 +737,17 @@ impl State {
     /// Why a client of `environment` can't run Claude Code, if it can't.
     pub(super) fn claude_missing(&self, environment: &ClientEnvironment) -> Option<&'static str> {
         match &self.claude_adapter {
-            ClaudeAdapter::Found => None,
-            ClaudeAdapter::In(folder) if on_path(environment, folder) => None,
-            ClaudeAdapter::In(_) | ClaudeAdapter::Missing(_) => Some(CLAUDE_UNAVAILABLE),
+            ClaudeAdapter::In(folder) if !on_path(environment, folder) => Some(CLAUDE_UNAVAILABLE),
+            _ => self.claude_lacks(),
+        }
+    }
+
+    /// Why a turn on Claude Code fails, if it does. `None` for an adapter in
+    /// one folder: a prompt brings no environment to look for it in.
+    pub(super) fn claude_lacks(&self) -> Option<&'static str> {
+        match &self.claude_adapter {
+            ClaudeAdapter::Found | ClaudeAdapter::In(_) => None,
+            ClaudeAdapter::Missing(_) => Some(CLAUDE_UNAVAILABLE),
             ClaudeAdapter::WithoutNode => Some(CLAUDE_NEEDS_NODE),
         }
     }
