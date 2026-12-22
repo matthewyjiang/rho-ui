@@ -24,7 +24,7 @@ use rho_protocol::{
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
     AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ChildInfo, ChildRole, ClientInfo,
-    ConfigGetParams, ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
+    ConfigGetParams, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
     ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch,
     ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason,
     DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
@@ -2775,7 +2775,7 @@ impl SettingsService for Fake {
         answer
     }
 
-    async fn config_schema(&self) -> Result<ConfigSchema, RpcError> {
+    async fn answer_config_schema(&self) -> Result<ConfigSchemaAnswer, RpcError> {
         Ok(self.lock().config.schema())
     }
 

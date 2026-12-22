@@ -22,7 +22,9 @@ pub use rho_protocol::{
     ModelRuntime, ModelSelection, SettingChange, SettingChoice, SettingKey, SettingKind,
     SettingSpec, SettingValue, ValueSource,
 };
-use rho_protocol::{ConfigChangedParams, ConfigGetResponse, ConfigSchema, SettingEntry};
+use rho_protocol::{
+    ConfigChangedParams, ConfigGetResponse, ConfigSchema, ConfigSchemaAnswer, SettingEntry,
+};
 
 /// One daemon's agent settings: what each one is, its value and where that
 /// comes from, what keeps the file from loading, and the models a model
@@ -30,6 +32,8 @@ use rho_protocol::{ConfigChangedParams, ConfigGetResponse, ConfigSchema, Setting
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentSettings {
     schema: ConfigSchema,
+    /// The number settings that also take no cap.
+    unlimited: Vec<SettingKey>,
     revision: ConfigRevision,
     values: BTreeMap<SettingKey, SettingEntry>,
     errors: Vec<ConfigError>,
@@ -76,9 +80,14 @@ pub(crate) enum Changed {
 }
 
 impl AgentSettings {
-    pub(crate) fn new(schema: ConfigSchema, read: ConfigGetResponse, models: ListedModels) -> Self {
+    pub(crate) fn new(
+        answer: ConfigSchemaAnswer,
+        read: ConfigGetResponse,
+        models: ListedModels,
+    ) -> Self {
         Self {
-            schema,
+            schema: answer.schema,
+            unlimited: answer.unlimited,
             revision: read.revision,
             values: read.values,
             errors: read.errors,
@@ -173,6 +182,23 @@ impl AgentSettings {
     pub fn spec(&self, key: &SettingKey) -> Option<&SettingSpec> {
         self.schema.settings.iter().find(|spec| spec.key == *key)
     }
+
+    /// Whether number setting `key` also takes [`no_cap`]. A rho before
+    /// 3.29 has none that do.
+    pub fn takes_no_cap(&self, key: &SettingKey) -> bool {
+        self.unlimited.contains(key)
+    }
+
+    /// Whether number setting `key` has no cap now, so no number either.
+    pub fn has_no_cap(&self, key: &SettingKey) -> bool {
+        self.takes_no_cap(key) && self.value(key) == Some(&no_cap())
+    }
+}
+
+/// What turns off the cap a number setting sets, in a setting that
+/// [takes it](AgentSettings::takes_no_cap).
+pub fn no_cap() -> SettingValue {
+    SettingValue::Text(SettingValue::UNLIMITED.to_owned())
 }
 
 /// What a number's suffix calls `unit`; nothing for a unit a newer daemon

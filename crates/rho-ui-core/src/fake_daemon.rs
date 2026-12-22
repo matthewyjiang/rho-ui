@@ -251,13 +251,15 @@
 //!   know, with a model. A change to the choice sent while the session's
 //!   turn runs is applied, and answered, when the turn ends, as rho does;
 //!   a change to its own settings is not held.
-//! - rho's own settings are two pages. "General" holds
+//! - rho's own settings are three pages. "General" holds
 //!   `general.auto_compact` (on/off, on by default), `behavior.permission_mode`
 //!   (a choice of auto, plan or supervised) and, under "Models", `model`,
 //!   the conversation model, with no default, set to "fake/small" unless
 //!   [`Script::conversation_model`] leaves it unset, and
 //!   `general.title_model` (a model). "Tools" holds `tools.shell_timeout`
-//!   (seconds, 1 to 3600) and `tools.shell` (text). Revisions count the
+//!   (seconds, 1 to 3600) and `tools.shell` (text). "Agent" holds
+//!   `behavior.agent_concurrency`, a number that also takes no cap, unless
+//!   [`Script::agent_cap`] makes it rho 3.28's. Revisions count the
 //!   writes: "r0", "r1", ... A write against an older revision is refused
 //!   as a conflict, unless only its own writer wrote since.
 //!   [`FakeDaemon::edit_agent_setting`] changes one as a hand edit does.
@@ -477,6 +479,7 @@ pub use auth::{
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
 pub use cards::{FakeCard, FakeSubject, CARDS};
+pub use config::AgentCap;
 use config::FakeConfig;
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
@@ -815,6 +818,9 @@ pub struct Script {
     pub started_runtimes: StartedRuntimes,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
+    /// Whether rho's cap on concurrent agents can be turned off, or the
+    /// daemon is from before that.
+    pub agent_cap: AgentCap,
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
@@ -4471,7 +4477,7 @@ impl State {
             steers: steers::FakeSteers::default(),
             uploads: None,
             extra_jobs: Vec::new(),
-            config: FakeConfig::new(script.conversation_model),
+            config: FakeConfig::new(script.conversation_model, script.agent_cap),
             failed_provider_lists: script.failed_provider_lists,
             failed_session_lists: script.failed_session_lists,
             failed_job_reads: script.failed_job_reads,

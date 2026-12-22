@@ -4,7 +4,8 @@
 //! value isn't used if it isn't, that a change waits for Rho to restart if
 //! it does, and a control for its kind: a switch, direct or searchable
 //! choices, a number or text box (applied on Enter or when it loses the
-//! keyboard), or, for a model, a searchable picker of the models the
+//! keyboard), a number that also takes no cap beside a checkbox for that,
+//! or, for a model, a searchable picker of the models the
 //! daemon lists ([`models`]). A daemon that can't list them shows the
 //! model's name alone.
 //! A setting the user's file sets can be reset to its default from the
@@ -20,11 +21,13 @@ use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    checkbox::Checkbox,
+    h_flex,
     input::{Input, InputEvent, InputState, MaskPattern, NumberInput},
     select::Select,
     setting::{RenderOptions, SettingField, SettingItem},
     switch::Switch,
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -34,8 +37,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     agent_settings::{
-        selection_name, unit_label, Applies, ConfigCategory, ListedModels, SettingChange,
-        SettingKey, SettingKind, SettingSpec, SettingValue,
+        no_cap, selection_name, unit_label, Applies, ConfigCategory, IntegerUnit, ListedModels,
+        SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue,
     },
     AgentSettings,
 };
@@ -79,6 +82,9 @@ struct SettingInput {
     state: Entity<InputState>,
     /// What the page last put in it: anything else was typed.
     shown: SharedString,
+    /// The last number it showed, which a setting with no cap goes back to:
+    /// a new box, as for a machine picked again, starts from the default.
+    number: Option<u64>,
     _subscription: Subscription,
 }
 
@@ -87,8 +93,13 @@ impl SettingInput {
         self.state.read(cx).value() != self.shown
     }
 
-    /// Puts `text` in the box.
-    fn show(&mut self, text: SharedString, window: &mut Window, cx: &mut App) {
+    /// Puts what its setting holds in the box.
+    fn show(&mut self, saved: BoxText, window: &mut Window, cx: &mut App) {
+        let text = match self.number {
+            Some(number) if saved.no_cap => number.to_string().into(),
+            _ => saved.text,
+        };
+        self.number = text.parse().ok().or(self.number);
         if self.state.read(cx).value() != text {
             let text = text.clone();
             self.state
@@ -96,6 +107,17 @@ impl SettingInput {
         }
         self.shown = text;
     }
+}
+
+/// What the box of one text or number setting shows.
+struct BoxText {
+    key: SettingKey,
+    kind: TextKind,
+    /// The setting's value, or what the user typed that didn't save. With no
+    /// cap, the default number, for a box that has shown none.
+    text: SharedString,
+    /// Whether it is a number setting with no cap, whose box is off.
+    no_cap: bool,
 }
 
 /// Draws one setting's control.
@@ -155,6 +177,11 @@ impl SettingRef {
     fn value(&self, cx: &App) -> Option<SettingValue> {
         self.read(cx, |settings| settings.value(&self.key).cloned())
             .flatten()
+    }
+
+    fn has_no_cap(&self, cx: &App) -> bool {
+        self.read(cx, |settings| settings.has_no_cap(&self.key))
+            .unwrap_or_default()
     }
 
     fn is_set(&self, cx: &App) -> bool {
@@ -237,17 +264,21 @@ impl SettingsView {
         let wanted = text_settings(self.rho.settings.read(cx), machine);
         self.rho
             .inputs
-            .retain(|input| wanted.iter().any(|(key, ..)| *key == input.key));
-        for (key, kind, text) in wanted {
-            if let Some(input) = self.rho.inputs.iter_mut().find(|input| input.key == key) {
+            .retain(|input| wanted.iter().any(|saved| saved.key == input.key));
+        for saved in wanted {
+            let mut inputs = self.rho.inputs.iter_mut();
+            if let Some(input) = inputs.find(|input| input.key == saved.key) {
                 let focused = input.state.focus_handle(cx).is_focused(window);
                 // Escape put `text` back itself, so it is shown again.
-                let holds = input.state.read(cx).value() == text;
-                if !focused || holds || !input.is_typed_in(cx) {
-                    input.show(text, window, cx);
+                let holds = input.state.read(cx).value() == saved.text;
+                if !focused || holds || saved.no_cap || !input.is_typed_in(cx) {
+                    input.show(saved, window, cx);
                 }
                 continue;
             }
+            let BoxText {
+                key, kind, text, ..
+            } = saved;
             let shown = text.clone();
             let state = cx.new(|cx| {
                 let input = InputState::new(window, cx).default_value(text);
@@ -292,6 +323,7 @@ impl SettingsView {
             self.rho.inputs.push(SettingInput {
                 key,
                 state,
+                number: shown.parse().ok(),
                 shown,
                 _subscription: subscription,
             });
@@ -508,12 +540,33 @@ impl SettingsView {
         if self.rho.controls_for.as_ref() != Some(machine) {
             return;
         }
-        for (key, _, text) in text_settings(self.rho.settings.read(cx), machine) {
-            let input = self.rho.inputs.iter_mut().find(|input| input.key == key);
-            if let Some(input) = input.filter(|_| which(&key)) {
-                input.show(text, window, cx);
+        for saved in text_settings(self.rho.settings.read(cx), machine) {
+            let mut inputs = self.rho.inputs.iter_mut();
+            let input = inputs.find(|input| input.key == saved.key);
+            if let Some(input) = input.filter(|_| which(&saved.key)) {
+                input.show(saved, window, cx);
             }
         }
+    }
+
+    /// Turns the cap `setting` sets off, or back on at the number its box
+    /// shows.
+    fn toggle_cap(
+        &mut self,
+        setting: &SettingRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut inputs = self.rho.inputs.iter();
+        let number = inputs
+            .find(|input| input.key == setting.key)
+            .and_then(|input| input.number);
+        let value = match number {
+            Some(number) if setting.has_no_cap(cx) => SettingValue::Integer(number),
+            _ => no_cap(),
+        };
+        setting.set(value, cx);
+        self.show_saved(&setting.machine, |key| *key == setting.key, window, cx);
     }
 
     /// Whether the user's file sets `setting`, called `label`, and what
@@ -631,21 +684,7 @@ impl SettingsView {
                 ))
             }
             SettingKind::Integer { unit, .. } => {
-                let state = self.input_for(&spec.key)?;
-                let unit = (*unit).and_then(unit_label);
-                Box::new(move |options, _, _| {
-                    let input = NumberInput::new(&state)
-                        .accessibility_label(label.clone())
-                        .with_size(options.size())
-                        .w(rems(CONTROL_REMS))
-                        .max_w_full();
-                    let input = match unit {
-                        Some(unit) => input.suffix(unit),
-                        None => input,
-                    };
-                    let setting = setting.clone();
-                    reverting(&state, move |cx| setting.give_up(cx), input).into_any_element()
-                })
+                self.number_control(spec, *unit, settings, setting)?
             }
             SettingKind::Text => {
                 let state = self.input_for(&spec.key)?;
@@ -690,6 +729,61 @@ impl SettingsView {
             _ => return None,
         };
         Some((control, axis))
+    }
+
+    /// The control of number setting `spec`: its box, and beside it a
+    /// checkbox for no cap if it takes that.
+    fn number_control(
+        &self,
+        spec: &SettingSpec,
+        unit: Option<IntegerUnit>,
+        settings: &AgentSettings,
+        setting: SettingRef,
+    ) -> Option<Control> {
+        let id = SharedString::from(format!("setting-{}-no-cap", spec.key));
+        let label = SharedString::from(spec.label.clone());
+        let state = self.input_for(&spec.key)?;
+        let unit = unit.and_then(unit_label);
+        let takes_no_cap = settings.takes_no_cap(&spec.key);
+        let view = self.rho.view.clone();
+        Some(Box::new(move |options, _, cx| {
+            let uncapped = setting.has_no_cap(cx);
+            let input = NumberInput::new(&state)
+                .accessibility_label(label.clone())
+                .with_size(options.size())
+                .disabled(uncapped)
+                .w_full();
+            let input = match unit {
+                Some(unit) => input.suffix(unit),
+                None => input,
+            };
+            let field = if uncapped {
+                div().child(input)
+            } else {
+                let setting = setting.clone();
+                reverting(&state, move |cx| setting.give_up(cx), input)
+            };
+            let no_cap = takes_no_cap.then(|| {
+                let (view, setting) = (view.clone(), setting.clone());
+                Checkbox::new(id.clone())
+                    .label("No cap")
+                    .accessibility_label(format!("{label}: no cap"))
+                    .with_size(options.size())
+                    .checked(uncapped)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.toggle_cap(&setting, window, cx);
+                        });
+                    })
+            });
+            h_flex()
+                .w(rems(CONTROL_REMS))
+                .max_w_full()
+                .gap(space::GROUP)
+                .child(field.flex_1().min_w_0())
+                .children(no_cap)
+                .into_any_element()
+        }))
     }
 
     /// The text box of setting `key`, once [`Self::sync_rho_controls`]
@@ -813,13 +907,9 @@ fn value_text(value: Option<&SettingValue>) -> SharedString {
     }
 }
 
-/// `machine`'s text and number settings, each with what its box shows: its
-/// value, or what the user typed that didn't save. None while they aren't
-/// read.
-fn text_settings(
-    rho: &RhoSettings,
-    machine: &MachineId,
-) -> Vec<(SettingKey, TextKind, SharedString)> {
+/// `machine`'s text and number settings, each with what its box shows. None
+/// while they aren't read.
+fn text_settings(rho: &RhoSettings, machine: &MachineId) -> Vec<BoxText> {
     let Some(Loaded::Ready(settings)) = rho.loaded(machine) else {
         return Vec::new();
     };
@@ -836,11 +926,31 @@ fn text_settings(
                 SettingKind::Text => TextKind::Text,
                 _ => return None,
             };
-            let text = rho
-                .problem(machine, &spec.key)
-                .and_then(Problem::typed)
-                .unwrap_or_else(|| value_text(settings.value(&spec.key)));
-            Some((spec.key.clone(), kind, text))
+            let uncapped = settings.has_no_cap(&spec.key);
+            let text = match (kind, &spec.default) {
+                (TextKind::Integer { .. }, Some(SettingValue::Integer(number))) if uncapped => {
+                    number.to_string().into()
+                }
+                (TextKind::Integer { min, .. }, _) if uncapped => min.to_string().into(),
+                _ => rho
+                    .problem(machine, &spec.key)
+                    // Turning the cap off isn't typed in the box.
+                    .filter(|problem| {
+                        let off = SettingChange::Set {
+                            key: spec.key.clone(),
+                            value: no_cap(),
+                        };
+                        !settings.takes_no_cap(&spec.key) || problem.unsaved() != Some(&off)
+                    })
+                    .and_then(Problem::typed)
+                    .unwrap_or_else(|| value_text(settings.value(&spec.key))),
+            };
+            Some(BoxText {
+                key: spec.key.clone(),
+                kind,
+                text,
+                no_cap: uncapped,
+            })
         })
         .collect()
 }
@@ -873,6 +983,10 @@ fn typed_change(
     let Some(spec) = settings.spec(key) else {
         return takes(None);
     };
+    // Its box is off, but may still have the keyboard.
+    if settings.has_no_cap(key) {
+        return takes(None);
+    }
     if text.is_empty() {
         let reset = SettingChange::Reset { key: key.clone() };
         return takes((settings.is_set(key) || unsaved == Some(&reset)).then_some(reset));

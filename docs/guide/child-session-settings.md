@@ -12,4 +12,6 @@ A session's child sessions open in the permission mode, on the runtime and model
 
 ## The agent budget
 
-Children share one budget across every session on the daemon, whatever their project: `behavior.agent_concurrency` in Rho's config. Within it, `RHO_CLAUDE_AGENT_CONCURRENCY` in the daemon's environment limits Claude Code's runs. Past the budget, a child session's turn waits for a slot, as a subagent's run does.
+Children share one budget across every session on the daemon, whatever their project: **Concurrent agents** in **Settings → Rho**, `behavior.agent_concurrency` in Rho's config. It is 10 unless you change it, up to 512, or no cap. Within it, or with no cap, `RHO_CLAUDE_AGENT_CONCURRENCY` in the daemon's environment limits Claude Code's runs. Past the budget, a child session's turn waits for a slot, as a subagent's run does.
+
+An older Rho opens no new session with no cap, or more than 64, in its config: set a lower number before you go back to one.
