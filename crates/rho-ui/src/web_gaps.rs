@@ -60,10 +60,6 @@ impl Gap {
 #[cfg(test)]
 pub(crate) const LEFT_OUT: &[(&str, &[&str])] = &[
     (
-        "Exporting a conversation works only in the desktop app.",
-        &["Export conversation…"],
-    ),
-    (
         "A browser can't open files in your computer's apps or folders. Download the file instead.",
         &[
             "Open in default app",

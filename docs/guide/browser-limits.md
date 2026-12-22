@@ -6,7 +6,6 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 
 ## Only in the desktop app
 
-- Exporting a conversation works only in the desktop app.
 - Videos in replies play only in the desktop app.
 - PDF previews work only in the desktop app.
 - Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app, which keeps their tokens in your keychain.
