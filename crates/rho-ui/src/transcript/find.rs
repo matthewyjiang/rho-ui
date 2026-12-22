@@ -7,7 +7,8 @@
 //! replies and notices as their Markdown renders (the text Kit's view of
 //! each holds, parsed whether or not it is drawn), thoughts and tools'
 //! Markdown as it would render, and each step's line, command, notes,
-//! output and code as [`work::searched`] lists them. A match the user moves
+//! output and code as [`work::searched`] lists them. Output a step doesn't
+//! show isn't searched, and the bar says so ([`Found::skipped`]). A match the user moves
 //! to opens the folds around it, which stay open, as a browser's
 //! hidden-until-found text does. Diffs, compactions, surfaces and images
 //! aren't searched.
@@ -29,8 +30,8 @@ use std::{cell::Cell, collections::BTreeSet, ops::Range, rc::Rc, time::Duration}
 use gpui_kit::base::{text::RangeHighlight, SelectableText};
 use gpui_kit::component::{text::TextViewState, ActiveTheme as _};
 use gpui_kit::{
-    combine_highlights, AnyElement, App, ElementId, Entity, HighlightStyle, Hsla, IntoElement,
-    SharedString,
+    combine_highlights, AnyElement, App, Bounds, Div, ElementId, Entity, HighlightStyle, Hsla,
+    IntoElement, Rems, SharedString,
 };
 use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
@@ -39,6 +40,7 @@ use web_time::Instant;
 use super::Transcript;
 use crate::{
     rail::{self, Card},
+    themes::MatchColors,
     work::{self, Disclosure},
 };
 
@@ -302,6 +304,8 @@ pub(crate) struct Find {
     /// Entries whose Markdown hadn't parsed its latest text when searched:
     /// they are searched again once it has ([`Transcript::find_reparsed`]).
     pending: BTreeSet<usize>,
+    /// Entries with output it didn't search ([`work::Searched::skipped`]).
+    skipped: BTreeSet<usize>,
     /// Per entry: the text a thought or Markdown body shows, which it is
     /// searched in while it has no view. Kept while the bar is closed,
     /// until the entry changes.
@@ -337,6 +341,7 @@ impl Find {
         self.matcher = matcher;
         self.hits = Hits::default();
         self.pending.clear();
+        self.skipped.clear();
         self.from = None;
     }
 
@@ -344,6 +349,13 @@ impl Find {
     pub(crate) fn current_in(&self, entry: usize) -> Option<Field> {
         let at = self.hits.current().filter(|at| at.entry == entry)?;
         Some(self.hits.hit(at)?.field)
+    }
+
+    /// The color of entry `entry`'s muted Markdown while it holds the
+    /// current match, whose own color is only sure to show main text
+    /// ([`MatchColors`]).
+    pub(super) fn text_color(&self, entry: usize, cx: &App) -> Option<Hsla> {
+        matches!(self.current_in(entry), Some(Field::Part(_))).then(|| cx.theme().foreground)
     }
 
     /// Whether the current match is to be scrolled into view: within
@@ -394,17 +406,60 @@ pub(crate) enum Count {
     },
 }
 
-/// The backgrounds of find's matches, as Kit's editor search paints them:
-/// the current match as a selection, the others in a greyer one.
-fn backgrounds(cx: &App) -> (Hsla, Hsla) {
-    let selection = cx.theme().selection;
-    (
-        Hsla {
-            s: 0.1,
-            ..selection
-        },
-        selection,
-    )
+/// What find found, and what it couldn't look in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub(crate) count: Count,
+    /// Whether the session has output that no step shows, and so find
+    /// didn't search: the lines a long output hides, and what a remote
+    /// daemon keeps until its step opens.
+    pub(crate) skipped: bool,
+}
+
+/// How much of the transcript stays between a match and the view's edges
+/// when it scrolls to one: the height of the fade Kit draws over the bottom
+/// (gpui-component 0.13.0's `message_scroller.rs`), which also clears the
+/// jump button.
+const CLEAR: Rems = Rems(3.);
+
+/// `row`, one of the transcript's, which asks for [`CLEAR`] around a line in
+/// it that is to be scrolled into view. Kit's texts ask for the line alone,
+/// which the list then puts right at its edge.
+pub(super) fn keeps_clear(row: Div) -> Div {
+    row.on_children_prepainted(|_, window, _| {
+        if let Some(line) = window.take_autoscroll() {
+            let clear = CLEAR.to_pixels(window.rem_size());
+            window.request_autoscroll(Bounds::from_corners(
+                gpui_kit::point(line.left(), line.top() - clear),
+                gpui_kit::point(line.right(), line.bottom() + clear),
+            ));
+        }
+    })
+}
+
+/// `base` less what `marks` cover, both in order: a mark's background is
+/// the one that shows, and `combine_highlights` picks either.
+fn uncovered(
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    marks: &[(Range<usize>, bool)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut left = Vec::with_capacity(base.len());
+    for (range, style) in base {
+        let mut start = range.start;
+        for (mark, _) in marks {
+            if mark.end <= start || mark.start >= range.end {
+                continue;
+            }
+            if start < mark.start {
+                left.push((start..mark.start, style));
+            }
+            start = mark.end;
+        }
+        if start < range.end {
+            left.push((start..range.end, style));
+        }
+    }
+    left
 }
 
 /// What find marks in one text rho-ui draws: its matches, and whether one
@@ -449,16 +504,23 @@ impl Marks {
         base: Vec<(Range<usize>, HighlightStyle)>,
         cx: &App,
     ) -> AnyElement {
-        let (other, current) = backgrounds(cx);
-        let marks = self.ranges.into_iter().map(|(range, is_current)| {
-            let background = if is_current { current } else { other };
-            let style = HighlightStyle {
-                background_color: Some(background),
-                ..HighlightStyle::default()
-            };
-            (range, style)
-        });
-        let text = SelectableText::new(self.id, text).highlights(combine_highlights(base, marks));
+        let highlights = if self.ranges.is_empty() {
+            base
+        } else {
+            let MatchColors { current, other } = MatchColors::of(cx.theme());
+            let base = uncovered(base, &self.ranges);
+            let marks = self.ranges.into_iter().map(|(range, is_current)| {
+                let style = HighlightStyle {
+                    // The current match is only sure to show main text.
+                    color: is_current.then_some(cx.theme().foreground),
+                    background_color: Some(if is_current { current } else { other }),
+                    ..HighlightStyle::default()
+                };
+                (range, style)
+            });
+            combine_highlights(base, marks).collect()
+        };
+        let text = SelectableText::new(self.id, text).highlights(highlights);
         // Kit scrolls to the range once, when it first draws it.
         match self.reveal {
             Some(range) => text.reveal_range(range),
@@ -583,6 +645,13 @@ impl Transcript {
         self.find.count()
     }
 
+    pub(crate) fn found(&self) -> Found {
+        Found {
+            count: self.find.count(),
+            skipped: !self.find.skipped.is_empty(),
+        }
+    }
+
     /// The current match's entry and field, for UI tests.
     #[cfg(test)]
     pub(crate) fn find_current(&self) -> Option<(usize, Field)> {
@@ -641,6 +710,7 @@ impl Transcript {
         let moved = |set: &BTreeSet<usize>| set.iter().map(|entry| entry + added).collect();
         find.painted = moved(&find.painted);
         find.pending = moved(&find.pending);
+        find.skipped = moved(&find.skipped);
         find.shown.splice(0..0, std::iter::repeat_n(None, added));
         if let Some(from) = &mut find.from {
             *from += added;
@@ -653,6 +723,7 @@ impl Transcript {
         self.find.hits.truncate(from);
         self.find.painted.retain(|&entry| entry < from);
         self.find.pending.retain(|&entry| entry < from);
+        self.find.skipped.retain(|&entry| entry < from);
         self.find.shown.truncate(from);
     }
 
@@ -671,8 +742,11 @@ impl Transcript {
         for entry in parsed {
             self.find.pending.remove(&entry);
             self.find_again(entry..entry + 1, entries, cx);
-            if self.find.hits.current().is_some_and(|at| at.entry == entry) {
-                self.reveal_text(cx);
+            let current = self.find.hits.current().is_some_and(|at| at.entry == entry);
+            if current && self.find.reveal_due(cx) {
+                // From its item again: before its text had a height, the
+                // list may have reached its end, which it then follows.
+                self.reveal(entries, None, cx);
             }
         }
         if let Some(from) = self.find.from.filter(|_| any) {
@@ -709,22 +783,29 @@ impl Transcript {
         if self.find.matcher.is_some() && !viewed {
             self.find.index_shown(entry, entries, self.release.as_ref());
         }
-        let hits = self.search_entry(entry, entries, cx);
+        let (hits, skipped) = self.search_entry(entry, entries, cx);
         self.find.hits.set(entry, hits);
+        if skipped {
+            self.find.skipped.insert(entry);
+        } else {
+            self.find.skipped.remove(&entry);
+        }
         if self.is_stale(entry, cx) {
             self.find.pending.insert(entry);
         }
     }
 
-    /// Entry `entry`'s matches.
-    fn search_entry(&self, entry: usize, entries: &[Entry], cx: &App) -> Vec<Hit> {
+    /// Entry `entry`'s matches, and whether it has output they leave out
+    /// ([`work::Searched::skipped`]).
+    fn search_entry(&self, entry: usize, entries: &[Entry], cx: &App) -> (Vec<Hit>, bool) {
         let (Some(matcher), Some(shown)) = (&self.find.matcher, entries.get(entry)) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         if self.timeline.row_of(entry).is_none() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let mut hits = Vec::new();
+        let mut skipped = false;
         let mut found = |field, text: &str| {
             hits.extend(matcher.find(text).map(|range| Hit { field, range }));
         };
@@ -744,9 +825,11 @@ impl Transcript {
             );
         }
         if let Some(step) = work::Step::shown(shown, entry, self.release.as_ref()) {
-            for (field, text) in work::searched(step) {
+            let searched = work::searched(step);
+            for (field, text) in searched.texts {
                 found(field, &text);
             }
+            skipped = searched.skipped;
         }
         // A view may show other text than a whole parse would, as while
         // it streams, so the text it holds is searched once it has one.
@@ -763,7 +846,7 @@ impl Transcript {
             }
         }
         hits.sort_by_key(Hit::key);
-        hits
+        (hits, skipped)
     }
 
     /// Marks every entry's matches in its text views, and clears those
@@ -781,6 +864,12 @@ impl Transcript {
         }
     }
 
+    /// The theme changed: Kit's text views keep the colors they were given,
+    /// which its text may not be readable on.
+    pub(crate) fn find_recolored(&mut self, cx: &mut App) {
+        self.paint_all(cx);
+    }
+
     /// Paints the old and the new current match, after a step.
     fn repaint_current(&mut self, was: Option<At>, cx: &mut App) {
         let now = self.find.hits.current();
@@ -793,7 +882,7 @@ impl Transcript {
     /// and its step body if its details made one. Text rho-ui draws marks
     /// them as it draws ([`Find::marks`]).
     fn paint(&mut self, entry: usize, cx: &mut App) {
-        let (other, current) = backgrounds(cx);
+        let MatchColors { current, other } = MatchColors::of(cx.theme());
         let at = self.find.hits.current().filter(|at| at.entry == entry);
         let hits = self.find.hits.of(entry);
         let background = |ix: usize| {
@@ -844,7 +933,8 @@ impl Transcript {
     /// Opens what folds the current match away, and scrolls to it. The
     /// list scrolls to its item only when `was`, the match before, was in
     /// another: a match further down a tall item it is on shows by
-    /// scrolling no more than it takes.
+    /// scrolling no more than it takes. A list that follows its end takes
+    /// no other scroll, so there it scrolls to the item too.
     fn reveal(&mut self, entries: &[Entry], was: Option<At>, cx: &mut App) {
         let Some(at) = self.find.hits.current() else {
             return;
@@ -917,7 +1007,8 @@ impl Transcript {
             let field = self.find.hits.hit(at)?.field;
             Some(self.items.borrow().of(row..row + 1).start + field.item())
         };
-        if was.and_then(item_of) != Some(item) {
+        let follows = self.scroller.read(cx).is_following_tail();
+        if follows || was.and_then(item_of) != Some(item) {
             self.scroller
                 .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
         }
@@ -1008,6 +1099,20 @@ mod tests {
             });
             assert_eq!(found, expected, "{query:?} in {text:?}");
         }
+    }
+
+    /// A search result's own marks give way where find marks: both have a
+    /// background, and either could show.
+    #[test]
+    fn a_match_uncovers_the_marks_under_it() {
+        let style = HighlightStyle::default();
+        let base = vec![(0..4, style), (6..12, style), (14..16, style)];
+        let marks = [(2..5, false), (7..8, true), (9..10, false), (13..17, false)];
+        let left: Vec<_> = uncovered(base, &marks)
+            .into_iter()
+            .map(|(range, _)| (range.start, range.end))
+            .collect();
+        assert_eq!(left, [(0, 2), (6, 7), (8, 9), (10, 12)]);
     }
 
     #[test]

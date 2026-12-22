@@ -15,14 +15,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 
 use super::older::Progress;
 use super::SessionView;
 use crate::design::{space, IconLine, OnIconLine as _, CONTENT_WIDTH, FIELD};
-use crate::transcript::find::{Count, Direction};
+use crate::transcript::find::{Count, Direction, Found};
+
+/// The field keeps this much in a narrow pane, such as a side chat: its
+/// icon and some ten letters.
+const LEAST_FIELD: Rems = Rems(8.);
 
 /// The find bar of a session view, while open.
 pub(super) struct FindBar {
@@ -85,19 +89,25 @@ impl FindBar {
     /// searched while it pages in older history, `progress`.
     pub(super) fn render(
         &self,
-        count: Count,
+        found: Found,
         progress: Option<Progress>,
         window: &Window,
         cx: &mut Context<'_, SessionView>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let line = IconLine::of(rems(0.75), window, cx);
+        let Found { count, skipped } = found;
         let label: SharedString = match count {
             Count::NoQuery => SharedString::default(),
             // No miss is said before the search reaches the beginning.
             Count::NoMatches if progress.is_some() => SharedString::default(),
             Count::NoMatches => "No results".into(),
             Count::At { current, total } => format!("{current} of {total}").into(),
+        };
+        let label = if skipped && !label.is_empty() {
+            format!("{label} · hidden output not searched").into()
+        } else {
+            label
         };
         let none = !matches!(count, Count::At { .. });
         let step = |id: &'static str, icon, tooltip: &'static str, direction| {
@@ -146,14 +156,15 @@ impl FindBar {
                         Input::new(&self.input)
                             .with_size(FIELD)
                             .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
-                            .flex_1(),
+                            .flex_1()
+                            .min_w(LEAST_FIELD),
                     )
                     .child(
                         div()
                             .id("find-count")
                             .aria_label(label.clone())
                             .test_support()
-                            .flex_shrink_0()
+                            // Beside the field at its least, a note wraps.
                             .min_w_16()
                             .text_color(theme.muted_foreground)
                             .on_icon_line(line)

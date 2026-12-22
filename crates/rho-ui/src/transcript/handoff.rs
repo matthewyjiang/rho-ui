@@ -25,9 +25,10 @@ use gpui_kit::component::{
     text::{TextView, TextViewState},
     v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
     provider_mark, Compaction, Entry, Handoff, HandoffMove, HandoffSide, HandoffState, Mark,
@@ -310,6 +311,8 @@ pub(super) struct Notice<'a> {
     pub(super) labels: ModelLabels<'a>,
     /// Its summary, parsed, once it has one.
     pub(super) summary: Option<&'a Entity<TextViewState>>,
+    /// The summary's color, if not the notice's ([`super::Find::text_color`]).
+    pub(super) summary_color: Option<Hsla>,
     /// Whether its summary shows.
     pub(super) shows: Disclosure,
     /// Whether it is the session's latest handoff, so the session is still
@@ -352,7 +355,7 @@ impl Notice<'_> {
                 let summary = self
                     .summary
                     .filter(|_| self.shows.is_open())
-                    .map(|text| summary_text(&id, text, self.links, cx));
+                    .map(|text| summary_text(&id, text, self.summary_color, self.links, cx));
                 let under = self.mode_line(&id).into_iter().chain(summary).collect();
                 (line, label, under)
             }
@@ -442,7 +445,7 @@ impl Notice<'_> {
         let summary = self
             .summary
             .filter(|_| self.shows.is_open())
-            .map(|text| summary_text(id, text, self.links, cx));
+            .map(|text| summary_text(id, text, self.summary_color, self.links, cx));
         let rule = || {
             h_flex()
                 .w_full()
@@ -527,6 +530,7 @@ impl Notice<'_> {
 fn summary_text(
     id: &str,
     text: &Entity<TextViewState>,
+    color: Option<Hsla>,
     links: &Entity<PathLinks>,
     cx: &App,
 ) -> AnyElement {
@@ -539,6 +543,7 @@ fn summary_text(
         .border_color(cx.theme().border)
         // The size `small_text` is, which the headings take too.
         .text_sm()
+        .when_some(color, gpui_kit::Styled::text_color)
         .child(
             TextView::new(text)
                 // The summary's headings name its sections, as labels in a

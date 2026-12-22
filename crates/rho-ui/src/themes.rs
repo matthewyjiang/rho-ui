@@ -11,8 +11,11 @@
 pub(crate) mod custom;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod folder;
+mod match_colors;
 #[cfg(test)]
 mod readable_tests;
+
+pub(crate) use match_colors::MatchColors;
 
 use std::rc::Rc;
 
