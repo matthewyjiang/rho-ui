@@ -92,7 +92,7 @@ use crate::{
     cloning,
     composer::ComposerState,
     configured::Configured,
-    draft::{self, DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
+    draft::{self, Continued, DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
     failure,
     forge::Forges,
     kinetic::Kinetic,
@@ -2407,7 +2407,7 @@ impl RhoApp {
                 && !draft.has_message(cx)
                 && !replace_scratch
                 && same_runtime
-                && draft.continued_folder().is_none()
+                && !draft.continues()
             {
                 let view = view.clone();
                 if let Some(start) = start {
@@ -2470,12 +2470,16 @@ impl RhoApp {
             self.new_draft(Kind::Session, Some(runtime), None, window, cx);
             return;
         }
-        let (cwd, projects, mode) = {
+        let (lead, projects) = {
             let lost = lost.read(cx);
-            let mode = lost.permission_mode(cx);
-            (lost.cwd().clone(), lost.added_dirs().to_vec(), mode)
+            let lead = Continued {
+                folder: lost.cwd().clone(),
+                runtime,
+                mode: lost.permission_mode(cx),
+            };
+            (lead, lost.added_dirs().to_vec())
         };
-        let Place { machine, path } = cwd;
+        let machine = lead.folder.machine.clone();
         let projects = projects
             .into_iter()
             .map(|dir| {
@@ -2487,7 +2491,7 @@ impl RhoApp {
         let view = self.register_draft(Kind::Lead, Some(runtime), start, None, window, cx);
         // Before its session opens, which opens in the mode.
         view.update(cx, |draft, cx| {
-            draft.continue_lead(path, projects, mode, window, cx);
+            draft.continue_lead(lead, projects, window, cx);
         });
         self.open_draft_session(&view, window, cx);
         self.show(Pane::Draft(view), window, cx);

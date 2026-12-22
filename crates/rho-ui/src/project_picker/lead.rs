@@ -169,6 +169,17 @@ impl LeadPicks {
             .retain(|&pick| self.given.contains(&pick) || keep(pick));
     }
 
+    /// The folders given on the draft's machine that `known`, the user's
+    /// projects, lacks, which are listed with them.
+    pub(super) fn given_besides<'a>(
+        &'a self,
+        known: &'a [usize],
+        workspaces: &'a Workspaces,
+    ) -> impl Iterator<Item = usize> + 'a {
+        (self.given.iter().copied())
+            .filter(|ix| !known.contains(ix) && *workspaces.get(*ix).machine() == self.machine)
+    }
+
     /// Each pick as it was picked, in that order.
     pub(super) fn picked(&self) -> &[usize] {
         &self.picked

@@ -441,7 +441,7 @@ impl OptionChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedSessionDefaults {
     mode: StartedMode,
-    /// `None` for a runtime a newer daemon knows and this client doesn't.
+    /// `None` where it isn't known ([`Self::runtime`]).
     runtime: Option<Runtime>,
     model: Option<ModelRef>,
     reasoning: StartedReasoning,
@@ -504,8 +504,9 @@ impl StartedSessionDefaults {
         self.mode
     }
 
-    /// What runs them: rho's own loop unless chosen, and `None` for a
-    /// runtime a newer daemon knows that this client can't name.
+    /// What runs them: rho's own loop unless chosen, and `None` where that
+    /// isn't known: for a runtime a newer daemon knows that this client can't
+    /// name, or before the daemon reports it ([`Self::of_new`]).
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
     }

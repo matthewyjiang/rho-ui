@@ -31,6 +31,15 @@ fn open_at(name: &'static str, daemon: FakeDaemon, rho_home: &Path, machines: Ma
     Harness::open_with(name, daemon.target(), Some(daemon), machines)
 }
 
+/// Another machine's daemon, and its socket.
+fn machine_at(script: Script) -> (FakeDaemon, PathBuf) {
+    let daemon = FakeDaemon::start(script);
+    let DaemonTarget::Socket(socket) = daemon.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    (daemon, socket)
+}
+
 /// Clicks New lead and waits for its draft's session, with the project
 /// window over it.
 fn new_lead(ui: &mut Harness) {
@@ -257,15 +266,8 @@ fn a_lead_of_the_users_own_keeps_to_rho_after_the_setup() {
 #[test]
 fn a_moved_lead_goes_back_to_rho_where_claude_code_runs_none() {
     let rho_home = tempfile::tempdir().expect("a rho home");
-    let remote = |script| {
-        let daemon = FakeDaemon::start(script);
-        let DaemonTarget::Socket(socket) = daemon.target() else {
-            panic!("a fake daemon listens on a socket");
-        };
-        (daemon, socket)
-    };
-    let (_newer, newer) = remote(on_claude_code());
-    let (_older, older) = remote(Script::default());
+    let (_newer, newer) = machine_at(on_claude_code());
+    let (_older, older) = machine_at(Script::default());
     let mut settings = Settings::default();
     settings.machines = vec![RemoteMachine::new("newer"), RemoteMachine::new("older")];
     let machines = Machines {
@@ -324,8 +326,10 @@ fn a_leads_draft_installs_the_adapter() {
 /// A lead whose conversation Claude Code lost goes on as a new lead in the
 /// same folder, where its brief is, in the same mode, which isn't the one
 /// Rho opens sessions in, with the same projects, though one is none of the
-/// user's: through a quit with the message unsent, and a start
-/// the daemon refuses, which removes no folder, even an empty one. New lead
+/// user's: through a move to a machine
+/// whose Rho runs no lead there, a quit there with the message
+/// unsent, the move back, and a start the daemon refuses, which removes no
+/// folder, even an empty one. New lead
 /// doesn't go on from it.
 #[test]
 fn a_lost_lead_starts_fresh_in_its_folder() {
@@ -340,10 +344,18 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
     daemon.save_lead("lead", &folder, "Coordinate the release", &projects);
     daemon.run_on_claude("lead");
     daemon.set_agent("lead", LEAD_AGENT);
-    let machines = || Machines {
-        projects: Projects::of([&projects[0]]),
-        rho_home: Some(rho_home.path().to_path_buf()),
-        ..Machines::default()
+    let (_workstation, there) = machine_at(Script::default());
+    let workstation = MachineId::remote("workstation");
+    let machines = || {
+        let mut settings = Settings::default();
+        settings.machines = vec![RemoteMachine::new("workstation")];
+        Machines {
+            projects: Projects::of([&projects[0]]),
+            rho_home: Some(rho_home.path().to_path_buf()),
+            settings,
+            remote_sockets: vec![("workstation".to_owned(), there.clone())],
+            ..Machines::default()
+        }
     };
     let mut ui = open_at("claude-lead-lost", daemon, rho_home.path(), machines());
     ui.wait_until("the lead", |window, _, _| {
@@ -390,8 +402,15 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
     ui.type_in("Go on from the brief");
     shots(&mut ui, "fresh");
+    ui.click("project-machine");
+    click_menu_item(&mut ui, "workstation");
+    wait_for_draft(&mut ui, &workstation, Runtime::Rho);
+    assert_eq!(continued(&mut ui), None, "the folder is on this machine");
     let mut ui = ui.reopen_on("claude-lead-lost-again", machines());
     click_label(&mut ui, "Go on from the brief");
+    wait_for_draft(&mut ui, &workstation, Runtime::Rho);
+    ui.click("project-machine");
+    click_menu_item(&mut ui, "local");
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
 
     ui.fake()

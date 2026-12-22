@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context, Window};
 use rho_ui_core::{
-    platform, Daemon, Kind, OptionChange, Runtime, Session, SessionOptions, StartedSessionDefaults,
+    platform, Daemon, Kind, OptionChange, PermissionMode, Runtime, Session, SessionOptions,
+    StartedSessionDefaults,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{DraftView, Kept, Picked, SessionState};
+use super::{Continued, DraftView, Kept, Picked, SessionState};
 use crate::{
     machines::{MachineId, Place},
     project_picker::{Pick, Start},
@@ -33,14 +34,24 @@ impl SavedPath {
     }
 }
 
+/// A [`Continued`] lead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SavedLead {
+    machine: String,
+    folder: SavedPath,
+    runtime: Runtime,
+    mode: Option<PermissionMode>,
+}
+
 /// Where a draft starts and its settings, as JSON in the database.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct SavedDraft {
     kind: Kind,
-    /// A session's draft's folder, or the one a lead's draft continues in;
-    /// `None` in no project, or for a lead in a folder of its own.
+    /// A session's draft's folder; `None` in no project, or for a lead.
     folder: Option<SavedPath>,
+    /// The lead a lead's draft goes on from.
+    continued: Option<SavedLead>,
     /// The projects it reaches besides, or a lead's draft picked, each by
     /// its machine.
     projects: Vec<(String, SavedPath)>,
@@ -56,6 +67,7 @@ impl Default for SavedDraft {
         Self {
             kind: Kind::Session,
             folder: None,
+            continued: None,
             projects: Vec::new(),
             runtime: Runtime::Rho,
             runtime_picked: false,
@@ -100,13 +112,18 @@ impl DraftView {
             let place = workspaces.get(ix).place();
             (place.machine.to_string(), SavedPath::new(&place.path))
         });
-        let folder = match self.kind {
-            Kind::Session => (picker.current(cx).and_then(Pick::folder)).map(|at| &*at.path),
-            Kind::Lead => self.continued_folder(),
-        };
+        let folder =
+            (picker.current(cx).and_then(Pick::folder)).filter(|_| self.kind == Kind::Session);
+        let continued = self.continued.as_ref().map(|lead| SavedLead {
+            machine: lead.folder.machine.to_string(),
+            folder: SavedPath::new(&lead.folder.path),
+            runtime: lead.runtime,
+            mode: lead.mode,
+        });
         SavedDraft {
             kind: self.kind,
-            folder: folder.map(SavedPath::new),
+            folder: folder.map(|at| SavedPath::new(&at.path)),
+            continued,
             projects: projects.collect(),
             runtime: self.runtime,
             runtime_picked: self.runtime_picked,
@@ -134,7 +151,7 @@ impl DraftView {
                 WorkspaceRef::new(&self.workspaces, &place, cx).index()
             })
             .collect();
-        match (draft.kind, &draft.folder) {
+        match (draft.kind, &draft.continued) {
             (Kind::Session, _) => {
                 let start = Start {
                     pick: start,
@@ -143,8 +160,14 @@ impl DraftView {
                 self.picker
                     .update(cx, |picker, cx| picker.set_current(start, window, cx));
             }
-            (Kind::Lead, Some(folder)) => {
-                self.continue_lead(folder.path(), projects, None, window, cx);
+            (Kind::Lead, Some(lead)) => {
+                let machine = MachineId::from(lead.machine.as_str());
+                let lead = Continued {
+                    folder: Place::new(machine, lead.folder.path()),
+                    runtime: lead.runtime,
+                    mode: lead.mode,
+                };
+                self.continue_lead(lead, projects, window, cx);
             }
             (Kind::Lead, None) => self
                 .picker

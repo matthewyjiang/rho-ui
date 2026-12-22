@@ -177,6 +177,18 @@ impl DraftSettings {
     }
 }
 
+/// The lead that a draft goes on from, as its runtime lost its
+/// conversation: the new one works in its folder, where its brief is.
+pub(crate) struct Continued {
+    pub(crate) folder: Place,
+    /// What it ran on, or the draft did as it left the folder's machine,
+    /// where the next session opens on it.
+    pub(crate) runtime: Runtime,
+    /// The mode, likewise: the machine's own may be one the runtime can't
+    /// run.
+    pub(crate) mode: Option<PermissionMode>,
+}
+
 #[derive(PartialEq, Eq)]
 struct Destination {
     checkout: Checkout,
@@ -251,16 +263,17 @@ pub(crate) struct DraftView {
     runtime: Runtime,
     /// Whether `runtime` was picked for the draft.
     runtime_picked: bool,
-    /// The folder of the lead that a lead's draft goes on from, which its
-    /// lead works in, in place of one of its own.
-    continued: Option<Place>,
+    /// The lead that a lead's draft goes on from.
+    continued: Option<Continued>,
     /// Whether the draft's message is one of rho's own commands, which no
     /// agent runs ([`Self::agents`]).
     rho_command: bool,
     /// What was picked with `runtime`, for the session that opens there.
     picked: Picked,
     /// The runtime of the session that was open before a move to another,
-    /// until the session on that one opens: a refused open goes back to it.
+    /// or for a lead's draft that moved to another machine, what that one
+    /// starts leads on, until the session on the other opens: a refused
+    /// open goes back to it.
     fallback: Option<Runtime>,
     /// Why the runtime the draft moved to refused to open, to show once the
     /// session on its `fallback` opens.
@@ -445,29 +458,42 @@ impl DraftView {
         self.runtime
     }
 
-    /// Has a new lead's draft start its lead in `folder`, on the draft's
-    /// machine, where an earlier lead worked in `projects`, by index into the
-    /// workspaces: it reads the same brief. It opens in `mode`, if given:
-    /// the machine's own may be one its runtime can't run.
+    /// Has a new lead's draft go on from `lead`, which worked in `projects`,
+    /// by index into the workspaces.
     pub(crate) fn continue_lead(
         &mut self,
-        folder: PathBuf,
+        lead: Continued,
         projects: Vec<usize>,
-        mode: Option<PermissionMode>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.continued = Some(Place::new(self.cwd.machine.clone(), folder));
-        self.picked.mode = mode;
+        self.continued = Some(lead);
+        self.take_continued_mode();
         self.picker
             .update(cx, |picker, cx| picker.give_picks(projects, window, cx));
     }
 
-    /// The folder its lead continues in, if it goes on from another
-    /// ([`Self::continue_lead`]) on the machine the draft is on.
+    /// Whether its lead goes on from another, on whatever machine.
+    pub(crate) fn continues(&self) -> bool {
+        self.continued.is_some()
+    }
+
+    /// The folder its lead continues in, if it goes on from another on the
+    /// machine the draft is on.
     pub(crate) fn continued_folder(&self) -> Option<&Path> {
-        let there = self.continued.as_ref()?;
-        (there.machine == self.cwd.machine).then_some(&*there.path)
+        self.continued_here().map(|lead| &*lead.folder.path)
+    }
+
+    fn continued_here(&self) -> Option<&Continued> {
+        (self.continued.as_ref()).filter(|lead| lead.folder.machine == self.cwd.machine)
+    }
+
+    /// Has the draft's next session open in the mode of the lead it goes on
+    /// from, on that one's machine.
+    fn take_continued_mode(&mut self) {
+        if let Some(mode) = self.continued_here().map(|lead| lead.mode) {
+            self.kept.mode = mode;
+        }
     }
 
     /// The root of the folders for sessions in no project that the draft's
@@ -737,15 +763,16 @@ impl DraftView {
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         let moved = cwd.machine != self.cwd.machine;
-        let picked = (moved && self.kind == Kind::Lead && self.runtime_picked)
-            .then(|| self.runtime.external())
-            .flatten()
-            .map(|runtime| {
-                let shown = Some(self.shown(cx)).filter(|shown| shown.runtime == runtime);
-                let model = self.picked.model.clone();
-                (runtime, model.or_else(|| shown?.model))
-            });
+        let mut taken = moved.then(|| self.runtime_to_take(cx)).flatten();
         if moved {
+            let mode = self.shown(cx).mode;
+            let here = &self.cwd.machine;
+            if let Some(lead) =
+                (self.continued.as_mut()).filter(|lead| lead.folder.machine == *here)
+            {
+                lead.runtime = self.runtime;
+                lead.mode = mode;
+            }
             self.set_runtime(Runtime::Rho, window, cx);
             self.runtime_picked = false;
             self.picked = Picked::default();
@@ -759,12 +786,30 @@ impl DraftView {
         self.cwd = cwd;
         self.workspace = workspace;
         self.fallback = None;
-        if let Some((runtime, model)) = picked {
+        if moved {
+            self.take_continued_mode();
+            // A machine between may have run no lead there.
+            let back = self
+                .continued_here()
+                .and_then(|lead| lead.runtime.external());
+            taken = taken.or(back.map(|runtime| (runtime, None)));
+        }
+        if let Some((runtime, model)) = taken {
             self.fallback = Some(self.starts_on(cx)).filter(|there| *there != runtime);
             self.pick_runtime(runtime, window, cx);
             self.picked.model = model;
         }
         self.replace_session(cx);
+    }
+
+    /// The runtime picked for a lead's draft, with its model, which it asks
+    /// another machine for as it moves there.
+    fn runtime_to_take(&self, cx: &App) -> Option<(Runtime, Option<ModelRef>)> {
+        let picked = self.kind == Kind::Lead && self.runtime_picked;
+        let runtime = self.runtime.external().filter(|_| picked)?;
+        let shown = Some(self.shown(cx)).filter(|shown| shown.runtime == runtime);
+        let model = self.picked.model.clone();
+        Some((runtime, model.or_else(|| shown?.model)))
     }
 
     /// Lets the open session go, unfollowed and unsaved, and asks the app

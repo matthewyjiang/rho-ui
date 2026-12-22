@@ -68,7 +68,8 @@ struct MachineSettings {
     readers: Vec<oneshot::Sender<()>>,
     read_task: Task<()>,
     /// Read with the settings, and again as a lead's picker opens
-    /// ([`RhoSettings::read_leads`]). A read that fails leaves it.
+    /// ([`RhoSettings::read_leads`]). A read that fails leaves what was read
+    /// before, and says rho's own loop alone until one works.
     leads: LeadsRunOn,
     leads_task: Task<()>,
     /// Lists its models again, as the user asked, while under way.
@@ -81,6 +82,7 @@ impl MachineSettings {
         self.leads = match read {
             Ok(true) => LeadsRunOn::ClaudeCode,
             Ok(false) => LeadsRunOn::Rho,
+            Err(_) if self.leads == LeadsRunOn::Unread => LeadsRunOn::Rho,
             Err(_) => return,
         };
     }

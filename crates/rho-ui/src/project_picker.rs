@@ -1391,12 +1391,14 @@ impl ProjectList {
     /// ([`Self::lead_rows`]), and dates them.
     fn refilter(&mut self, cx: &App) {
         let workspaces = self.workspaces.read(cx);
-        self.last_used = self
-            .known
+        let mut order = self.known.clone();
+        if let Some(picks) = self.lead() {
+            order.extend(picks.given_besides(&self.known, workspaces));
+        }
+        self.last_used = order
             .iter()
             .map(|&ix| (ix, workspaces.last_used_in(workspaces.get(ix).place())))
             .collect();
-        let mut order = self.known.clone();
         workspaces.sort_by_use(&mut order);
         self.rows = if self.lead().is_some() {
             self.lead_rows(&order, cx)
