@@ -17,9 +17,9 @@
 //! signed out is signed in at a step of its own first, or continued with
 //! anyway; Antigravity is asked whether it is as the user continues with it.
 //! Without any found, choosing a provider is passed over when the daemon
-//! already lists models. Signing in is when the provider picked is signed in. A server the user
-//! runs, as a local Ollama, signs in by its address: always asked, since
-//! its models list only once rho has it.
+//! already lists models. Signing in is when the provider picked is signed
+//! in. A server the user runs, as a local Ollama, signs in by its address:
+//! always asked, since its models list only once rho has it.
 
 use std::collections::BTreeSet;
 
@@ -146,16 +146,15 @@ pub(crate) struct Agent {
     /// doesn't say.
     pub(crate) modes: Option<Vec<PermissionMode>>,
     pub(crate) presence: Presence,
-    pub(crate) sign_in: AgentAuth,
+    pub(crate) sign_in: SignIn,
 }
 
 /// What is known of an [`Agent`]'s own sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgentAuth {
-    /// Nothing: its daemon can't tell, or hasn't yet.
-    Untold,
-    /// Nothing, until its daemon is asked as the user continues with it.
+pub(crate) enum SignIn {
+    /// Its daemon can tell, and is asked as the user continues with it.
     Unasked,
+    /// As the daemon said, or unknown.
     Said(RuntimeSignInState),
 }
 
@@ -184,8 +183,8 @@ impl Agent {
     /// What it needs signing in for, if it does, in short.
     pub(crate) fn needs_sign_in(&self) -> Option<&'static str> {
         match self.sign_in {
-            AgentAuth::Said(state) => agent_sign_in::needs(state),
-            AgentAuth::Untold | AgentAuth::Unasked => None,
+            SignIn::Said(state) => agent_sign_in::needs(state),
+            SignIn::Unasked => None,
         }
     }
 
@@ -807,37 +806,37 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         (
             Step::Provider {
                 more,
-                picked: Some(Picked::Agent(runtime)),
-                asked: true,
+                picked,
+                asked,
             },
             Event::FactsChanged,
-        ) => match facts.pickable(runtime) {
-            Some(agent) if agent.sign_in == AgentAuth::Unasked => to(Step::Provider {
-                more,
-                picked: Some(Picked::Agent(runtime)),
-                asked: true,
-            }),
-            // It says so in its row, for the user to go on from.
-            Some(agent) if agent.needs_sign_in().is_some() => to(Step::Provider {
-                more,
-                picked: Some(Picked::Agent(runtime)),
-                asked: false,
-            }),
-            Some(_) => (None, Some(Effect::UseAgent(runtime))),
-            None => to(Step::Provider {
-                more,
-                picked: None,
-                asked: false,
-            }),
-        },
-        (Step::Provider { more, picked, .. }, Event::FactsChanged) => to(Step::Provider {
-            more,
-            picked: picked.filter(|picked| match picked {
+        ) => {
+            let picked = picked.filter(|picked| match picked {
                 Picked::Agent(runtime) => facts.pickable(*runtime).is_some(),
                 Picked::Provider(_) => true,
-            }),
-            asked: false,
-        }),
+            });
+            let agent = match &picked {
+                Some(Picked::Agent(runtime)) if asked => facts.pickable(*runtime),
+                _ => None,
+            };
+            let waits = agent.is_some_and(|agent| agent.sign_in == SignIn::Unasked);
+            match agent {
+                // Signed in, as far as its daemon can tell. Signed out, its
+                // row says so, for the user to go on from.
+                Some(agent)
+                    if !waits
+                        && agent.presence == Presence::Found
+                        && agent.needs_sign_in().is_none() =>
+                {
+                    (None, Some(Effect::UseAgent(agent.runtime)))
+                }
+                _ => to(Step::Provider {
+                    more,
+                    picked,
+                    asked: waits,
+                }),
+            }
+        }
         (
             Step::Provider {
                 more,
@@ -879,7 +878,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 Some(agent) if agent.presence == Presence::Found => {
                     if agent.needs_sign_in().is_some() {
                         to(Step::AgentSignIn(runtime))
-                    } else if agent.sign_in == AgentAuth::Unasked {
+                    } else if agent.sign_in == SignIn::Unasked {
                         (Some(step(true)), Some(Effect::CheckAgent(runtime)))
                     } else {
                         (None, Some(Effect::UseAgent(runtime)))

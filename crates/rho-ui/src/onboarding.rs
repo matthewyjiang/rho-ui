@@ -28,11 +28,12 @@ use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
 use rho_ui_core::{
-    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, Runtime, RuntimeInfo,
-    CONVERSATION_MODEL,
+    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, RuntimeInfo,
+    RuntimeSignInState, CONVERSATION_MODEL,
 };
 
 use crate::agent_sign_in::{AgentSignIn, SignedIn};
+use crate::auths::agents::asks_freely;
 use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
@@ -42,8 +43,8 @@ use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    Agent, AgentAuth, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method,
-    MethodKind, Models, Place, Presence, Provider, Rho, Scope, Step,
+    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Models,
+    Place, Presence, Provider, Rho, Scope, SignIn, Step,
 };
 
 /// What the setup opened from a failed draft must suit.
@@ -239,27 +240,23 @@ impl Onboarding {
             }
         }
         self.sync(window, cx);
-        self.check_claude(machine, cx);
+        self.check_sign_ins(machine, cx);
         cx.notify();
     }
 
-    /// Asks whether Claude Code is signed in on `machine`, while it is
-    /// being set up and has it: its row says so once known. Antigravity's
-    /// own check may renew its sign-in, so that waits for the user
-    /// ([`Effect::CheckAgent`]).
-    fn check_claude(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let agents = self.found.iter().find(|found| found.machine == *machine);
-        let found = agents
-            .and_then(|found| found.agents.as_ref())
-            .is_some_and(|agents| {
-                agents.iter().any(|agent| {
-                    agent.runtime == Runtime::ClaudeCode && agent.presence == Presence::Found
-                })
-            });
-        if found && self.under(machine).is_some() {
-            self.auths.update(cx, |auths, cx| {
-                auths.check_agent(machine, Runtime::ClaudeCode, cx);
-            });
+    /// Asks whether the agents `machine` has are signed in, while it is
+    /// being set up: their rows say so once known.
+    fn check_sign_ins(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let found = self.found.iter().find(|found| found.machine == *machine);
+        let Some(agents) = found.and_then(|found| found.agents.as_ref()) else {
+            return;
+        };
+        if self.under(machine).is_some() {
+            let there = (agents.iter())
+                .filter(|agent| agent.presence == Presence::Found)
+                .map(|agent| agent.runtime);
+            self.auths
+                .update(cx, |auths, cx| auths.check_listed(machine, there, cx));
         }
     }
 
@@ -469,14 +466,11 @@ impl Onboarding {
     fn with_sign_ins(&self, mut agents: Vec<Agent>, machine: &MachineId, cx: &App) -> Vec<Agent> {
         let auths = self.auths.read(cx);
         for agent in &mut agents {
-            agent.sign_in = match auths.agent_state(machine, agent.runtime) {
-                Some(state) => AgentAuth::Said(state),
-                None if agent.runtime == Runtime::Antigravity
-                    && auths.signs_in(machine, agent.runtime) =>
-                {
-                    AgentAuth::Unasked
-                }
-                None => AgentAuth::Untold,
+            let asked = auths.agent_state(machine, agent.runtime);
+            let waits = auths.signs_in(machine, agent.runtime) && !asks_freely(agent.runtime);
+            agent.sign_in = match asked {
+                None if waits => SignIn::Unasked,
+                state => SignIn::Said(state.unwrap_or(RuntimeSignInState::Unknown)),
             };
         }
         agents
@@ -625,7 +619,7 @@ impl Onboarding {
             task: Task::ready(()),
             _enter: enter,
         });
-        self.check_claude(&begun, cx);
+        self.check_sign_ins(&begun, cx);
     }
 
     /// What [`Auths`] answered, for the journey waiting on it.
@@ -663,8 +657,7 @@ impl Onboarding {
             AuthsEvent::LoginEnded {
                 of: LoginOf::McpServer(_) | LoginOf::Agent(_),
                 ..
-            }
-            | AuthsEvent::AgentChecked { .. } => return,
+            } => return,
         };
         self.send(&machine, event, window, cx);
     }
@@ -946,7 +939,7 @@ fn agents_in(runtimes: &[RuntimeInfo], before: Option<&[Agent]>) -> Vec<Agent> {
                 preview: info.preview(),
                 modes: info.permission_modes().map(<[_]>::to_vec),
                 presence,
-                sign_in: AgentAuth::Untold,
+                sign_in: SignIn::Said(RuntimeSignInState::Unknown),
             })
         })
         .collect();

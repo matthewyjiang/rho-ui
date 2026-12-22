@@ -118,7 +118,7 @@ fn found(runtime: Runtime, modes: &[PermissionMode]) -> Agent {
         preview: runtime == Runtime::Devin,
         modes: Some(modes.to_vec()),
         presence: Presence::Found,
-        sign_in: AgentAuth::Untold,
+        sign_in: SignIn::Said(RuntimeSignInState::Unknown),
     }
 }
 
@@ -491,7 +491,7 @@ fn a_signed_out_agent_signs_in_before_it_ends_the_onboarding() {
     let said = |state| {
         Walk::start(Facts {
             agents: Some(vec![Agent {
-                sign_in: AgentAuth::Said(state),
+                sign_in: SignIn::Said(state),
                 ..claude_code(Presence::Found)
             }]),
             ..fresh(Place::Remote)
@@ -526,7 +526,7 @@ fn antigravity_is_asked_as_the_user_continues() {
     };
     let mut facts = fresh(Place::Remote);
     facts.agents = Some(vec![Agent {
-        sign_in: AgentAuth::Unasked,
+        sign_in: SignIn::Unasked,
         ..found(runtime, &[PermissionMode::Bypass])
     }]);
     let mut walk = Walk::start(facts);
@@ -542,16 +542,16 @@ fn antigravity_is_asked_as_the_user_continues() {
 
     let mut elsewhere = walk.clone();
     elsewhere.go(&Event::PickProvider(openai()), None, Some(&picked()));
-    becomes(&mut elsewhere, AgentAuth::Said(SignedIn));
+    becomes(&mut elsewhere, SignIn::Said(SignedIn));
     elsewhere.go(&Event::FactsChanged, None, Some(&picked()));
 
     for state in [SignedIn, Unknown] {
         let mut walk = walk.clone();
-        becomes(&mut walk, AgentAuth::Said(state));
+        becomes(&mut walk, SignIn::Said(state));
         let done = Effect::UseAgent(runtime);
         walk.go(&Event::FactsChanged, Some(&done), None);
     }
-    becomes(&mut walk, AgentAuth::Said(SignedOut));
+    becomes(&mut walk, SignIn::Said(SignedOut));
     walk.go(&Event::FactsChanged, None, Some(&picked_agent));
     walk.go(&Event::Continue, None, Some(&Step::AgentSignIn(runtime)));
 }

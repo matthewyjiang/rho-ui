@@ -23,11 +23,12 @@
 //! daemon opens no browser: rho-ui opens the login's page, if it is a web
 //! page, when its prompt arrives (or not, after a Cancel made before the
 //! login answered, or for an agent's, which has a button for it), and shows
-//! the page and any code until the login ends. An MCP sign-in's browser comes back to a listener
-//! rho-ui runs on this machine, whose redirect it hands the daemon, so a
-//! daemon on another machine signs a server in as one here does.
+//! the page and any code until the login ends. An MCP sign-in's browser
+//! comes back to a listener rho-ui runs on this machine, whose redirect it
+//! hands the daemon, so a daemon on another machine signs a server in as
+//! one here does.
 
-mod agents;
+pub(crate) mod agents;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -89,8 +90,6 @@ pub(crate) enum CodeTry {
 pub(crate) struct Login {
     pub(crate) of: LoginOf,
     phase: Phase,
-    /// An agent's, once it was handed a code.
-    code: Option<CodeTry>,
     /// An MCP sign-in's, once it started: hands the daemon what its
     /// listener here receives, until the login ends, which drops it and
     /// stops the listener.
@@ -101,14 +100,19 @@ pub(crate) struct Login {
 enum Phase {
     /// `rho/auth/login` hasn't answered. Its prompt may still arrive
     /// first, as the two reach the app by different paths, so whichever
-    /// arrives names it. `cancelled` holds a
-    /// Cancel made meanwhile, sent once the login has an ID.
+    /// arrives names it. `cancelled` holds a Cancel made meanwhile, sent
+    /// once the login has an ID.
     Starting {
         cancelled: bool,
     },
     Started(LoginId),
     /// What the user must do arrived.
-    Prompted(LoginId, LoginPrompt),
+    Prompted {
+        id: LoginId,
+        prompt: LoginPrompt,
+        /// What became of the last code handed to an agent's sign-in.
+        code: Option<CodeTry>,
+    },
 }
 
 impl Login {
@@ -116,7 +120,6 @@ impl Login {
         Self {
             of,
             phase: Phase::Starting { cancelled: false },
-            code: None,
             redirects: None,
         }
     }
@@ -139,13 +142,16 @@ impl Login {
 
     /// What became of the last code handed to an agent's sign-in.
     pub(crate) fn code(&self) -> Option<&CodeTry> {
-        self.code.as_ref()
+        match &self.phase {
+            Phase::Prompted { code, .. } => code.as_ref(),
+            Phase::Starting { .. } | Phase::Started(_) => None,
+        }
     }
 
     /// What the user must do, once the daemon says.
     pub(crate) fn prompt(&self) -> Option<&LoginPrompt> {
         match &self.phase {
-            Phase::Prompted(_, prompt) => Some(prompt),
+            Phase::Prompted { prompt, .. } => Some(prompt),
             Phase::Starting { .. } | Phase::Started(_) => None,
         }
     }
@@ -154,7 +160,7 @@ impl Login {
     fn is_exactly(&self, login: &LoginId) -> bool {
         match &self.phase {
             Phase::Starting { .. } => false,
-            Phase::Started(id) | Phase::Prompted(id, _) => id == login,
+            Phase::Started(id) | Phase::Prompted { id, .. } => id == login,
         }
     }
 
@@ -162,7 +168,7 @@ impl Login {
     fn is(&self, login: &LoginId) -> bool {
         match &self.phase {
             Phase::Starting { .. } => true,
-            Phase::Started(id) | Phase::Prompted(id, _) => id == login,
+            Phase::Started(id) | Phase::Prompted { id, .. } => id == login,
         }
     }
 }
@@ -211,12 +217,6 @@ pub(crate) enum AuthsEvent {
         machine: MachineId,
         of: LoginOf,
         ended: Result<(), Ended>,
-    },
-    /// A machine's daemon said whether `runtime`'s agent is signed in.
-    AgentChecked {
-        machine: MachineId,
-        runtime: Runtime,
-        state: RuntimeSignInState,
     },
 }
 
@@ -767,14 +767,13 @@ impl Auths {
         match &mut login.phase {
             // Sent once it has an ID.
             Phase::Starting { cancelled } => *cancelled = true,
-            Phase::Started(id) | Phase::Prompted(id, _) => {
+            Phase::Started(id) | Phase::Prompted { id, .. } => {
                 let id = id.clone();
                 stop(&entry.daemon, machine, id.clone(), cx);
                 // Its link is no longer good: one opened again waits for
                 // the next.
                 if let LoginOf::Agent(_) = login.of {
                     login.phase = Phase::Started(id);
-                    login.code = None;
                 }
             }
         }
@@ -822,11 +821,15 @@ impl Auths {
                 prompt: prompt.clone(),
             });
         }
-        if under_way.code.is_some() {
-            under_way.code = Some(CodeTry::Again(prompt.instruction.clone().into()));
-        }
+        let code = under_way
+            .code()
+            .map(|_| CodeTry::Again(prompt.instruction.clone().into()));
         let of_agent = matches!(under_way.of, LoginOf::Agent(_));
-        under_way.phase = Phase::Prompted(login, prompt);
+        under_way.phase = Phase::Prompted {
+            id: login,
+            prompt,
+            code,
+        };
         if opens_in_browser(&page) && !of_agent {
             cx.open_url(&page);
         }
@@ -853,7 +856,8 @@ impl Auths {
         let result = match outcome {
             LoginOutcome::Succeeded => {
                 if let LoginOf::Agent(runtime) = ended.of {
-                    entry.agents.entry(runtime).or_default().signed_in();
+                    let agent = entry.agents.entry(runtime).or_default();
+                    agent.found(RuntimeSignInState::SignedIn);
                 }
                 Ok(())
             }
@@ -867,13 +871,14 @@ impl Auths {
             LoginOutcome::Cancelled => Err(Ended::Cancelled),
             _ => Err(Ended::Failed("The sign-in ended.".into())),
         };
-        // Claude Code can empty a sign-in that expired as it starts a new
-        // one, however that ends.
-        let emptied = result.is_err() && ended.of == LoginOf::Agent(Runtime::ClaudeCode);
+        // An agent can empty a sign-in that expired as it starts a new one,
+        // however that ends.
+        let unsure = match ended.of {
+            LoginOf::Agent(runtime) if result.is_err() => Some(runtime),
+            _ => None,
+        };
         emit_ended(machine, ended.of, result, cx);
-        if emptied {
-            self.check_agent(machine, Runtime::ClaudeCode, cx);
-        }
+        self.check_listed(machine, unsure, cx);
         self.refresh(machine, cx);
         cx.notify();
     }

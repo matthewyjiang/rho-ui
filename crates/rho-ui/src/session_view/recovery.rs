@@ -11,7 +11,7 @@ use gpui_kit::{
     div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{Prompt, Recovery, RunState, Runtime, TurnId};
+use rho_ui_core::{Prompt, Recovery, RunState, Runtime, RuntimeSignInState, TurnId};
 
 use super::{Link, Loading, SessionView};
 use crate::agent_sign_in;
@@ -111,32 +111,27 @@ impl SessionView {
         let failed = matches!(self.session.state(), RunState::Unauthenticated(_));
         let runtime = self.session.engine().external()?;
         let (auths, machine) = self.sign_in.as_ref()?.auths();
-        (failed && !self.agent_signed_in && auths.read(cx).signs_in(machine, runtime))
+        let auths = auths.read(cx);
+        let signed_in = Some(RuntimeSignInState::SignedIn);
+        (failed
+            && auths.signs_in(machine, runtime)
+            && auths.agent_state(machine, runtime) != signed_in)
             .then_some(runtime)
     }
 
     /// Signs that agent in, in a dialog. The turn is then the user's to
     /// send again.
     fn sign_in_agent(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let (Some(runtime), Some(slot)) = (self.signed_out_agent(cx), &self.sign_in) else {
-            return;
-        };
-        let (auths, machine) = slot.auths();
-        let view = cx.entity().downgrade();
-        let after = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, cx| {
-                this.agent_signed_in = true;
-                cx.notify();
-            });
-        };
-        agent_sign_in::open(auths, machine, runtime, after, window, cx);
+        if let (Some(runtime), Some(slot)) = (self.signed_out_agent(cx), &self.sign_in) {
+            let (auths, machine) = slot.auths();
+            agent_sign_in::open(auths, machine, runtime, window, cx);
+        }
     }
 
-    /// A turn failed as what runs it isn't signed in: reads the sign-ins
-    /// again, as one signed out elsewhere fails the next turn, and says so
-    /// of an agent.
-    pub(super) fn failed_sign_in(&mut self, cx: &mut Context<'_, Self>) {
-        self.agent_signed_in = false;
+    /// The last turn failed: reads the sign-ins again, as a sign-out
+    /// elsewhere may be why, and marks its agent signed out where the
+    /// daemon says that is why.
+    pub(super) fn refresh_sign_ins(&self, cx: &mut Context<'_, Self>) {
         let Some(slot) = &self.sign_in else {
             return;
         };

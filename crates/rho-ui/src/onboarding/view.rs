@@ -99,7 +99,7 @@ pub(crate) fn render(
         .when(centered, gpui_kit::Styled::items_center)
         .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
         .child(body);
-    // An agent's sign-in is taller than the shortest window that isn't.
+    // An agent's sign-in can overflow a window taller than `SHORT` too.
     let column = if short || matches!(step, Step::AgentSignIn(_)) {
         column
             .overflow_y_scrollbar()

@@ -437,23 +437,25 @@ impl SessionSettings {
                 } else {
                     this.ask_models(window, cx);
                 }
-                this.check_claude(cx);
+                this.check_sign_ins(cx);
             });
         }));
     }
 
-    /// Asks whether Claude Code is signed in where the open panel lists it:
-    /// it says so there once known. Antigravity's own check may renew its
-    /// sign-in, so the panel shows only what is known of it already.
-    fn check_claude(&self, cx: &mut Context<'_, Self>) {
-        let runs = self
-            .runtime_info(Runtime::ClaudeCode)
-            .is_some_and(|info| info.unavailable().is_none());
-        if let Some(source) = self.providers.as_ref().filter(|_| self.open && runs) {
-            source.auths.update(cx, |auths, cx| {
-                auths.check_agent(&source.machine, Runtime::ClaudeCode, cx);
-            });
-        }
+    /// Asks whether the agents the open panel lists are signed in: it says
+    /// so there once known.
+    fn check_sign_ins(&self, cx: &mut Context<'_, Self>) {
+        let (Some(source), RuntimeList::Listed(listed), true) =
+            (&self.providers, &self.runtimes, self.open)
+        else {
+            return;
+        };
+        let runs = (listed.runtimes.iter())
+            .filter(|info| info.unavailable().is_none())
+            .map(RuntimeInfo::runtime);
+        source.auths.update(cx, |auths, cx| {
+            auths.check_listed(&source.machine, runs, cx);
+        });
     }
 
     /// Those of `runtimes` whose agent needs signing in on the session's
@@ -480,7 +482,7 @@ impl SessionSettings {
         if let Some(source) = &self.providers {
             let (auths, machine) = (source.auths.clone(), source.machine.clone());
             window.defer(cx, move |window, cx| {
-                agent_sign_in::open(&auths, &machine, runtime, |_, _| {}, window, cx);
+                agent_sign_in::open(&auths, &machine, runtime, window, cx);
             });
         }
     }
@@ -502,7 +504,7 @@ impl SessionSettings {
             self.runtimes_task = None;
             self.show_runtimes(listed.clone(), window, cx);
             self.ask_models(window, cx);
-            self.check_claude(cx);
+            self.check_sign_ins(cx);
         }
         let started = (self.started_controls()).and_then(StartedSessionDefaults::runtime);
         let attempt =

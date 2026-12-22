@@ -24,8 +24,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, KeyBinding, MouseButton, NoAction, ParentElement as _, SharedString,
-    Styled as _, Window,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, NoAction, ParentElement as _,
+    SharedString, Styled as _, Window,
 };
 use rho_ui_core::{Connection, Daemon, DaemonError, Runtime};
 
@@ -328,14 +328,7 @@ pub(super) fn install_item(
                     )
                 })
         });
-    let row = ListItem::new(id("model-install"))
-        .rounded(cx.theme().radius)
-        .accessibility_label(says)
-        .py_0()
-        .child(lane(None, buttons));
-    gpui_kit::InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {
-        cx.stop_propagation();
-    })
+    action_row(id("model-install"), says, buttons, cx)
 }
 
 /// The row that signs `runtime`'s agent in, on the rows' text lane, after
@@ -366,9 +359,21 @@ pub(super) fn sign_in_item(
                         })),
                 ),
         );
-    let row = ListItem::new(id("model-sign-in"))
+    let says = format!("{why}. Sign in to {}", runtime.name());
+    action_row(id("model-sign-in"), says.into(), content, cx)
+}
+
+/// A row of a runtime's section that `content` acts for, on the rows' text
+/// lane. A click beside its buttons does nothing.
+fn action_row(
+    id: SharedString,
+    says: SharedString,
+    content: impl IntoElement,
+    cx: &App,
+) -> ListItem {
+    let row = ListItem::new(id)
         .rounded(cx.theme().radius)
-        .accessibility_label(format!("{why}. Sign in to {}", runtime.name()))
+        .accessibility_label(says)
         .py_0()
         .child(lane(None, content));
     gpui_kit::InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {

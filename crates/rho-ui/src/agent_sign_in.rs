@@ -50,15 +50,6 @@ pub(crate) fn needs(state: RuntimeSignInState) -> Option<&'static str> {
 /// The agent is signed in now.
 pub(crate) struct SignedIn;
 
-/// The user's own Check again.
-enum Check {
-    /// Not asked, or not since the last sign-in started.
-    Idle,
-    Asking,
-    /// What came of it, short of signed in.
-    Said(&'static str),
-}
-
 /// The sign-in of `runtime`'s agent on `machine`.
 pub(crate) struct AgentSignIn {
     auths: Entity<Auths>,
@@ -68,28 +59,28 @@ pub(crate) struct AgentSignIn {
     code: Entity<InputState>,
     /// Why the last sign-in failed, until the next starts.
     failed: Option<SharedString>,
-    check: Check,
+    /// Whether the user asked with Check again since the last sign-in
+    /// started: what is known then shows, and signed in ends it.
+    asked: bool,
     focus: FocusHandle,
     _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<SignedIn> for AgentSignIn {}
 
-/// Signs `runtime`'s agent in on `machine` in a dialog; once it is, closes
-/// it and runs `after`.
+/// Signs `runtime`'s agent in on `machine` in a dialog, which closes once
+/// it is.
 pub(crate) fn open(
     auths: &Entity<Auths>,
     machine: &MachineId,
     runtime: Runtime,
-    after: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let view = cx.new(|cx| AgentSignIn::new(auths, machine, runtime, window, cx));
     window
-        .subscribe(&view, cx, move |_, _: &SignedIn, window, cx| {
+        .subscribe(&view, cx, |_, _: &SignedIn, window, cx| {
             window.close_dialog(cx);
-            after(window, cx);
         })
         .detach();
     let title = format!("Sign in to {}", runtime.name());
@@ -118,7 +109,7 @@ impl AgentSignIn {
     ) -> Self {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
         let subscriptions = [
-            cx.observe(auths, |_, _, cx| cx.notify()),
+            cx.observe(auths, Self::on_change),
             cx.subscribe_in(auths, window, Self::on_auths),
             cx.subscribe_in(&code, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
@@ -138,7 +129,7 @@ impl AgentSignIn {
             runtime,
             code,
             failed: None,
-            check: Check::Idle,
+            asked: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -159,10 +150,25 @@ impl AgentSignIn {
 
     fn start(&mut self, cx: &mut Context<'_, Self>) {
         self.failed = None;
-        self.check = Check::Idle;
+        self.asked = false;
         let (machine, runtime) = (&self.machine, self.runtime);
         self.auths
             .update(cx, |auths, cx| auths.sign_in_agent(machine, runtime, cx));
+        cx.notify();
+    }
+
+    /// What is known of the agent changed: the user's own Check again may
+    /// find it signed in. A check of Rho UI's own ends nothing.
+    fn on_change(&mut self, auths: Entity<Auths>, cx: &mut Context<'_, Self>) {
+        let auths = auths.read(cx);
+        let (machine, runtime) = (&self.machine, self.runtime);
+        if self.asked
+            && !auths.is_checking(machine, runtime)
+            && auths.agent_state(machine, runtime) == Some(RuntimeSignInState::SignedIn)
+        {
+            self.asked = false;
+            cx.emit(SignedIn);
+        }
         cx.notify();
     }
 
@@ -173,50 +179,36 @@ impl AgentSignIn {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        match event {
-            AuthsEvent::LoginEnded {
-                machine,
-                of: LoginOf::Agent(runtime),
-                ended,
-            } if *machine == self.machine && *runtime == self.runtime => {
-                match ended {
-                    Ok(()) => cx.emit(SignedIn),
-                    // One a view closed before this one opened, which it
-                    // found still ending.
-                    Err(Ended::Cancelled) => self.start(cx),
-                    Err(Ended::Failed(why)) => {
-                        self.failed = Some(why.clone());
-                        self.code
-                            .update(cx, |code, cx| code.set_value("", window, cx));
-                        cx.notify();
-                    }
-                }
+        let AuthsEvent::LoginEnded {
+            machine,
+            of: LoginOf::Agent(runtime),
+            ended,
+        } = event
+        else {
+            return;
+        };
+        if *machine != self.machine || *runtime != self.runtime {
+            return;
+        }
+        match ended {
+            Ok(()) => {
+                self.asked = false;
+                cx.emit(SignedIn);
             }
-            AuthsEvent::AgentChecked {
-                machine,
-                runtime,
-                state,
-            } if *machine == self.machine
-                && *runtime == self.runtime
-                && matches!(self.check, Check::Asking) =>
-            {
-                self.check = match state {
-                    RuntimeSignInState::SignedIn => {
-                        cx.emit(SignedIn);
-                        Check::Idle
-                    }
-                    RuntimeSignInState::SignedOut => Check::Said("Still signed out"),
-                    RuntimeSignInState::Expired => Check::Said("Sign-in may have expired"),
-                    _ => Check::Said("Rho can't tell whether it's signed in"),
-                };
+            // One a view closed before this one opened, which it found
+            // still ending.
+            Err(Ended::Cancelled) => self.start(cx),
+            Err(Ended::Failed(why)) => {
+                self.failed = Some(why.clone());
+                self.code
+                    .update(cx, |code, cx| code.set_value("", window, cx));
                 cx.notify();
             }
-            _ => {}
         }
     }
 
     fn check_again(&mut self, cx: &mut Context<'_, Self>) {
-        self.check = Check::Asking;
+        self.asked = true;
         let (machine, runtime) = (&self.machine, self.runtime);
         self.auths
             .update(cx, |auths, cx| auths.check_agent(machine, runtime, cx));
@@ -341,10 +333,14 @@ impl AgentSignIn {
     /// it, and whether it did.
     fn by_hand(&self, command: SharedString, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let asking = matches!(self.check, Check::Asking);
-        let said = match self.check {
-            Check::Said(said) => Some(said),
-            Check::Idle | Check::Asking => None,
+        let auths = self.auths.read(cx);
+        let asking = self.asked && auths.is_checking(&self.machine, self.runtime);
+        let state = auths.agent_state(&self.machine, self.runtime);
+        let said = match state.filter(|_| self.asked && !asking) {
+            Some(RuntimeSignInState::SignedOut) => Some("Still signed out"),
+            Some(RuntimeSignInState::Expired) => Some("Sign-in may have expired"),
+            Some(RuntimeSignInState::Unknown) => Some("Rho can't tell whether it's signed in"),
+            _ => None,
         };
         let named = (self.failed.as_ref()).is_some_and(|why| why.contains(command.as_ref()));
         v_flex()

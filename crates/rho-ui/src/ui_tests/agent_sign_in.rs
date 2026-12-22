@@ -140,9 +140,7 @@ fn claude_code_signs_in_from_the_setup() {
 }
 
 /// Continue anyway goes on though a sign-in may have expired. One stopped
-/// can have emptied it, so its agent is asked about again. On a remote
-/// machine, a sign-in done by hand in its terminal goes on once Check again
-/// finds it, which until then says how it is.
+/// can have emptied it, so its agent is asked about again.
 #[test]
 fn a_sign_in_that_may_have_expired_goes_on() {
     let daemon = unset_with(RuntimeSignInState::Expired, RuntimeSignInState::SignedIn);
@@ -161,8 +159,12 @@ fn a_sign_in_that_may_have_expired_goes_on() {
     });
     ui.click("onboarding-anyway");
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
-    close_project_window(&mut ui);
+}
 
+/// On a remote machine, a sign-in done by hand in its terminal goes on once
+/// Check again finds it, which until then says how it is.
+#[test]
+fn check_again_finds_a_sign_in_done_by_hand() {
     let local = FakeDaemon::start(Script::default());
     keep(&local, &["old"]);
     let remote = unset_with(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedIn);
@@ -221,10 +223,6 @@ fn antigravity_is_asked_once_the_user_continues() {
         is_usable(window, "onboarding-anyway")
     });
     shots(&mut ui, "signed-out");
-    next(&mut ui);
-    wait_for_page(&mut ui);
-    paste_code(&mut ui, AGENT_CODE);
-    wait_for_draft(&mut ui, &MachineId::local(), Runtime::Antigravity);
 }
 
 /// Opens the panel of the draft or session shown, searched for Claude Code.
