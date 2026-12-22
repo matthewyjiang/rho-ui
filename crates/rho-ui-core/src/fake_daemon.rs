@@ -1017,6 +1017,14 @@ impl FakeDaemon {
         self.service.lock().host.login_environment = environment;
     }
 
+    /// Has it take what a shell opened from now on prints only once the
+    /// shell exited, as a daemon too slow to take any of it before. For a
+    /// shell that prints a few lines: one that fills its terminal waits
+    /// for room, and never exits.
+    pub fn take_shell_output_after_exit(&self) {
+        self.service.lock().host.shells.take_output = shell::TakeOutput::AfterExit;
+    }
+
     /// Has its terminals run `program`, which `sh` is until then.
     pub fn set_shell(&self, program: &Path) {
         self.service.lock().host.shells.program = program.to_path_buf();

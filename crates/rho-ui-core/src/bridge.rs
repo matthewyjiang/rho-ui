@@ -444,7 +444,7 @@ mod native {
         connection::CONNECT_TIMEOUT,
         daemon::{handshake, DaemonError, Machine, Reach, MACHINE_DEADLINE},
         exec,
-        heartbeat::{self, Beating, Heartbeat, Monitored, Pulse},
+        heartbeat::{self, Beating, Clock, Monitored, Pulse},
     };
 
     /// Where a bridge is, and what may carry a secret there: which private
@@ -512,7 +512,8 @@ mod native {
     pub struct BridgeTarget {
         route: BridgeRoute,
         token: Token,
-        heartbeat: Heartbeat,
+        /// What its connections' heartbeats run on.
+        clock: Clock,
     }
 
     /// Where a bridge's token comes from.
@@ -555,19 +556,16 @@ mod native {
             Self {
                 route,
                 token,
-                heartbeat: Heartbeat::DEFAULT,
+                clock: Clock::Wall,
             }
         }
 
-        /// The same target, with a heartbeat that calls a connection
-        /// stalled after `stall_after` with nothing: for tests.
+        /// The same target, whose connections' heartbeats run on `clock`:
+        /// for tests, which say on it when one stalls.
         #[cfg(feature = "test-support")]
         #[must_use]
-        pub fn with_stall_after(mut self, stall_after: Duration) -> Self {
-            self.heartbeat = Heartbeat {
-                probe_after: stall_after / 2,
-                stall_after,
-            };
+        pub fn with_heartbeat_clock(mut self, clock: crate::HeartbeatClock) -> Self {
+            self.clock = Clock::Test(clock);
             self
         }
 
@@ -671,7 +669,7 @@ mod native {
         let token = read_token(target).await?;
         let addrs = resolve(address).await?;
         check_network(&target.route, addrs.clone()).await?;
-        let pulse = Arc::new(Pulse::new());
+        let pulse = Arc::new(Pulse::new(target.clock.clone()));
         let socket = tokio::time::timeout(
             CONNECT_TIMEOUT,
             upgrade(&target.route, &addrs, &token, Arc::clone(&pulse)),
@@ -685,7 +683,7 @@ mod native {
         })??;
         let (stream, wire) = relay(socket, pulse);
         let wire = Arc::new(wire);
-        heartbeat::beat(&wire, target.heartbeat);
+        heartbeat::beat(&wire);
         Ok((stream, wire))
     }
 

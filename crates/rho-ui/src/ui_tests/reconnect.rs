@@ -111,8 +111,7 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
     ui.wait_until("the session waiting", |window, _, _| {
         is_visible(window, "link-notice")
     });
-    // It counts from the last word from the host, 1.5 s before the stall
-    // here.
+    // It counts from the last word from the host, 5 s before the stall.
     let line = ui.label("machine-connecting-box").unwrap_or_default();
     assert!(line.starts_with("Reconnecting to box · quiet "), "{line}");
     assert_ne!(line, "Reconnecting to box · quiet 0s");
@@ -161,7 +160,7 @@ fn a_fresh_link_follows_the_machines_jobs() {
         Some(local),
         Machines {
             settings,
-            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
             ..Machines::default()
         },
     );
@@ -282,7 +281,7 @@ pub(super) fn open_old_on_box(
         Some(local),
         Machines {
             settings,
-            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
             ..Machines::default()
         },
     );
@@ -335,7 +334,7 @@ fn withdrawing_a_stalled_follow_up_does_not_revive_an_unloaded_observer() {
         Some(local),
         Machines {
             settings,
-            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
             dir: Some(LaunchDir::Default(None)),
             ..Machines::default()
         },

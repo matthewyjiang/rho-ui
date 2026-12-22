@@ -769,7 +769,7 @@ fn a_refused_redial_shows_its_refusal() {
         Machines {
             settings,
             keychain: TestKeychain(keychain.clone()),
-            bridge_stall_after: Some(Duration::from_millis(1500)),
+            bridge_clock: bridge.heartbeat_clock(),
             ..Machines::default()
         },
     );

@@ -186,7 +186,7 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
     let fake = FakeDaemon::start(Script::default());
     install_rho(&home, &fake);
     let sshd = FakeSshd::start(&home);
-    let target = DaemonTarget::Ssh(sshd.quick_target());
+    let target = DaemonTarget::Ssh(sshd.target());
     let rho_runs = || {
         std::fs::read_to_string(home.join("rho-runs"))
             .expect("rho ran")

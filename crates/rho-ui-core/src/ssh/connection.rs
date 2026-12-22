@@ -34,7 +34,7 @@ use crate::{
     connection::CONNECT_TIMEOUT,
     daemon::DaemonError,
     exec::io,
-    heartbeat::{self, Beating, Heartbeat, Pulse},
+    heartbeat::{self, Beating, Clock, Pulse},
 };
 
 /// How often to check a quiet connection is alive, and how many checks
@@ -162,8 +162,8 @@ impl Drop for Lease {
 /// on one another, so they share one
 /// connection, and the user approves one signature; others don't wait.
 /// A stalled connection isn't shared: the next lease opens a fresh one
-/// beside it. A connection with a `heartbeat`, as the daemon's, can
-/// stall. Runs on the I/O runtime.
+/// beside it. A connection it opens has its heartbeat on `clock`. Runs on
+/// the I/O runtime.
 ///
 /// # Errors
 ///
@@ -172,7 +172,7 @@ impl Drop for Lease {
 pub(super) async fn shared(
     host: &str,
     route: Option<&Resolved>,
-    heartbeat: Option<Heartbeat>,
+    clock: &Clock,
 ) -> Result<Lease, DaemonError> {
     let slot = slot(host);
     let mut held = slot.lock().await;
@@ -192,10 +192,8 @@ pub(super) async fn shared(
             .await?
             .map_err(DaemonError::Unreachable)?
     };
-    let connection = Arc::new(Connection::open(host, &resolved, credentials).await?);
-    if let Some(heartbeat) = heartbeat {
-        heartbeat::beat(&connection, heartbeat);
-    }
+    let connection = Arc::new(Connection::open(host, &resolved, credentials, clock).await?);
+    heartbeat::beat(&connection);
     *held = Arc::downgrade(&connection);
     Ok(Lease::new(connection))
 }
@@ -261,11 +259,12 @@ impl Credentials {
 
 impl Connection {
     /// Connects to `host` as `resolved` says, checks its key, and signs in
-    /// with `credentials`.
+    /// with `credentials`. Its heartbeat will run on `clock`.
     async fn open(
         host: &str,
         resolved: &Resolved,
         credentials: Credentials,
+        clock: &Clock,
     ) -> Result<Self, DaemonError> {
         let Credentials { known, identities } = credentials;
         let config = client::Config {
@@ -279,7 +278,7 @@ impl Connection {
             ..client::Config::default()
         };
         let verifier = Verifier::new(host, resolved, known);
-        let pulse = Arc::new(Pulse::new());
+        let pulse = Arc::new(Pulse::new(clock.clone()));
         let (hostname, port) = (resolved.hostname.as_str(), resolved.port);
         let reach = async {
             let stream = heartbeat::dial((hostname, port), Arc::clone(&pulse))

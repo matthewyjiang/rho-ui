@@ -10,7 +10,6 @@ use std::{
     io::{Read as _, Write as _},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -27,11 +26,21 @@ use super::{
     service::Fake,
 };
 
-/// How long the output of a shell that exited may go quiet before its
-/// stream ends: a job it left in the background may hold the
-/// pseudo-terminal open forever, and what the shell printed last is read
-/// within a few milliseconds of its exit.
-const LAST_OUTPUT: Duration = Duration::from_millis(100);
+/// What the fake writes to a shell's pseudo-terminal once the shell
+/// exited, after all it printed: where its output ends, even while a job it
+/// left in the background holds the terminal open. An escape sequence no
+/// program prints, kept out of the stream.
+const END: &[u8] = b"\x1b_rho-ui fake shell: end of output\x1b\\";
+
+/// When the fake takes what a shell prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TakeOutput {
+    /// As it comes.
+    AsPrinted,
+    /// Once the shell exited
+    /// ([`super::FakeDaemon::take_shell_output_after_exit`]).
+    AfterExit,
+}
 
 /// The fake's terminals: the program they run, and those running.
 #[derive(Debug)]
@@ -42,6 +51,8 @@ pub(super) struct FakeShells {
     running: Arc<Mutex<HashMap<(ConnectionId, HostStreamId), Running>>>,
     /// How many inputs to come it refuses as full.
     pub(super) refuse_input: usize,
+    /// When it takes the output of a shell it opens.
+    pub(super) take_output: TakeOutput,
 }
 
 impl Default for FakeShells {
@@ -50,6 +61,7 @@ impl Default for FakeShells {
             program: PathBuf::from(if cfg!(windows) { "cmd.exe" } else { "sh" }),
             running: Arc::default(),
             refuse_input: 0,
+            take_output: TakeOutput::AsPrinted,
         }
     }
 }
@@ -65,7 +77,43 @@ impl FakeShells {
 struct Running {
     /// To the thread that writes to the pseudo-terminal.
     input: std::sync::mpsc::Sender<Vec<u8>>,
-    master: Box<dyn MasterPty + Send>,
+    /// None once the shell exited, on Windows ([`Tty::end_output`]).
+    master: Option<Box<dyn MasterPty + Send>>,
+}
+
+/// A shell's terminal, to end its output with once the shell exited.
+struct Tty {
+    /// The program's end of the pseudo-terminal.
+    #[cfg(unix)]
+    file: std::fs::File,
+    #[cfg(not(unix))]
+    running: Arc<Mutex<HashMap<(ConnectionId, HostStreamId), Running>>>,
+    #[cfg(not(unix))]
+    key: (ConnectionId, HostStreamId),
+}
+
+impl Tty {
+    /// Ends the output of the shell, which exited: [`END`] follows all it
+    /// printed. macOS takes the terminal from everyone as its shell exits,
+    /// so the write fails there, and the output ends by itself.
+    #[cfg(unix)]
+    fn end_output(mut self) {
+        // On its own thread: a full terminal takes it once it is read.
+        std::thread::spawn(move || {
+            let _ = self.file.write_all(END);
+        });
+    }
+
+    /// Ends the output of the shell, which exited: closing its console
+    /// writes out what the console still holds, then ends it.
+    #[cfg(not(unix))]
+    fn end_output(self) {
+        let master = lock(&self.running)
+            .get_mut(&self.key)
+            .and_then(|shell| shell.master.take());
+        // On its own thread: closing waits until the output is read.
+        std::thread::spawn(move || drop(master));
+    }
 }
 
 impl std::fmt::Debug for Running {
@@ -120,10 +168,14 @@ impl ShellService for Fake {
         if !cwd.is_dir() {
             return Err(failed(format!("{} isn't a folder", cwd.display())));
         }
-        let (program, running) = {
+        let (program, running, take_output) = {
             let state = self.lock();
             let shells = &state.host.shells;
-            (shells.program.clone(), Arc::clone(&shells.running))
+            (
+                shells.program.clone(),
+                Arc::clone(&shells.running),
+                shells.take_output,
+            )
         };
         let pair = native_pty_system()
             .openpty(size(params.columns.get(), params.rows.get()))
@@ -134,6 +186,8 @@ impl ShellService for Fake {
         for (name, value) in params.variables {
             command.env(name, value);
         }
+        #[cfg(unix)]
+        let file = open_tty(pair.master.as_ref()).map_err(couldnt)?;
         let mut child = pair.slave.spawn_command(command).map_err(couldnt)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(couldnt)?;
@@ -168,11 +222,19 @@ impl ShellService for Fake {
             key.clone(),
             Running {
                 input,
-                master: pair.master,
+                master: Some(pair.master),
             },
         );
+        let tty = Tty {
+            #[cfg(unix)]
+            file,
+            #[cfg(not(unix))]
+            running: Arc::clone(&running),
+            #[cfg(not(unix))]
+            key: key.clone(),
+        };
         tokio::spawn(async move {
-            relay(stream, output, exit).await;
+            relay(stream, output, take_output, exit, tty).await;
             // Hangs up on a shell still running, as rho kills what the
             // shell started once its stream closes.
             let _ = killer.kill();
@@ -221,9 +283,9 @@ impl ShellService for Fake {
         let shell = running
             .get(&(caller.connection, params.shell.clone()))
             .ok_or_else(|| not_open(&params.shell))?;
-        let _ = shell
-            .master
-            .resize(size(params.columns.get(), params.rows.get()));
+        if let Some(master) = &shell.master {
+            let _ = master.resize(size(params.columns.get(), params.rows.get()));
+        }
         Ok(HostShellResizeResponse::default())
     }
 
@@ -245,10 +307,25 @@ impl ShellService for Fake {
     }
 }
 
+/// Opens the program's end of `master`'s pseudo-terminal, without making it
+/// this process's own terminal.
+#[cfg(unix)]
+fn open_tty(master: &(dyn MasterPty + Send)) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let path = master
+        .tty_name()
+        .ok_or_else(|| std::io::Error::other("the pseudo-terminal has no name"))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(path)
+}
+
 /// The process leading the foreground job of `shell`'s terminal.
 #[cfg(unix)]
 fn leader(shell: &Running) -> Option<i32> {
-    shell.master.process_group_leader()
+    shell.master.as_ref()?.process_group_leader()
 }
 
 /// None: Windows consoles have no foreground job, as rho says.
@@ -271,18 +348,20 @@ fn named(pid: i32) -> Option<String> {
     Some(name.trim_start_matches('-').to_owned()).filter(|name| !name.is_empty())
 }
 
-/// Writes what the shell prints to `stream` until the shell exits and its
-/// output is done or goes quiet for [`LAST_OUTPUT`], then ends the stream
-/// as the shell ended; or until the client closes the stream.
+/// Writes what the shell prints to `stream` until the shell exits, with all
+/// it printed before that, then ends the stream as the shell ended; or
+/// until the client closes the stream.
 async fn relay(
     mut stream: HostStreamWriter,
     mut output: mpsc::Receiver<Vec<u8>>,
+    take_output: TakeOutput,
     mut exit: oneshot::Receiver<std::io::Result<portable_pty::ExitStatus>>,
+    tty: Tty,
 ) {
     let status = loop {
         tokio::select! {
             () = stream.closed() => return,
-            bytes = output.recv() => match bytes {
+            bytes = output.recv(), if take_output == TakeOutput::AsPrinted => match bytes {
                 Some(bytes) => {
                     if stream.write(bytes).await.is_err() {
                         return;
@@ -294,11 +373,31 @@ async fn relay(
             status = &mut exit => break status,
         }
     };
-    // timing-ok: a background job may hold the PTY open forever, so EOF can't end the drain; tests read what they need before exit
-    while let Ok(Some(bytes)) = tokio::time::timeout(LAST_OUTPUT, output.recv()).await {
-        if stream.write(bytes).await.is_err() {
-            return;
+    tty.end_output();
+    // At most what the terminal and the channel held, so kept whole: `END`
+    // may come split over two reads.
+    let mut last = Vec::new();
+    let end = loop {
+        let bytes = tokio::select! {
+            () = stream.closed() => return,
+            bytes = output.recv() => bytes,
+        };
+        let Some(bytes) = bytes else {
+            break last.len();
+        };
+        // `END` can start in what came before by all but its last byte.
+        let from = last.len().saturating_sub(END.len() - 1);
+        last.extend(bytes);
+        let found = last[from..]
+            .windows(END.len())
+            .position(|window| window == END);
+        if let Some(at) = found {
+            break from + at;
         }
+    };
+    last.truncate(end);
+    if stream.write(last).await.is_err() {
+        return;
     }
     match status {
         Ok(Ok(status)) => match status.signal() {

@@ -11,6 +11,8 @@
 //! [`FakeBridge::stall`] makes every WebSocket open now go quiet both
 //! ways, as a link that went dark does, pongs included, while new ones
 //! work, as after a wifi handoff; [`FakeBridge::resume`] brings them back.
+//! Those whose target runs on [`FakeBridge::heartbeat_clock`] count as
+//! stalled then, and at no other time.
 //! [`FakeBridge::swallow`] has the daemon never answer one method.
 //!
 //! It pairs devices by one-time code as rho 3.12's does: `POST /pair`
@@ -58,7 +60,10 @@ use tokio_tungstenite::tungstenite::{
 pub(crate) use tokens::SharedTokens;
 use tokens::{Tokens, Unredeemed};
 
-use crate::{bridge::BridgeAddress, fake_daemon::FakeDaemon, platform, DaemonId, DeviceClientId};
+use crate::{
+    bridge::BridgeAddress, fake_daemon::FakeDaemon, platform, DaemonId, DeviceClientId,
+    HeartbeatClock,
+};
 
 /// The name of the token [`FakeBridge::start`] takes, as `rho daemon
 /// bridge setup` names the one it makes.
@@ -76,6 +81,7 @@ pub struct FakeBridge {
     before_3_12: Arc<AtomicBool>,
     swallowed: Arc<Mutex<Vec<String>>>,
     tokens: SharedTokens,
+    clock: HeartbeatClock,
     _runtime: Runtime,
 }
 
@@ -126,6 +132,7 @@ impl FakeBridge {
             before_3_12,
             swallowed,
             tokens,
+            clock: HeartbeatClock::default(),
             _runtime: runtime,
         }
     }
@@ -254,16 +261,27 @@ impl FakeBridge {
         lock(&self.tokens).redeemed()
     }
 
+    /// What the heartbeats of its clients run on, given it
+    /// (`BridgeTarget::with_heartbeat_clock`): it moves only as
+    /// [`Self::stall`] says.
+    pub fn heartbeat_clock(&self) -> HeartbeatClock {
+        self.clock.clone()
+    }
+
     /// Makes every WebSocket open now go quiet both ways, answering no
-    /// ping. New ones work.
+    /// ping, for long enough that those on [`Self::heartbeat_clock`] count
+    /// as stalled. New ones work. For a test whose WebSockets are all open:
+    /// one still being opened may end up on either side.
     pub fn stall(&self) {
         for dark in lock(&self.links).iter() {
             dark.send_replace(true);
         }
+        self.clock.silence();
     }
 
     /// Lets every WebSocket [`Self::stall`] darkened move again.
     pub fn resume(&self) {
+        self.clock.resume();
         for dark in lock(&self.links).iter() {
             dark.send_replace(false);
         }
