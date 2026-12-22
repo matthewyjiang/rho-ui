@@ -64,6 +64,63 @@ fn settings_that_cannot_be_written_say_so_once() {
     assert_eq!(notices(&mut ui), 0, "saved after all");
 }
 
+/// What another app wrote to the settings file since this one read it
+/// stays, a setting this version doesn't know too. A change that didn't
+/// save goes along with the next that does.
+#[test]
+fn a_change_undoes_nothing_another_app_saved() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, "ui_scale = 100\nappearance = dark\n").expect("a settings file");
+    let mut ui = open_on_file("settings-shared", &path);
+    let elsewhere = "ui_scale = 100\nappearance = light\nfrom_later = yes\nmachine.box.ssh = box\n";
+    std::fs::write(&path, elsewhere).expect("another app's change");
+    let blocked = path.with_extension("tmp");
+    std::fs::create_dir(&blocked).expect("a folder in the way");
+    rescale(&mut ui, 125);
+    std::fs::remove_dir(&blocked).expect("nothing in the way");
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.warn_other_builds = false);
+    });
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the settings file"),
+        format!(
+            "{}warn_other_builds = false\n",
+            elsewhere.replace("100", "125")
+        )
+    );
+}
+
+/// What another app changed in the settings shows, but the streaming this
+/// one switched to for now stays, and the next change here starts from it.
+#[test]
+fn settings_changed_by_another_app_show() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, "ui_scale = 100\n").expect("a settings file");
+    let mut ui = open_on_file("settings-taken-over", &path);
+    let elsewhere = "ui_scale = 110\nmachine.box.label = Box\nmachine.box.ssh = box\n";
+    let streaming = ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        let streaming = settings.cycle_streaming();
+        cx.set_global(settings);
+        std::fs::write(&path, elsewhere).expect("another app's change");
+        Settings::take_over(elsewhere.to_owned(), cx);
+        let settings = cx.global::<Settings>();
+        assert_eq!(settings.ui_scale.percent(), 110);
+        assert_eq!(settings.machines.len(), 1);
+        streaming
+    });
+    rescale(&mut ui, 100);
+    ui.cx.update(|cx| {
+        assert_eq!(cx.global::<Settings>().streaming(), streaming);
+    });
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the settings file"),
+        elsewhere.replace("110", "100")
+    );
+}
+
 /// A settings file that can't be read is said at start, and no change
 /// writes over it.
 #[test]

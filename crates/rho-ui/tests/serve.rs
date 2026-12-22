@@ -13,11 +13,14 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use futures::executor::block_on;
+use futures::{executor::block_on, StreamExt as _};
 use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
-    server::wire::{self, SettingsFile, StateWrite},
+    server::{
+        wire::{self, SettingsFile, StateWrite},
+        SharedNews,
+    },
     Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, OpenWith, Redial, Runtime,
     ServerTarget,
 };
@@ -400,9 +403,8 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
     let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
 
     let shared = block_on(target.open_state()).expect("the state loads");
-    // The file leaves out what is as by default; the page writes it all.
-    let loaded = "appearance = light\nui_scale = 100\nmachine.box.ssh = box\n";
-    shared.writer.loaded(loaded.to_owned());
+    // The file leaves out what is as by default; the page has it all.
+    let mut was = "appearance = light\nui_scale = 100\nmachine.box.ssh = box\n".to_owned();
     let write = |key: &str| {
         shared.writer.write(StateWrite::Sql {
             sql: format!("INSERT INTO kv (key, value) VALUES ('{key}', 'yes')"),
@@ -417,8 +419,10 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
     // The page removes the machine, whose new icon alone would keep it. Its
     // second write goes once it is back, from the settings it had.
     for font in ["Inter", "Lato"] {
+        let text = format!("appearance = dark\nui_scale = 100\nui_font = {font}\n");
         shared.writer.write(StateWrite::Settings {
-            text: format!("appearance = dark\nui_scale = 100\nui_font = {font}\n"),
+            was: Some(std::mem::replace(&mut was, text.clone())),
+            text,
         });
     }
     drop(shared.writer);
@@ -563,9 +567,9 @@ fn the_page_shares_the_desktop_apps_settings_and_state() {
     shared.writer.write(StateWrite::Sql {
         sql: "INSERT INTO kv (key, value) VALUES ('from-page', 'yes')".to_owned(),
     });
-    shared.writer.write(StateWrite::Settings {
-        text: "appearance = dark\n".to_owned(),
-    });
+    shared
+        .writer
+        .write(settings("appearance = light\n", "appearance = dark\n"));
     drop(shared.writer);
     block_on(shared.done.wait());
 
@@ -669,11 +673,98 @@ fn a_settings_file_the_server_cant_read_is_never_written_over() {
         "{:?}",
         shared.settings
     );
-    shared.writer.write(StateWrite::Settings {
-        text: "appearance = dark\n".to_owned(),
-    });
+    // As a page from before 0.27 writes them, whole, then as one does now.
+    for was in [None, Some("appearance = light\n".to_owned())] {
+        shared.writer.write(StateWrite::Settings {
+            was,
+            text: "appearance = dark\n".to_owned(),
+        });
+    }
     drop(shared.writer);
     block_on(shared.done.wait());
     let settings = std::fs::read(config.join("settings")).expect("settings");
     assert_eq!(settings, unreadable);
+}
+
+/// A page's change of its settings, from `was` to `text`.
+fn settings(was: &str, text: &str) -> StateWrite {
+    StateWrite::Settings {
+        was: Some(was.to_owned()),
+        text: text.to_owned(),
+    }
+}
+
+/// Two pages open on the same settings each save only what changed in them,
+/// though neither had heard of the other's change, and then both hear of
+/// the file as it is.
+#[test]
+fn two_pages_keep_each_others_settings_and_hear_of_them() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
+    let before = "appearance = dark\nui_scale = 100\nfrom_later = yes\n";
+    std::fs::write(&file, before).expect("settings");
+    let server = Server::start(&home);
+
+    let mut pages: Vec<_> = (0..2)
+        .map(|_| block_on(server.target().open_state()).expect("the state loads"))
+        .collect();
+    let loaded = "appearance = dark\nui_scale = 100\n";
+    let changes = [
+        loaded.replace("dark", "light"),
+        format!("{loaded}machine.box.ssh = box\n"),
+    ];
+    for (page, now) in pages.iter().zip(&changes) {
+        page.writer.write(settings(loaded, now));
+    }
+    let after = "appearance = light\nui_scale = 100\nfrom_later = yes\nmachine.box.ssh = box\n";
+    for page in &mut pages {
+        let heard = block_on(async {
+            loop {
+                match page.news.next().await.expect("news of the settings") {
+                    SharedNews::Settings { text, writes } if text == after => break writes,
+                    SharedNews::Settings { .. } => {}
+                    SharedNews::Unsaved(why) => panic!("not saved: {why:?}"),
+                }
+            }
+        });
+        assert_eq!(heard, 1, "with the page's own change");
+        assert!(!page.writer.wrote_since(heard));
+    }
+    assert_eq!(std::fs::read_to_string(&file).expect("settings"), after);
+}
+
+/// A page is told why the server couldn't save its settings, and hears
+/// nothing that would undo them there meanwhile. The next change that saves
+/// brings them along, and the page is told that too.
+#[test]
+fn a_page_is_told_when_its_settings_are_not_saved() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    // Where a write puts its text before it renames it into place.
+    let blocked = file.with_extension("tmp");
+    std::fs::create_dir_all(&blocked).expect("a folder in the way");
+    let loaded = "appearance = dark\nui_scale = 100\n";
+    std::fs::write(&file, loaded).expect("settings");
+    let server = Server::start(&home);
+
+    let mut page = block_on(server.target().open_state()).expect("the state loads");
+    let light = loaded.replace("dark", "light");
+    page.writer.write(settings(loaded, &light));
+    let news = block_on(page.news.next()).expect("news of the write");
+    assert!(
+        matches!(&news, SharedNews::Unsaved(Some(why)) if why.starts_with("couldn't write ")),
+        "{news:?}"
+    );
+    std::fs::remove_dir(&blocked).expect("nothing in the way");
+    let larger = light.replace("100", "125");
+    page.writer.write(settings(&light, &larger));
+    assert_eq!(
+        block_on(page.news.next()),
+        Some(SharedNews::Unsaved(None)),
+        "and nothing before that"
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("settings"), larger);
 }

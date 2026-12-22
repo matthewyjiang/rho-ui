@@ -7,18 +7,21 @@
 //! machine, as `rho-ui serve` shares it. The look applies to GPUI Kit's
 //! theme; the app follows the machines.
 
+use std::fmt::Write as _;
 #[cfg(not(target_family = "wasm"))]
 use std::io;
-use std::{fmt::Write as _, path::PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, App, Global, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
-use rho_ui_core::server::{
-    wire::{SettingsFile, StateWrite},
-    StateWriter,
-};
+#[cfg(not(target_family = "wasm"))]
+use rho_ui_core::server::settings::with_changes;
+use rho_ui_core::server::wire::SettingsFile;
+#[cfg(target_family = "wasm")]
+use rho_ui_core::server::{wire::StateWrite, StateWriter};
 use rho_ui_core::{BridgeAddress, LocalNetwork};
 
 use crate::{
@@ -28,6 +31,10 @@ use crate::{
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
     store, themes,
 };
+
+/// Why nothing is saved without a config folder.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const NO_FOLDER: &str = "found no config folder (set HOME)";
 
 /// The UI font when none is set: the system's own on macOS and Windows.
 /// Linux has no one system font, and a browser has only the fonts the page
@@ -332,6 +339,9 @@ pub(crate) struct Settings {
     pub(crate) machines: Vec<RemoteMachine>,
     /// Where [`Self::save`] writes.
     saved: Saved,
+    /// [`Self::to_text`] as last loaded or saved: what changed since is all
+    /// that a save writes, as other apps share the file.
+    written: String,
     /// Why changes last only until rho-ui closes, as "couldn't read …",
     /// while they do: the settings file can't be read, or the last write
     /// of it failed. The app says so.
@@ -346,16 +356,10 @@ enum Saved {
     #[default]
     Nowhere,
     /// The settings file.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a browser has no files")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     File(PathBuf),
     /// In a browser, the settings file on the server's machine.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only a browser shares them")
-    )]
+    #[cfg(target_family = "wasm")]
     Server(StateWriter),
 }
 
@@ -379,6 +383,7 @@ impl Default for Settings {
             local_cli: CliPaths::default(),
             machines: Vec::new(),
             saved: Saved::Nowhere,
+            written: String::new(),
             unsaved: None,
         }
     }
@@ -411,10 +416,7 @@ impl Settings {
     /// Reads the settings file; see [`Self::load_from`].
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn load() -> Self {
-        Self::file().map_or_else(
-            || Self::unreadable("found no config folder (set HOME)"),
-            Self::load_from,
-        )
+        Self::file().map_or_else(|| Self::unreadable(NO_FOLDER), Self::load_from)
     }
 
     /// Reads the settings file at `path`. A missing file, or a value it
@@ -423,16 +425,21 @@ impl Settings {
     /// only until the app quits.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn load_from(path: PathBuf) -> Self {
-        match read(&path) {
-            SettingsFile::Missing => Self {
-                saved: Saved::File(path),
-                ..Self::default()
-            },
-            SettingsFile::Text { text } => Self {
-                saved: Saved::File(path),
-                ..parse(&text)
-            },
-            SettingsFile::Unreadable { why } => Self::unreadable(why),
+        let file = read(&path);
+        Self::from_file(file, Saved::File(path))
+    }
+
+    /// The settings `file` holds, to save to `saved`.
+    fn from_file(file: SettingsFile, saved: Saved) -> Self {
+        let loaded = match file {
+            SettingsFile::Missing => Self::default(),
+            SettingsFile::Text { text } => parse(&text),
+            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        };
+        Self {
+            saved,
+            written: loaded.to_text(),
+            ..loaded
         }
     }
 
@@ -445,19 +452,29 @@ impl Settings {
         }
     }
 
-    /// Writes the settings file. A write that fails leaves why in
-    /// [`Self::unsaved`], until one lands.
+    /// Writes what changed to the settings file. A write that fails leaves
+    /// why in [`Self::unsaved`], until one lands, which brings its changes
+    /// along.
     fn save(&mut self) {
+        let text = self.to_text();
         match &self.saved {
             Saved::Nowhere => {}
+            #[cfg(not(target_family = "wasm"))]
             Saved::File(path) => {
-                self.unsaved = store::write_atomic(path, &self.to_text())
-                    .err()
-                    .map(|error| format!("couldn't write {}: {error}", path.display()).into());
+                let written = write_changes(path, &self.written, &text);
+                self.unsaved = written.err().map(Into::into);
+                if self.unsaved.is_none() {
+                    self.written = text;
+                }
             }
-            Saved::Server(writer) => writer.write(StateWrite::Settings {
-                text: self.to_text(),
-            }),
+            #[cfg(target_family = "wasm")]
+            Saved::Server(writer) => {
+                let was = std::mem::replace(&mut self.written, text.clone());
+                writer.write(StateWrite::Settings {
+                    was: Some(was),
+                    text,
+                });
+            }
         }
     }
 
@@ -466,15 +483,27 @@ impl Settings {
     /// defaults, as [`Self::load`] does.
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
-        let loaded = match file {
-            SettingsFile::Missing => Self::default(),
-            SettingsFile::Text { text } => parse(&text),
-            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        Self::from_file(file, Saved::Server(writer))
+    }
+
+    /// Whether the page changed a setting after the `writes` that news of
+    /// the settings knows of ([`StateWriter::wrote_since`]).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn wrote_since(&self, writes: u64) -> bool {
+        matches!(&self.saved, Saved::Server(writer) if writer.wrote_since(writes))
+    }
+
+    /// Shows the settings file's `text`, which another app changed.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn take_over(text: String, cx: &mut App) {
+        let current = cx.global::<Self>();
+        let new = Self {
+            temporary_streaming: current.temporary_streaming,
+            unsaved: current.unsaved.clone(),
+            ..Self::from_file(SettingsFile::Text { text }, current.saved.clone())
         };
-        writer.loaded(loaded.to_text());
-        Self {
-            saved: Saved::Server(writer),
-            ..loaded
+        if new.written != current.written {
+            new.apply(cx);
         }
     }
 
@@ -704,6 +733,34 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
             why: format!("couldn't read {}: {error}", path.display()),
         },
     }
+}
+
+/// Writes to the settings file at `path` what an app changed in its own
+/// settings, from `was` to `now`. One that can't be read isn't written
+/// over.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    let file = match read(path) {
+        SettingsFile::Missing => String::new(),
+        SettingsFile::Text { text } => text,
+        SettingsFile::Unreadable { why } => return Err(why),
+    };
+    write(path, &with_changes(&file, was, now))
+}
+
+/// Writes `text` over the settings file at `path`.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    store::write_atomic(path, text)
+        .map_err(|error| format!("couldn't write {}: {error}", path.display()))
 }
 
 /// Reads `key = value` lines. Unknown keys and bad values are skipped. A
