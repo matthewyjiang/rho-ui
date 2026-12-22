@@ -680,28 +680,43 @@ impl MachineTag {
     /// to the line. Every machine tag of the sidebar and the session
     /// header is this one.
     pub(crate) fn element(self, id: SharedString, cap: Option<Rems>, theme: &Theme) -> Div {
-        let label = div()
-            .id(id)
-            .test_support()
-            .aria_label(self.spoken())
-            .truncate()
-            .map(|label| match cap {
-                Some(cap) => label.flex_shrink_0().max_w(cap),
-                None => label.min_w_0(),
-            });
-        h_flex()
-            .gap_1()
-            .min_w_0()
-            .map(|line| match cap {
-                Some(_) => line.flex_shrink_0(),
-                None => line,
-            })
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(self.icon).xsmall().flex_shrink_0())
-            .child(label.child(self.label))
+        let spoken = self.spoken();
+        icon_tag(id, self.icon, self.label, spoken, cap, theme)
             .when(self.asleep, |this| this.child(moon(theme)))
     }
+}
+
+/// `icon`, then `label`, in small muted text, as element `id`, which
+/// assistive technology reads as `spoken`: how a row says where its session
+/// is from or runs. For `cap`, see [`MachineTag::element`].
+pub(crate) fn icon_tag(
+    id: SharedString,
+    icon: impl Into<Icon>,
+    label: SharedString,
+    spoken: SharedString,
+    cap: Option<Rems>,
+    theme: &Theme,
+) -> Div {
+    let text = div()
+        .id(id)
+        .test_support()
+        .aria_label(spoken)
+        .truncate()
+        .map(|text| match cap {
+            Some(cap) => text.flex_shrink_0().max_w(cap),
+            None => text.min_w_0(),
+        });
+    h_flex()
+        .gap_1()
+        .min_w_0()
+        .map(|line| match cap {
+            Some(_) => line.flex_shrink_0(),
+            None => line,
+        })
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(icon.into().xsmall().flex_shrink_0())
+        .child(text.child(label))
 }
 
 /// Every machine rho-ui connects to, this one first, with how each
