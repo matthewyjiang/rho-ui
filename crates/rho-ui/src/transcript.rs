@@ -65,8 +65,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, relative, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
     surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
@@ -82,6 +82,7 @@ use crate::{
     figures,
     fold::Folding,
     lightbox, link_menu, motion,
+    on_reach::{OnReach, Reach},
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
@@ -100,7 +101,7 @@ use crate::{
 pub(crate) use child_card::{Linked, LinkedPr};
 
 use find::{CardPart, Field, Find};
-pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, OnReach, TreeRead};
+pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
 pub(crate) use older::{Older, RetryHandler};
 
@@ -290,41 +291,13 @@ fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl In
         .child(copy)
 }
 
-/// Copies reply `ix` whole, beside its time: shown while the pointer is on
-/// the reply or the keyboard on the button, and in its place either way.
-#[derive(IntoElement)]
-struct CopyReply {
-    ix: usize,
-    text: ReplyText,
-}
-
-impl RenderOnce for CopyReply {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { ix, text } = self;
-        let id = SharedString::from(format!("reply-{ix}-copy"));
-        // Around the button, to tell when it has the keyboard.
-        let focus = window
-            .use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
-                cx.focus_handle()
-            })
-            .read(cx)
-            .clone();
-        let focused = focus.contains_focused(window, cx);
-        let copy = Clipboard::new("copy-reply")
-            .tooltip("Copy reply")
-            .accessibility_label("Copy reply")
-            .value_fn(move |_, cx| text(ix, cx));
-        div()
-            .id(id)
-            .test_support()
-            .flex_none()
-            .track_focus(&focus)
-            // A click leaves the keyboard where it is, as in the composer.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .opacity(if focused { 1. } else { 0. })
-            .group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
-            .child(copy)
-    }
+/// Copies reply `ix` whole, beside its time, in `reach`'s row.
+fn copy_reply(ix: usize, reach: &Reach, text: ReplyText) -> OnReach {
+    let copy = Clipboard::new("copy-reply")
+        .tooltip("Copy reply")
+        .accessibility_label("Copy reply")
+        .value_fn(move |_, cx| text(ix, cx));
+    OnReach::new(format!("reply-{ix}-copy"), reach, copy)
 }
 
 /// What a click in the transcript asks for.
@@ -2149,17 +2122,15 @@ fn reply_part(
         0 => format!("reply-{ix}"),
         part => format!("reply-{ix}-{part}"),
     };
+    let reach = Reach::new(MESSAGE_GROUP);
     let time = arrived
         .filter(|_| part == 0)
         .map(|at| hover_time("reply", ix, at, cx));
-    let copy = (part == 0).then(|| CopyReply {
-        ix,
-        text: Rc::clone(reply_text),
-    });
+    let copy = (part == 0).then(|| copy_reply(ix, &reach, Rc::clone(reply_text)));
     // On the first part, under where the time shows.
     let continues = offer
         .filter(|_| part == 0)
-        .map(|offer| moves::continue_button(ix, offer));
+        .map(|offer| moves::continue_button(ix, &reach, offer));
     let text = text.map(|text| {
         let extensions = message_extensions(pictures, links, ix, search);
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -2194,10 +2165,9 @@ fn reply_part(
                 .children(time),
         )
         .children(continues);
-    h_flex()
-        .id(SharedString::from(id))
+    let row = h_flex()
+        .id(SharedString::from(&id))
         .test_support()
-        .group(MESSAGE_GROUP)
         .w_full()
         .items_start()
         .when(!ends_message, |this| this.pb(gap))
@@ -2209,8 +2179,8 @@ fn reply_part(
                 .min_w_0()
                 .children(text.map(|text| div().w(relative(PROSE_SHARE)).child(text))),
         )
-        .child(lane)
-        .into_any_element()
+        .child(lane);
+    reach.row(id, row).into_any_element()
 }
 
 /// When a message arrived, shown while the pointer is on it, as faint as
@@ -2314,8 +2284,8 @@ fn render_message(
             // (`MessageContent::bubble` only marks a ghost bubble; this one
             // is muted.)
             let text = text.map(|text| {
-                h_flex()
-                    .group(MESSAGE_GROUP)
+                let reach = Reach::new(MESSAGE_GROUP);
+                let row = h_flex()
                     .w_full()
                     .justify_end()
                     .items_center()
@@ -2326,10 +2296,13 @@ fn render_message(
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .children(offer.and_then(|offer| moves::user_actions(ix, offer)))
+                            .children(
+                                offer.and_then(|offer| moves::user_actions(ix, &reach, offer)),
+                            )
                             .children(message.arrived().map(|at| hover_time("user", ix, at, cx))),
                     )
-                    .child(text)
+                    .child(text);
+                reach.row(format!("user-{ix}"), row)
             });
             let switcher = offer.and_then(|offer| {
                 offer

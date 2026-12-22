@@ -54,6 +54,7 @@ mod mcp_status;
 mod model_refresh;
 mod motion;
 mod no_project;
+mod on_reach;
 mod onboarding;
 mod parts;
 mod path_links;
