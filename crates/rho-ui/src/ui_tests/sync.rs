@@ -306,9 +306,9 @@ fn a_sync_copies_to_another_machine_and_reverts() {
 
 /// A sync is of the computer it wrote to, not of the machine's entry: once
 /// the entry's host is another computer, Revert isn't offered there and a
-/// sync there doesn't join the one before, whose Revert, a retried template
-/// included, waits for its own computer. That is known by its daemon's ID at any host, or by
-/// its host with a rho that names none. A revert under review goes too, and
+/// sync there, with its Retry, doesn't join the one that stopped part way,
+/// which waits for its own computer. That is known by its daemon's ID at any
+/// host, or by its host with a rho that names none. A revert under review goes too, and
 /// a comparison from the machine is read again.
 #[test]
 fn a_sync_stays_with_its_computer_when_the_host_changes() {
@@ -368,16 +368,6 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         click_revealed(&mut ui, "sync-submit");
         wait_written(&mut ui);
         assert!(acme(&first).is_some());
-        // The rest of it lands but for a template, which Retry writes.
-        let lint = |fake: &FakeDaemon| fake.prompt_files().contains_key("lint.md");
-        first.set_other_writer(OtherWriter::Editing);
-        click_revealed(&mut ui, "sync-submit");
-        reveal(&mut ui, "sync-retry-prompts-template:lint");
-        assert!(!lint(&first));
-        first.set_other_writer(OtherWriter::None);
-        click_revealed(&mut ui, "sync-retry-prompts-template:lint");
-        ui.wait_until("the template written", |_, _, _| lint(&first));
-        wait_written(&mut ui);
         // Changed since, so the revert waits for a review.
         let small = Some(json!("acme/small"));
         first.edit_config_table(ConfigTable::ModelAliases, "fast", small);
@@ -390,9 +380,16 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         reveal(&mut ui, "sync-reread");
         ui.shot("moved");
         ui.act(|window, _| assert!(window.try_find("sync-revert").is_none()));
+        // All of it lands but for a template, which Retry writes.
+        let lint = |fake: &FakeDaemon| fake.prompt_files().contains_key("lint.md");
+        second.set_other_writer(OtherWriter::Editing);
         click_revealed(&mut ui, "sync-submit");
+        reveal(&mut ui, "sync-retry-prompts-template:lint");
+        assert!(acme(&second).is_some() && !lint(&second));
+        second.set_other_writer(OtherWriter::None);
+        click_revealed(&mut ui, "sync-retry-prompts-template:lint");
+        ui.wait_until("the template written", |_, _, _| lint(&second));
         wait_written(&mut ui);
-        assert!(acme(&second).is_some());
 
         move_to(&mut ui, back);
         click_revealed(&mut ui, "sync-revert");
@@ -400,7 +397,6 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         ui.wait_until("the first computer put back", |_, _, _| {
             acme(&first).is_none() && first.api_key(KEY_AUTH).as_deref() == Some(SAVED_KEY)
         });
-        ui.wait_until("the retried template gone", |_, _, _| !lint(&first));
         assert!(
             acme(&second).is_some() && lint(&second),
             "the other keeps its own sync"

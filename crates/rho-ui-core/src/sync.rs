@@ -579,8 +579,9 @@ impl Diff {
     /// `was`, the comparison in which the user left `checked` checked: those
     /// still listed, and each new row that starts checked. One that started
     /// checked and no longer would loses its check, as when it would now
-    /// send a secret somewhere else. A check to replace or remove instructions or a prompt template holds only for
-    /// what the row showed: once that changed, the user checks it again.
+    /// send a secret somewhere else. A check to replace or remove
+    /// instructions or a prompt template holds only for what the row showed:
+    /// once that changed, the user checks it again.
     pub fn still_checked(&self, was: &Self, checked: &BTreeSet<RowKey>) -> BTreeSet<RowKey> {
         self.rows()
             .filter(|row| {
@@ -1046,8 +1047,8 @@ impl Snapshot {
     /// given `kept`, the snapshot from before it. A sync that wrote
     /// something replaces the last one; one that wrote nothing leaves it.
     /// More of a sync, or a retry, joins it, each row keeping what it first
-    /// overwrote, and a revert drops what it put back whole. A sync, or more of
-    /// one, is [`Self::stopped`] if it stopped part way; a retry leaves
+    /// overwrote, and a revert drops what it put back whole. A sync, or more
+    /// of one, is [`Self::stopped`] if it stopped part way; a retry leaves
     /// that as it was. An unsettled row stays so until it lands whole or is
     /// put back. `None` when nothing is left.
     pub fn after(
