@@ -126,6 +126,9 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
     let card = ui.label("link-notice").unwrap_or_default();
     assert!(card.starts_with("Waiting on box:"), "{card}");
     ui.shot("stalled");
+    ui.toggle_pane("toggle-sidebar");
+    shots(&mut ui, "stalled-rail");
+    ui.toggle_pane("rail-machines");
     ui.send("still there?");
     assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");
     sshd.resume();
