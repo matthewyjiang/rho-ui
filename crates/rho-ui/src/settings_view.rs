@@ -11,7 +11,9 @@
 //! page per category its daemon describes, saved in that machine's
 //! `config.toml`: see [`rho`], the MCP servers and hooks its
 //! configuration sets up, in [`configured`], its agent plugins, which
-//! [`plugins`] manages, and the agents its sessions load, in [`agents`].
+//! [`plugins`] manages, the user's global instructions and prompt
+//! templates, in [`prompts`], and the agents its sessions load, in
+//! [`agents`].
 //! Last, [`about`]
 //! shows the versions of rho-ui and of Rho on each machine.
 
@@ -29,6 +31,7 @@ mod narrow;
 mod navigation;
 use navigation::{Destination, Section};
 mod plugins;
+mod prompts;
 mod providers;
 mod rho;
 mod source_control;
@@ -1098,6 +1101,7 @@ impl Render for SettingsView {
         let rho = self.rho_page(window, cx);
         let configured = self.configured_page(cx);
         let plugins = self.plugins_page(cx);
+        let prompts = self.prompts_page(cx);
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let finish = |page: Destination| page.finish(front, &self.panel);
@@ -1108,7 +1112,12 @@ impl Render for SettingsView {
             finish(source_control),
             finish(worktrees),
         ];
-        let extensions = [finish(configured), finish(plugins), finish(agents)];
+        let extensions = [
+            finish(configured),
+            finish(plugins),
+            finish(prompts),
+            finish(agents),
+        ];
         self.keep_hook_trust_revealed(app.len() + by_machine.len(), cx);
         let theme = cx.theme();
         // The page list is tinted, and rounded where it meets the dialog's

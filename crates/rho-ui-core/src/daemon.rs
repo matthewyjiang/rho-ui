@@ -93,6 +93,7 @@ mod configured;
 mod devices;
 #[cfg(local)]
 pub(crate) mod export;
+mod global_files;
 pub(crate) mod guest;
 mod history;
 pub(crate) mod hook_trust;

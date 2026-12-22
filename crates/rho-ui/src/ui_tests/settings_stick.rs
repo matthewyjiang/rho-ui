@@ -310,6 +310,7 @@ fn every_settings_page_shows_the_machine_picked() {
         "Worktrees",
         "MCP & hooks",
         "Plugins",
+        "Prompts",
         "Agents",
     ];
     let shown = |ui: &mut Harness, machine: &str| {

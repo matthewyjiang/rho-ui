@@ -132,6 +132,9 @@ pub enum Answers {
     /// one that waits on a slow forge is: it says what was so when it was
     /// asked.
     ForgeLists,
+    /// The writes of the global instructions and prompt templates, made and
+    /// answered once released, as over a slow link.
+    GlobalFileWrites,
     /// `rho/model/list`, read and answered once released, as when a
     /// provider is slow to answer.
     ModelLists,
@@ -139,7 +142,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 38]);
+pub(super) struct Holds([Hold; 39]);
 
 // Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
@@ -184,11 +187,12 @@ impl Holds {
             Answers::Statuses => 33,
             Answers::RuntimeLists => 34,
             Answers::RuntimeInstalls => 35,
-            Answers::ModelLists => 37,
+            Answers::ModelLists => 38,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,
             Answers::ForgeLists => 36,
+            Answers::GlobalFileWrites => 37,
         };
         &self.0[index]
     }

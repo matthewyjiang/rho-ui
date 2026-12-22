@@ -14,7 +14,7 @@ use rho_ui_core::{
     AgentError, AgentOrigin, AgentsFileGetResponse, Daemon, ReasoningLevel,
 };
 
-use super::{ChangeState, Changes, Configured, MachineConfig, Outcome};
+use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
 use crate::machines::MachineId;
 
 /// An agent, by its id among those listed for a workspace, `None` for the
@@ -114,7 +114,7 @@ impl Configured {
         revision: ConfigRevision,
         text: String,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Outcome>> {
+    ) -> Option<Task<Result<(), Unsaved>>> {
         let daemon = self.entry(machine)?.daemon.clone();
         let AgentKey { workspace, id } = key.clone();
         let place = workspace.clone();
@@ -124,8 +124,7 @@ impl Configured {
                 .await
                 .map(drop)
         };
-        let changed = "The file changed since this opened, or another Rho is editing it.";
-        Some(Self::save_file(machine, (workspace, changed), saved, cx))
+        Some(Self::save_file(machine, workspace, saved, cx))
     }
 
     /// Runs `run` on `machine`'s daemon for `change` to agent `key`
