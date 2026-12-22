@@ -103,7 +103,8 @@ clean_up() {
   # A second Ctrl-C must not stop the old app from going back.
   trap '' HUP INT PIPE TERM
   # The app the new one was about to replace goes back, unless the new one
-  # made it: then another install is replacing that.
+  # took its place: if that is gone, an install that didn't wait for its
+  # turn is replacing it.
   if [ -n "$staged" ] && [ -d "$staged/old.app" ] && [ -d "$staged/Rho.app" ] &&
     [ ! -e "$apps/Rho.app" ]; then
     mv "$staged/old.app" "$apps/Rho.app" || {
@@ -117,6 +118,13 @@ clean_up() {
   fi
   rm -rf "$tmp" ${staged:+"$staged"}
 }
+trap clean_up EXIT
+# A trap that doesn't exit would let the script go on.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+# As when the rho-ui that ran this quits, and nothing reads what it prints.
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
 
 # Waits for this install's turn to swap Rho.app: `mv` puts an app inside one
 # that another install put there first. A swap takes milliseconds, so after
@@ -125,18 +133,12 @@ take_turn() {
   waits=100
   until mkdir "$apps/.Rho.app.turn" 2>/dev/null; do
     [ "$waits" -gt 0 ] || break
+    [ "$waits" -lt 100 ] || echo "waiting up to 10 s for another install of Rho.app..."
     waits=$((waits - 1))
     sleep 0.1
   done
   turn="$apps/.Rho.app.turn"
 }
-trap clean_up EXIT
-# A trap that doesn't exit would let the script go on.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-# As when the rho-ui that ran this quits, and nothing reads what it prints.
-trap 'exit 141' PIPE
-trap 'exit 143' TERM
 
 echo "downloading $asset ($VERSION)..."
 download "$url/$asset" "$tmp/$asset" ||
