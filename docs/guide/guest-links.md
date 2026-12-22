@@ -77,7 +77,7 @@ Windows PowerShell:
 
 Reserve a dedicated HTTPS origin without other apps or service workers. Restrict access with [Tailscale Serve](./guest-tailscale), [NetBird and Caddy](./guest-caddy) or [Cloudflare Access](./guest-cloudflare). Trust the proxy with text and keys. Preserve paths and `Origin`. Disable caching, body logging and POST retries.
 
-Choose **Share session** in the desktop app. Enter the host’s dedicated origin without a path. Rho UI remembers the origin locally for that machine only on success. **Copy link** is available only once in the creating dialog. Lost it? Revoke and recreate.
+Choose **Share session**. Enter the host’s dedicated origin without a path. Rho UI remembers it for that machine on success. Copy the link before you close the dialog or, in a browser, reload the page. Lost it? Revoke and recreate.
 
 Forward the whole site to the host's `http://127.0.0.1:8788` only while sharing, from the same machine and network namespace. If busy, resolve the port conflict before forwarding. Another process could take the port afterward.
 

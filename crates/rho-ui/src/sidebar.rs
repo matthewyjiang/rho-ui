@@ -74,8 +74,8 @@ use gpui_kit::{
     StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd, Runtime,
-    SessionId, SessionListing, SessionMark,
+    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
+    Runtime, SessionId, SessionListing, SessionMark,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -104,7 +104,7 @@ use crate::{
     title_bar::TOP_ROW_REMS,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
-    window_fit::{Push, Side},
+    window_fit::{Push, Room, Side},
     workspaces::{Workspace, Workspaces},
 };
 
@@ -1054,6 +1054,20 @@ impl SidebarView {
     /// The window narrowed: it may collapse the sidebar the user opened.
     pub(crate) fn release(&mut self) {
         self.layout.release();
+    }
+
+    /// The window has `room` for it: see [`crate::window_fit`].
+    pub(crate) fn set_room(&mut self, room: Room, cx: &mut Context<'_, Self>) {
+        if self.layout.set_room(room) {
+            self.hover = None;
+            self.draft_hover = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether it lies open over the page, in a narrow window.
+    pub(crate) fn is_over(&self) -> bool {
+        self.layout.squeeze().is_over()
     }
 
     /// Whether it is collapsed to its rail.
@@ -2112,6 +2126,11 @@ impl SidebarView {
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
             }
+            // Only a new link helps, not another try.
+            MachineStatus::Failed(why) if server::refused_token(why) => {
+                let id = SharedString::from(format!("machine-error-{machine}"));
+                alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
+            }
             MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
                 let Unreached { title, why } = self.machines.read(cx).unreached(machine)?;
                 error("unreachable", title, why.into(), vec![reconnect()])
@@ -2317,9 +2336,7 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
-                    .when(!cfg!(target_family = "wasm"), |row| {
-                        row.child(commands_button())
-                    })
+                    .child(commands_button())
                     .child(self.limits_button(cx)),
             )
     }
@@ -2466,8 +2483,9 @@ impl Render for SidebarView {
             .child(contents)
             .children(stand_in)
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
-            // row the sidebar sits in.
-            .child(
+            // row the sidebar sits in. Over the page, its width is the
+            // window's to say.
+            .children((!self.layout.squeeze().is_narrow()).then(|| {
                 resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
                     .on_drag(ResizeSidebar, |drag, _, _, cx| {
@@ -2477,8 +2495,8 @@ impl Render for SidebarView {
                     .on_double_click(cx.listener(|this, _, _, cx| {
                         this.layout.reset_width();
                         cx.emit(SidebarEvent::Resized);
-                    })),
-            )
+                    }))
+            }))
     }
 }
 

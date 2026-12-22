@@ -12,6 +12,8 @@
     <link rel="icon" type="image/svg+xml" href="../../../assets/icon-small.svg">
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1e22; }
+      /* GPUI holds the canvas at its full height under an on-screen keyboard. */
+      canvas { position: relative; top: var(--shown-top, 0); height: var(--shown, 100%) !important; }
       #loading { color: #9a9aa4; font: 14px system-ui, sans-serif; position: absolute; inset: 0;
                  display: flex; align-items: center; justify-content: center; }
       /* Over the canvas, whose last picture stays, with any text not sent. */
@@ -37,6 +39,10 @@
       <button onclick="location.reload()">Reload</button>
     </dialog>
     <script type="module">
+      // GPUI opens every link through here. `noopener` gives the page it
+      // opens no hold on this one.
+      const open = window.open;
+      window.open = (url) => open.call(window, url, "_blank", "noopener");
       // Wasm that trapped, as a panic does, runs no more, and a canvas that
       // lost its graphics draws no more. Neither can say so itself, so the
       // page does, and gives the console one report to copy.
@@ -78,6 +84,22 @@
           "Rho UI lost its graphics. What was on this page couldn't be kept. ";
         stopped(why);
       };
+      // GPUI says that it can't draw in a bare paragraph of its own.
+      new MutationObserver((changes) => {
+        for (const { addedNodes } of changes) for (const node of addedNodes) {
+          if (node.localName !== "p" || !node.textContent.startsWith("Failed to initialize browser graphics")) continue;
+          node.remove();
+          dialog.classList.add("blank");
+          const why = document.getElementById("stopped-why");
+          why.firstChild.textContent = "Rho UI can't draw in this browser: it needs WebGL 2 or WebGPU. Turn on graphics " +
+            "(hardware) acceleration in the browser's settings, or update the browser. ";
+          // This page's address has lost its key by now.
+          why.querySelector("span").textContent = location.pathname === "/guest"
+            ? "Or open the original guest link in another browser."
+            : "Or open the whole link that rho-ui serve printed in another browser.";
+          stopped(node.textContent);
+        }
+      }).observe(document.body, { childList: true });
       const trapped = (event, error) => {
         if (!(error instanceof WebAssembly.RuntimeError)) return;
         if (reported) event.preventDefault();
@@ -95,6 +117,20 @@
         });
         return device;
       };
+      // While an on-screen keyboard covers part of the page, the canvas is
+      // what still shows, so the app lays itself out above the keyboard. Not
+      // while zoomed in, when what shows is a part of the page as well.
+      const shown = globalThis.visualViewport;
+      const fit = () => {
+        const { style, clientHeight } = document.documentElement;
+        const covered = Math.abs(shown.scale - 1) < 0.001 && shown.height < clientHeight - 1;
+        style.setProperty("--shown", covered ? `${shown.height}px` : "100%");
+        style.setProperty("--shown-top", covered ? `${shown.pageTop}px` : "0");
+      };
+      if (shown) for (const changed of ["resize", "scroll"]) {
+        shown.addEventListener(changed, fit);
+        addEventListener(changed, fit);
+      }
       const loading = document.getElementById("loading");
       try {
         const { default: init } = await import("./rho-ui.js");

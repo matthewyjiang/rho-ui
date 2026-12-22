@@ -1,0 +1,90 @@
+"""The steps. Each opens the page anew, and fails too if the page panics,
+stops, or puts an error in the console. How to add one: docs/testing.md."""
+
+import pytest
+
+on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
+
+
+def open_session(page, panel=None):
+    """Opens the session "tally", and `panel` beside it."""
+    page.click("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    if panel:
+        page.click("toggle-right-panel")
+        page.click(f"open-surface-{panel}")
+
+
+def test_the_page_draws(page):
+    page.wait_drawn("session-local-tally")
+
+
+def test_enter_sends_a_prompt_once(page, daemon):
+    open_session(page)
+    page.type("list the files, all of them")
+    page.wait("the text", lambda: page.value("composer") == "list the files, all of them")
+    page.press("Enter")
+    page.click("approval-allow-once")
+    page.wait("the reply", lambda: page.says("you chose"))
+    assert daemon.prompts("tally") == 1
+
+
+def test_a_terminal_runs_what_is_typed(page, machine):
+    open_session(page, "terminal")
+    page.wait("the shell", lambda: machine.daemon.running_shells() == 1)
+    page.wait_drawn("terminal")
+    page.click("terminal")
+    page.type("echo $((6 * 7)) > answer")
+    page.press("Enter")
+    answer = machine.folder / "answer"
+    page.wait("the command", lambda: answer.exists() and answer.read_text() == "42\n")
+
+
+def test_changes_opens(page):
+    open_session(page, "diff")
+    page.wait_drawn("diff-summary")
+
+
+def test_files_opens(page):
+    open_session(page, "files")
+    page.click("files-entry-tally.py")
+    page.wait_drawn("files-text")
+
+
+def test_a_menu_opens(page):
+    open_session(page)
+    page.click("session-menu")
+    page.wait_drawn("popup-menu")
+
+
+def test_settings_opens(page):
+    page.click("open-settings")
+    page.wait_drawn("setting-ui-font")
+
+
+@on_each_computer
+def test_text_is_copied_and_pasted(page):
+    open_session(page)
+    page.type("copied")
+    page.press("Mod+a")
+    page.press("Mod+c")
+    page.wait("the copy", lambda: page.clipboard() == "copied")
+    page.press("End")
+    page.press("Mod+v")
+    page.wait("the paste", lambda: page.value("composer") == "copiedcopied")
+
+
+@on_each_computer
+def test_a_shortcut_hides_the_sidebar(page):
+    open_session(page)
+    page.press("Mod+b")
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+
+
+def test_the_wheel_scrolls_its_distance(page):
+    page.click("toggle-settled")
+    page.click("session-local-old")
+    end = page.wait_still("the last reply", lambda: page.says("Answer 19"))
+    page.scroll(end, -200)
+    moved = page.wait_still("the transcript to move", lambda: (at := page.says("Answer 19")) != end and at)
+    assert moved[1] - end[1] == pytest.approx(200, abs=1)

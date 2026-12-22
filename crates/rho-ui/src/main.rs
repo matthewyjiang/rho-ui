@@ -29,6 +29,7 @@ mod cloning;
 mod composer;
 mod configured;
 mod confirm;
+mod decoded;
 mod design;
 mod desktop;
 mod draft;
@@ -46,6 +47,7 @@ mod keys;
 mod kinetic;
 mod lightbox;
 mod link_menu;
+mod live_diff;
 #[cfg(test)]
 mod local;
 mod logos;
@@ -56,6 +58,7 @@ mod mcp_status;
 mod model_refresh;
 mod motion;
 mod no_project;
+mod on_reach;
 mod onboarding;
 mod parts;
 mod path_links;
@@ -100,6 +103,7 @@ mod transcript;
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
+mod unsent;
 mod updates;
 mod usage;
 #[cfg(target_family = "wasm")]
@@ -246,12 +250,10 @@ gpui_kit::actions!(
     ]
 );
 
-// Icons GPUI Kit's default bundle leaves out, borrowed from its full catalog,
-// and those of its own that a page can't wait for.
+// Icons GPUI Kit's default bundle leaves out, borrowed from its full catalog.
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        ArrowLeft,
         ArrowLeftRight,
         Webhook,
         GitBranch,
@@ -273,13 +275,10 @@ gpui_kit::assets::icon_assets!(
         CornerDownRight,
         CornerDownLeft,
         Clock,
-        SquareTerminal,
         ListChecks,
         Plug,
         Workflow,
-        Bot,
         Cog,
-        Square,
         Paperclip,
         FileCode,
         FileBraces,
@@ -330,13 +329,13 @@ gpui_kit::assets::icon_assets!(
         FoldVertical,
         LayoutList,
         NotebookText,
-        // Settings → Notifications.
-        Bell,
         // The right panel's Context surface.
         Gauge,
         Keyboard,
         // The transcript's handoff notice.
         ArrowRightLeft,
+        // Before a session goes on in Bypass.
+        ShieldOff,
         // Settings → Plugins.
         Puzzle,
         // The Updates entry and dialog (`updates.rs`).
@@ -365,17 +364,6 @@ gpui_kit::assets::icon_assets!(
         // The folder chooser's messages: no match, a machine away.
         SearchX,
         Unplug,
-        // What a page can first draw once it has lost its server, too late
-        // to fetch: the notices, their buttons, and what folds.
-        Info,
-        TriangleAlert,
-        CircleX,
-        RotateCw,
-        Play,
-        ChevronDown,
-        ChevronRight,
-        PanelLeftOpen,
-        PanelLeftClose,
         // The A2UI basic catalog's icons, for surfaces (`surface_view.rs`).
         BellOff,
         CalendarDays,
@@ -409,18 +397,126 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// GPUI Kit's default icons plus [`ExtraIcons`]. Natively all are borrowed
-/// from static storage; in a browser, those not in [`ExtraIcons`] come from
-/// the server, at `/assets/icons/`, as each is first drawn.
-struct Assets(gpui_kit::assets::Assets);
+// GPUI Kit's default bundle, which its own components draw from too. Named
+// here because in a browser Kit's own bundle fetches each icon as it is first
+// drawn, and draws nothing in its place until something else redraws. In the
+// page they add 7 kB, gzipped. Still so in GPUI Kit 1.1.0.
+gpui_kit::assets::icon_assets!(
+    KitIcons,
+    [
+        ALargeSmall,
+        ArrowDown,
+        ArrowLeft,
+        ArrowRight,
+        ArrowUp,
+        Asterisk,
+        Ban,
+        BatteryCharging,
+        BatteryFull,
+        BatteryLow,
+        BatteryMedium,
+        BatteryWarning,
+        Battery,
+        Bell,
+        BookOpen,
+        Bot,
+        Building2,
+        Calendar,
+        CaseSensitive,
+        ChartPie,
+        Check,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        ChevronsUpDown,
+        CircleAlert,
+        CircleCheck,
+        CircleUser,
+        CircleX,
+        Close,
+        Copy,
+        Cpu,
+        Dash,
+        Delete,
+        EllipsisVertical,
+        Ellipsis,
+        ExternalLink,
+        EyeOff,
+        Eye,
+        FileText,
+        File,
+        FolderClosed,
+        FolderOpen,
+        Folder,
+        Frame,
+        GalleryVerticalEnd,
+        Github,
+        Globe,
+        HardDrive,
+        HeartOff,
+        Heart,
+        Inbox,
+        Info,
+        Inspector,
+        LayoutDashboard,
+        LoaderCircle,
+        Loader,
+        Map,
+        Maximize,
+        MemoryStick,
+        Menu,
+        Mic,
+        Minimize,
+        Minus,
+        Moon,
+        Network,
+        Palette,
+        PanelBottomOpen,
+        PanelBottom,
+        PanelLeftClose,
+        PanelLeftOpen,
+        PanelLeft,
+        PanelRightClose,
+        PanelRightOpen,
+        PanelRight,
+        Pause,
+        Play,
+        Plus,
+        Redo2,
+        Redo,
+        RefreshCw,
+        Replace,
+        ResizeCorner,
+        RotateCw,
+        Search,
+        Settings2,
+        Settings,
+        SortAscending,
+        SortDescending,
+        SquareTerminal,
+        Square,
+        StarFill,
+        StarOff,
+        Star,
+        Sun,
+        ThumbsDown,
+        ThumbsUp,
+        TriangleAlert,
+        Undo2,
+        Undo,
+        User,
+        // In the bundle from GPUI Kit 1.1.0 on.
+        WholeWord,
+        WindowClose,
+        WindowMaximize,
+        WindowMinimize,
+        WindowRestore
+    ]
+);
 
-impl Assets {
-    /// Kit's icons from `server`, the page's origin, in a browser; native
-    /// builds ignore it.
-    fn new(server: &str) -> Self {
-        Self(gpui_kit::assets::Assets::new(server.to_owned()))
-    }
-}
+/// Every icon the app draws: [`KitIcons`], [`ExtraIcons`], and its own.
+struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
@@ -433,12 +529,12 @@ impl AssetSource for Assets {
         }
         match ExtraIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
-            None => self.0.load(path),
+            None => KitIcons.load(path),
         }
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
-        let mut paths = self.0.list(path)?;
+        let mut paths = KitIcons.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
         Ok(paths)
     }
@@ -550,7 +646,7 @@ fn main() -> std::process::ExitCode {
     // app running with none: rho-ui has one window and no menu bar or Dock
     // menu to open another.
     let app = gpui_kit::application()
-        .with_assets(Assets::new(""))
+        .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed);
     // GPUI's restart, which restarts into an update on Windows
     // (`app_update.rs`), starts the program with this one's arguments.
@@ -666,14 +762,10 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(machines::JoinStore::load(db));
     #[cfg(not(target_family = "wasm"))]
     cx.set_global(machines::ClientId::load(db));
-    #[cfg(not(target_family = "wasm"))]
     cx.set_global(session_view::GuestOrigins(db.clone()));
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
     cx.bind_keys([
-        // Kit's Enter confirms a dialog whatever has the keyboard, a field
-        // or Cancel too: here it is the focused control's alone.
-        KeyBinding::new("enter", NoAction, Some("Dialog")),
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
         // Alt+Enter starts a line, as Kit's Shift+Enter does.
         KeyBinding::new(
@@ -857,7 +949,7 @@ fn shortcut(keys: &str, action: impl Action, context: Option<&str>, cx: &App) ->
 fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(800.)), cx)),
-        window_min_size: Some(size(px(720.), px(480.))),
+        window_min_size: Some(size(window_fit::DESKTOP_LEAST, px(480.))),
         titlebar: Some(window_chrome::titlebar_options(cx)),
         app_owns_titlebar_drag: window_chrome::app_owns_titlebar_drag(cx),
         app_id: Some("rho-ui".to_owned()),
@@ -949,10 +1041,30 @@ mod tests {
                     last = Some(c);
                 }
                 let path = format!("icons/{stem}.svg");
-                !Assets::new("").load(&path).is_ok_and(|icon| icon.is_some())
+                !Assets.load(&path).is_ok_and(|icon| icon.is_some())
             })
             .collect();
         assert_eq!(missing, Vec::<&str>::new(), "add them to `ExtraIcons`");
+    }
+
+    /// Every icon of Kit's default bundle, which its components draw from,
+    /// is in the app's assets: one a newer Kit adds would be blank in a
+    /// browser.
+    #[test]
+    fn every_icon_of_kits_bundle_is_bundled() {
+        let kit = gpui_kit::assets::Assets::new("")
+            .list("icons/")
+            .expect("Kit lists its icons");
+        assert!(!kit.is_empty(), "Kit has a default bundle");
+        let missing: Vec<_> = kit
+            .into_iter()
+            .filter(|path| !Assets.load(path).is_ok_and(|icon| icon.is_some()))
+            .collect();
+        assert_eq!(
+            missing,
+            Vec::<SharedString>::new(),
+            "add them to `KitIcons`"
+        );
     }
 
     fn parse(args: &[&str]) -> Result<LaunchConfig, String> {

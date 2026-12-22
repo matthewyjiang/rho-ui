@@ -61,8 +61,9 @@ use rho_ui_core::{
 
 use crate::{
     design::{Pill as _, HOVER_OPACITY},
+    on_reach::{OnReach, Reach},
     time,
-    transcript::{find::Marks, OnReach},
+    transcript::find::Marks,
     work::{unless_selecting, Disclosure},
 };
 
@@ -493,7 +494,7 @@ pub(crate) struct CardRows<'a> {
     pub(crate) body: Body,
     pub(crate) on_open: OpenHandler,
     /// A message's moves along the session's tree: shown on the first row
-    /// while the pointer is on the card, and under its rows, the switcher
+    /// as [`OnReach`], and under its rows, the switcher
     /// between its versions.
     pub(crate) moves: Option<AnyElement>,
     pub(crate) versions: Option<AnyElement>,
@@ -541,13 +542,24 @@ impl CardRows<'_> {
             Body::Shut(on_toggle) => (Toggle::Shut(on_toggle), None),
             Body::Open(on_toggle, detail) => (Toggle::Open(on_toggle), Some(detail)),
         };
+        let reach = Reach::new(CARD_GROUP);
         let count = card.lines.len();
         let mut rows = Vec::with_capacity(count + usize::from(detail.is_some()));
         for (n, line) in card.lines.iter().enumerate() {
             let first = n == 0;
             let last = n + 1 == count;
             let moves = if first { moves.take() } else { None };
-            let row = line_row(card, n, line, marks(n), &toggle, &on_open, moves, cx);
+            let row = line_row(
+                card,
+                n,
+                line,
+                marks(n),
+                &toggle,
+                &on_open,
+                &reach,
+                moves,
+                cx,
+            );
             let line_ends = Ends {
                 first: ends.first && first,
                 last: ends.last && last,
@@ -574,14 +586,13 @@ impl CardRows<'_> {
                 .child(detail);
             rows.push(on_rail(None, ends, cx).child(body));
         }
-        v_flex()
+        let row = v_flex()
             .id(card.key.clone())
             .test_support()
-            .group(CARD_GROUP)
             .w_full()
             .children(rows)
-            .children(versions)
-            .into_any_element()
+            .children(versions);
+        reach.row(card.key.clone(), row).into_any_element()
     }
 }
 
@@ -598,6 +609,7 @@ fn line_row(
     marks: LineMarks,
     toggle: &Toggle,
     on_open: &OpenHandler,
+    reach: &Reach,
     moves: Option<AnyElement>,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
@@ -649,11 +661,7 @@ fn line_row(
                     cx.stop_propagation();
                     on_open(&target, window, cx);
                 });
-            Some(OnReach::new(
-                format!("{key}-open-{n}-reach"),
-                CARD_GROUP,
-                button,
-            ))
+            Some(OnReach::new(format!("{key}-open-{n}-reach"), reach, button))
         }
         _ => None,
     };
@@ -681,11 +689,7 @@ fn line_row(
                 .id(SharedString::from(format!("{key}-moves")))
                 .flex_none()
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(OnReach::new(
-                    format!("{key}-moves-reach"),
-                    CARD_GROUP,
-                    moves,
-                ))
+                .child(OnReach::new(format!("{key}-moves-reach"), reach, moves))
         }))
         .children(chevron)
         .when(n == 0, |row| {

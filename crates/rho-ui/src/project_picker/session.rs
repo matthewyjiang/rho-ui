@@ -115,7 +115,7 @@ impl ProjectPicker {
         self.window_open = true;
         let picker = cx.entity();
         let first = Cell::new(true);
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 picker.update(cx, |picker, cx| picker.focus(window, cx));
             }
@@ -632,6 +632,7 @@ impl ProjectList {
             .origin()
             .filter(|origin| self.clones(origin))
             .map(|_| Self::cloning_tag(cx));
+        let unread = self.unread_mark(workspace, &element_id(&root), cx);
         let projects = self.projects.clone();
         let clone = elsewhere
             .then(|| workspace.origin().and_then(Source::new))
@@ -693,6 +694,7 @@ impl ProjectList {
                             .gap_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
+                            .children(unread)
                             .children(cloning)
                             .children(tag)
                             .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),

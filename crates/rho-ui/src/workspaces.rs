@@ -100,6 +100,12 @@ impl Workspace {
         self.repo.origin.as_deref()
     }
 
+    /// Why its machine's daemon couldn't look at its folder; see
+    /// [`Repo::unread`].
+    pub(crate) fn unread(&self) -> Option<&str> {
+        self.repo.unread.as_deref()
+    }
+
     /// The folder of the project it belongs to, on its machine; see
     /// [`Self::root`].
     pub(crate) fn root_path(&self) -> &Path {
@@ -141,6 +147,7 @@ impl Workspace {
             origin: None,
             head: None,
             root: root.into(),
+            unread: None,
         };
         Self::new(Place::local(path), repo, None)
     }
@@ -590,11 +597,12 @@ impl Workspaces {
                     // A path travels as UTF-8; one other fails the whole call.
                     // Whether it is absolute is the daemon's to say, by its
                     // machine's rules, not this one's: on Windows, or in a
-                    // browser, no Unix path is. Every workspace's is absolute,
-                    // as daemons report them and typed paths are refused
-                    // otherwise; a relative one would fail every read of its
-                    // machine, which the sidebar then says, until rho answers
-                    // each folder apart.
+                    // browser, no Unix path is. Most are absolute, as
+                    // daemons report them and typed paths are refused
+                    // otherwise, but a project saved on another system may
+                    // not be: rho answers it with why
+                    // ([`Workspace::unread`]). A rho before 3.28 fails every
+                    // read of its machine for it, which the sidebar then says.
                     .filter(|&ix| self.list[ix].cwd().to_str().is_some())
                     .collect();
                 (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))

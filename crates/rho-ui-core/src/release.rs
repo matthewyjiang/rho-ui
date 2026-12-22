@@ -1,19 +1,31 @@
 //! rho-ui's own releases on GitHub: whether one newer than this rho-ui is
-//! out ([`newer_release`]), which Rho it needs ([`rho_needed`]), and
-//! installing it over this rho-ui
-//! ([`install_release`]) with that release's own install script, the one
-//! its docs tell people to run. Only an [`Installation`] the scripts made
-//! can be updated in place.
+//! out, and which Rho it needs ([`watch`]), and installing it over this
+//! rho-ui ([`install_release`]) with that release's own install script, the
+//! one its docs tell people to run. Only an [`Installation`] the scripts
+//! made can be updated in place.
 
 #[cfg(unix)]
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{self, File, TryLockError},
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, SystemTime},
+};
 
 use crate::{
     platform,
     rho_install::{on_own_thread, output, succeeded},
-    DaemonError,
+    DaemonError, NewerRelease,
 };
+
+/// How long [`watch`] waits between checks. Each is one request to
+/// github.com, not its API, and a second, for the Rho it needs, to
+/// raw.githubusercontent.com when a newer release is out. Releases come
+/// days apart.
+const CHECK_EVERY: Duration = Duration::from_hours(1);
 
 /// GitHub redirects this to the newest release's page,
 /// `.../releases/tag/v{version}`. A page, not GitHub's API, so a check
@@ -93,6 +105,117 @@ impl Installation {
     pub fn exe(&self) -> &Path {
         &self.exe
     }
+
+    /// Runs `script`, a release's install script, once no other rho-ui
+    /// installs into the same folder; `waiting` is called if one does. If
+    /// that one replaced the program meanwhile, its install stands for this
+    /// one too, and `script` doesn't run. Blocks until it ends.
+    ///
+    /// # Errors
+    ///
+    /// Fails, with what the script printed, if it fails or can't run.
+    fn install_with(
+        &self,
+        script: &mut Command,
+        waiting: impl FnOnce(),
+    ) -> Result<(), DaemonError> {
+        let before = self.program_file();
+        let _lock = self.lock(waiting);
+        let now = self.program_file();
+        // With none there before, the other one was between moving the old
+        // program aside and the new one in, and may have put the old back.
+        if before.is_some() && now.is_some() && now != before {
+            return Ok(());
+        }
+        let output = output(script)?;
+        succeeded(
+            &output,
+            &[output.stdout.as_slice(), output.stderr.as_slice()].concat(),
+        )
+    }
+
+    /// What tells one program at `exe` from the next: when it was written,
+    /// and its length. `None` if none is there.
+    fn program_file(&self) -> Option<(SystemTime, u64)> {
+        let file = fs::metadata(&self.exe).ok()?;
+        Some((file.modified().ok()?, file.len()))
+    }
+
+    /// Takes the lock on the folder installed into, which the system lets go
+    /// of if this process dies, calling `waiting` if another install has it.
+    ///
+    /// `None` on a file system without locks, as some network ones are, or
+    /// if the folder can't be opened: two installs then run at once, as one
+    /// does beside a script run by hand, which takes no lock. The scripts
+    /// write each to names of their own, so whichever ends last stands.
+    fn lock(&self, waiting: impl FnOnce()) -> Option<File> {
+        let file = lock_file(&self.dir.1).ok()?;
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) => waiting(),
+            Err(TryLockError::Error(_)) => return None,
+        }
+        loop {
+            match file.lock() {
+                Ok(()) => return Some(file),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+/// What installs into `dir` lock: the folder itself.
+#[cfg(unix)]
+fn lock_file(dir: &Path) -> io::Result<File> {
+    File::open(dir)
+}
+
+/// What installs into `dir` lock: an empty file in it that stays there, as
+/// Windows locks no folder.
+#[cfg(windows)]
+fn lock_file(dir: &Path) -> io::Result<File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("rho-ui.exe.lock"))
+}
+
+/// Checks for a release newer than `current`, this rho-ui's version, now and
+/// every [`CHECK_EVERY`] after, waiting with `sleep`, until dropped, and
+/// hands `found` what each check found. A check that fails, as when GitHub is
+/// out of reach, only says why on stderr.
+#[expect(
+    clippy::print_stderr,
+    reason = "neither the desktop app nor `rho-ui serve` has a log"
+)]
+pub async fn watch<S: Future<Output = ()>>(
+    current: &str,
+    sleep: impl Fn(Duration) -> S,
+    mut found: impl FnMut(Option<NewerRelease>),
+) {
+    loop {
+        match check(current).await {
+            Ok(newer) => {
+                if let Some(Err(error)) = newer.as_ref().map(|newer| &newer.needs_rho) {
+                    eprintln!("rho-ui: {error}");
+                }
+                found(newer);
+            }
+            Err(error) => eprintln!("rho-ui: {error}"),
+        }
+        sleep(CHECK_EVERY).await;
+    }
+}
+
+/// The release newer than `current`, if one is out, and the Rho it needs.
+async fn check(current: &str) -> Result<Option<NewerRelease>, DaemonError> {
+    let Some(version) = newer_release(current).await? else {
+        return Ok(None);
+    };
+    let needs_rho = rho_needed(&version).await;
+    Ok(Some(NewerRelease { version, needs_rho }))
 }
 
 /// Finds out whether a release newer than `current`, this rho-ui's
@@ -102,7 +225,7 @@ impl Installation {
 /// # Errors
 ///
 /// Fails if `curl` can't run or reach GitHub, or GitHub names no release.
-pub async fn newer_release(current: &str) -> Result<Option<String>, DaemonError> {
+async fn newer_release(current: &str) -> Result<Option<String>, DaemonError> {
     let current = current.to_owned();
     on_own_thread(move || {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -144,7 +267,7 @@ fn newer(redirect: &str, current: &str) -> Result<Option<String>, String> {
 /// # Errors
 ///
 /// Fails if `curl` can't run or reach GitHub, or the file names no version.
-pub async fn rho_needed(version: &str) -> Result<Option<semver::Version>, DaemonError> {
+async fn rho_needed(version: &str) -> Result<Option<semver::Version>, DaemonError> {
     let url = at_tag(version, "needs-rho");
     on_own_thread(move || {
         let output = output(platform::background_command("curl").args([
@@ -183,11 +306,16 @@ fn needed(printed: &str) -> Result<Option<semver::Version>, String> {
 /// `install.ps1` with `powershell` on Windows. The script checks it
 /// against the release's `SHA256SUMS`, and that it runs, before it
 /// replaces anything. The running rho-ui keeps running the old program
-/// until it restarts.
+/// until it restarts. One install runs at a time in a folder: a second
+/// waits for the first, and if that one replaced the program, is done too.
 ///
 /// # Errors
 ///
 /// Fails, with what the script printed, if it fails or can't run.
+#[expect(
+    clippy::print_stderr,
+    reason = "neither the desktop app nor `rho-ui serve` has a log"
+)]
 pub async fn install_release(
     version: &str,
     installation: &Installation,
@@ -205,19 +333,21 @@ pub async fn install_release(
     command
         .env("RHO_UI_VERSION", format!("v{version}"))
         .env(setting, dir);
+    let installation = installation.clone();
     on_own_thread(move || {
-        let output = output(&mut command)?;
-        succeeded(
-            &output,
-            &[output.stdout.as_slice(), output.stderr.as_slice()].concat(),
-        )
+        installation.install_with(&mut command, || {
+            eprintln!(
+                "rho-ui: waiting for another install into {}",
+                installation.dir.1.display()
+            );
+        })
     })
     .await?
 }
 
 /// The command that runs the install script at `url`.
 #[cfg(unix)]
-fn install_command(url: &str) -> std::process::Command {
+fn install_command(url: &str) -> Command {
     let mut command = platform::background_command("sh");
     command
         .arg("-c")
@@ -230,7 +360,7 @@ fn install_command(url: &str) -> std::process::Command {
 
 /// The command that runs the install script at `url`.
 #[cfg(windows)]
-fn install_command(url: &str) -> std::process::Command {
+fn install_command(url: &str) -> Command {
     let mut command = platform::background_command("powershell");
     command
         .args([
@@ -268,6 +398,10 @@ pub fn relaunch(
         .spawn()
         .map(drop)
 }
+
+#[cfg(test)]
+#[path = "release_install_tests.rs"]
+mod install_tests;
 
 #[cfg(test)]
 mod tests {

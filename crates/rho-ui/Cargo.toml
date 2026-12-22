@@ -122,6 +122,9 @@ rust-embed = { version = "8", features = ["interpolate-folder-path"], optional =
 # Builds the web build in target/web-gz, which `cargo xtask dist` makes,
 # into `rho-ui serve`.
 web = ["dep:rust-embed"]
+# The page tells the browser test (tests/browser) where its elements are
+# (src/web/seen.rs). Only `cargo xtask web --test` can build it.
+browser-test = []
 
 [lints]
 workspace = true
@@ -150,9 +153,9 @@ resvg = { version = "0.49", default-features = false }
 # built alone: the platform must be made on the main thread, and tests run
 # on others. Same version as GPUI Kit pins, so features unify.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.16", features = ["font-kit"] }
+gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit"] }
 
 # GPUI has no offscreen renderer for Windows, so there the UI tests draw with
 # its wgpu one, on Mesa lavapipe as on Linux. Same version as GPUI Kit pins.
 [target.'cfg(windows)'.dev-dependencies]
-gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16", features = ["test-support"] }
+gpui-wgpu = { package = "gpui_renderer_wgpu", version = "=0.3.0", features = ["test-support"] }

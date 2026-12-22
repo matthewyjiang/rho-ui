@@ -54,18 +54,21 @@ mod command_refresh;
 mod find_bar;
 mod header_menu;
 mod history;
+mod leaving;
 mod older;
 mod outputs;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
+pub(crate) use leaving::LeftAt;
 mod rewind_dialog;
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
 mod share;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(test)]
+pub(crate) use share::AsPage;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
+mod unsent;
 #[cfg(not(target_family = "wasm"))]
 mod uploads;
 mod waiting;
@@ -86,8 +89,8 @@ use gpui_kit::component::{
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, Theme,
-    ThemeStyled as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
+    Theme, ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -119,10 +122,10 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
-    composer::{Composer, ComposerMode, ComposerState, McpLink},
+    composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
-    link_menu::{self, LinkMenu, MenuLink, Pick},
+    link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -134,9 +137,12 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelRequest, Surface, Visibility},
+    right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
-    session_settings::{Availability, RefusedHandoff, Scope, SessionSettings, SettingsEvent, Turn},
+    session_settings::{
+        Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
+        Turn,
+    },
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
@@ -175,7 +181,8 @@ pub(crate) enum SessionEvent {
     /// Open another session on this one's machine, such as one this one
     /// started, from a card about it.
     GoToSession(SessionId),
-    /// Show a session above this one, from the title bar.
+    /// Show a session: one above this one, from the title bar, or this
+    /// one, from a notice that outlasts it on screen.
     Show(WeakEntity<SessionView>),
     /// Go back to the session above this one, from the title bar.
     Back,
@@ -477,9 +484,10 @@ pub(crate) struct SessionView {
     hint: SharedString,
     /// A request failed outside a turn, such as a settings change.
     error: Option<String>,
-    /// The model switch refused as a handoff whose error shows, with the
-    /// error, until the transcript says why ([`Self::drop_explained_error`]).
-    refused_handoff: Option<(String, RefusedHandoff)>,
+    /// The refused model switch whose error shows, with the error: a
+    /// handoff's until the transcript says why
+    /// ([`Self::drop_explained_error`]).
+    refused_switch: Option<(String, RefusedSwitch)>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -641,7 +649,7 @@ impl SessionView {
             kind: Kind::Session,
             hint: Kind::Session.placeholder().into(),
             error: None,
-            refused_handoff: None,
+            refused_switch: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             selected: None,
@@ -1008,7 +1016,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
-            InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
+            event if composer::sends(event, cx) => self.send(window, cx),
             InputEvent::Change => self.message_changed(cx),
             _ => {}
         }
@@ -1036,7 +1044,6 @@ impl SessionView {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_attachment(&self) -> Option<(&str, u64)> {
         (self.link == Link::Following && !self.unloaded && matches!(self.loading, Loading::Ready))
             .then_some((
@@ -1866,9 +1873,7 @@ impl SessionView {
 
     /// Warns that the message just put back in the composer may have run.
     fn warn_maybe_sent(&self, cx: &mut Context<'_, Self>) {
-        let why = "This may have been sent. Check the conversation before sending it again.";
-        self.composer
-            .update(cx, |composer, cx| composer.refuse(why.into(), cx));
+        self.composer.update(cx, ComposerState::warn_maybe_sent);
     }
 
     /// Puts the steers a turn dropped, unread, back in the composer.
@@ -1939,6 +1944,7 @@ impl SessionView {
             if replaced {
                 self.older_replayed(window, cx);
             }
+            self.take_place(window, cx);
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
@@ -2048,6 +2054,13 @@ impl SessionView {
         }
     }
 
+    /// The refused model switch the error shown tells of; `None` once
+    /// another error replaced it or it was dismissed.
+    fn refused_switch(&self) -> Option<&RefusedSwitch> {
+        let (message, refused) = self.refused_switch.as_ref()?;
+        (self.error.as_ref() == Some(message)).then_some(refused)
+    }
+
     /// Drops the error of a model switch refused as a handoff once the
     /// transcript shows the failure that explains it: the session's latest
     /// handoff, to the model the switch was for, failed for a reason the
@@ -2055,14 +2068,9 @@ impl SessionView {
     /// refused before any handoff began, the error shows. The refusal and
     /// the handoff's end can come in either order.
     fn drop_explained_error(&mut self) {
-        let Some((message, refused)) = &self.refused_handoff else {
+        let Some(RefusedSwitch::Handoff(refused)) = self.refused_switch() else {
             return;
         };
-        // Another error took its place, or it was dismissed.
-        if self.error.as_ref() != Some(message) {
-            self.refused_handoff = None;
-            return;
-        }
         let shown = latest_handoff(self.session.entries()).is_some_and(|(_, handoff)| {
             handoff.moves.to.model.as_ref() == Some(&refused.to)
                 && matches!(
@@ -2072,7 +2080,7 @@ impl SessionView {
         });
         if shown {
             self.error = None;
-            self.refused_handoff = None;
+            self.refused_switch = None;
         }
     }
 
@@ -2639,8 +2647,10 @@ impl SessionView {
         });
         let machine = &self.workspace.read(cx).place().machine;
         let home = self.workspace.table().read(cx).home(machine);
+        let links = self.transcript.links().clone();
         self.card = inputs.first().cloned().map(|request| {
-            let card = cx.new(|cx| InputCard::new(request, queue, home.as_deref(), window, cx));
+            let card =
+                cx.new(|cx| InputCard::new(request, queue, home.as_deref(), links, window, cx));
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
@@ -2771,21 +2781,25 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let surface = panel.read(cx).surface().to_owned();
-        let store = self.surfaces.store_mut();
         match event {
+            SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
-                store.write(&surface, binding, value.clone());
+                self.surfaces.fill_in(&surface, binding, value.clone());
             }
-            SurfaceEvent::Act { target, action } => {
-                let acted = store.act(&surface, target, action);
-                for url in &acted.open {
-                    cx.open_url(url);
-                }
+            SurfaceEvent::Act {
+                target,
+                action,
+                carries,
+            } => {
+                let acted = self.surfaces.act(&surface, target, action, *carries);
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
                 if let Some(action) = acted.send {
                     self.send_surface_action(action, panel.downgrade(), window, cx);
+                }
+                for url in acted.open {
+                    self.open_url(url, cx);
                 }
             }
         }
@@ -2812,6 +2826,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
+            self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
@@ -2825,12 +2840,13 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 let _ = panel.update(cx, SurfacePanel::sent);
                 match sent {
-                    Ok(()) => {}
+                    Ok(()) => this.surfaces.sent(&action),
                     Err(SurfaceActionError::Stale(said)) => {
-                        this.surfaces.store_mut().mark_stale(&action, said);
+                        this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
                     }
                     Err(SurfaceActionError::Failed(error)) => {
+                        this.surfaces.unsent(&action);
                         this.error = Some(format!("Couldn't send the form's action: {error}"));
                     }
                 }
@@ -2971,6 +2987,11 @@ impl SessionView {
         links.update(cx, |_, cx| cx.emit(LinksEvent::Url(url)));
     }
 
+    /// The links of its messages, whose clicks and menus it answers.
+    pub(crate) fn links(&self) -> &Entity<PathLinks> {
+        self.transcript.links()
+    }
+
     /// What the session can do with a link: whether its files and
     /// `localhost` are another machine's, and whether its Browser panel
     /// opens pages, and is the person's to open them in.
@@ -2978,8 +2999,15 @@ impl SessionView {
         let agent_browses = self.browser().is_some_and(|browser| {
             browser.driver == BrowserDriver::Agent && browser.state == BrowserState::Running
         });
+        let runs = if self.machines.read(cx).in_page() {
+            Runs::BehindPage
+        } else if self.transcript.links().read(cx).machine().is_local() {
+            Runs::Here
+        } else {
+            Runs::Remote
+        };
         link_menu::Here {
-            remote: !self.transcript.links().read(cx).machine().is_local(),
+            runs,
             browser: self.daemon.info().has_browser(),
             agent_browses,
         }
@@ -3019,6 +3047,34 @@ impl SessionView {
             }
             Pick::Panel(request) => cx.emit(SessionEvent::Panel(request)),
             Pick::Desktop(act) => link_menu::act(act, self.transcript.links(), window, cx),
+            Pick::Elsewhere { url, panel } => {
+                let host = link_menu::host_of(&url);
+                let says = format!("{host} is on the session's machine, not on this computer.");
+                let mut notice =
+                    Notification::warning(says).id1::<Pick>(("elsewhere", cx.entity_id()));
+                if panel {
+                    let view = cx.entity().downgrade();
+                    notice = notice.action(move |_, _, cx| {
+                        let (view, url) = (view.clone(), url.clone());
+                        let open = cx.listener(move |notice, _: &ClickEvent, window, cx| {
+                            let pick = Pick::Panel(PanelRequest::Page(url.clone()));
+                            let _ = view.update(cx, |this, cx| {
+                                // Another session may be on screen by now,
+                                // whose browser this would take.
+                                let here = cx.entity().downgrade();
+                                cx.emit(SessionEvent::Show(here));
+                                this.pick(pick, window, cx);
+                            });
+                            notice.dismiss(window, cx);
+                        });
+                        Button::new("open-elsewhere")
+                            .outline()
+                            .label("Open in Browser panel")
+                            .on_click(open)
+                    });
+                }
+                window.push_notification(notice, cx);
+            }
         }
     }
 
@@ -3049,10 +3105,10 @@ impl SessionView {
                 self.error = None;
                 self.session.set_options(options.clone());
             }
-            SettingsEvent::Failed { message, handoff } => {
+            SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();
                 self.error = Some(message.clone());
-                self.refused_handoff = handoff.clone().map(|refused| (message.clone(), refused));
+                self.refused_switch = switch.clone().map(|refused| (message.clone(), refused));
                 self.drop_explained_error();
             }
             // An open session's picker offers another runtime's models as
@@ -3438,20 +3494,55 @@ impl SessionView {
     /// the user can close.
     fn render_error(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let message = self.error.clone()?;
+        let bypass = match self.refused_switch() {
+            Some(RefusedSwitch::Mode { to, needs }) => {
+                Some(self.bypass_button(to.clone(), *needs, cx))
+            }
+            Some(RefusedSwitch::Handoff(_)) | None => None,
+        };
+        let alert = div()
+            .id("session-error")
+            .test_support()
+            .aria_label(message.clone())
+            .child(
+                Alert::warning("session-error-alert", SharedString::from(message))
+                    .small()
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+            );
         Some(
-            div()
-                .id("session-error")
-                .test_support()
-                .aria_label(message.clone())
-                .child(
-                    Alert::warning("session-error-alert", SharedString::from(message))
-                        .small()
-                        .on_close(cx.listener(|this, _, _, cx| {
-                            this.error = None;
-                            cx.notify();
-                        })),
-                ),
+            v_flex()
+                .gap(space::PART)
+                .child(alert)
+                .children(bypass.map(|button| h_flex().justify_end().child(button))),
         )
+    }
+
+    /// The button on the refusal of a switch to `to`, whose runtime runs in
+    /// Bypass alone: it asks, then switches in Bypass.
+    fn bypass_button(&self, to: ModelRef, needs: NeedsBypass, cx: &Context<'_, Self>) -> Button {
+        let view = cx.entity().downgrade();
+        needs
+            .button(Asker::Session, move |window, cx| {
+                let _ = view.update(cx, |this, cx| this.use_in_bypass(to.clone(), window, cx));
+            })
+            .disabled(self.settings_allowed() == Availability::Disabled)
+    }
+
+    /// Switches to `to` in Bypass. The person agreed to its handoff as they
+    /// picked it, so it isn't asked again.
+    fn use_in_bypass(&mut self, to: ModelRef, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.settings_allowed() == Availability::Disabled {
+            return;
+        }
+        self.error = None;
+        let switch = self.session.switch_to(to).agreed();
+        self.settings.update(cx, |settings, cx| {
+            settings.switch_in_bypass(switch, window, cx);
+        });
+        cx.notify();
     }
 
     /// How full the context is, for the composer's footer, which opens the
@@ -4016,6 +4107,11 @@ impl Render for SessionView {
                 } else if this.edit_untouched(cx) && !this.is_busy() {
                     this.undo_history(window, cx);
                 } else {
+                    // An idle side chat leaves the key to the panel it is
+                    // in, where that shuts on it.
+                    if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
+                        cx.propagate();
+                    }
                     this.stop(window, cx);
                 }
             }))

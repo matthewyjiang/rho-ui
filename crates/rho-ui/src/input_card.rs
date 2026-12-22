@@ -70,6 +70,7 @@ use rho_ui_core::{
 use crate::{
     design::{problem_line, space, Pill as _, TOOL},
     in_view::InView,
+    path_links::PathLinks,
     sign_in,
     workspaces::tilde,
     StopTurn,
@@ -175,6 +176,8 @@ pub(crate) struct InputCard {
     body: Body,
     /// The request's [`prose`], parsed once.
     prose: Option<Entity<TextViewState>>,
+    /// Where its links open: as the session's messages' do.
+    links: Entity<PathLinks>,
     /// The folder a command to approve runs in, with home as `~`.
     folder: Option<SharedString>,
     /// The card's middle, which scrolls between its header and its answers.
@@ -196,11 +199,13 @@ pub(crate) struct InputCard {
 impl EventEmitter<InputCardEvent> for InputCard {}
 
 impl InputCard {
-    /// The card for `request`, on a machine whose home directory is `home`.
+    /// The card for `request`, on a machine whose home directory is `home`,
+    /// in the session with `links`.
     pub(crate) fn new(
         request: InputRequest,
         queue: Queue,
         home: Option<&Path>,
+        links: Entity<PathLinks>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -285,15 +290,13 @@ impl InputCard {
             Form::Unsupported => Body::Unsupported,
         };
         let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
-        let folder = request
-            .subject()
-            .and_then(|subject| subject.folder.as_deref())
-            .map(|folder| tilde(folder, home).into());
+        let folder = folder(&request, home);
         let mut card = Self {
             request,
             queue,
             body,
             prose,
+            links,
             folder,
             middle: InView::default(),
             focus_handle: cx.focus_handle(),
@@ -804,7 +807,7 @@ impl InputCard {
                 // As HTML, `Vec<Rule>` would lose its `<Rule>` and a comment
                 // would not show, in a plan the user approves.
                 .markdown_extensions(MarkdownExtensions::default().raw_html(false))
-                .on_link_click(crate::web_link::open)
+                .on_link_click(crate::link_menu::on_url_click(&self.links))
                 .selectable(true),
         );
         Some(
@@ -954,6 +957,12 @@ impl InputCard {
                 .into_any_element(),
         )
     }
+}
+
+/// The folder `request` is about, from `home`.
+fn folder(request: &InputRequest, home: Option<&Path>) -> Option<SharedString> {
+    let folder = request.subject()?.folder.as_deref()?;
+    Some(tilde(folder, home).into())
 }
 
 /// The Markdown the user reads to answer `request`: why the agent asks, or

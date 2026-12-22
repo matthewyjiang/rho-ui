@@ -32,7 +32,7 @@ Running sessions in the app also needs [Rho](https://github.com/matthewyjiang/rh
 
   On Linux, CI also runs `cargo xtask clippy-web` (the browser build) and `cargo xtask check-test-timing` (tests that wait on the clock).
 
-- CI checks a PR on Linux and Windows, but on macOS only after the merge. If your change affects macOS, say in the PR whether you tried it there.
+- CI checks a PR on Linux and Windows, but on macOS only after the merge, about every 8th one. If your change affects macOS, say in the PR whether you tried it there.
 - For a UI change, run `RHO_UI_SHOTS=1 cargo test -p rho-ui ui_tests` and look at the screenshots it saves in `target/ui-shots/`.
 - Update the README and `docs/` when a change makes them wrong or a user needs to know about it. With Node 22 (22.23.4 or later), `npm ci && npm run docs:dev` previews the docs site.
 - Do not commit benchmarks, timing scripts or one-off checks. Put their results in the PR body.

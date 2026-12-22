@@ -1,0 +1,21 @@
+# The browser test's tools, apart from rho-ui's own. `uv lock` after a change.
+[project]
+name = "browser-test"
+version = "0"
+requires-python = ">=3.11"
+dependencies = [
+    "pillow==13.0.0",
+    # Also names the Chromium it installs, so both move together.
+    "playwright==1.66.1",
+    "pytest==9.2.0",
+    "pytest-timeout==2.4.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+# A step's tripwire, for a page that hangs in a loop, which no wait of ours
+# can end.
+timeout = 120

@@ -93,7 +93,8 @@ impl State {
         });
         let stored = |name: &str| {
             identity.as_ref().is_some_and(|server| {
-                self.asked_secrets
+                self.secrets
+                    .stored
                     .contains_key(&(server.clone(), name.to_owned()))
             })
         };

@@ -272,7 +272,7 @@ fn a_project_on_a_machine_rho_ui_cant_reach_cant_be_picked() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "window");
-    ui.click("project-gone:/srv/far");
+    ui.act(|window, cx| window.click("project-gone:/srv/far", cx));
     ui.settle();
     ui.act(|window, cx| window.input("far", cx));
     ui.wait_until("far, selected", |_, cx, app| {
@@ -474,7 +474,7 @@ fn a_project_on_a_machine_asleep_cant_be_picked() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "window");
-    ui.click("project-mac:/m/far");
+    ui.act(|window, cx| window.click("project-mac:/m/far", cx));
     ui.settle();
     ui.act(|window, _| {
         assert!(is_visible(window, "project-picker"), "it picked nothing");
@@ -514,10 +514,8 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     // Enter clones; before it lands, the draft leaves for No project.
     ui.fake().hold(Answers::Clones);
-    ui.act(|window, cx| {
-        window.press("enter", cx);
-        window.press("escape", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.act(|window, cx| window.click("draft-no-project", cx));
     ui.wait_until("the draft in no project", |_, cx, app| {
@@ -566,10 +564,8 @@ fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
     ui.act(|window, cx| window.input(&url, cx));
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     ui.fake().hold(Answers::Clones);
-    ui.act(|window, cx| {
-        window.press("enter", cx);
-        window.press("escape", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.click("session-local-s1");
     ui.wait_for_session("s1", |session| session.id().as_str() == "s1");
@@ -661,7 +657,7 @@ fn space_checks_several_projects_for_one_session() {
     });
     ui.click(b_check);
     // The workstation's project can't join a session on this machine.
-    ui.click("project-workstation:/srv/app");
+    ui.act(|window, cx| window.click("project-workstation:/srv/app", cx));
     ui.settle();
     ui.act(|window, _| {
         assert_eq!(checked(window, b_row), Some(true));
@@ -780,4 +776,48 @@ fn space_in_a_typed_path(ui: &mut Harness, spaced: &Path) {
         assert!(is_visible(window, "clean"), "the search's ×");
         assert!(!is_visible(window, "close"), "one × at a time");
     });
+}
+
+/// A project saved on another system, whose folder isn't absolute on this
+/// one, says so on its own row; the machine's other projects are still
+/// read.
+#[test]
+fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
+    let foreign = if cfg!(windows) {
+        "me/project"
+    } else {
+        r"C:\Users\me\project"
+    };
+    let root = tempfile::tempdir().expect("a project");
+    let good = platform::canonicalize(root.path()).expect("the project");
+    std::fs::write(good.join("favicon.svg"), "<svg/>").expect("its icon");
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "ns-unread",
+        daemon.target(),
+        Some(daemon),
+        Projects::of([foreign.into(), good.clone()]),
+    );
+    // The window lists the projects, which has them read.
+    ui.click("new-session");
+    ui.wait_until("the good project's icon", |_, cx, app| {
+        app.project_icon(&Place::local(good.clone()), cx).is_some()
+    });
+    let mark = format!("project-local:{foreign}-unread");
+    ui.wait_until("the warning", |window, _, _| {
+        is_visible(window, mark.clone())
+    });
+    ui.act(|window, _| {
+        let fine = format!("project-local:{}", good.display());
+        assert!(is_visible(window, fine.clone()), "the good project");
+        assert!(!is_visible(window, format!("{fine}-unread")), "no warning");
+    });
+    // Past the window's fade.
+    ui.settle();
+    ui.act(|window, cx| window.hover(mark.clone(), cx));
+    // Past the tooltip's delay.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "tip");
+    scale_window(&mut ui, 100, (720., 600.));
+    ui.shot("narrow");
 }

@@ -2,12 +2,15 @@
 //! through sessions they start. A lead works in a folder of its own, in no
 //! project; rho-ui's `no_project` makes it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Runtime, LEAD_AGENT};
 
 /// Whether a session is a lead: one opened as rho's [`LEAD_AGENT`], which
 /// runs a goal through sessions it starts. A lead works in a folder of its
 /// own, in no project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// A plain session.
     Session,

@@ -40,6 +40,7 @@ use crate::design::space;
 use crate::{
     attachments::Preview,
     lightbox,
+    live_diff::LiveDiff,
     path_links::{self, PathLinks},
     rail::{self, OpenHandler},
     session_list::Status,
@@ -235,14 +236,14 @@ impl DiffView {
         } else {
             row * self.rows
         };
-        Diff::new(&self.state)
+        let diff = Diff::new(&self.state)
             .header_visible(self.headers)
             .w_full()
             .h(height.min(rem * MAX_DETAILS_REMS))
             .rounded(theme.radius)
             .border_1()
-            .border_color(theme.border)
-            .into_any_element()
+            .border_color(theme.border);
+        LiveDiff::new(&self.state, diff).into_any_element()
     }
 }
 

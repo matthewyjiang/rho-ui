@@ -16,11 +16,11 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use rho_ui_core::{
-    ModelChange, ModelRef, OptionChange, ReasoningLevel, SessionOptions, StartedSessionChange,
-    StartedSessionDefaults,
+    Choices, ModelRef, OptionChange, PermissionMode, ReasoningLevel, SessionOptions,
+    StartedSessionChange, StartedSessionDefaults,
 };
 
-use super::Change;
+use super::{bypass::ModelSwitch, Change};
 
 /// What [`Changes::push`] made of a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub(super) struct Changes {
     /// on its way.
     pending: VecDeque<Change>,
     /// The switch of the model queued for the turn's end, unsent.
-    queued: Option<ModelChange>,
+    queued: Option<ModelSwitch>,
     /// The reasoning level picked for the model a waiting switch goes to,
     /// with that model, sent once the daemon took the switch to it and no
     /// other switch waits; `None` keeps the level the switch carries over.
@@ -73,6 +73,12 @@ impl Changes {
         }
         self.synced = options.cloned();
         true
+    }
+
+    /// The mode the daemon last said the session is in.
+    pub(super) fn mode(&self) -> Option<PermissionMode> {
+        let options = self.synced.as_ref()?;
+        options.permission_mode().map(Choices::current)
     }
 
     /// Takes the choice the session heard for the sessions it starts,
@@ -149,7 +155,7 @@ impl Changes {
     /// Queues `switch` for the turn's end, in place of the one queued
     /// before; a switch to the model shown clears it. `false` if that
     /// changed nothing.
-    pub(super) fn queue(&mut self, switch: ModelChange) -> bool {
+    pub(super) fn queue(&mut self, switch: ModelSwitch) -> bool {
         let shown = self.shown();
         let current = shown.as_ref().map(|options| options.model().current());
         let queued = (current != Some(switch.model())).then_some(switch);
@@ -216,7 +222,7 @@ impl Changes {
 
     /// The switch queued for the turn's end, if any.
     pub(super) fn queued(&self) -> Option<&ModelRef> {
-        self.queued.as_ref().map(ModelChange::model)
+        self.queued.as_ref().map(ModelSwitch::model)
     }
 
     /// Takes the queued switch, as the turn ended, to send as any change.
@@ -249,13 +255,18 @@ impl Changes {
     fn overlaid(&self, over: impl Fn(&OptionChange) -> bool) -> Option<SessionOptions> {
         let mut shown = self.synced.clone()?;
         for change in &self.pending {
-            let change = match change {
-                Change::Own(change) => change.clone(),
-                Change::Model(switch) => OptionChange::Model(switch.model().clone()),
+            let (change, mode) = match change {
+                Change::Own(change) => (change.clone(), None),
+                Change::Model(switch) => (
+                    OptionChange::Model(switch.model().clone()),
+                    switch.mode().map(OptionChange::PermissionMode),
+                ),
                 Change::Started(_) | Change::RuntimeOptions { .. } => continue,
             };
-            if over(&change) {
-                shown.apply_change(&change);
+            for change in [change].into_iter().chain(mode) {
+                if over(&change) {
+                    shown.apply_change(&change);
+                }
             }
         }
         Some(shown)
@@ -289,7 +300,7 @@ impl Changes {
 #[cfg(test)]
 mod tests {
     use rho_ui_core::{
-        ModelRef, PermissionMode, ReasoningLevel, Runtime, Session, SessionId, StartedMode, Switch,
+        ModelRef, PermissionMode, ReasoningLevel, Runtime, Session, SessionId, StartedMode,
     };
 
     use super::*;
@@ -376,9 +387,9 @@ mod tests {
     #[test]
     fn a_level_picked_for_a_switch_goes_after_it_alone() {
         let to = |name: &str| ModelRef::new("fake", name);
-        let switch = |name: &str| match Session::new(SessionId::from("s")).switch_to(to(name)) {
-            Switch::Go(change) => change,
-            Switch::Ask(ask) => ask.confirm(),
+        let switch = |name: &str| {
+            let switch = Session::new(SessionId::from("s")).switch_to(to(name));
+            ModelSwitch::from(switch.agreed())
         };
         let max = Change::Own(OptionChange::Reasoning(ReasoningLevel::Max));
 
@@ -423,10 +434,9 @@ mod tests {
     #[test]
     fn a_switch_queued_for_the_turn_waits_unsent() {
         let model = |name: &str| ModelRef::new("claude-code", name);
-        // A session with no options yet switches without asking.
-        let switch = |name: &str| match Session::new(SessionId::from("s")).switch_to(model(name)) {
-            Switch::Go(change) => change,
-            Switch::Ask(ask) => ask.confirm(),
+        let switch = |name: &str| {
+            let switch = Session::new(SessionId::from("s")).switch_to(model(name));
+            ModelSwitch::from(switch.agreed())
         };
         let mut changes = Changes::default();
         assert!(changes.queue(switch("opus")));

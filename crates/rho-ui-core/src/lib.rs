@@ -2,6 +2,7 @@
 //! keep each session's state. No GUI code lives here.
 
 pub mod agent_settings;
+mod app_offer;
 mod background;
 mod bridge;
 mod browser_step;
@@ -16,7 +17,6 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
-#[cfg(not(target_family = "wasm"))]
 mod guest_pack;
 mod heartbeat;
 #[cfg(all(feature = "test-support", local))]
@@ -66,6 +66,7 @@ mod turn_clock;
 pub mod usage;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
+pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 #[cfg(not(target_family = "wasm"))]
 pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
@@ -81,7 +82,6 @@ pub use completion::{
 pub use connection::{
     Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
-#[cfg(not(target_family = "wasm"))]
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 #[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
@@ -103,7 +103,6 @@ pub use daemon::{
     SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
     Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
-#[cfg(not(target_family = "wasm"))]
 pub use guest_pack::{GuestPackError, GuestPackSource};
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 pub use heartbeat::HeartbeatClock;
@@ -308,7 +307,8 @@ pub use rho_protocol::{
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
 pub use runtime::{
-    Capability, Engine, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption, RuntimeOptionValue,
+    Capability, Engine, ModeUnsupported, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption,
+    RuntimeOptionValue,
 };
 pub use server::{ServerLink, ServerTarget};
 pub use session::{

@@ -38,7 +38,20 @@ pub(crate) enum SurfaceEvent {
     /// Entered `value` in a control bound to `binding`.
     Write { binding: Pointer, value: Value },
     /// Pressed the button `target`, which runs `action`.
-    Act { target: Target, action: Action },
+    Act {
+        target: Target,
+        action: Action,
+        carries: Carries,
+    },
+    /// Clicked a link in a text.
+    Link(String),
+}
+
+/// Whether an action sends what the user entered.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Carries {
+    Input,
+    Nothing,
 }
 
 /// An element of a surface panel, for its ID.

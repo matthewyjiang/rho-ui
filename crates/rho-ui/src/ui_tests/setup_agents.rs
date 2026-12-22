@@ -303,3 +303,71 @@ fn the_setup_of_a_failed_draft_goes_by_its_own_mode() {
         assert!(!is_usable(window, "onboarding-agent-antigravity-radio"));
     });
 }
+
+/// Bypass agreed to for Devin, which then doesn't open, goes no further: the
+/// setup opened from the draft offers no agent that only Bypass allows, and
+/// once a model is set up there, rho opens the draft in its own mode.
+#[test]
+fn bypass_agreed_for_devin_ends_with_it() {
+    let local = MachineId::local();
+    let script = Script {
+        devin: DevinOptions::Unseen,
+        ..unset()
+    };
+    let daemon = FakeDaemon::start(script);
+    open_in(&daemon, "bypass");
+    let mut ui = Harness::open(
+        "setup-agents-bypass",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    // A preview is never picked already.
+    wait_for_row(&mut ui, "onboarding-agent-devin", Row::Unpicked);
+    ui.act(|window, cx| window.click("onboarding-agent-devin", cx));
+    next(&mut ui);
+    wait_for_draft(&mut ui, &local, Runtime::Devin);
+    close_project_window(&mut ui);
+
+    // A draft with a message is left as it is, for a new one.
+    ui.type_in("Port the lexer.");
+    open_in(ui.fake(), "auto");
+    ui.click("new-session");
+    close_project_window(&mut ui);
+    ui.wait_until("the refusal", |window, _, _| {
+        is_usable(window, "use-in-bypass")
+    });
+    let why = "could not open session: no Devin here";
+    ui.fake().refuse_opens_on(Runtime::Devin, Some(why));
+    ui.click("use-in-bypass");
+    click_label(&mut ui, "Use in Bypass");
+    ui.wait_until("the other refusal", |_, cx, app| {
+        (app.draft()).is_some_and(|draft| draft.read(cx).error() == Some(why))
+    });
+
+    ui.click("draft-open-setup");
+    wait_for_row(&mut ui, "onboarding-agent-devin", Row::Unpicked);
+    ui.act(|window, _| assert!(!is_usable(window, "onboarding-agent-devin-radio")));
+    ui.act(|window, cx| window.click("onboarding-provider-0", cx));
+    next(&mut ui);
+    click_label(&mut ui, "API key");
+    ui.click("onboarding-key");
+    ui.act(|window, cx| window.input("sk-fake", cx));
+    next(&mut ui);
+    ui.wait_until("the models", |window, _, _| {
+        is_visible(window, "onboarding-model-0-radio")
+    });
+    next(&mut ui);
+    ui.wait_until("the model saved", |window, _, _| {
+        is_visible(window, "onboarding-model")
+    });
+    next(&mut ui);
+    wait_for_draft(&mut ui, &local, Runtime::Rho);
+    let app = ui.app.clone();
+    let mode = ui.cx.update(|cx| {
+        let draft = app.read(cx).draft().expect("the draft").read(cx);
+        draft.session().and_then(permission_mode)
+    });
+    assert_eq!(mode, Some(PermissionMode::Auto));
+}
