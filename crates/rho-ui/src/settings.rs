@@ -29,7 +29,7 @@ use crate::{
     forge::{CliPaths, ForgeCli},
     machine_icon::MachineIcon,
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
-    store, themes,
+    themes,
 };
 
 /// Why nothing is saved without a config folder.
@@ -473,6 +473,8 @@ impl Settings {
                 writer.write(StateWrite::Settings {
                     was: Some(was),
                     text,
+                    // The writer numbers them.
+                    number: 0,
                 });
             }
         }
@@ -759,7 +761,7 @@ pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Res
 /// Says why it isn't saved.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
-    store::write_atomic(path, text)
+    crate::store::write_atomic(path, text)
         .map_err(|error| format!("couldn't write {}: {error}", path.display()))
 }
 

@@ -149,6 +149,11 @@ pub enum StateWrite {
         was: Option<String>,
         /// The page's settings now.
         text: String,
+        /// Its number among the page's changes, which count up. The server
+        /// skips one it has saved, so a page that lost the answer and sends
+        /// it again undoes nothing changed since.
+        #[serde(default)]
+        number: u64,
     },
 }
 

@@ -9,12 +9,10 @@ use std::collections::{HashMap, HashSet};
 /// counts. Every other line stays, also one this version can't read. A
 /// machine (`machine.ID.` lines) is there whole or not at all: one the app
 /// removed goes with all its lines, and a change to one removed from the
-/// file meanwhile doesn't bring it back. A file with nothing in it becomes
-/// `now`.
+/// file meanwhile doesn't bring it back. What didn't change isn't written
+/// even to a file that lost it, as one deleted to start over: an old copy
+/// never turns a setting on again.
 pub fn with_changes(file: &str, was: &str, now: &str) -> String {
-    if file.trim().is_empty() {
-        return now.to_owned();
-    }
     let mut lines: Vec<&str> = file.lines().collect();
     let (old, new) = (by_key(was), by_key(now));
     let (had, has) = (machines(&old), machines(&new));
@@ -89,7 +87,10 @@ mod tests {
         let added = with_changes(elsewhere, LOADED, &with_icon);
         assert_eq!(added, format!("{elsewhere}local.icon = server\n"));
         assert_eq!(with_changes(&added, &with_icon, LOADED), elsewhere);
-        assert_eq!(with_changes("", LOADED, &with_icon), with_icon);
+        assert_eq!(
+            with_changes("", LOADED, &with_icon),
+            "local.icon = server\n"
+        );
         // The last line of a key is the one that counts.
         assert_eq!(
             with_changes(

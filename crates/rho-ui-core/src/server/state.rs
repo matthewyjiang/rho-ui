@@ -178,6 +178,8 @@ struct Socket {
     /// changed it since, for a server from before 0.27, which writes the
     /// text it is sent over the whole file.
     file: String,
+    /// Whether that was read just now.
+    fresh: bool,
 }
 
 impl Socket {
@@ -187,11 +189,13 @@ impl Socket {
             StateWrite::Settings {
                 was: Some(was),
                 text,
+                number,
             } if self.page.is_none() => {
                 self.file = with_changes(&self.file, was, text);
                 serde_json::to_string(&StateWrite::Settings {
                     was: None,
                     text: self.file.clone(),
+                    number: *number,
                 })
             }
             _ => serde_json::to_string(write),
@@ -227,6 +231,7 @@ async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSn
             SettingsFile::Text { text } => text.clone(),
             SettingsFile::Missing | SettingsFile::Unreadable { .. } => String::new(),
         },
+        fresh: true,
     };
     Ok((socket, snapshot))
 }
@@ -254,7 +259,7 @@ struct Outbox {
 impl Outbox {
     fn add(&mut self, write: StateWrite) {
         match write {
-            StateWrite::Settings { was, text } => {
+            StateWrite::Settings { was, text, .. } => {
                 self.settings += 1;
                 self.saved = self.saved.take().or(was);
                 self.latest = Some(text);
@@ -271,6 +276,7 @@ impl Outbox {
                 .extend(self.latest.take().map(|text| StateWrite::Settings {
                     was: self.saved.clone(),
                     text,
+                    number: self.settings,
                 }));
         }
         self.waiting.get(self.sent)
@@ -369,7 +375,10 @@ async fn save(
         if let Some(open) = &mut socket {
             let mut went = true;
             while let Some(write) = outbox.unsent() {
-                went = open.write(write).await;
+                // A server from before 0.27 writes over the whole file, so
+                // the page first connects again to read it as it is now.
+                let settings = matches!(write, StateWrite::Settings { .. });
+                went = (open.fresh || page.is_some() || !settings) && open.write(write).await;
                 if !went {
                     break;
                 }
@@ -382,6 +391,7 @@ async fn save(
                 socket = None;
                 continue;
             }
+            open.fresh = false;
         }
         if !writers_left && outbox.is_empty() {
             break;
@@ -439,37 +449,38 @@ mod tests {
     use super::{with_changes, Outbox, SharedNews, StateWrite};
 
     /// The page's settings go through `texts`, all before the server answers
-    /// the first change, which it fails to save if `fails`. Returns the
-    /// file, another app's setting in it, once it has answered all.
-    fn file_after(texts: &[&str], fails: bool) -> String {
+    /// the first change, and it fails to save the first `fails` it gets.
+    /// Returns the file, another app's setting in it, once it answered all.
+    fn file_after(texts: &[&str], mut fails: usize) -> String {
         let mut file = format!("{}\nother = 1\n", texts[0]);
         let mut outbox = Outbox::default();
         for change in texts.windows(2) {
             outbox.add(StateWrite::Settings {
                 was: Some(change[0].to_owned()),
                 text: change[1].to_owned(),
+                number: 0,
             });
             outbox.unsent();
         }
-        let mut fails = fails;
         while let Some(write) = outbox.unsent().cloned() {
             let StateWrite::Settings {
                 was: Some(was),
                 text,
+                ..
             } = write
             else {
                 panic!("a change of the settings");
             };
             assert!(outbox.saved.is_some(), "the file lacks a change");
-            let failed = std::mem::take(&mut fails).then(|| "couldn't write".to_owned());
-            if failed.is_none() {
+            if fails > 0 {
+                fails -= 1;
+                let why = Some("couldn't write".to_owned());
+                let told = outbox.answered(why.clone());
+                assert_eq!(told, Some(SharedNews::Unsaved(why)));
+            } else {
                 file = with_changes(&file, &was, &text);
+                outbox.answered(None);
             }
-            let news = failed
-                .is_some()
-                .then(|| SharedNews::Unsaved(failed.clone()));
-            let told = outbox.answered(failed);
-            assert!(news.is_none() || news == told, "{told:?}");
         }
         assert_eq!(outbox.saved, None, "all is in");
         assert_eq!(outbox.problem(), None);
@@ -480,7 +491,7 @@ mod tests {
     /// as the page has it, a change taken back too.
     #[test]
     fn changes_in_quick_succession_all_count() {
-        for fails in [false, true] {
+        for fails in [0, 1] {
             assert_eq!(
                 file_after(&["size = 1", "size = 2", "size = 1"], fails),
                 "size = 1\nother = 1\n"

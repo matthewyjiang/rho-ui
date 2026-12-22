@@ -44,13 +44,22 @@ pub(crate) struct Shared {
     pages: Mutex<Pages>,
 }
 
-/// The connection each open page has now. One a page's next connection
-/// replaced may still have writes on the way, older than the page's last.
+/// Every page that opened the state, by number. One is kept once it
+/// closes, as it may come back.
 #[derive(Default)]
 struct Pages {
     /// The number the last page or connection got.
     last: u64,
-    current: HashMap<u64, u64>,
+    opened: HashMap<u64, Page>,
+}
+
+#[derive(Default)]
+struct Page {
+    /// The connection it has now. One that this replaced may still have
+    /// writes on the way, older than the page's last.
+    connection: u64,
+    /// The number of its last change of the settings that was saved.
+    saved: u64,
 }
 
 impl Pages {
@@ -60,12 +69,15 @@ impl Pages {
         self.last += 1;
         let connection = self.last;
         let page = page.unwrap_or(connection);
-        self.current.insert(page, connection);
+        self.opened.entry(page).or_default().connection = connection;
         Joined { page, connection }
     }
 
-    fn is_current(&self, joined: Joined) -> bool {
-        self.current.get(&joined.page) == Some(&joined.connection)
+    /// The page connected as `joined`, unless it has connected again since.
+    fn current(&mut self, joined: Joined) -> Option<&mut Page> {
+        self.opened
+            .get_mut(&joined.page)
+            .filter(|page| page.connection == joined.connection)
     }
 }
 
@@ -136,10 +148,6 @@ async fn share(shared: Arc<Shared>, page: Option<u64>, mut socket: WebSocket) {
     // First, so the settings sent below have the old connection's writes.
     let joined = shared.pages.lock().expect("the pages' lock").join(page);
     serve(&shared, joined, &mut socket).await;
-    let mut pages = shared.pages.lock().expect("the pages' lock");
-    if pages.is_current(joined) {
-        pages.current.remove(&joined.page);
-    }
 }
 
 /// [`share`]s with the page connected as `joined`.
@@ -204,7 +212,7 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         let message = tokio::select! {
             message = socket.next() => message,
             _ = look.tick() => {
-                if !shared.pages.lock().expect("the pages' lock").is_current(joined) {
+                if shared.pages.lock().expect("the pages' lock").current(joined).is_none() {
                     return;
                 }
                 let Some(text) = changed_settings(shared, known.as_deref()) else {
@@ -232,11 +240,11 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
                 // Held while it is applied, so the page's next connection
                 // comes wholly before it or after, and so do the writes of
                 // other pages.
-                let pages = shared.pages.lock().expect("the pages' lock");
-                if !pages.is_current(joined) {
+                let mut pages = shared.pages.lock().expect("the pages' lock");
+                let Some(page) = pages.current(joined) else {
                     return;
-                }
-                apply(shared, unreadable.as_deref(), write)
+                };
+                apply(shared, page, unreadable.as_deref(), write)
             }
             Err(error) => Err(format!("couldn't read a change from the page: {error}")),
         };
@@ -270,13 +278,18 @@ fn changed_settings(shared: &Shared, known: Option<&str>) -> Option<String> {
     }
 }
 
-/// Applies `write` of a page. The settings file was `unreadable` when that
+/// Applies `write` of `page`. The settings file was `unreadable` when that
 /// opened, if it says why.
 ///
 /// # Errors
 ///
 /// Says why it couldn't be saved.
-fn apply(shared: &Shared, unreadable: Option<&str>, write: StateWrite) -> Result<(), String> {
+fn apply(
+    shared: &Shared,
+    page: &mut Page,
+    unreadable: Option<&str>,
+    write: StateWrite,
+) -> Result<(), String> {
     match (write, &shared.settings) {
         (StateWrite::Sql { sql }, _) => shared
             .db
@@ -289,12 +302,24 @@ fn apply(shared: &Shared, unreadable: Option<&str>, write: StateWrite) -> Result
             StateWrite::Settings {
                 was: Some(was),
                 text,
+                number,
             },
             Some(path),
-        ) => settings::write_changes(path, &was, &text),
+        ) => {
+            if number > page.saved {
+                settings::write_changes(path, &was, &text)?;
+                page.saved = number;
+            }
+            Ok(())
+        }
         // A page from before 0.27 writes the whole file, which holds none of
         // one it couldn't read.
-        (StateWrite::Settings { was: None, text }, Some(path)) => match unreadable {
+        (
+            StateWrite::Settings {
+                was: None, text, ..
+            },
+            Some(path),
+        ) => match unreadable {
             Some(why) => Err(why.to_owned()),
             None => settings::write(path, &text),
         },

@@ -11,6 +11,7 @@ use rusqlite::{Connection, Params, Row, TransactionBehavior};
 
 /// Writes `text` to a temporary file next to `path` and renames it over
 /// `path`, so a crash never leaves half a file.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

@@ -19,7 +19,7 @@ use rho_ui_core::{
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
         wire::{self, SettingsFile, StateWrite},
-        SharedNews,
+        SharedNews, SharedState,
     },
     Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, OpenWith, Redial, Runtime,
     ServerTarget,
@@ -287,10 +287,12 @@ struct ProxyLink {
     page: TcpStream,
     server: TcpStream,
     gate: Arc<Gate>,
+    /// Holds what the server answers.
+    answers: Arc<Gate>,
     pumps: [std::thread::JoinHandle<()>; 2],
 }
 
-/// Holds what a page sends on its way to the server.
+/// Holds what goes one way over a link.
 #[derive(Default)]
 struct Gate {
     state: Mutex<GateState>,
@@ -332,6 +334,19 @@ impl Gate {
     }
 }
 
+/// Passes on what comes `from` one side `to` the other, through `gate`,
+/// then ends that as `end` says.
+fn pump(mut from: TcpStream, mut to: TcpStream, gate: &Gate, end: Shutdown) {
+    let mut bytes = vec![0; 64 * 1024];
+    while let Ok(read @ 1..) = from.read(&mut bytes) {
+        gate.pass();
+        if to.write_all(&bytes[..read]).is_err() {
+            break;
+        }
+    }
+    let _ = to.shutdown(end);
+}
+
 impl Proxy {
     fn start(to: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
@@ -344,29 +359,18 @@ impl Proxy {
                     return;
                 };
                 let clone = |stream: &TcpStream| stream.try_clone().expect("a clone");
-                let gate = Arc::new(Gate::default());
+                let (gate, answers) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
                 // Until it is recorded, nothing goes through it.
                 let mut links = accepted.lock().expect("links");
-                let (mut from, mut to, passes) = (clone(&page), clone(&server), Arc::clone(&gate));
-                let up = std::thread::spawn(move || {
-                    let mut bytes = vec![0; 64 * 1024];
-                    while let Ok(read @ 1..) = from.read(&mut bytes) {
-                        passes.pass();
-                        if to.write_all(&bytes[..read]).is_err() {
-                            break;
-                        }
-                    }
-                    let _ = to.shutdown(Shutdown::Write);
-                });
-                let (mut from, mut to) = (clone(&server), clone(&page));
-                let down = std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut from, &mut to);
-                    let _ = to.shutdown(Shutdown::Both);
-                });
+                let (from, to, passes) = (clone(&page), clone(&server), Arc::clone(&gate));
+                let up = std::thread::spawn(move || pump(from, to, &passes, Shutdown::Write));
+                let (from, to, passes) = (clone(&server), clone(&page), Arc::clone(&answers));
+                let down = std::thread::spawn(move || pump(from, to, &passes, Shutdown::Both));
                 links.push(ProxyLink {
                     page,
                     server,
                     gate,
+                    answers,
                     pumps: [up, down],
                 });
             }
@@ -423,6 +427,7 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
         shared.writer.write(StateWrite::Settings {
             was: Some(std::mem::replace(&mut was, text.clone())),
             text,
+            number: 0,
         });
     }
     drop(shared.writer);
@@ -678,6 +683,7 @@ fn a_settings_file_the_server_cant_read_is_never_written_over() {
         shared.writer.write(StateWrite::Settings {
             was,
             text: "appearance = dark\n".to_owned(),
+            number: 0,
         });
     }
     drop(shared.writer);
@@ -691,7 +697,85 @@ fn settings(was: &str, text: &str) -> StateWrite {
     StateWrite::Settings {
         was: Some(was.to_owned()),
         text: text.to_owned(),
+        number: 0,
     }
+}
+
+/// Waits until `page` hears that the settings file says `text`, and returns
+/// how many of its own changes that has.
+fn hears(page: &mut SharedState, text: &str) -> u64 {
+    block_on(async {
+        loop {
+            match page.news.next().await.expect("news of the settings") {
+                SharedNews::Settings { text: now, writes } if now == text => break writes,
+                SharedNews::Settings { .. } => {}
+                SharedNews::Unsaved(why) => panic!("not saved: {why:?}"),
+            }
+        }
+    })
+}
+
+/// Trust in projects' hooks that a person turned off stays off, though a
+/// page opened before that still has it on: when that page changes something
+/// else, also over a new connection, when it sends again a change whose
+/// answer it lost, and when a page of an older version writes the file.
+#[test]
+fn trust_once_turned_off_stays_off_whatever_an_older_page_changes() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
+    let on = |scale: u32| {
+        format!(
+            "ui_scale = {scale}\nlocal.trust_project_hooks = true\nmachine.box.ssh = box\n\
+             machine.box.trust_project_hooks = true\n"
+        )
+    };
+    let off = |scale: u32| format!("ui_scale = {scale}\nmachine.box.ssh = box\n");
+    std::fs::write(&file, on(100)).expect("settings");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let open = |target: ServerTarget| block_on(target.open_state()).expect("the state loads");
+    let mut old = open(proxied);
+    let mut other = open(server.target());
+
+    other.writer.write(settings(&on(100), &off(100)));
+    hears(&mut other, &off(100));
+    old.writer.write(settings(&on(100), &on(110)));
+    hears(&mut old, &off(110));
+    proxy.cut();
+    old.writer.write(settings(&on(110), &on(125)));
+    hears(&mut old, &off(125));
+
+    // A person turns it on in the old page, whose connection goes before
+    // it hears that this was saved, and off again in the other.
+    let lost = proxy.take().pop().expect("the page's connection");
+    lost.answers.close();
+    old.writer.write(settings(&off(125), &on(125)));
+    hears(&mut other, "ui_scale = 125\nmachine.box.ssh = box\nmachine.box.trust_project_hooks = true\nlocal.trust_project_hooks = true\n");
+    other.writer.write(settings(&on(125), &off(125)));
+    hears(&mut other, &off(125));
+    let _ = lost.page.shutdown(Shutdown::Both);
+    let _ = lost.server.shutdown(Shutdown::Both);
+    lost.answers.open();
+    old.writer.write(settings(&on(125), &on(150)));
+    hears(&mut old, &off(150));
+
+    // One from before 0.27 doesn't know the setting.
+    other.writer.write(StateWrite::Settings {
+        was: None,
+        text: "ui_scale = 90\n".to_owned(),
+        number: 0,
+    });
+    hears(&mut old, "ui_scale = 90\n");
+    let reloaded = open(server.target());
+    assert_eq!(
+        reloaded.settings,
+        SettingsFile::Text {
+            text: "ui_scale = 90\n".to_owned()
+        }
+    );
 }
 
 /// Two pages open on the same settings each save only what changed in them,
@@ -720,15 +804,7 @@ fn two_pages_keep_each_others_settings_and_hear_of_them() {
     }
     let after = "appearance = light\nui_scale = 100\nfrom_later = yes\nmachine.box.ssh = box\n";
     for page in &mut pages {
-        let heard = block_on(async {
-            loop {
-                match page.news.next().await.expect("news of the settings") {
-                    SharedNews::Settings { text, writes } if text == after => break writes,
-                    SharedNews::Settings { .. } => {}
-                    SharedNews::Unsaved(why) => panic!("not saved: {why:?}"),
-                }
-            }
-        });
+        let heard = hears(page, after);
         assert_eq!(heard, 1, "with the page's own change");
         assert!(!page.writer.wrote_since(heard));
     }
