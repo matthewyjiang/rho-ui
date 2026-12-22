@@ -263,3 +263,43 @@ fn a_draft_that_cannot_open_opens_the_setup() {
     });
     assert_eq!(prompt.text(), "Port the lexer.");
 }
+
+/// A draft set to Supervised keeps that mode, so the setup opened once its
+/// agent is gone rules out an agent that doesn't take it, whatever mode the
+/// machine's new sessions open in.
+#[test]
+fn the_setup_of_a_failed_draft_goes_by_its_own_mode() {
+    let daemon = FakeDaemon::start(with_agents());
+    open_in(&daemon, "bypass");
+    let mut ui = Harness::open(
+        "setup-agents-own-mode",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    wait_for_row(&mut ui, "onboarding-agent-claude-code", Row::Picked);
+    next(&mut ui);
+    wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
+    close_project_window(&mut ui);
+    ui.click("config-mode");
+    click_label(&mut ui, "Supervised");
+    ui.wait_until("Supervised in use", |_, cx, app| {
+        app.draft()
+            .and_then(|draft| draft.read(cx).session().map(permission_mode))
+            == Some(Some(PermissionMode::Supervised))
+    });
+
+    ui.fake()
+        .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    ui.fake().restart();
+    ui.wait_until("the session refused", |window, _, _| {
+        is_visible(window, "draft-open-setup")
+    });
+    ui.click("draft-open-setup");
+    wait_for_row(&mut ui, "onboarding-agent-antigravity", Row::Unpicked);
+    shots(&mut ui, "ruled-out");
+    ui.act(|window, _| {
+        assert!(!is_usable(window, "onboarding-agent-antigravity-radio"));
+    });
+}

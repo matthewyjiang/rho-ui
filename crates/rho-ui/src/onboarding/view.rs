@@ -735,7 +735,7 @@ fn methods_line(provider: &Provider) -> SharedString {
 
 /// What a person should know of `agent` before picking it: only what the
 /// daemon says and where it signs in and runs, as rho can't tell whether it
-/// is signed in. Where new sessions open in a `mode` it doesn't take, why
+/// is signed in. Where the session would open in a `mode` it doesn't take, why
 /// it can't be picked.
 fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     let modes = agent.modes.as_deref().unwrap_or_default();
@@ -746,7 +746,7 @@ fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     };
     if let (false, Some(mode)) = (agent.takes(mode), mode) {
         let mode = mode.label();
-        return format!("Runs only in {named}; new sessions here open in {mode}").into();
+        return format!("Runs only in {named}; the session would open in {mode}").into();
     }
     let devin = agent.runtime == Runtime::Devin;
     let facts = [

@@ -91,7 +91,7 @@ use crate::{
     },
     motion::{self, Anchor, Pace},
     no_project::Root,
-    onboarding::{self, Onboarding, OnboardingEvent, SetupAgents},
+    onboarding::{self, Onboarding, OnboardingEvent, SetupAgents, Stuck},
     project_picker::Pick,
     projects::Projects,
     pull_requests::{Focus, PullRequests},
@@ -2135,14 +2135,11 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let view = self.make_draft(
-            Kind::Session,
-            Some(Runtime::Rho),
-            Pick::Folder(cwd),
-            window,
-            cx,
-        );
-        view.update(cx, |draft, cx| draft.send_in_checkout(text, window, cx));
+        let (rho, start) = (Some(Runtime::Rho), Pick::Folder(cwd));
+        let view = self.make_draft(Kind::Session, rho, start, window, cx);
+        view.update(cx, |draft, cx| {
+            draft.send_command_in_checkout(text, window, cx);
+        });
     }
 
     /// Shows a new draft of `kind` in `start`, a lead's on its machine, and
@@ -2218,12 +2215,16 @@ impl RhoApp {
                     }
                     DraftEvent::OpenSession => this.open_draft_session(draft, window, cx),
                     DraftEvent::OpenSetup => {
-                        let (machine, kind) = {
+                        let (machine, stuck) = {
                             let draft = draft.read(cx);
-                            (draft.cwd().machine.clone(), draft.kind())
+                            let stuck = Stuck {
+                                needs_rho: draft.needs_rho(),
+                                mode: draft.open_with(cx).mode,
+                            };
+                            (draft.cwd().machine.clone(), stuck)
                         };
                         this.onboarding.update(cx, |onboarding, cx| {
-                            onboarding.reopen(&machine, kind, window, cx);
+                            onboarding.reopen(&machine, stuck, window, cx);
                         });
                     }
                 },
@@ -3661,8 +3662,8 @@ impl RhoApp {
     }
 
     /// Lands in a new session on the agent just chosen for `machine`: the
-    /// draft on screen there, else a new one. Every session's draft there
-    /// that failed opens again on it; a lead can't run on one.
+    /// draft on screen there, else a new one. Every draft there that
+    /// failed opens again on it, but one that needs rho.
     fn start_on_agent(
         &mut self,
         machine: &MachineId,
@@ -3670,14 +3671,14 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         for draft in self.drafts_on(machine, cx) {
-            if draft.read(cx).kind() == Kind::Session {
+            if !draft.read(cx).needs_rho() {
                 draft.update(cx, DraftView::set_up);
             }
         }
         let shown = match &self.pane {
             Pane::Draft(view) => {
                 let draft = view.read(cx);
-                draft.kind() == Kind::Session && draft.cwd().machine == *machine
+                !draft.needs_rho() && draft.cwd().machine == *machine
             }
             Pane::Empty | Pane::Session(_) => false,
         };

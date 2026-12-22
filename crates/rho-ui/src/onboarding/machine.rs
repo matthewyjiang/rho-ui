@@ -66,7 +66,8 @@ pub(crate) struct Facts {
     /// The agents found on the machine, in the daemon's order; `None` while
     /// they are being read.
     pub(crate) agents: Option<Vec<Agent>>,
-    /// The permission mode new sessions open in there, once known.
+    /// The permission mode new sessions open in there, or the failed draft
+    /// this was opened from, once known.
     pub(crate) mode: Option<PermissionMode>,
     /// Whether an earlier onboarding ended with an agent, which new
     /// sessions there run on while rho has no model.

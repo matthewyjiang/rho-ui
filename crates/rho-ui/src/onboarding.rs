@@ -28,7 +28,7 @@ use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
 use rho_ui_core::{
-    AuthKind, AuthStatus, Daemon, DaemonError, Kind, ModelRef, PermissionMode, RuntimeInfo,
+    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, RuntimeInfo,
     CONVERSATION_MODEL,
 };
 
@@ -44,12 +44,21 @@ use machine::{
     Provider, Rho, Scope,
 };
 
+/// What the setup opened from a failed draft must suit.
+#[derive(Clone, Copy)]
+pub(crate) struct Stuck {
+    /// It runs only on rho's own loop, so no agent is offered.
+    pub(crate) needs_rho: bool,
+    /// The permission mode it asks for, if not the machine's own.
+    pub(crate) mode: Option<PermissionMode>,
+}
+
 /// One machine's journey under way, with what it keeps for its steps.
 struct Under {
     machine: MachineId,
     journey: Journey,
-    /// The kind of the failed draft the user opened it from, if one.
-    reopened: Option<Kind>,
+    /// The failed draft the user opened it from, if one.
+    reopened: Option<Stuck>,
     /// The key box, emptied whenever a step leaves it.
     key: Entity<InputState>,
     /// A server's address: rho's own when it first shows, then what the
@@ -152,30 +161,30 @@ impl Onboarding {
         self.find_agents(machine, daemon, None, window, cx);
     }
 
-    /// Opens `machine`'s onboarding again, as the user asks from a draft of
-    /// `kind` that failed there: once its agents are read afresh, as the one
+    /// Opens `machine`'s onboarding again, as the user asks from the draft
+    /// `stuck` there: once its agents are read afresh, as the one
     /// remembered may be gone.
     pub(crate) fn reopen(
         &mut self,
         machine: &MachineId,
-        kind: Kind,
+        stuck: Stuck,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(daemon) = self.rho_settings.read(cx).daemon(machine) {
-            self.find_agents(machine, daemon, Some(kind), window, cx);
+            self.find_agents(machine, daemon, Some(stuck), window, cx);
         }
     }
 
     /// Reads the agents on `machine`, in place of what an earlier read
     /// found, then moves on whatever waited for them, and opens its
-    /// onboarding again for a draft of `reopen`. A list that fails, or an
+    /// onboarding again for the draft `reopen`. A list that fails, or an
     /// older rho's, has none.
     fn find_agents(
         &mut self,
         machine: &MachineId,
         daemon: Daemon,
-        reopen: Option<Kind>,
+        reopen: Option<Stuck>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -278,10 +287,10 @@ impl Onboarding {
         self.facts_for(machine, reopened, cx)
     }
 
-    /// [`Self::facts`], for an onboarding opened from a failed draft of
-    /// `reopened`, if from one. A lead runs only on rho's own loop, so its
-    /// has no agents to offer.
-    fn facts_for(&self, machine: &MachineId, reopened: Option<Kind>, cx: &App) -> Facts {
+    /// [`Self::facts`], for an onboarding opened from the failed draft
+    /// `reopened`, if from one: only the agents it can run on, in the mode
+    /// it asks for.
+    fn facts_for(&self, machine: &MachineId, reopened: Option<Stuck>, cx: &App) -> Facts {
         let loaded = self.rho_settings.read(cx).loaded(machine);
         let rho = match (loaded, self.installs.read(cx).offer(machine, cx)) {
             (_, Some(Offer::Changing(Change::Install))) => Rho::Installing,
@@ -300,7 +309,7 @@ impl Onboarding {
                 None => Rho::Unknown,
             },
         };
-        let mode = match loaded {
+        let opens_in = match loaded {
             Some(Loaded::Ready(settings)) => {
                 match settings.value(&SettingKey::new("behavior.permission_mode")) {
                     Some(SettingValue::Text(mode)) => PermissionMode::from_slug(mode),
@@ -309,9 +318,12 @@ impl Onboarding {
             }
             None | Some(Loaded::Reading | Loaded::Failed(_)) => None,
         };
+        let mode = reopened.and_then(|stuck| stuck.mode).or(opens_in);
         let agents = match reopened {
-            Some(Kind::Lead) => Some(Vec::new()),
-            Some(Kind::Session) | None => self
+            Some(Stuck {
+                needs_rho: true, ..
+            }) => Some(Vec::new()),
+            Some(_) | None => self
                 .found
                 .iter()
                 .find(|found| found.machine == *machine)
@@ -459,13 +471,13 @@ impl Onboarding {
         }
     }
 
-    /// Puts `machine` on `journey`, opened from a failed draft of
+    /// Puts `machine` on `journey`, opened from the failed draft
     /// `reopened`, if from one.
     fn begin(
         &mut self,
         machine: MachineId,
         journey: Journey,
-        reopened: Option<Kind>,
+        reopened: Option<Stuck>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {

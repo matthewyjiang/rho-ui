@@ -201,6 +201,9 @@ pub(crate) struct DraftView {
     runtime: Runtime,
     /// Whether `runtime` was picked for the draft.
     runtime_picked: bool,
+    /// Whether the draft's message is one of rho's own commands, which no
+    /// agent runs ([`Self::needs_rho`]).
+    rho_command: bool,
     /// The model picked with `runtime`, to switch the session to once it
     /// opens there, unless it opened on it ([`Self::open_with`]); `None`
     /// keeps the runtime's default.
@@ -365,6 +368,7 @@ impl DraftView {
             error: None,
             runtime: Runtime::Rho,
             runtime_picked: false,
+            rho_command: false,
             picked: None,
             fallback: None,
             refused: None,
@@ -800,14 +804,19 @@ impl DraftView {
     /// starts sessions on now ([`onboarding::starts_on`]), as the app opens
     /// its session.
     pub(crate) fn settle_runtime(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // A lead runs on rho's own loop alone.
-        if self.runtime_picked || self.kind == Kind::Lead {
+        if self.runtime_picked || self.needs_rho() {
             return;
         }
         let runtime = self.starts_on(cx);
         if runtime != self.runtime {
             self.set_runtime(runtime, window, cx);
         }
+    }
+
+    /// Whether only rho's own loop will do, unless the user picks another:
+    /// for a lead, or a message that is rho's command.
+    pub(crate) fn needs_rho(&self) -> bool {
+        self.kind == Kind::Lead || self.rho_command
     }
 
     /// What the draft's machine starts sessions on now.
@@ -1054,6 +1063,7 @@ impl DraftView {
     ) {
         self.set_runtime(runtime, window, cx);
         self.runtime_picked = true;
+        self.rho_command = false;
     }
 
     /// Moves the draft to `runtime`, for the session it opens next.
@@ -1097,9 +1107,10 @@ impl DraftView {
             .then(|| self.composer.clone())
     }
 
-    /// Sends `text` as the session's first message, as though the user
-    /// typed it, once the session is open, in the project's checkout.
-    pub(crate) fn send_in_checkout(
+    /// Sends `text`, one of rho's own commands, as the session's first
+    /// message, as though the user typed it, once the session is open, in
+    /// the project's checkout.
+    pub(crate) fn send_command_in_checkout(
         &mut self,
         text: &str,
         window: &mut Window,
@@ -1108,6 +1119,7 @@ impl DraftView {
         let input = self.composer.read(cx).input().clone();
         input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
         self.in_checkout = true;
+        self.rho_command = true;
         self.send(cx);
     }
 

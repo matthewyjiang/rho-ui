@@ -4,7 +4,7 @@
 
 use rho_ui_core::{
     agent_settings::ModelSelection,
-    fake_daemon::{AgentMethods, ConversationModel},
+    fake_daemon::{AgentMethods, ClaudeCode, ConversationModel},
     AgentInfo, ReasoningLevel,
 };
 
@@ -265,12 +265,13 @@ fn new_agent_starts_the_creator_in_the_project() {
 }
 
 /// `/agents create` is rho's own command: where new sessions start on an
-/// agent, as rho has no model, it never goes to that agent, but waits for
-/// the setup in a draft on rho.
+/// agent, as rho has no model, it never goes to that agent, but waits in a
+/// draft on rho, whose setup offers the providers alone.
 #[test]
 fn new_agent_never_starts_on_a_remembered_agent() {
     let daemon = FakeDaemon::start(Script {
         conversation_model: ConversationModel::Unchosen,
+        claude_code: ClaudeCode::Installed,
         ..Script::default()
     });
     let target = daemon.target();
@@ -290,6 +291,12 @@ fn new_agent_never_starts_on_a_remembered_agent() {
                 .draft()
                 .is_some_and(|draft| draft.read(cx).composer_prompt(cx).text() == CREATE)
     });
+    wait_gone(&mut ui, "settings-view");
+    ui.click("draft-open-setup");
+    ui.wait_until("the providers", |window, _, _| {
+        is_visible(window, "onboarding-provider-0")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "onboarding-agent-claude-code")));
 }
 
 /// In a git project, the creator runs in the project's checkout, where
