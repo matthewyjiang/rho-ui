@@ -28,24 +28,34 @@ cargo xtask dev --rho ../rho [-- DIR]
 
 The daemon runs in a Rho home of its own, `target/dev/rho-home`, so your daemon and its sessions carry on untouched. That home starts with a copy of your Rho home's `config.toml`, which you can change there, and a link to its `credentials`. Each run stops the dev daemon an earlier run left, so Rho UI starts the one just built; it keeps running after Rho UI quits. Rho UI remembers things in `target/dev/state`, so a dev build that changes the state database's schema doesn't empty yours, except on Windows, where that database is in `%APPDATA%`. Your settings are shared. Cargo takes rho-protocol from the checkout through `--config`, which rewrites `Cargo.lock`, and the task puts `Cargo.lock` back after the build. Remote machines and `rho-ui serve` still reach the Rho installed there.
 
-To check Rho UI against a real daemon and model, install Rho 3, sign it in, and run the `live_daemon` test. It starts the daemon, runs a turn through an approval, and saves screenshots. A new Rho home starts in `bypass`, which asks for no approvals, so set `permission_mode = "supervised"` under `[behavior]` in its `config.toml`:
+`live_daemon`, `live_background` and `live_lead` check Rho UI against a real daemon and model. They run in the Rho home `RHO_UI_LIVE_HOME` names and stop at once without it. They never fall back to `RHO_HOME` or `HOME`, because a shell Rho opens for an agent has `RHO_HOME` set to your own home. Make one for them once, with its sign-in kept in a file there and not in the OS keyring, which every home shares:
 
 ```bash
-RHO_UI_SHOTS=1 RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_daemon -- --ignored --nocapture
+mkdir -p /path/to/home
+printf '[behavior]\ncredential_store = "file"\npermission_mode = "supervised"\n' > /path/to/home/config.toml
+RHO_HOME=/path/to/home /path/to/rho login PROVIDER
 ```
 
-Set `RHO_UI_LIVE_ATTACH` to the ID of a session whose turn waits on an approval, such as one you started in Rho's terminal UI, and the test also opens that session, answers the approval, and steers the turn; without it, the test says it skipped that half. Give that turn a command that runs for several seconds, such as `sleep 8`, so the steer arrives while it runs. Use a `RHO_HOME` of its own to keep the run away from your sessions.
+Choose a model there too, by starting `RHO_HOME=/path/to/home /path/to/rho` once. That home's daemon keeps running afterwards, and the tests use the one that runs, whatever `RHO_UI_LIVE_RHO` names. So use the same Rho throughout, and before you test another, stop it with `RHO_HOME=/path/to/home /path/to/rho daemon stop`. Rho reads your own instructions and skills from `~/.rho` and `~/.agents` in any home.
+
+`live_daemon` starts the daemon, runs a turn through an approval, and saves screenshots. It needs `supervised`, as a new Rho home starts in `bypass`, which asks for no approvals:
+
+```bash
+RHO_UI_SHOTS=1 RHO_UI_LIVE_HOME=/path/to/home RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_daemon -- --ignored --nocapture
+```
+
+Set `RHO_UI_LIVE_ATTACH` to the ID of a session whose turn waits on an approval, such as one you started in Rho's terminal UI with that home, and the test also opens that session, answers the approval, and steers the turn; without it, the test says it skipped that half. Give that turn a command that runs for several seconds, such as `sleep 8`, so the steer arrives while it runs.
 
 `live_background` checks background work the same way: a turn starts two background processes and ends while they run, one is stopped from the list, and the other exits by itself. The daemon's own turn tells the model of the stop, and the test sends a message during it; after the exit, the test prints the daemon's turns and its last reply for you to check. It takes a few minutes:
 
 ```bash
-RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_background -- --ignored --nocapture
+RHO_UI_LIVE_HOME=/path/to/home RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_background -- --ignored --nocapture
 ```
 
-`live_lead` checks a lead the same way, with a Rho that has the `lead` agent: a lead started from the sidebar starts one worker in the git repository `RHO_UI_LIVE_REPO` names and ends its turn while the worker sleeps; the daemon's own turn then tells it the worker is done. The test prints both turns' entries and the lead's reply for you to check. The repository needs one commit and no remote. The run leaves a saved lead session, its folder under `leads/` and the worker's worktree in the Rho home, so give it a `RHO_HOME` of its own, set to `bypass`:
+`live_lead` checks a lead the same way, with a Rho that has the `lead` agent: a lead started from the sidebar starts one worker in the git repository `RHO_UI_LIVE_REPO` names and ends its turn while the worker sleeps; the daemon's own turn then tells it the worker is done. The test prints both turns' entries and the lead's reply for you to check. The repository needs one commit and no remote. The run leaves a saved lead session, its folder under `leads/` and the worker's worktree in the Rho home. Set that home's `permission_mode` to `bypass` for it:
 
 ```bash
-RHO_HOME=/path/to/home RHO_UI_LIVE_RHO=/path/to/rho RHO_UI_LIVE_REPO=/path/to/repo cargo test -p rho-ui live_lead -- --ignored --nocapture
+RHO_UI_LIVE_HOME=/path/to/home RHO_UI_LIVE_RHO=/path/to/rho RHO_UI_LIVE_REPO=/path/to/repo cargo test -p rho-ui live_lead -- --ignored --nocapture
 ```
 
 `live_sessions` checks a lead's `sessions` calls without a model: Rho's fixture model (`RHO_TUI_TEST_MODE=matrix`) has a session started from the sidebar start a worker, wait on it, prompt it and wait again through Rho's real `sessions` tool. Every step must name the worker, and the prompt step's link must open it. The test gives the daemon a Rho home and a workspace of its own and stops the daemon at the end, so it needs only a debug build of Rho 3.7 or later: Rho builds its fixture model only into debug builds. Hold a build lock with `flock -o`: the daemon it starts would otherwise keep the lock after the test ends.
