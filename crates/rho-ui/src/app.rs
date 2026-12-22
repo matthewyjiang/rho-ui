@@ -149,6 +149,12 @@ pub(crate) const RESTART_DEADLINE: Duration = Duration::from_secs(15);
 /// (306 ms, see [`RESTART_DEADLINE`]), so one lands soon after it's back.
 pub(crate) const RESTART_RETRY: Duration = Duration::from_millis(250);
 
+/// How long rho-ui waits before it reads a session list the daemon refused
+/// once more: as long as a refused job list waits. It needn't outlast a
+/// locked database itself, as rho waits up to 5 s for the lock at each read
+/// (`BUSY_TIMEOUT` in rho's `crates/rho/src/sqlite_support.rs`).
+const SESSIONS_RETRY: Duration = rho_ui_core::JobFeed::POLL;
+
 /// How long rho-ui connects again, without starting a daemon, to one that
 /// another client replaces ([`DaemonEnding::Replace`]) before it starts
 /// one itself: rho's bound for a replacement to answer, its
@@ -2088,13 +2094,30 @@ impl RhoApp {
     /// read under way, which may show them as they were before a change the
     /// user made. For a change the daemon's work made, see
     /// [`Self::sessions_changed`].
+    ///
+    /// A list the daemon refuses is read once more after [`SESSIONS_RETRY`],
+    /// and only a second refusal counts: until then the sidebar, and a
+    /// session waiting to reopen, stay as they are.
     fn refresh_sessions(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(daemon) = self.daemon(machine).cloned() else {
             return;
         };
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| loop {
-            let result = daemon.list_sessions().await;
+            let mut result = daemon.list_sessions().await;
+            if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
+                cx.background_executor().timer(SESSIONS_RETRY).await;
+                // This read has what changed until now.
+                let again = this.update(cx, |this, _| {
+                    if let Some(connection) = this.connection_mut(&id) {
+                        connection.sessions_read = SessionsRead::Reading;
+                    }
+                });
+                if again.is_err() {
+                    return;
+                }
+                result = daemon.list_sessions().await;
+            }
             #[cfg(not(target_family = "wasm"))]
             let pending = this.update(cx, |this, _| {
                 this.listed_for_restore(&id, result.as_ref().ok())
