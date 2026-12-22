@@ -87,6 +87,7 @@ impl Session {
         if let Some(wake) = older.wake_before(&self.entries) {
             older.entries.push(Entry::Wake(wake));
         }
+        self.place_cut(&mut older.entries);
         self.fetched = std::mem::take(&mut older.fetched);
         let added = older.entries.len();
         let shown = &self.entries;

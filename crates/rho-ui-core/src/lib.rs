@@ -308,11 +308,12 @@ pub use runtime::{
 pub use server::{ServerLink, ServerTarget};
 pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
-    Cursor, Deferred, Delay, Earlier, Entry, FetchedOutput, Handoff, HandoffAsk, HandoffMove,
-    HandoffSide, HandoffState, HistoryPage, Message, ModelChange, Notice, NoticeTone, Origin,
-    OutputKind, OutputRef, PendingSteer, PermissionModeChange, PlanItem, PlanStatus, RetryReason,
-    RhoNotice, RunState, Session, SessionSetup, SessionUpdate, SteerId, Switch, ToolCall,
-    ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
+    Cursor, CutShort, Deferred, Delay, Earlier, Entry, FetchedOutput, Handoff, HandoffAsk,
+    HandoffMove, HandoffSide, HandoffState, HistoryPage, Message, ModelChange, Notice, NoticeTone,
+    Origin, OutputKind, OutputRef, PendingSteer, PermissionModeChange, PlanItem, PlanStatus,
+    Recovery, RetryReason, RhoNotice, RunState, Session, SessionSetup, SessionUpdate, SteerId,
+    Switch, ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake,
+    Worktree,
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(ssh)]

@@ -1462,6 +1462,8 @@ impl Service for Fake {
         &self,
         params: SessionCancelParams,
     ) -> Result<SessionCancelResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Cancels).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         let session = state.session(&params.session)?;
         // A held handoff runs between turns, so no turn runs beside it.

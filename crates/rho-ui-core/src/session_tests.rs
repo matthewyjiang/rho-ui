@@ -2588,3 +2588,149 @@ fn a_switch_asks_only_when_it_hands_off() {
         );
     }
 }
+
+fn asked(id: &str, text: &str) -> SessionUpdate {
+    update(json!({"type": "user_message", "message": id,
+        "content": [{"type": "text", "text": text}]}))
+}
+
+fn turn_starts(id: &str) -> SessionUpdate {
+    update(json!({"type": "state", "state": "running", "turn": id}))
+}
+
+fn turn_fails(id: &str) -> SessionUpdate {
+    update(json!({"type": "turn_ended", "turn": id,
+        "outcome": {"type": "failed", "error": {"kind": "provider", "message": "overloaded"}}}))
+}
+
+/// How each of the session's turns was cut short.
+fn cuts(session: &Session) -> Vec<Option<CutShort>> {
+    let mut timeline = Timeline::default();
+    timeline.sync(session.entries());
+    (0..timeline.turns().len())
+        .map(|turn| timeline.cut_short(turn, session.entries()))
+        .collect()
+}
+
+/// A turn that was stopped or failed keeps so after later turns, and
+/// through a replay of the whole conversation, which tells only of the
+/// latest turn's end.
+#[test]
+fn a_turn_cut_short_stays_so_through_later_turns_and_a_replay() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 0));
+    session.apply(turn_starts("t1"));
+    session.apply(asked("u1", "one"));
+    session.apply(update(
+        json!({"type": "turn_ended", "turn": "t1", "outcome": {"type": "cancelled"}}),
+    ));
+    session.apply(turn_starts("t2"));
+    session.apply(asked("u2", "two"));
+    session.apply(turn_fails("t2"));
+    session.apply(turn_starts("t3"));
+    session.apply(asked("u3", "three"));
+    session.apply(update(json!({"type": "turn_ended", "turn": "t3",
+        "outcome": {"type": "answered", "text": "", "stop": "end_turn"}})));
+    let ended = [Some(CutShort::Stopped), Some(CutShort::Failed), None];
+    assert_eq!(cuts(&session), ended);
+
+    let Continuity::Replaced { shown, .. } = session.attached(attach_response(JobState::Idle, 3))
+    else {
+        panic!("a reset replays the whole conversation");
+    };
+    for (id, text) in [("u1", "one"), ("u2", "two"), ("u3", "three")] {
+        session.apply(asked(id, text));
+    }
+    assert_eq!(cuts(&session), [None; 3]);
+    assert_eq!(session.keep_arrivals(&shown), 3, "nothing changed");
+    assert_eq!(cuts(&session), ended);
+}
+
+/// A failed turn whose prompt is in older history says so once the page
+/// with it loads; until then nothing but Continue can go on from it. The
+/// daemon's own turn that failed before any output marks no turn before it.
+#[test]
+fn a_failure_finds_its_turn_or_no_turn() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 2));
+    session.earlier = Some(Earlier(rho_protocol::EntryId::new("e1")));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"}),
+    ));
+    session.apply(turn_fails("t1"));
+    assert_eq!(session.recovery(), Some(Recovery::Continue));
+    let through = session.earlier().cloned().expect("older history");
+    let page = SessionHistoryResponse::new(
+        ["u0", "u1"]
+            .into_iter()
+            .map(|id| HistoryEvent::new(asked(id, id).event))
+            .collect(),
+        None,
+    );
+    session.prepend_history(HistoryPage::from_wire(through, page));
+    assert_eq!(cuts(&session), [None, Some(CutShort::Failed)]);
+
+    session.apply(turn_starts("t2"));
+    session.apply(asked("u2", "two"));
+    session.apply(update(
+        json!({"type": "agent_message_chunk", "message": "m2", "text": "done"}),
+    ));
+    session.apply(update(json!({"type": "turn_ended", "turn": "t2",
+        "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
+    session.apply(turn_starts("t3"));
+    session.apply(turn_fails("t3"));
+    assert_eq!(cuts(&session), [None, Some(CutShort::Failed), None]);
+    assert_eq!(
+        session.recovery(),
+        Some(Recovery::Continue),
+        "the answered prompt isn't asked again"
+    );
+}
+
+/// The prompt of a failed turn goes again whole, unless that could repeat
+/// what its tools did or send what the person didn't write.
+#[test]
+fn a_failed_turn_offers_its_prompt_again_only_if_it_ran_no_tools() {
+    let image = json!({"type": "image", "mime_type": "image/png", "data": "aGk="});
+    let prompt = |extra: serde_json::Value| {
+        let mut event = json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "go"}, image]});
+        event
+            .as_object_mut()
+            .expect("an object")
+            .extend(extra.as_object().expect("an object").clone());
+        update(event)
+    };
+    let by_rho = SessionUpdate {
+        origin: Some(Origin::Rho(RhoNotice::Restart)),
+        ..prompt(json!({}))
+    };
+    let tool = json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"});
+    let reply = json!({"type": "agent_message_chunk", "message": "m1", "text": "First,"});
+    let whole = Prompt::from_wire(
+        &serde_json::from_value::<Vec<_>>(json!([{"type": "text", "text": "go"}, image]))
+            .expect("content blocks"),
+    );
+    let cases = [
+        ("a partial reply", prompt(json!({})), &reply, true),
+        ("a tool", prompt(json!({})), &tool, false),
+        ("a steer", prompt(json!({"steer": "a"})), &reply, false),
+        ("rho's own message", by_rho, &reply, false),
+    ];
+    for (case, opener, output, again) in cases {
+        let mut session = session();
+        session.apply(turn_starts("t1"));
+        session.apply(opener);
+        session.apply(update(output.clone()));
+        assert_eq!(session.recovery(), None, "{case}: it runs");
+        session.apply(turn_fails("t1"));
+        let want = if again {
+            Recovery::Retry(&whole)
+        } else {
+            Recovery::Continue
+        };
+        assert_eq!(session.recovery(), Some(want), "{case}");
+        session.fail("refused".to_owned());
+        assert_eq!(session.recovery(), None, "{case}: a refused prompt after");
+    }
+}

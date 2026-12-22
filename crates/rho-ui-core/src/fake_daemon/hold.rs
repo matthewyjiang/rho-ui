@@ -87,6 +87,9 @@ pub enum Answers {
     /// `rho/session/prompt`, taken once released, as by a daemon slow to
     /// get to it: no turn starts meanwhile.
     Prompts,
+    /// `rho/session/cancel`, carried out once released, as by a daemon slow
+    /// to stop a turn's work.
+    Cancels,
     /// Upload publication, after every chunk but before dispatch.
     Uploads,
     /// A command refresh before it reads newly installed templates.
@@ -113,7 +116,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 30]);
+pub(super) struct Holds([Hold; 31]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -146,6 +149,7 @@ impl Holds {
             Answers::Limits => 27,
             Answers::Usage => 28,
             Answers::PullRequestShows => 29,
+            Answers::Cancels => 30,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };
