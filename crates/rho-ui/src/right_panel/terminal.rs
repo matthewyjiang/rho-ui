@@ -53,9 +53,9 @@ use gpui_kit::{
     ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityId,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformTarget,
-    Point, Render, RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
 };
 use libghostty_vt::{
     color::Rgb,
