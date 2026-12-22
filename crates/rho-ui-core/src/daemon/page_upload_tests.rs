@@ -113,12 +113,12 @@ fn an_upload_that_stops_is_given_up() {
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, _events) = start(&fake).await;
-
+        let files = [Picked::of(600_000)];
         let (stop, stopped) = oneshot::channel::<()>();
         let stop = Cell::new(Some(stop));
         let cancelled = upload_to(
             &daemon,
-            &[Picked::of(600_000)],
+            &files,
             async {
                 let _ = stopped.await;
             },
@@ -142,7 +142,7 @@ fn an_upload_that_stops_is_given_up() {
         until("the unreadable batch", || fake.open_uploads() == 0).await;
 
         // Cancelled before the daemon says which batch it opened.
-        let unanswered = upload_to(&daemon, &[Picked::of(1)], pending(), |_| {});
+        let unanswered = upload_to(&daemon, &files, pending(), |_| {});
         assert!(futures::FutureExt::now_or_never(unanswered).is_none());
         until("the batch to begin", || fake.upload_sessions().len() == 3).await;
         until("the dropped batch", || fake.open_uploads() == 0).await;
