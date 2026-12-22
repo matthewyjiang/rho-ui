@@ -1,30 +1,48 @@
 //! The app against a real rho daemon and model; see [`live_daemon`].
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::test::TestWindowExt as _;
 use rho_ui_core::{BackgroundStatus, DaemonTarget, Entry, RunState, Session, ToolStatus};
 
-use super::{is_visible, labels, Harness, Machines};
-use crate::{projects::Projects, store::StateDb};
+use super::{is_visible, labels, Harness};
+use crate::projects::Projects;
+
+/// The daemon of the rho home `RHO_UI_LIVE_HOME` names, run by the program
+/// `RHO_UI_LIVE_RHO` names. It never falls back to `RHO_HOME` or `HOME`: a
+/// shell that rho opens for an agent exports the user's own, whose sessions
+/// and settings the test would use.
+fn live_daemon_target() -> DaemonTarget {
+    let home = std::env::var_os("RHO_UI_LIVE_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .expect("set RHO_UI_LIVE_HOME to a rho home made for this test; see docs/testing.md");
+    assert!(
+        home.is_absolute() && home.is_dir(),
+        "RHO_UI_LIVE_HOME must be the absolute path of a folder, not {}",
+        home.display()
+    );
+    let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
+    DaemonTarget::Home {
+        home,
+        rho: rho.into(),
+    }
+}
 
 /// The app against a real rho daemon and model, not a pass/fail unit test:
 /// it proves the wire works end to end, and saves screenshots. It starts
-/// the daemon through `RHO_UI_LIVE_RHO` (a rho 3 binary) in the
-/// `RHO_HOME` it inherits, runs a turn of its
-/// own through an approval, then attaches to the session
-/// `RHO_UI_LIVE_ATTACH` names, one whose turn rho's terminal UI started
-/// and left waiting on an approval, answers it, and steers the turn.
-/// docs/testing.md has the full recipe.
+/// the daemon through `RHO_UI_LIVE_RHO` (a rho 3 binary) in the rho home
+/// `RHO_UI_LIVE_HOME` names, runs a turn of its own through an approval,
+/// then attaches to the session `RHO_UI_LIVE_ATTACH` names, one whose turn
+/// rho's terminal UI started there and left waiting on an approval, answers
+/// it, and steers the turn. docs/testing.md has the full recipe.
 #[test]
 #[ignore = "needs a real rho daemon and a signed-in model; see docs/testing.md"]
 fn live_daemon() {
     /// A model turn with a tool call, with room for a slow provider.
     const TURN: Duration = Duration::from_secs(180);
 
-    let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
-    let target = DaemonTarget::rho(rho).expect("RHO_HOME or HOME names the rho home");
-    let mut ui = Harness::open("live", target, None, Projects::default());
+    let mut ui = Harness::open("live", live_daemon_target(), None, Projects::default());
     ui.wait_within(TURN, "the daemon", |window, _, _| {
         is_visible(window, "new-session")
     });
@@ -117,14 +135,12 @@ const BACKGROUND_TURN: Duration = Duration::from_secs(240);
 /// daemon's own turn tells the model; a message sent during that turn is
 /// taken without an error; the other process exits by itself, shows its
 /// exit status, and leaves the list once the daemon's turns end, the last
-/// in a reply. Runs as [`live_daemon`] does, through `RHO_UI_LIVE_RHO`; it takes
-/// a few minutes.
+/// in a reply. Runs as [`live_daemon`] does, in the rho home
+/// `RHO_UI_LIVE_HOME` names; it takes a few minutes.
 #[test]
 #[ignore = "needs a real rho daemon and a signed-in model; see docs/testing.md"]
 fn live_background() {
-    let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
-    let target = DaemonTarget::rho(rho).expect("RHO_HOME or HOME names the rho home");
-    let mut ui = Harness::open("live-bg", target, None, Projects::default());
+    let mut ui = Harness::open("live-bg", live_daemon_target(), None, Projects::default());
     let long = start_two_processes(&mut ui);
     stop_and_follow_the_daemons_turn(&mut ui, long);
     follow_the_exit(&mut ui);
@@ -318,9 +334,9 @@ fn labels_of(ui: &mut Harness, part: &str) -> Vec<String> {
 /// turn while the worker sleeps; when the worker's turn ends, the daemon's
 /// own turn tells the lead, with no prompt from here. It prints the
 /// entries of both turns, what the lead replied and the activity the
-/// sidebar shows, for a person to check. Runs as [`live_daemon`] does,
-/// through `RHO_UI_LIVE_RHO`, a rho with the `lead` agent, in a rho home
-/// set to `bypass`; it takes a few minutes.
+/// sidebar shows, for a person to check. Runs as [`live_daemon`] does, with
+/// a rho that has the `lead` agent, in a rho home set to `bypass`; it takes
+/// a few minutes.
 #[test]
 #[ignore = "needs a real rho daemon and a signed-in model; see docs/testing.md"]
 fn live_lead() {
@@ -329,14 +345,9 @@ fn live_lead() {
     /// included.
     const LEAD_TURN: Duration = Duration::from_mins(6);
 
-    let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
+    let target = live_daemon_target();
     let repo = std::env::var("RHO_UI_LIVE_REPO").expect("RHO_UI_LIVE_REPO names a git repository");
-    let target = DaemonTarget::rho(rho).expect("RHO_HOME or HOME names the rho home");
-    let machines = Machines {
-        rho_home: rho_ui_core::platform::rho_home(),
-        ..Machines::default()
-    };
-    let mut ui = Harness::open_on("live-lead", target, None, machines, StateDb::in_memory());
+    let mut ui = Harness::open("live-lead", target, None, Projects::default());
     ui.wait_within(LEAD_TURN, "the daemon", |window, _, _| {
         is_visible(window, "new-lead")
     });
@@ -422,7 +433,7 @@ fn live_sessions() {
 /// Stops the daemon the program it holds runs, when dropped: the test's
 /// rho home goes with it, pass or fail.
 #[cfg(unix)]
-struct StopsDaemon(std::path::PathBuf);
+struct StopsDaemon(PathBuf);
 
 #[cfg(unix)]
 impl Drop for StopsDaemon {
@@ -449,7 +460,7 @@ const SESSIONS_TURN: Duration = Duration::from_secs(120);
 /// variables, which the daemon `rho daemon start` leaves running keeps.
 /// `behavior`'s lines join the config's `[behavior]` table.
 #[cfg(unix)]
-fn fixture_daemon(root: &std::path::Path, behavior: &str) -> (DaemonTarget, std::path::PathBuf) {
+fn fixture_daemon(root: &std::path::Path, behavior: &str) -> (DaemonTarget, PathBuf) {
     let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
     let (home, workspace) = (root.join("home"), root.join("workspace"));
     std::fs::create_dir_all(&home).expect("the rho home");
