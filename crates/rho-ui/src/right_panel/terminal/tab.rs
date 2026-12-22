@@ -4,6 +4,7 @@
 //! do the same from the keyboard. The tab is named for the program in the
 //! pane that last had a click or the keyboard.
 
+use futures::future::join_all;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -15,11 +16,17 @@ use gpui_kit::{
     canvas, div, px, AnyElement, App, AppContext as _, Axis, Bounds, Context, DispatchPhase,
     Entity, EventEmitter, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement,
     MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _,
-    Subscription, WeakEntity, Window,
+    Subscription, Task, WeakEntity, Window,
 };
 
 use super::{ShellExited, TerminalPane, TerminalView};
-use crate::{machines::Place, right_panel::TerminalShortcut, workspaces::Workspaces};
+use crate::{
+    confirm::{Confirmation, Stakes},
+    machines::Place,
+    right_panel::TerminalShortcut,
+    words::listed,
+    workspaces::Workspaces,
+};
 
 /// What a pane of a terminal tab does, from its menu or a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +34,8 @@ pub(crate) enum PaneCommand {
     /// Splits the pane, a new one after it: side by side along
     /// [`Axis::Horizontal`], one above the other along [`Axis::Vertical`].
     Split(Axis),
-    /// Closes the pane, and the tab with its last pane.
+    /// Closes the pane, and the tab with its last pane, asking first if a
+    /// program runs in it ([`TerminalTab::ask_to_close`]).
     Close,
     /// Puts the keyboard in the next pane that way.
     Focus(Direction),
@@ -42,8 +50,16 @@ pub(crate) enum Direction {
     Down,
 }
 
-/// Emitted when the tab's last pane closes, so the panel closes the tab.
-pub(crate) struct Emptied;
+/// Emitted when the tab closes, by itself with its last pane or as asked, so
+/// the panel takes it away.
+pub(crate) struct Closed;
+
+/// What of a tab closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Closing {
+    Pane(PaneId),
+    Tab,
+}
 
 /// A pane, by a number the tab gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,9 +154,11 @@ pub(crate) struct TerminalTab {
     /// Whether the pointer is in the window, as GPUI keeps the last place
     /// it had there after it leaves.
     pointer_in_window: bool,
+    /// Finds out what runs before a close asks; another close replaces it.
+    closing: Task<()>,
 }
 
-impl EventEmitter<Emptied> for TerminalTab {}
+impl EventEmitter<Closed> for TerminalTab {}
 
 impl TerminalTab {
     /// A tab of one pane, with a terminal in `place`, its session's folder.
@@ -159,6 +177,7 @@ impl TerminalTab {
             active: first,
             next_id: 1,
             pointer_in_window: true,
+            closing: Task::ready(()),
         };
         let pane = this.new_pane(first, window, cx);
         this.panes.push(pane);
@@ -171,7 +190,7 @@ impl TerminalTab {
         let subscriptions = [
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.subscribe_in(&view, window, move |tab, _, _: &ShellExited, window, cx| {
-                tab.run(PaneCommand::Close, id, window, cx);
+                tab.close(Closing::Pane(id), window, cx);
             }),
         ];
         Pane {
@@ -259,21 +278,7 @@ impl TerminalTab {
                     self.activate(new, window, cx);
                 }
             }
-            PaneCommand::Close => {
-                let had_keyboard = self.has_keyboard(id, window, cx);
-                if self.layout == Layout::Pane(id) {
-                    cx.emit(Emptied);
-                } else if let Some(next) = self.layout.remove(id) {
-                    self.panes.retain(|pane| pane.id != id);
-                    // The keyboard moves on only from the closed pane, not
-                    // from wherever it was when the pointer chose the pane.
-                    if had_keyboard {
-                        self.activate(next, window, cx);
-                    } else if self.active == id {
-                        self.active = next;
-                    }
-                }
-            }
+            PaneCommand::Close => self.ask_to_close(Closing::Pane(id), window, cx),
             PaneCommand::Focus(direction) => {
                 let bounds = |pane: &Pane| pane.hitbox.as_ref().map(|hitbox| hitbox.bounds);
                 let from = self.pane(id).and_then(bounds);
@@ -285,6 +290,95 @@ impl TerminalTab {
                 if let Some(next) = from.and_then(|from| neighbor(from, direction, others)) {
                     self.activate(next, window, cx);
                 }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes `what`: at once, unless a program other than a shell may run
+    /// there ([`TerminalView::may_run`]). Then it asks the daemon again, and
+    /// the user if one does.
+    pub(crate) fn ask_to_close(
+        &mut self,
+        what: Closing,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let unsure: Vec<Entity<TerminalView>> = self
+            .panes
+            .iter()
+            .filter(|pane| what == Closing::Tab || what == Closing::Pane(pane.id))
+            .filter_map(|pane| pane.view.read(cx).terminal())
+            .filter(|terminal| terminal.read(cx).may_run())
+            .cloned()
+            .collect();
+        if unsure.is_empty() {
+            self.close(what, window, cx);
+            return;
+        }
+        let asked: Vec<_> = unsure
+            .iter()
+            .map(|terminal| terminal.update(cx, |terminal, cx| terminal.still_running(cx)))
+            .collect();
+        self.closing = cx.spawn_in(window, async move |tab, cx| {
+            let programs: Vec<SharedString> = join_all(asked).await.into_iter().flatten().collect();
+            let _ = tab.update_in(cx, |tab, window, cx| {
+                if programs.is_empty() {
+                    tab.close(what, window, cx);
+                } else {
+                    Self::confirm_close(what, &programs, window, cx);
+                }
+            });
+        });
+    }
+
+    /// Asks before closing `what`, where `programs` run; Close does it.
+    fn confirm_close(
+        what: Closing,
+        programs: &[SharedString],
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (are, them) = match programs {
+            [_] => ("is", "it"),
+            _ => ("are", "them"),
+        };
+        let tab = cx.weak_entity();
+        Confirmation {
+            icon: Lucide::SquareTerminal,
+            stakes: Stakes::Loss,
+            title: "Close this terminal?".into(),
+            consequence: format!(
+                "{} {are} still running. Closing ends {them}.",
+                listed(programs)
+            )
+            .into(),
+            confirm: "Close".into(),
+        }
+        .ask(window, cx, move |window, cx| {
+            let _ = tab.update(cx, |tab, cx| tab.close(what, window, cx));
+        });
+    }
+
+    /// Closes `what`, and the tab with its last pane. A pane that closed
+    /// since, as when its shell exited, is left at that.
+    fn close(&mut self, what: Closing, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let id = match what {
+            Closing::Pane(id) if self.layout != Layout::Pane(id) => id,
+            Closing::Pane(_) | Closing::Tab => {
+                cx.emit(Closed);
+                return;
+            }
+        };
+        let had_keyboard = self.has_keyboard(id, window, cx);
+        if let Some(next) = self.layout.remove(id) {
+            self.panes.retain(|pane| pane.id != id);
+            // The keyboard moves on only from the closed pane, not from
+            // wherever it was when the pointer chose the pane.
+            if had_keyboard {
+                self.activate(next, window, cx);
+            } else if self.active == id {
+                self.active = next;
             }
         }
         cx.notify();

@@ -226,6 +226,7 @@ fn the_list_picks_the_machine_the_inspector_shows() {
 
     inspect_machine(&mut ui, "box");
     ui.click("remove-machine-box");
+    ui.click("confirm-ok");
     ui.wait_until("box gone, and the inspector closed", |window, _, _| {
         !is_visible(window, "machine-row-box") && !is_visible(window, "machine-inspector")
     });

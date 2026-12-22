@@ -105,6 +105,7 @@ mod window_chrome;
 mod window_fit;
 #[cfg(not(target_family = "wasm"))]
 mod window_geometry;
+mod words;
 mod work;
 mod workspaces;
 mod worktrees;

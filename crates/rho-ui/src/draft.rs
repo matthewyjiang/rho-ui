@@ -709,6 +709,15 @@ impl DraftView {
         cx.notify();
     }
 
+    /// Calls off a send that hasn't gone yet, as the user discarded the
+    /// draft; the message stays in the composer.
+    pub(crate) fn call_off_send(&mut self, cx: &mut Context<'_, Self>) {
+        self.queued = None;
+        self.launching = None;
+        self.in_checkout = false;
+        cx.notify();
+    }
+
     /// The auth profile the draft session's model runs on, once known.
     fn session_auth(&self) -> Option<&str> {
         match &self.state {

@@ -17,10 +17,10 @@ use gpui_kit::{
 use rho_ui_core::{Daemon, DaemonId};
 
 use super::rows::section;
-use super::words::listed;
 use super::{list, SettingsView};
 use crate::confirm::{Confirmation, Stakes};
 use crate::machines::{KnownDaemons, MachineId};
+use crate::words::listed;
 
 /// Removing one machine everywhere, through another.
 #[derive(Clone)]

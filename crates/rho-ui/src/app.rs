@@ -59,6 +59,7 @@ mod attention;
 mod back;
 mod commands;
 mod daemon_control;
+mod discarded;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod export;
 mod jobs;
@@ -462,9 +463,21 @@ enum Pane {
 /// answer its requests and keep its sidebar row in step.
 struct OpenDraft {
     view: Entity<DraftView>,
-    /// The user left it with a message, so the sidebar lists it.
-    listed: bool,
+    standing: Standing,
     _subscriptions: [Subscription; 2],
+}
+
+/// What becomes of a draft off screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// It hasn't been left yet, and goes once it is, if empty.
+    New,
+    /// The user left it with a message, so the sidebar lists it.
+    Listed,
+    /// The user discarded it, and may still undo that ([`discarded`]). It
+    /// follows its session and its machine's connection meanwhile, so it
+    /// comes back as it was.
+    Discarded,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -562,8 +575,9 @@ pub(crate) struct RhoApp {
     /// [`Self::sync_following`]). Lookups by ID scan: the list grows only
     /// as the user opens sessions by hand.
     sessions: Vec<OpenSession>,
-    /// The draft on screen, if any, and those left with a message, the
-    /// one left last at the end. An empty draft goes once it is left.
+    /// The draft on screen, if any, those left with a message, the one
+    /// left last at the end, and those whose discard can be undone. An
+    /// empty draft goes once it is left.
     drafts: Vec<OpenDraft>,
     pane: Pane,
     limits: Option<limits::Limits>,
@@ -2190,7 +2204,7 @@ impl RhoApp {
         ];
         self.drafts.push(OpenDraft {
             view: view.clone(),
-            listed: false,
+            standing: Standing::New,
             _subscriptions: subscriptions,
         });
         if runtime != Runtime::Rho {
@@ -2241,16 +2255,6 @@ impl RhoApp {
         }
     }
 
-    /// Drops the draft `id`, with its message and session.
-    fn discard_draft(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.drafts.retain(|open| open.view.entity_id() != id);
-        if matches!(&self.pane, Pane::Draft(view) if view.entity_id() == id) {
-            self.replace_pane(Pane::Empty, window, cx);
-        } else {
-            self.sync_drafts(cx);
-        }
-    }
-
     /// The user left `draft`. With a message, it stays, listed in the
     /// sidebar as the one left last; without, it goes, and with it its
     /// session.
@@ -2258,9 +2262,12 @@ impl RhoApp {
         let Some(ix) = self.drafts.iter().position(|open| open.view == *draft) else {
             return;
         };
+        if self.drafts[ix].standing == Standing::Discarded {
+            return;
+        }
         let mut open = self.drafts.remove(ix);
         if draft.read(cx).has_message(cx) {
-            open.listed = true;
+            open.standing = Standing::Listed;
             self.drafts.push(open);
         }
     }
@@ -2276,7 +2283,7 @@ impl RhoApp {
             .drafts
             .iter()
             .rev()
-            .filter(|open| open.listed)
+            .filter(|open| open.standing == Standing::Listed)
             .map(|open| {
                 let draft = open.view.read(cx);
                 DraftRow::new(
@@ -2325,6 +2332,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.drop_discarded(machine, window, cx);
         let gone = self.drafts_on(machine, cx);
         #[cfg(not(target_family = "wasm"))]
         for draft in &gone {

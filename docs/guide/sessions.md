@@ -10,7 +10,7 @@ Sessions belong to the Rho daemon on their machine, not to Rho UI. Rho UI lists 
 - **Sessions outlive the window.** Close Rho UI mid-turn and the turn carries on. The daemon keeps running too: stop it with `rho daemon stop`, or from [Settings → About](./daemon).
 - **Every client sees the same sessions.** The sidebar lists every saved session on every machine you've added, whichever client started it, and shows when one is working or waiting on you, even if Rho's terminal UI started the turn. A session you start in Rho UI shows up in Rho's terminal UI too.
 - **Sessions you leave are let go.** Once a session you left has nothing under way, Rho UI stops following it, so the daemon can unload it and Rho's terminal UI can open it. Switching back shows it as you left it, scroll position and typed text included, while Rho UI catches up with the daemon. You can send once it has. A `ui` panel above where you were is rebuilt, which can move the scroll.
-- **Drafts last for this run.** A draft you leave with something typed waits in the sidebar until Rho UI quits.
+- **Drafts last for this run.** A draft you leave with something typed waits in the sidebar until Rho UI quits. Discarding one can be undone for a few seconds, and calls off a message in it still waiting to send.
 
 ## Conversation exports
 

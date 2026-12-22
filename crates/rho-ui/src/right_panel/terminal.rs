@@ -14,6 +14,8 @@
 //! running in the background still holds the pseudo-terminal open. A shell
 //! that couldn't start, or whose daemon connection went, leaves why in its
 //! place, with Restart; so does a machine whose rho is too old to run one.
+//! Closing one that runs a program other than a shell asks first
+//! ([`TerminalTab::ask_to_close`]).
 //!
 //! A tab is named for the program its shell runs now
 //! ([`TerminalView::program`]): the one in the shell's foreground, as the
@@ -33,9 +35,12 @@ mod program;
 mod symbols;
 mod tab;
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{ops::Range, pin::pin, sync::Arc, time::Duration};
 
-use futures::FutureExt as _;
+use futures::{
+    future::{select, Either},
+    FutureExt as _,
+};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
@@ -74,8 +79,8 @@ pub(crate) use self::symbols::add_symbols_font;
 #[cfg(test)]
 pub(crate) use self::symbols::SYMBOLS_FONT;
 use self::symbols::{IconFont, Symbol};
+pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
-pub(super) use self::tab::{Emptied, TerminalTab};
 use crate::design::TOOL;
 use crate::{folders::NoHost, machines::Place, workspaces::Workspaces};
 
@@ -442,6 +447,38 @@ impl TerminalView {
                 cx.notify();
             }
         });
+    }
+
+    /// The program other than a shell in the shell's foreground, as its
+    /// daemon last named it, which closing the terminal would end. `None`
+    /// for a daemon that names none, as one before rho 3.12 or on Windows.
+    fn running(&self) -> Option<SharedString> {
+        self.foreground
+            .clone()
+            .filter(|program| !program::is_shell(program))
+    }
+
+    /// Whether a program other than a shell may run, so closing asks the
+    /// daemon first: the last name says so, or it says a shell but may be
+    /// old, as the terminal isn't on screen to be asked about.
+    fn may_run(&self) -> bool {
+        self.running().is_some() || (self.foreground.is_some() && !self.drawn)
+    }
+
+    /// [`Self::running`], asking the daemon again first, as a terminal not
+    /// drawn keeps an old name. A daemon that takes longer than the name
+    /// may lag anyway ([`FOREGROUND_POLL`]) leaves the last one.
+    fn still_running(&self, cx: &mut Context<'_, Self>) -> Task<Option<SharedString>> {
+        let asked = self.control.foreground();
+        cx.spawn(async move |view, cx| {
+            let late = cx.background_executor().timer(FOREGROUND_POLL);
+            let program = match select(pin!(asked), pin!(late)).await {
+                Either::Left((program, _)) => program,
+                Either::Right(_) => None,
+            };
+            Self::named(&view, program, cx);
+            view.read_with(cx, |view, _| view.running()).ok().flatten()
+        })
     }
 
     /// The name of the program the shell runs now: the one in its

@@ -1,11 +1,13 @@
 //! A file of a machine's Rho as text, in a dialog over Settings, read and,
 //! where the user may change it, written whole through that machine's
 //! daemon, which checks the text before it writes it; the dialog shows why
-//! it refused. MCP & hooks' Edit file… opens the user's hooks file in one,
-//! and Agents opens an agent's definition file in one ([`super::agents`]).
+//! it refused. Closing it over unsaved edits asks first. MCP & hooks' Edit
+//! file… opens the user's hooks file in one, and Agents opens an agent's
+//! definition file in one ([`super::agents`]).
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
@@ -22,6 +24,7 @@ use rho_ui_core::agent_settings::ConfigRevision;
 
 use super::configured::form::alerted;
 use crate::configured::Outcome;
+use crate::confirm::{Confirmation, Stakes};
 
 /// The dialog's width, in rems: a hook's `command` line, or an agent's
 /// frontmatter line, without wrapping.
@@ -70,6 +73,8 @@ struct FileEditor {
     ids: &'static str,
     save: Option<Save>,
     text: Entity<TextareaState>,
+    /// The text box's text as the file was read into it.
+    opened: SharedString,
     phase: Phase,
     /// Whether the dialog closed, so a late answer doesn't close another.
     closed: bool,
@@ -89,6 +94,7 @@ impl FileDialog {
             ids,
             save,
             text: text.clone(),
+            opened: SharedString::default(),
             phase: Phase::Reading,
             closed: false,
         });
@@ -107,6 +113,7 @@ impl FileDialog {
                         let content = read.text.clone();
                         this.text
                             .update(cx, |text, cx| text.set_value(content, window, cx));
+                        this.opened = this.text.read(cx).value();
                     }
                     this.phase = phase;
                     cx.notify();
@@ -114,7 +121,7 @@ impl FileDialog {
             })
             .detach();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let (content, closing) = (view.clone(), view.downgrade());
+            let (content, closing, leaving) = (view.clone(), view.downgrade(), view.downgrade());
             // A save under way can't be cancelled: it closes the dialog
             // itself, or says why it failed there.
             let saving = matches!(view.read(cx).phase, Phase::Saving(_));
@@ -129,6 +136,12 @@ impl FileDialog {
                     format!("{title} · Read only")
                 })
                 .w(window.rem_size() * WIDTH_REMS)
+                // Escape, the × and a click outside; Cancel says it discards.
+                .on_cancel(move |_, window, cx| {
+                    leaving
+                        .update(cx, |this, cx| this.may_close(window, cx))
+                        .unwrap_or(true)
+                })
                 .on_close(move |_, _, cx| {
                     let _ = closing.update(cx, |this, _| this.closed = true);
                 })
@@ -138,6 +151,35 @@ impl FileDialog {
 }
 
 impl FileEditor {
+    /// Whether the dialog may close now: with edits not saved it asks
+    /// first, and closes once the user discards them.
+    fn may_close(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let edited =
+            matches!(self.phase, Phase::Editing(..)) && self.text.read(cx).value() != self.opened;
+        if edited {
+            let view = cx.entity().downgrade();
+            Confirmation {
+                icon: Lucide::Trash,
+                stakes: Stakes::Loss,
+                title: "Discard changes?".into(),
+                consequence: "Your edits to this file haven't been saved.".into(),
+                confirm: "Discard".into(),
+            }
+            .ask(window, cx, move |window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.close(window, cx);
+                });
+            });
+        }
+        !edited
+    }
+
+    /// Closes the dialog, which is the one on top.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.closed = true;
+        window.close_dialog(cx);
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (Some(save), Phase::Editing(read, _)) = (&self.save, &self.phase) else {
             return;
@@ -164,8 +206,7 @@ impl FileEditor {
                 match result {
                     Outcome::Done(_) if this.closed => {}
                     Outcome::Done(_) => {
-                        this.closed = true;
-                        window.close_dialog(cx);
+                        this.close(window, cx);
                     }
                     Outcome::Failed(why) => this.phase = Phase::Editing(read, Some(why)),
                 }
@@ -202,8 +243,7 @@ impl Render for FileEditor {
                         .disabled(saving)
                         .on_click(move |_, window, cx| {
                             let _ = cancel.update(cx, |this, cx| {
-                                this.closed = true;
-                                window.close_dialog(cx);
+                                this.close(window, cx);
                             });
                         }),
                 )
