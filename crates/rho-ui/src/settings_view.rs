@@ -955,7 +955,9 @@ impl Render for SettingsView {
         let pages = StyleRefinement::default()
             .bg(theme.tokens.sidebar)
             .rounded_l(theme.radius_lg)
-            // Kit makes the selected page's name medium, so all are.
+            // Kit makes the selected page's name medium, with no style for the
+            // others alone, so the whole list is; the search box is set back
+            // to normal below.
             .font_weight(FontWeight::MEDIUM);
         div()
             .id("settings-view")
