@@ -44,6 +44,7 @@ mod bypass;
 mod changes;
 mod groups;
 mod install;
+mod install_notice;
 mod model_list;
 mod panel;
 mod providers;
@@ -97,6 +98,8 @@ pub(crate) use groups::ModelGroups;
 #[cfg(test)]
 pub(crate) use install::Failure;
 pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
+use install::{InstallFocus, Offer};
+pub(crate) use install_notice::{failure_buttons, way_on, InstallNotice, Installed};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -242,6 +245,9 @@ pub(crate) struct SessionSettings {
     /// The installs of runtimes' programs, every connection's.
     installs: Entity<RuntimeInstalls>,
     _installs: Subscription,
+    /// The keyboard's places in the row that installs the runtime of the
+    /// sessions it starts.
+    started_install: InstallFocus,
     /// The panel's own focus, which tells whether one of its controls had
     /// the keyboard ([`Self::keep_keyboard`]).
     panel_focus: FocusHandle,
@@ -385,6 +391,7 @@ impl SessionSettings {
             list_again: false,
             installs,
             _installs: changed,
+            started_install: InstallFocus::new(cx),
             panel_focus: cx.focus_handle(),
             _focus_lost: cx.on_focus_lost(window, Self::keep_keyboard),
             asked_models: ModelAsk::Unasked,
@@ -450,6 +457,10 @@ impl SessionSettings {
             self.show_runtimes(listed.clone(), window, cx);
             self.ask_models(window, cx);
         }
+        let started = (self.started_controls()).and_then(StartedSessionDefaults::runtime);
+        let attempt =
+            started.and_then(|runtime| self.installs.read(cx).attempt(&self.daemon, runtime));
+        self.started_install.keep(attempt.as_ref(), window, cx);
         self.show_catalog(window, cx);
     }
 
@@ -840,15 +851,26 @@ impl SessionSettings {
     }
 
     /// What the panel shows of `started`: why the runtime it runs on can't
-    /// run here, if it can't, and the levels they can reason at.
+    /// run here, if it can't, with the install that changes that, and the
+    /// levels they can reason at.
     fn started_view(&self, started: &StartedSessionDefaults, cx: &App) -> started::Shown {
+        let info = (started.runtime()).and_then(|runtime| self.runtime_info(runtime));
         started::Shown {
             defaults: started.clone(),
-            unavailable: started
-                .runtime()
-                .and_then(|runtime| self.runtime_info(runtime))
+            unavailable: info
                 .and_then(RuntimeInfo::unavailable)
                 .map(|why| why.to_owned().into()),
+            install: info.and_then(|info| {
+                Some(started::Install {
+                    offer: Offer {
+                        runtime: info.runtime(),
+                        command: info.install()?.to_owned().into(),
+                        attempt: (self.installs.read(cx)).attempt(&self.daemon, info.runtime()),
+                    },
+                    machine: self.config.as_ref().map(|config| config.machine.clone()),
+                    focus: self.started_install.clone(),
+                })
+            }),
             levels: self.started_levels(started, cx),
         }
     }

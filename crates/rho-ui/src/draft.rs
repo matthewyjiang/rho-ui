@@ -68,7 +68,6 @@ use gpui_kit::component::{
     input::InputEvent,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -95,7 +94,10 @@ use crate::{
     projects::Projects,
     rho_settings::{Model, RhoSettings},
     session_list::{NEW_LEAD, NEW_SESSION},
-    session_settings::{Asker, NeedsBypass, Scope, SessionSettings, SettingsEvent},
+    session_settings::{
+        way_on, Asker, Availability, InstallNotice, Installed, NeedsBypass, Scope, SessionSettings,
+        SettingsEvent,
+    },
     sign_in::SignInSlot,
     title_bar::TitleBar,
     unsent::Message,
@@ -729,7 +731,12 @@ impl DraftView {
 
     /// The user can remove cards or change project picks while the new
     /// session is opening. Never dispatch the superseded selection.
-    pub(crate) fn keep_launch(&mut self, prompt: &Prompt, cx: &mut Context<'_, Self>) -> bool {
+    pub(crate) fn keep_launch(
+        &mut self,
+        prompt: &Prompt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         let composer = self.composer.read(cx);
         if composer.can_send(cx)
             && composer.prompt(cx) == *prompt
@@ -750,9 +757,8 @@ impl DraftView {
             return true;
         }
         self.launch_failed(
-            "The message or destination changed. Check it and send again."
-                .to_owned()
-                .into(),
+            "The message or destination changed. Check it and send again.".to_owned(),
+            window,
             cx,
         );
         false
@@ -760,10 +766,15 @@ impl DraftView {
 
     /// The session of its own couldn't be started; the message stays in
     /// the composer for another try.
-    pub(crate) fn launch_failed(&mut self, why: OpenFailed, cx: &mut Context<'_, Self>) {
+    pub(crate) fn launch_failed(
+        &mut self,
+        why: impl Into<OpenFailed>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.launching = None;
         let model = self.shown(cx).model;
-        self.error = Some(Trouble { why, model });
+        self.error = Some(self.trouble(why.into(), model, window, cx));
         cx.notify();
     }
 
@@ -782,6 +793,10 @@ impl DraftView {
         }
         self.launching = None;
         self.error = None;
+        // It would install over the connection that is gone.
+        if let Some(refused) = &mut self.refused {
+            refused.install = None;
+        }
         cx.notify();
     }
 
@@ -1001,10 +1016,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let trouble = Trouble {
-            why,
-            model: self.picked.model.clone(),
-        };
+        let trouble = self.trouble(why, self.picked.model.clone(), window, cx);
         let Some(runtime) = self.fallback.take() else {
             self.fail_for(trouble, cx);
             return;
@@ -1017,6 +1029,63 @@ impl DraftView {
         self.in_checkout = false;
         self.replace_session(cx);
         self.refused = Some(trouble);
+    }
+
+    /// What to say of `why` a session on the draft's runtime didn't open,
+    /// and the way on, which goes on with `model`.
+    fn trouble(
+        &self,
+        why: OpenFailed,
+        model: Option<ModelRef>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Trouble {
+        let machine = self.cwd.machine.clone();
+        let daemon = (self.rho_settings.as_ref())
+            .filter(|_| why.cause == Cause::Refused && self.runtime != Runtime::Rho)
+            .and_then(|settings| settings.read(cx).daemon(&machine));
+        let install = daemon.map(|daemon| {
+            let runtime = self.runtime;
+            let notice =
+                cx.new(|cx| InstallNotice::new("draft", runtime, machine, daemon, window, cx));
+            let subscriptions = [
+                cx.observe(&notice, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&notice, window, Self::on_installed),
+            ];
+            Install {
+                notice,
+                _subscriptions: subscriptions,
+            }
+        });
+        Trouble {
+            why,
+            model,
+            install,
+        }
+    }
+
+    /// The runtime that refused the draft's session is installed: a draft
+    /// left with no session asks for it again, which sends nothing, and says
+    /// anew what is missing still. One with a session on another runtime
+    /// keeps that, for the user to pick or send again.
+    fn on_installed(
+        &mut self,
+        notice: &Entity<InstallNotice>,
+        event: &Installed,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if notice.read(cx).has_keyboard(window, cx) {
+            window.focus(&self.focus_target(window, cx), cx);
+        }
+        if matches!(self.state, SessionState::Failed) {
+            self.retry(cx);
+        } else if event.runs {
+            for trouble in [&mut self.error, &mut self.refused] {
+                trouble.take_if(|trouble| trouble.is_told_by(notice));
+            }
+        }
+        cx.notify();
     }
 
     /// The session couldn't be opened. The text stays; Send tries again.
@@ -1367,15 +1436,30 @@ impl DraftView {
 /// Why the app couldn't open a draft's session.
 pub(crate) struct OpenFailed {
     message: String,
-    /// Set where the runtime would have opened in Bypass.
-    needs_bypass: Option<NeedsBypass>,
+    cause: Cause,
+}
+
+/// What of the failure the draft may offer a way on from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    /// The runtime would have opened in Bypass.
+    NeedsBypass(NeedsBypass),
+    /// The daemon refused for a reason it gives only in words, such as a
+    /// program that is missing.
+    Refused,
+    /// Any other, such as a lost connection.
+    Other,
 }
 
 impl From<DaemonError> for OpenFailed {
     fn from(error: DaemonError) -> Self {
+        let cause = match &error {
+            DaemonError::Refused(_) => Cause::Refused,
+            _ => NeedsBypass::of(&error).map_or(Cause::Other, Cause::NeedsBypass),
+        };
         Self {
             message: error.to_string(),
-            needs_bypass: NeedsBypass::of(&error),
+            cause,
         }
     }
 }
@@ -1384,7 +1468,7 @@ impl From<ReadError> for OpenFailed {
     fn from(error: ReadError) -> Self {
         Self {
             message: error.to_string(),
-            needs_bypass: None,
+            cause: Cause::Other,
         }
     }
 }
@@ -1393,7 +1477,7 @@ impl From<String> for OpenFailed {
     fn from(message: String) -> Self {
         Self {
             message,
-            needs_bypass: None,
+            cause: Cause::Other,
         }
     }
 }
@@ -1404,6 +1488,21 @@ struct Trouble {
     /// The model to go on with in Bypass, where `why` offers that; `None`
     /// for the runtime's default.
     model: Option<ModelRef>,
+    /// Whether installing the runtime helps, where it may.
+    install: Option<Install>,
+}
+
+/// The install that could open the draft's session.
+struct Install {
+    notice: Entity<InstallNotice>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Trouble {
+    /// Whether `notice` is this one's.
+    fn is_told_by(&self, notice: &Entity<InstallNotice>) -> bool {
+        (self.install.as_ref()).is_some_and(|install| install.notice == *notice)
+    }
 }
 
 impl From<String> for Trouble {
@@ -1411,6 +1510,7 @@ impl From<String> for Trouble {
         Self {
             why: message.into(),
             model: None,
+            install: None,
         }
     }
 }
@@ -1554,8 +1654,26 @@ impl Render for DraftView {
         .on_machine(&self.cwd.machine);
         let needs_setup = matches!(self.state, SessionState::Failed) && self.lacks_model(cx);
         let error = self.error.as_ref().map(|trouble| {
-            let bypass = (trouble.why.needs_bypass)
-                .map(|needs| Self::bypass_button(needs, trouble.model.clone(), cx));
+            let bypass = match trouble.why.cause {
+                Cause::NeedsBypass(needs) => {
+                    Some(Self::bypass_button(needs, trouble.model.clone(), cx))
+                }
+                Cause::Refused | Cause::Other => None,
+            };
+            let setup = needs_setup.then(|| {
+                Button::new("draft-open-setup")
+                    .outline()
+                    .small()
+                    .label("Open setup")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DraftEvent::OpenSetup)))
+            });
+            let beside = bypass.into_iter().chain(setup).collect();
+            let buttons = match &trouble.install {
+                Some(install) => {
+                    (install.notice.read(cx)).render(beside, Availability::Enabled, cx)
+                }
+                None => way_on(beside),
+            };
             v_flex()
                 .id("draft-error-notice")
                 .test_support()
@@ -1568,20 +1686,7 @@ impl Render for DraftView {
                     .title("Couldn't start the session")
                     .small(),
                 )
-                .children(bypass.map(|button| h_flex().justify_end().child(button)))
-                .when(needs_setup, |this| {
-                    this.child(
-                        h_flex().child(
-                            Button::new("draft-open-setup")
-                                .outline()
-                                .small()
-                                .label("Open setup")
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(DraftEvent::OpenSetup)),
-                                ),
-                        ),
-                    )
-                })
+                .children(buttons)
                 .into_any_element()
         });
         let missing =

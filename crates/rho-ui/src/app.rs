@@ -3041,7 +3041,7 @@ impl RhoApp {
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             draft.update(cx, |draft, cx| {
-                draft.launch_failed("Reconnect and send again.".to_owned().into(), cx);
+                draft.launch_failed("Reconnect and send again.".to_owned(), window, cx);
             });
             return;
         };
@@ -3098,7 +3098,9 @@ impl RhoApp {
                     .filter(|draft| {
                         this.is_current(&machine, epoch) && draft.read(cx).launching(&settings)
                     })
-                    .filter(|draft| draft.update(cx, |draft, cx| draft.keep_launch(&prompt, cx)));
+                    .filter(|draft| {
+                        draft.update(cx, |draft, cx| draft.keep_launch(&prompt, window, cx))
+                    });
                 let opened = opened.map(|(id, dir, attached)| {
                     let held = this
                         .connection_mut(&machine)
@@ -3122,12 +3124,12 @@ impl RhoApp {
                         })
                         .detach();
                         if let (Err(error), Some(draft)) = (attached, draft) {
-                            draft.update(cx, |draft, cx| draft.launch_failed(error.into(), cx));
+                            draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
                         }
                         Some(dir)
                     }
                     (Err(error), Some(draft)) => {
-                        draft.update(cx, |draft, cx| draft.launch_failed(error, cx));
+                        draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
                         None
                     }
                     (Err(_), None) => None,

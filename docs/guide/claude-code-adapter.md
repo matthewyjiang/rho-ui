@@ -4,7 +4,7 @@ title: Claude Code's adapter
 
 Rho runs Claude Code through its adapter, `claude-agent-acp`, on the session's machine. The adapter needs [Node.js](https://nodejs.org) there.
 
-**Install** in the model picker, or in [first-run setup](./getting-started#first-run), puts a copy for Rho alone, about 400 MB, in `~/.rho/runtimes/claude-agent-acp` (in `$RHO_HOME` if you set it). Your own npm packages stay as they are.
+**Install**, which Rho UI offers in the model picker, in [first-run setup](./getting-started#first-run) and wherever it says that the adapter is missing, puts a copy for Rho alone, about 400 MB, in `~/.rho/runtimes/claude-agent-acp` (in `$RHO_HOME` if you set it). Your own npm packages stay as they are.
 
 - **It isn't on your `PATH`.** To sign in to Claude Code with it, run it from its folder, in a terminal on that machine:
 

@@ -105,6 +105,7 @@ mod handoff;
 mod handoff_confirm;
 mod header_menu;
 mod history;
+mod install_notices;
 mod join;
 mod keep_place;
 mod lead_cards;

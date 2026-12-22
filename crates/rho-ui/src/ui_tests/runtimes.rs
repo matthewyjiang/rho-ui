@@ -42,7 +42,7 @@ fn wait_for_draft_on(ui: &mut Harness, runtime: Runtime, model: Option<&ModelRef
 
 /// Opens a new session's draft, and from its picker moves it to Claude
 /// Code's model `name`, found by searching for it.
-fn draft_on_claude(ui: &mut Harness, name: &str) {
+pub(super) fn draft_on_claude(ui: &mut Harness, name: &str) {
     ui.open_draft();
     ui.click("config-panel");
     ui.wait_until("the runtimes", |window, _, _| {
