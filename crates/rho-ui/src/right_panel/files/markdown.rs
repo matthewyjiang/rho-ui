@@ -66,19 +66,19 @@ struct Footnotes<'a> {
 }
 
 impl<'a> Footnotes<'a> {
-    fn collect(&mut self, node: &'a Node) {
-        let mut inside = Footnotes::default();
-        let children = node.children().into_iter().flatten();
-        match node {
+    fn collect(&mut self, tree: &'a Node) {
+        let children = tree.children().into_iter().flatten();
+        match tree {
             Node::FootnoteReference(note) => {
                 self.referenced.insert(&note.identifier);
             }
             Node::FootnoteDefinition(note) => {
                 self.defined.insert(&note.identifier);
-                children.for_each(|node| inside.collect(node));
+                let mut inside = Footnotes::default();
+                children.for_each(|child| inside.collect(child));
                 self.defined.extend(inside.defined);
             }
-            _ => children.for_each(|node| self.collect(node)),
+            _ => children.for_each(|child| self.collect(child)),
         }
     }
 }
