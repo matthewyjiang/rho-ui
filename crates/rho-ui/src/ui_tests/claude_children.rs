@@ -106,7 +106,14 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
     let modes = mode_choices(&mut ui);
     assert_eq!(
         modes,
-        ["Default", "Plan", "Supervised", "Allow edits", "Auto", "Bypass"],
+        [
+            "Default",
+            "Plan",
+            "Supervised",
+            "Allow edits",
+            "Auto",
+            "Bypass"
+        ],
         "rho's modes, not the session's own"
     );
     click_menu_item(&mut ui, "Allow edits");
