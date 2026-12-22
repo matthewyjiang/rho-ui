@@ -2,12 +2,13 @@
 //! MCP servers, hooks file, prompts and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 
-use rho_ui_core::fake_daemon::{MeshMethods, KEY_AUTH, LOGIN_AUTH, SAVED_KEY};
+use rho_ui_core::fake_daemon::{MeshMethods, OtherWriter, KEY_AUTH, LOGIN_AUTH, SAVED_KEY};
 use rho_ui_core::{agent_settings::SettingValue, ConfigTable, McpSecretKind, PluginInstallSource};
 use serde_json::json;
 
 use super::configured::{scroll_page, End};
 use super::machines::{inspect_machine, open_sync};
+use super::narrow_window::is_in_settings;
 use super::remote_machines::{socket, type_host};
 use super::*;
 
@@ -167,6 +168,21 @@ fn local_to_copy() -> FakeDaemon {
     local
 }
 
+/// Checks that the prompts of a comparison fit a window as narrow as a
+/// phone's.
+fn prompts_fit_a_phone(ui: &mut Harness) {
+    scale_window(ui, 100, (360., 740.));
+    for id in [
+        "sync-row-prompts-template:compare",
+        "sync-row-prompts-instructions",
+    ] {
+        reveal(ui, id);
+        ui.act(|window, _| assert!(is_in_settings(window, id), "{id} leaves the dialog"));
+    }
+    ui.shot("review-prompts-phone");
+    scale_window(ui, 100, (1200., 800.));
+}
+
 /// A sync writes the checked rows to the other machine: a setting that
 /// belongs to one machine starts unchecked, so its group's header shows as
 /// mixed, as do instructions that would replace box's, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
@@ -207,6 +223,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     ui.shot("review-mixed");
     reveal(&mut ui, "sync-row-prompts-template:compare");
     ui.shot("review-prompts");
+    prompts_fit_a_phone(&mut ui);
     click_revealed(&mut ui, "sync-row-settings-tools.shell");
     assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(false));
     assert_eq!(checked(&mut ui, "sync-group-settings"), Some(true));
@@ -289,8 +306,8 @@ fn a_sync_copies_to_another_machine_and_reverts() {
 
 /// A sync is of the computer it wrote to, not of the machine's entry: once
 /// the entry's host is another computer, Revert isn't offered there and a
-/// sync there doesn't join the one that stopped part way, which waits for
-/// its own computer. That is known by its daemon's ID at any host, or by
+/// sync there doesn't join the one before, whose Revert, a retried template
+/// included, waits for its own computer. That is known by its daemon's ID at any host, or by
 /// its host with a rho that names none. A revert under review goes too, and
 /// a comparison from the machine is read again.
 #[test]
@@ -351,6 +368,16 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         click_revealed(&mut ui, "sync-submit");
         wait_written(&mut ui);
         assert!(acme(&first).is_some());
+        // The rest of it lands but for a template, which Retry writes.
+        let lint = |fake: &FakeDaemon| fake.prompt_files().contains_key("lint.md");
+        first.set_other_writer(OtherWriter::Editing);
+        click_revealed(&mut ui, "sync-submit");
+        reveal(&mut ui, "sync-retry-prompts-template:lint");
+        assert!(!lint(&first));
+        first.set_other_writer(OtherWriter::None);
+        click_revealed(&mut ui, "sync-retry-prompts-template:lint");
+        ui.wait_until("the template written", |_, _, _| lint(&first));
+        wait_written(&mut ui);
         // Changed since, so the revert waits for a review.
         let small = Some(json!("acme/small"));
         first.edit_config_table(ConfigTable::ModelAliases, "fast", small);
@@ -373,7 +400,11 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         ui.wait_until("the first computer put back", |_, _, _| {
             acme(&first).is_none() && first.api_key(KEY_AUTH).as_deref() == Some(SAVED_KEY)
         });
-        assert!(acme(&second).is_some(), "the other keeps its own sync");
+        ui.wait_until("the retried template gone", |_, _, _| !lint(&first));
+        assert!(
+            acme(&second).is_some() && lint(&second),
+            "the other keeps its own sync"
+        );
 
         // From box now, whose host changes under the comparison.
         let slow = Some(json!("acme/slow"));

@@ -463,7 +463,7 @@ fn a_secret_only_the_journal_holds_outlives_later_syncs() {
             .partition(|key: &RowKey| key.id == "docs");
         target.strand_next_mcp_set();
         let plan = diff.plan(&servers);
-        let before = Snapshot::before(None, Pass::Sync, &plan, &sync_id(), 0);
+        let before = Snapshot::before(None, Pass::Sync, plan.items(), &sync_id(), 0);
         assert!(
             before.is_some_and(|it| it.is_unfinished()),
             "if rho-ui stops as it writes"
@@ -602,7 +602,7 @@ fn prompt_rows(diff: &Diff) -> Vec<(&str, Action, Option<bool>)> {
 }
 
 /// Checks every row of `diff` that can be copied, and syncs them.
-async fn sync_all(diff: &Diff, source: &Daemon, target: &Daemon) -> Written {
+async fn sync_diff(diff: &Diff, source: &Daemon, target: &Daemon) -> Written {
     let every = diff.rows().map(|row| row.key.clone()).collect();
     sync::apply(machines(source, target), diff.plan(&every), &sync_id()).await
 }
@@ -778,7 +778,7 @@ fn prompts_sync_one_by_one_and_revert() {
         edit(&target, "gone.md", Some(b"by hand"));
         edit(&target, "moved.md", None);
         edit(&target, "moved.txt", Some(b"box"));
-        let written = sync_all(&diff, &from, &to).await;
+        let written = sync_diff(&diff, &from, &to).await;
         assert!(!written.stale);
         assert_eq!(
             failed_ids(&written),
@@ -849,7 +849,7 @@ fn a_revert_finds_the_file_the_sync_wrote() {
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
         let (to, _to_events) = connect(&target).await;
-        let written = sync_all(&diffed(&from, &to).await, &from, &to).await;
+        let written = sync_all(&from, &to, &sync_id()).await;
         edit(&target, "review.txt", Some(b"since"));
         edit(&target, "moved.md", None);
         edit(&target, "moved.txt", Some(b"laptop"));
@@ -899,7 +899,7 @@ fn a_prompt_whose_write_got_no_answer_can_be_reverted() {
         let (from, _from_events) = connect(&laptop).await;
         let (to, _to_events) = connect(&target).await;
         let diff = diffed(&from, &to).await;
-        let written = unanswered(&target, sync_all(&diff, &from, &to), "laptop").await;
+        let written = unanswered(&target, sync_diff(&diff, &from, &to), "laptop").await;
         let kept = Snapshot::after(None, Pass::Sync, &written, &id, 0);
 
         let (to, _to_events) = connect(&target).await;
@@ -928,7 +928,7 @@ fn a_retry_writes_a_prompt_another_rho_was_editing() {
         let (from, _from_events) = connect(&laptop).await;
         let (to, _to_events) = connect(&target).await;
         target.set_other_writer(OtherWriter::Editing);
-        let written = sync_all(&diffed(&from, &to).await, &from, &to).await;
+        let written = sync_all(&from, &to, &sync_id()).await;
         assert_eq!(failed_ids(&written), ["instructions", "template:new"]);
         target.set_other_writer(OtherWriter::None);
         let mut kept = None;
@@ -961,7 +961,7 @@ fn a_sync_over_a_dead_connection_keeps_the_last_one() {
             while to_events.recv().await.is_some() {}
         })
         .await;
-        let written = sync_all(&diff, &from, &to).await;
+        let written = sync_diff(&diff, &from, &to).await;
         assert_eq!(failed_ids(&written), ["instructions", "template:new"]);
         assert!(!written.wrote());
     });
@@ -996,7 +996,7 @@ fn a_revert_keeps_a_hand_edit_made_between_two_passes() {
 
             write(&target, "version = 1\n# by hand\n");
             write(&laptop, "version = 1\n# second\n");
-            let written = sync_all(&diffed(&from, &to).await, &from, &to).await;
+            let written = sync_all(&from, &to, &sync_id()).await;
             assert_eq!(failed_ids(&written), Vec::<&str>::new());
             assert_eq!(text(&target), text(&laptop));
             let kept =
