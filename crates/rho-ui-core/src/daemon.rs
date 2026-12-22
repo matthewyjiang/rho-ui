@@ -93,7 +93,6 @@ mod configured;
 mod devices;
 #[cfg(local)]
 pub(crate) mod export;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod guest;
 mod history;
 mod hooks_config;
@@ -996,7 +995,6 @@ pub struct Daemon {
     browser_watches: SharedRoutes,
     /// Why the machine's last guest pack download failed, if it did; held
     /// while one runs (`guest_pack.rs`).
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
 }
 
@@ -1278,7 +1276,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
-        #[cfg(not(target_family = "wasm"))]
         guest_install: Arc::default(),
     };
     // Each event with when it happened, and a card with what it is about.

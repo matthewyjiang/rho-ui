@@ -1,12 +1,26 @@
 use std::{path::Path, sync::Arc};
 
 use gpui_kit::{
-    px, size, test::TestWindowExt as _, Bounds, Focusable as _, HeadlessAppContext, WindowBounds,
-    WindowOptions,
+    px, size, test::TestWindowExt as _, Action, App, Bounds, Focusable as _, HeadlessAppContext,
+    Window, WindowBounds, WindowOptions,
 };
 
 use super::{init, Guest, Role, Snapshot};
 use crate::guest::Line;
+
+/// The guest page is the owner's program on another path: it must have no way
+/// to the owner's sessions or links, by a key or an action.
+fn assert_no_owner_controls(window: &mut Window, cx: &mut App) {
+    assert!(!cx.has_global::<crate::session_view::GuestOrigins>());
+    let owner = |action: &dyn Action| {
+        let namespace = action.name().split("::").next();
+        ["rho_ui", "folder_chooser", "project_picker", "pull_request"].contains(&namespace.unwrap())
+    };
+    let bound = cx.key_bindings();
+    assert!(!bound.borrow().bindings().any(|key| owner(key.action())));
+    let actions = window.available_actions(cx);
+    assert!(!actions.iter().any(|action| owner(action.as_ref())));
+}
 
 /// A poll crossing a tap on Send must not consume the draft. A rejection
 /// leaves it editable, but only another tap can submit it again.
@@ -75,6 +89,7 @@ fn guest_prompt_survives_a_poll_and_rejection() {
         window.focus(&guest.read(cx).input.focus_handle(cx), cx);
         window.render_frame(cx);
         window.input("Show me an example.", cx);
+        assert_no_owner_controls(window, cx);
     })
     .expect("type in the guest composer");
     cx.run_until_parked();

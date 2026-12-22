@@ -46,18 +46,14 @@ impl SessionView {
             let menu = menu_items(menu, &view, &surfaces, dirs.clone());
             #[cfg(not(target_family = "wasm"))]
             let menu = crate::app::export::menu_item(menu, &view, cx);
-            #[cfg(not(target_family = "wasm"))]
-            let menu = {
-                let view = view.clone();
-                menu.item(
-                    PopupMenuItem::new("Share session…")
-                        .icon(Icon::new(Lucide::Share2))
-                        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            let _ = view.update(cx, |this, cx| this.open_share(window, cx));
-                        }),
-                )
-            };
-            menu
+            let view = view.clone();
+            menu.item(
+                PopupMenuItem::new("Share session…")
+                    .icon(Icon::new(Lucide::Share2))
+                    .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let _ = view.update(cx, |this, cx| this.open_share(window, cx));
+                    }),
+            )
         });
         div()
             .relative()
