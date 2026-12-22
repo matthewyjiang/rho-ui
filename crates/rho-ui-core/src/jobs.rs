@@ -84,7 +84,8 @@ impl LastTurn {
             // but not of one started through session control. The listing
             // doesn't say which turns it will continue.
             JobState::Interrupted => {
-                job.parent_address.is_some()
+                job.grant_limit.is_some()
+                    || job.parent_address.is_some()
                     || job.started_by_machine.is_some()
                     || matches!(Listed::of(job), Some(Listed::Child(_)))
             }
@@ -1057,5 +1058,14 @@ mod tests {
             let child = json!({"role": "started"});
             assert_eq!(failed(state, child), started, "a started session's {state}");
         }
+
+        // An outside agent's, through this machine's `rho mcp serve`, has no
+        // job that started it, only the limit it opened under.
+        let mut job = summary("j1", "session", "interrupted", None, &json!(null));
+        job.grant_limit = Some(
+            serde_json::from_value(json!({"depth": 1, "access": "write", "workspaces": "any"}))
+                .expect("a valid grant"),
+        );
+        assert!(LastTurn::of(&job).failed);
     }
 }

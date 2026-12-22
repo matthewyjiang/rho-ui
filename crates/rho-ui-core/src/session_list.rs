@@ -89,6 +89,8 @@ impl Activity {
 enum Attention {
     /// It waits for an answer.
     Asks,
+    /// Its turn failed since a person last saw it.
+    Failed,
     /// Its turn ended since a person last saw it.
     Done,
     /// At rest, and seen.
@@ -488,10 +490,10 @@ impl Row {
         match self.status() {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Attention::Asks,
             Some(Status::Done) => Attention::Done,
-            // Ranked as Done is, though one its starter's list keeps
-            // saying Failed of wants no more once seen.
+            // Its starter's list goes on saying Failed once it is seen, but
+            // it wants no more of the user.
             Some(Status::Failed) if self.ended == (Ended::Failed { unseen: true }) => {
-                Attention::Done
+                Attention::Failed
             }
             Some(
                 Status::Working(_)
@@ -1362,16 +1364,14 @@ impl SessionList {
         let pressing = |attention: Attention| {
             leads
                 .iter()
-                .filter(move |(_, marks)| marks.attention == attention)
+                .filter(|(_, marks)| marks.attention == attention)
+                .count()
         };
-        let failed = pressing(Attention::Done)
-            .filter(|&&(ix, _)| self.rows[ix].status() == Some(Status::Failed))
-            .count();
         items.push(Item::Leads(LeadsLine {
             count: leads.len(),
-            waiting: pressing(Attention::Asks).count(),
-            failed,
-            done: pressing(Attention::Done).count() - failed,
+            waiting: pressing(Attention::Asks),
+            failed: pressing(Attention::Failed),
+            done: pressing(Attention::Done),
             fold,
         }));
         for (ix, _) in leads {
@@ -1740,11 +1740,11 @@ pub struct Busy {
 impl Busy {
     /// Counts `row`'s session.
     fn add(&mut self, row: &Row) {
-        let unseen = row.ended == (Ended::Failed { unseen: true });
+        let failed = row.attention() == Attention::Failed;
+        if failed && row.shelf == Shelf::Active && !row.away() {
+            self.failed += 1;
+        }
         match row.activity {
-            Activity::Idle if unseen && row.shelf == Shelf::Active && !row.away() => {
-                self.failed += 1;
-            }
             Activity::Waiting(_) => self.waiting += 1,
             // One that waits for a slot works as soon as it has one, and
             // one that asks its starter works once it answers.

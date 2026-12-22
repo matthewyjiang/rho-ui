@@ -347,7 +347,7 @@ mod tests {
     }
 
     /// A burst is one notification: it opens the first session that needs
-    /// the user, whatever came first.
+    /// the user, else the first that failed, whatever came first.
     #[test]
     fn a_burst_opens_the_first_that_needs_the_user() {
         let called = |row: &str, call| Called {
@@ -364,6 +364,12 @@ mod tests {
         ])
         .expect("one for the burst");
         assert_eq!(burst.tag, "session-box-b");
+        let ended = notification(vec![
+            called("session-local-a", Call::Done),
+            called("session-local-d", Call::Failed),
+        ])
+        .expect("one for the burst");
+        assert_eq!(ended.tag, "session-local-d");
         assert_eq!(notification(Vec::new()), None);
     }
 }

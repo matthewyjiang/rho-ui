@@ -9,7 +9,7 @@ use crate::{Kind, SessionKey};
 
 use super::{
     shelf::{self, Shelf},
-    Activity, Attention, Item, Row, SessionList, Status,
+    Activity, Attention, Item, Row, SessionList,
 };
 
 /// Sort keys for a session, alone or representing its family.
@@ -88,9 +88,8 @@ impl Agents {
                 self.counts.waiting += 1;
                 self.only_request = (self.counts.waiting == 1).then(|| row.id.clone());
             }
-            Attention::Done if row.away() => {}
-            Attention::Done if row.status() == Some(Status::Failed) => self.counts.failed += 1,
-            Attention::Done => self.counts.done += 1,
+            Attention::Failed if !row.away() => self.counts.failed += 1,
+            Attention::Done if !row.away() => self.counts.done += 1,
             Attention::Runs
                 if matches!(
                     row.activity,
@@ -99,7 +98,7 @@ impl Agents {
             {
                 self.counts.working += 1;
             }
-            Attention::Rests | Attention::Runs => {}
+            Attention::Failed | Attention::Done | Attention::Rests | Attention::Runs => {}
         }
     }
 }
@@ -177,12 +176,12 @@ impl Row {
     }
 
     /// What a lead's tree counts of a session. A lead reads its sessions'
-    /// results itself, so one of those that is Done rests there. Its own
-    /// row still says Done. What ranks a lead is narrower: see
+    /// results itself, so one of those that is Done or failed rests there.
+    /// Its own row still says so. What ranks a lead is narrower: see
     /// [`Families::marks`].
     pub(super) fn attention_under(&self, starter: Kind) -> Attention {
         match (starter, self.attention()) {
-            (Kind::Lead, Attention::Done) => Attention::Rests,
+            (Kind::Lead, Attention::Failed | Attention::Done) => Attention::Rests,
             (_, attention) => attention,
         }
     }
