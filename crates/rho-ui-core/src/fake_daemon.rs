@@ -527,7 +527,7 @@ pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSecti
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
 use runtimes::ClaudeAdapter;
-pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, Leads, RuntimeMethods};
+pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
 pub use secrets::StoredSecretCopies;
 use service::Fake;
@@ -820,8 +820,6 @@ pub struct Script {
     /// Whether a client can choose the runtime of the sessions a session
     /// starts, or only their model, on rho's own loop.
     pub started_runtimes: StartedRuntimes,
-    /// Whether a lead can run on Claude Code.
-    pub leads: Leads,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
     /// Whether rho's cap on concurrent agents can be turned off, or the
@@ -4222,7 +4220,6 @@ struct State {
     agent_logins: runtime_logins::FakeAgentLogins,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
-    leads: Leads,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
     /// The runtime the latest `rho/session/new` named, if it named one.
@@ -4480,7 +4477,6 @@ impl State {
             claude_adapter: script.claude_code.adapter(),
             agent_logins: runtime_logins::FakeAgentLogins::default(),
             started_runtimes: script.started_runtimes,
-            leads: script.leads,
             runtime_lists: 0,
             asked_runtime: None,
             subagent_engine: None,

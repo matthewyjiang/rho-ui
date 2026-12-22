@@ -1043,7 +1043,6 @@ impl DraftView {
         // The daemon may refuse a setting the message was to run with.
         let differs = self.queued.is_some()
             && (self.restored_settings()).is_some_and(|kept| !kept.fits(session.options()));
-        // A lead runs as rho's lead agent, on rho's own loop.
         let scope = match self.kind {
             Kind::Session => Scope::Draft,
             Kind::Lead => Scope::Lead,

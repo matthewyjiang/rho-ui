@@ -3,9 +3,7 @@
 //! lost its conversation. `runtimes.rs` and `setup_agents.rs` keep a lead on
 //! a Rho that runs leads on its own loop alone.
 
-use rho_ui_core::fake_daemon::{
-    runtimes::LOST_PROMPT, ClaudeCode, FakeInstall, Leads, RuntimeMethods,
-};
+use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, ClaudeCode, FakeInstall, RuntimeMethods};
 use rho_ui_core::{Runtime, LEAD_AGENT};
 
 use super::onboarding::{next, unset};
@@ -18,7 +16,6 @@ const OPUS: &str = "model-claude-code/opus";
 fn on_claude_code() -> Script {
     Script {
         runtimes: RuntimeMethods::ClaudeDelegates,
-        leads: Leads::OnClaudeCode,
         ..Script::default()
     }
 }
@@ -166,7 +163,6 @@ fn a_lead_starts_on_the_agent_of_the_setup() {
     let rho_home = tempfile::tempdir().expect("a rho home");
     let daemon = FakeDaemon::start(Script {
         runtimes: RuntimeMethods::ClaudeDelegates,
-        leads: Leads::OnClaudeCode,
         claude_code: ClaudeCode::Installed,
         ..unset()
     });
@@ -344,4 +340,32 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
     assert_eq!(ui.fake().engine(&id), Some(Runtime::ClaudeCode));
     assert_eq!(ui.fake().cwd(&id), Some(folder));
     assert_eq!(ui.fake().added_dirs(&id), Some(projects.to_vec()));
+}
+
+/// Child Sessions set back to Default in a lead's draft on Claude Code stays
+/// Default in the lead sent, which Rho opens with Claude Code chosen.
+#[test]
+fn a_lead_starts_with_its_drafts_choice_for_child_sessions() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(on_claude_code());
+    let mut ui = open_at(
+        "claude-lead-children",
+        daemon,
+        rho_home.path(),
+        Machines::default(),
+    );
+    new_lead(&mut ui);
+    pick_opus(&mut ui, &MachineId::local());
+    ui.click("config-panel");
+    ui.click("config-scope-started");
+    ui.wait_until("Default", |window, _, _| {
+        is_usable(window, "model-started-default")
+    });
+    ui.click("model-started-default");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.send("Fix the parser!");
+    ui.wait_for_session("the lead, its choice Default", |session| {
+        session.agent() == Some(LEAD_AGENT)
+            && session.started_session_defaults() == Some(&StartedSessionDefaults::default())
+    });
 }

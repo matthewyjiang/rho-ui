@@ -210,6 +210,18 @@ enum RuntimeList {
     Listed(Listed),
 }
 
+/// Where a new lead can run on the daemon, which a lead's draft offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeadsRunOn {
+    /// The daemon runs agents on Claude Code, and hasn't said whether the
+    /// lead is one.
+    Unread,
+    /// rho's own loop alone.
+    Rho,
+    /// Claude Code too.
+    ClaudeCode,
+}
+
 /// The settings controls for one session, shared by its session view or draft.
 pub(crate) struct SessionSettings {
     daemon: Daemon,
@@ -237,6 +249,9 @@ pub(crate) struct SessionSettings {
     scope: Scope,
     /// The runtimes the daemon listed, with rho's own models.
     runtimes: RuntimeList,
+    /// Those of them a lead's draft offers.
+    leads: LeadsRunOn,
+    leads_task: Option<Task<()>>,
     /// The models they list, which a handoff's notice names its sides by
     /// ([`Self::listed_names`]): read again only with them.
     listed_names: Rc<[ModelChoice]>,
@@ -377,6 +392,11 @@ impl SessionSettings {
     ) -> Self {
         let installs = RuntimeInstalls::shared(cx);
         let changed = cx.subscribe_in(&installs, window, Self::on_install_changed);
+        let leads = if daemon.info().runs_agents_on_runtimes() {
+            LeadsRunOn::Unread
+        } else {
+            LeadsRunOn::Rho
+        };
         let mut settings = Self {
             daemon,
             session,
@@ -389,6 +409,8 @@ impl SessionSettings {
             models: None,
             scope,
             runtimes: RuntimeList::Listing,
+            leads,
+            leads_task: None,
             listed_names: Rc::from([]),
             runtimes_task: None,
             list_again: false,
@@ -416,6 +438,9 @@ impl SessionSettings {
         };
         settings.sync(options, window, cx);
         settings.list_runtimes(window, cx);
+        if scope == Scope::Lead && leads == LeadsRunOn::Unread {
+            settings.read_leads(window, cx);
+        }
         settings
     }
 
@@ -423,8 +448,7 @@ impl SessionSettings {
     /// grouped by runtime. A daemon before rho 3.10 lists none, and the
     /// picker keeps the session's own models alone; a first list that
     /// fails does too until the panel opens again, and a later one keeps
-    /// the runtimes listed before. A lead lists them for the sessions it
-    /// starts alone.
+    /// the runtimes listed before.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let daemon = self.daemon.clone();
         self.list_again = false;
@@ -486,6 +510,23 @@ impl SessionSettings {
                 agent_sign_in::open(&auths, &machine, runtime, window, cx);
             });
         }
+    }
+
+    /// Asks the daemon whether a new lead can run on Claude Code, for a
+    /// lead's draft.
+    fn read_leads(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let daemon = self.daemon.clone();
+        self.leads_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let leads = if daemon.leads_run_on_claude_code().await {
+                LeadsRunOn::ClaudeCode
+            } else {
+                LeadsRunOn::Rho
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.leads = leads;
+                this.show_catalog(window, cx);
+            });
+        }));
     }
 
     /// Shows an install on the session's connection as it stands now, and
@@ -648,7 +689,7 @@ impl SessionSettings {
         let kind = agent.map_or(Kind::Session, Kind::of);
         if self.kind != kind {
             self.kind = kind;
-            // A lead switches to no other runtime.
+            // An open lead switches to no other runtime.
             self.show_catalog(window, cx);
             self.ask_models(window, cx);
         }
@@ -991,13 +1032,18 @@ impl SessionSettings {
 
     /// What the picker does with a runtime other than the session's: a
     /// draft's opens again on it; an open session switches to it where its
-    /// engine can, but a lead, whose agent runs on rho's loop alone.
+    /// engine can, but a lead, which would be one no longer.
     fn others(&self) -> Others {
         let switches = self.engine.unavailable(Capability::SwitchRuntime).is_none();
         match self.scope {
-            Scope::Draft => Others::Reopen,
-            Scope::Lead => Others::Fixed(Fixed::Lead),
-            Scope::Session if self.kind == Kind::Lead => Others::Fixed(Fixed::Lead),
+            Scope::Draft | Scope::Lead => Others::Reopen,
+            Scope::Session if self.kind == Kind::Lead => {
+                Others::Fixed(if self.daemon.info().runs_agents_on_runtimes() {
+                    Fixed::NewSessionsOnly
+                } else {
+                    Fixed::Lead
+                })
+            }
             Scope::Session if switches => Others::Switch(match self.asked_models {
                 ModelAsk::Unasked | ModelAsk::Asking { .. } => Probe::Asking,
                 ModelAsk::Asked => Probe::Failed,
@@ -1040,9 +1086,8 @@ impl SessionSettings {
             },
             None => Target::Session,
         };
-        // A lead runs on rho's loop alone: its own list is rho's models.
         let runtimes = match (self.scope, &target) {
-            (Scope::Lead, Target::Session) => Listing::None,
+            (Scope::Lead, Target::Session) => self.for_a_lead(runtimes),
             _ => runtimes,
         };
         Some(Catalog {
@@ -1055,6 +1100,22 @@ impl SessionSettings {
             providers: ProviderNames(self.provider_entries().to_vec()),
             availability: self.allowed,
         })
+    }
+
+    /// Of `runtimes`, those a new lead can run on: rho's loop, and Claude
+    /// Code where the daemon says so. With rho's loop alone, its models need
+    /// no heading.
+    fn for_a_lead(&self, runtimes: Listing) -> Listing {
+        match (self.leads, runtimes) {
+            (LeadsRunOn::Rho, _) => Listing::None,
+            (LeadsRunOn::Unread, _) => Listing::Loading,
+            (LeadsRunOn::ClaudeCode, Listing::Listed(mut runtimes)) => {
+                (runtimes.listed)
+                    .retain(|info| matches!(info.runtime(), Runtime::Rho | Runtime::ClaudeCode));
+                Listing::Listed(runtimes)
+            }
+            (LeadsRunOn::ClaudeCode, runtimes) => runtimes,
+        }
     }
 
     /// Makes the picker list what [`Self::catalog`] says.

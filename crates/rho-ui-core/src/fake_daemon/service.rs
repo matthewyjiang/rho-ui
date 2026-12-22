@@ -86,7 +86,7 @@ use super::{
     host::HostMethods,
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
-    runtimes::{self, Antigravity, Leads, RuntimeMethods},
+    runtimes::{self, Antigravity, RuntimeMethods},
     secrets::StoredSecretCopies,
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
@@ -1286,7 +1286,7 @@ impl Service for Fake {
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
-        if state.leads != Leads::OnRho {
+        if state.runtimes == RuntimeMethods::ClaudeDelegates {
             features.insert(DaemonFeature::AgentRuntimes);
         }
         features.insert(DaemonFeature::StartedSessionReasoning);
@@ -1410,7 +1410,7 @@ impl Service for Fake {
             | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
                 query.params.agent.as_deref(),
-                state.leads,
+                &state.agents.runtimes_of(crate::LEAD_AGENT),
                 state.antigravity,
                 state.claude_missing(&query.params.environment),
             )?,
