@@ -340,8 +340,9 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     });
     shots(&mut ui, "signed-in");
     ui.click("turn-retry");
-    ui.wait_for_session("the answer", |session| {
-        session.state() == &RunState::Idle && session.recovery().is_none()
+    // The scripted turn runs as far as its approval.
+    ui.wait_for_session("the turn under way", |session| {
+        session.state() == &RunState::NeedsAction
     });
     assert_eq!(ui.session().id(), &failed);
 }

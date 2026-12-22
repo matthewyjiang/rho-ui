@@ -110,7 +110,7 @@ impl AgentSignIn {
     ) -> Self {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
         let subscriptions = [
-            cx.observe(auths, Self::on_change),
+            cx.observe(auths, |this, _, cx| this.on_change(cx)),
             cx.subscribe_in(auths, window, Self::on_auths),
             cx.subscribe_in(&code, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
@@ -161,8 +161,8 @@ impl AgentSignIn {
 
     /// What is known of the agent changed: the user's own Check again may
     /// find it signed in. A check of Rho UI's own ends nothing.
-    fn on_change(&mut self, auths: Entity<Auths>, cx: &mut Context<'_, Self>) {
-        let auths = auths.read(cx);
+    fn on_change(&mut self, cx: &mut Context<'_, Self>) {
+        let auths = self.auths.read(cx);
         let (machine, runtime) = (&self.machine, self.runtime);
         if self.asked
             && !auths.is_checking(machine, runtime)
