@@ -176,12 +176,6 @@ impl SessionView {
                 .on_close(move |_, _, cx| {
                     closing.update(cx, |form, _| form.panel = Panel::Invalidated);
                 })
-                // Kit's dialog takes Enter to confirm and close. Pass it on to
-                // the focused control instead, so Enter on Revoke revokes.
-                .on_ok(|_, _, cx| {
-                    cx.propagate();
-                    false
-                })
                 .entrance(DialogEntrance::Fade)
                 .centered()
                 .title(title.clone())
