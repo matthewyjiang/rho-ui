@@ -116,14 +116,8 @@ pub(crate) const LEAD_ICON: Lucide = Lucide::Network;
 const LINE_REMS: f32 = 1.;
 /// The title line, a little taller for its larger text.
 const TITLE_REMS: f32 = 1.375;
-/// Inside the highlight, above and below the lines.
-const PAD_REMS: f32 = 0.625;
 /// Outside the highlight, so neighbours' highlights don't touch.
 const GUTTER_REMS: f32 = 0.0625;
-
-/// A draft keeps room for all three lines.
-const ROW_REMS: f32 =
-    2. * LINE_REMS + TITLE_REMS + 2. * space::PART.0 + 2. * PAD_REMS + 2. * GUTTER_REMS;
 
 /// Inside a one-line shelved row's highlight, above and below its title.
 const SHELVED_PAD_REMS: f32 = 0.5;
@@ -150,6 +144,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
+mod clones;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
 pub(crate) use elsewhere::origin_tag;
@@ -162,6 +157,7 @@ pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
 
 pub(crate) use filter::SavedFilter;
+use inbox::Lines;
 use keys::RowId;
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
@@ -171,7 +167,7 @@ use rail::{toggle_button, Layout};
 impl SidebarView {
     fn item_rems(&self, item: Item, cx: &App) -> f32 {
         match item {
-            Item::Draft(_) => ROW_REMS,
+            Item::Draft(ix) => self.draft_layout(self.list.draft_at(ix), cx).height().0,
             Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
             Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
             Item::Header(_) | Item::Section(_) => HEADER_REMS,
@@ -323,6 +319,9 @@ pub(crate) enum SidebarEvent {
     NewLead,
     /// Show a listed draft.
     OpenDraft(EntityId),
+    /// Show the project window with the clone that this project picker
+    /// started.
+    OpenClone(EntityId),
     /// Drop a listed draft, message and all.
     DiscardDraft(EntityId),
     /// Delete a saved session; the user has confirmed.
@@ -381,6 +380,9 @@ struct Hover {
 struct Renaming {
     id: SessionKey,
     input: Entity<InputState>,
+    /// Its title failed to save, so the box opened again, without the
+    /// keyboard, and waits for the user to take it up.
+    unsaved: bool,
     /// What had the keyboard before the menu that started it, which gets
     /// it back once the box is done with.
     back: FocusHandle,
@@ -469,7 +471,9 @@ pub(crate) struct SidebarView {
     hover: Option<Hover>,
     /// The draft row under the mouse, which offers Discard.
     draft_hover: Option<EntityId>,
-    renaming: Option<Renaming>,
+    /// The box with the keyboard, if any, and those whose titles failed to
+    /// save.
+    renames: Vec<Renaming>,
     /// The row or header the mouse is down on.
     pressed: Option<press::Pressed>,
     search: Entity<InputState>,
@@ -609,7 +613,7 @@ impl SidebarView {
             limits_open: false,
             hover: None,
             draft_hover: None,
-            renaming: None,
+            renames: Vec::new(),
             pressed: None,
             search,
             cursor,
@@ -745,6 +749,7 @@ impl SidebarView {
     /// Drops everything of `machine`, gone from the settings.
     pub(crate) fn remove_machine(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         self.list.remove_machine(machine);
+        (self.renames).retain(|renaming| renaming.id.machine != *machine);
         self.prune_filter(|filter| filter.forget_machine(machine));
         self.rebuild(cx);
     }
@@ -883,6 +888,7 @@ impl SidebarView {
     /// Drops a session that was deleted.
     pub(crate) fn remove(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
         self.list.remove(id);
+        self.take_rename(id);
         self.rebuild(cx);
     }
 
@@ -1280,48 +1286,113 @@ impl SidebarView {
         let Some(row) = self.list.row(id) else {
             return;
         };
-        let title = row.title.clone().unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
-        input.update(cx, |input, cx| {
-            input.select_all(window, cx);
-            input.focus(window, cx);
-        });
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    this.leave_rename(window, cx);
-                    this.finish_rename(cx);
-                }
-                InputEvent::Blur => this.finish_rename(cx),
-                InputEvent::Change | InputEvent::Focus => {}
+        let title = row.title.as_ref().map(SharedString::from);
+        // One whose title failed to save goes on with that title.
+        if let Some(waiting) = self.renaming_mut(id) {
+            waiting.back = back;
+        } else {
+            self.add_rename(id, title.unwrap_or_default(), back, window, cx);
+        }
+        if let Some(input) = self.renaming_mut(id).map(|renaming| renaming.input.clone()) {
+            input.update(cx, |input, cx| {
+                input.select_all(window, cx);
+                input.focus(window, cx);
             });
-        self.renaming = Some(Renaming {
-            id: id.clone(),
-            input,
-            back,
-            _subscription: subscription,
-        });
+        }
         cx.notify();
     }
 
-    /// Gives the keyboard back to what had it before the rename.
-    fn leave_rename(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(renaming) = &self.renaming {
+    /// Opens the box on session `id` again with `title`, which failed to
+    /// save, unless the user has one open there. It takes no keyboard: the
+    /// user may type elsewhere by now.
+    pub(crate) fn rename_failed(
+        &mut self,
+        id: &SessionKey,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.list.row(id).is_none() {
+            return;
+        }
+        if let Some(open) = self.renaming_mut(id) {
+            // One the user hasn't taken up holds the last title typed.
+            let input = open.input.clone();
+            if open.unsaved && !input.focus_handle(cx).is_focused(window) {
+                input.update(cx, |input, cx| input.set_value(title, window, cx));
+            }
+            return;
+        }
+        let list = self.cursor.focus_handle().clone();
+        self.add_rename(id, title, list, window, cx).unsaved = true;
+        cx.notify();
+    }
+
+    fn add_rename(
+        &mut self,
+        id: &SessionKey,
+        title: SharedString,
+        back: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> &mut Renaming {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let renamed = id.clone();
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.leave_rename(&renamed, window, cx);
+                        this.finish_rename(&renamed, cx);
+                    }
+                    InputEvent::Blur => this.finish_rename(&renamed, cx),
+                    InputEvent::Change | InputEvent::Focus => {}
+                },
+            );
+        self.renames.push_mut(Renaming {
+            id: id.clone(),
+            input,
+            unsaved: false,
+            back,
+            _subscription: subscription,
+        })
+    }
+
+    fn renaming_mut(&mut self, id: &SessionKey) -> Option<&mut Renaming> {
+        self.renames.iter_mut().find(|renaming| renaming.id == *id)
+    }
+
+    /// Closes session `id`'s box, and hands it over.
+    fn take_rename(&mut self, id: &SessionKey) -> Option<Renaming> {
+        let ix = self
+            .renames
+            .iter()
+            .position(|renaming| renaming.id == *id)?;
+        Some(self.renames.remove(ix))
+    }
+
+    /// Gives the keyboard back to what had it before session `id`'s rename.
+    fn leave_rename(&mut self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(renaming) = self.renaming_mut(id) {
             window.focus(&renaming.back, cx);
         }
     }
 
-    /// Shows the edited title and asks the app to save it, unless it is
-    /// blank or unchanged.
-    fn finish_rename(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(renaming) = self.renaming.take() else {
+    /// Shows the title edited for session `id` and asks the app to save it,
+    /// unless it is blank or unchanged.
+    fn finish_rename(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        let Some(renaming) = self.take_rename(id) else {
             return;
         };
         let title: SharedString = renaming.input.read(cx).value().trim().to_owned().into();
-        let changed = self
-            .list
-            .row(&renaming.id)
-            .is_some_and(|row| row.title.as_deref() != Some(&*title));
+        // The row may still show the title that failed to save.
+        let changed = renaming.unsaved
+            || self
+                .list
+                .row(&renaming.id)
+                .is_some_and(|row| row.title.as_deref() != Some(&*title));
         if !title.is_empty() && changed {
             // Shown at once only when the daemon can take it; otherwise the
             // app says the machine isn't connected and the title stays.
@@ -1341,33 +1412,40 @@ impl SidebarView {
         cx.notify();
     }
 
-    fn cancel_rename(&mut self, cx: &mut Context<'_, Self>) {
-        if self.renaming.take().is_some() {
+    fn cancel_rename(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        if self.take_rename(id).is_some() {
             cx.notify();
         }
     }
 
     /// The text box in place of `row`'s title, while it is being renamed.
     fn rename_box(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let renaming = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.id == row.id)?;
+        let renaming = (self.renames.iter()).find(|renaming| renaming.id == row.id)?;
+        let (left, cancelled) = (row.id.clone(), row.id.clone());
+        let input = renaming.input.downgrade();
         Some(
             div()
+                .id(SharedString::from(format!("{}-rename", row.element_id)))
+                .test_support()
                 .flex_1()
                 .min_w_0()
                 // A click in the box must not also open the session.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                // The buttons and the list take no focus from the box.
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                    this.leave_rename(window, cx);
-                    this.finish_rename(cx);
+                // The buttons and the list take no focus from the box. One
+                // that waits for the user has none to lose, and stays.
+                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                    let has_keyboard = input
+                        .upgrade()
+                        .is_some_and(|input| input.focus_handle(cx).is_focused(window));
+                    if has_keyboard {
+                        this.leave_rename(&left, window, cx);
+                        this.finish_rename(&left, cx);
+                    }
                 }))
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        this.leave_rename(window, cx);
-                        this.cancel_rename(cx);
+                        this.leave_rename(&cancelled, window, cx);
+                        this.cancel_rename(&cancelled, cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -1557,8 +1635,9 @@ impl SidebarView {
         session_projects(kind, own, added, Some(self.projects.read(cx)))
     }
 
-    /// A draft, laid out as an active session: workspace, Draft or on
-    /// hover Discard, the first line of its message, and branch. A click
+    /// A draft, laid out as an active session ([`Self::render_row`]): the
+    /// first line of its message, with Discard on hover, then its projects,
+    /// branch and machine, and Draft where a session's activity is. A click
     /// shows it again; its menu discards it.
     fn render_draft(
         &self,
@@ -1575,7 +1654,7 @@ impl SidebarView {
             active: self.is_draft_active(id),
             hovered: self.draft_hover == Some(id),
         };
-        let right = if state.hovered {
+        let discard = state.hovered.then(|| {
             Button::new("discard-draft")
                 .ghost()
                 .tab_stop(false)
@@ -1585,13 +1664,31 @@ impl SidebarView {
                 .tooltip("Discard draft")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::DiscardDraft(id))))
-                .into_any_element()
-        } else {
-            div()
-                .flex_shrink_0()
-                .text_color(theme.muted_foreground)
-                .child("Draft")
-                .into_any_element()
+        });
+        let place = inbox::project_names(&draft.element_id, projects, surface(state, theme));
+        let branch = workspace
+            .and_then(|workspace| workspace.branch.clone())
+            .map(inbox::branch_mark);
+        let machine = machine
+            .filter(|_| !draft.cwd.machine.is_local())
+            .map(|tag| {
+                let id = format!("{}-machine", draft.element_id).into();
+                tag.element(id, Some(rems(MACHINE_LABEL_REMS)), theme)
+            });
+        let line = || inbox::meta_line(theme);
+        let says = div().flex_shrink_0().child("Draft");
+        let lines = self.draft_layout(draft, cx);
+        let under = match lines {
+            Lines::Compact => vec![line()
+                .child(place)
+                .children(branch)
+                .children(machine)
+                .child(div().flex_1())
+                .child(says)],
+            Lines::Detail => vec![
+                line().child(place).child(div().flex_1()).child(says),
+                line().children(branch).children(machine),
+            ],
         };
         let title = SharedString::from(draft.title());
         let view = cx.weak_entity();
@@ -1600,19 +1697,13 @@ impl SidebarView {
             .test_support()
             .aria_label(title.clone())
             .gap(space::PART)
-            .py(rems(PAD_REMS))
+            .py(space::SIBLING)
             .child(
-                project_line(&draft.element_id, projects, surface(state, theme), theme)
-                    .child(right),
+                title_line(&draft.element_id, title, draft.runtime, cx)
+                    .child(div().flex_1())
+                    .children(discard),
             )
-            .child(title_line(&draft.element_id, title, draft.runtime, cx))
-            .child(branch_line(
-                workspace.and_then(|workspace| workspace.branch.clone()),
-                None,
-                None,
-                machine.map(|tag| (format!("{}-machine", draft.element_id).into(), tag)),
-                theme,
-            ))
+            .children(under)
             .map(|this| self.cursor.mark(this, &RowId::Draft(draft.id), cx))
             .size_full()
             .px_2()
@@ -1642,7 +1733,7 @@ impl SidebarView {
                 )
             });
         div()
-            .h(rems(ROW_REMS))
+            .h(lines.height())
             .px_2()
             .py(rems(GUTTER_REMS))
             .child(inner)
@@ -2279,8 +2370,8 @@ impl SidebarView {
     }
 
     /// What isn't right with each machine, then why any remote machine's
-    /// repositories couldn't be read, then what each rho needs, then
-    /// Settings and Limits.
+    /// repositories couldn't be read, then what each rho needs, then the
+    /// clones that run, then Settings and Limits.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let machines = self.machines.read(cx);
@@ -2330,6 +2421,7 @@ impl SidebarView {
             .children(troubles)
             .children(offers)
             .children(entry)
+            .children(self.render_clones(window, cx))
             .child(
                 // The toggle's inset, so Settings stays put in the rail.
                 h_flex()
@@ -2862,35 +2954,6 @@ fn title_line(
                 .child(title),
         )
         .children(logos::runtime_mark(element_id, runtime, Size::XSmall, cx))
-}
-
-/// The branch, when the workspace is a git repository, then the session's
-/// `pr` mark and the tag that says where it came from (`origin`), and at
-/// the right the machine's tag, when there is more than one machine, as
-/// its element ID and its tag.
-fn branch_line(
-    branch: Option<SharedString>,
-    pr: Option<AnyElement>,
-    origin: Option<AnyElement>,
-    machine: Option<(SharedString, MachineTag)>,
-    theme: &Theme,
-) -> gpui_kit::Div {
-    h_flex()
-        .h(rems(LINE_REMS))
-        .gap_1()
-        .min_w_0()
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .when_some(branch, |this, branch| {
-            this.child(Icon::new(Lucide::GitBranch).xsmall().flex_shrink_0())
-                .child(div().min_w_0().truncate().child(branch))
-        })
-        .children(pr)
-        .children(origin)
-        .child(div().flex_1())
-        .when_some(machine, |this, (id, tag)| {
-            this.child(tag.element(id, Some(rems(MACHINE_LABEL_REMS)), theme))
-        })
 }
 
 /// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the

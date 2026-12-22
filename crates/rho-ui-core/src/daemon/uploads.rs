@@ -4,13 +4,16 @@
 use std::{
     fmt,
     future::Future,
+    path::Path,
     sync::{Arc, Weak},
 };
 
+#[cfg(not(target_family = "wasm"))]
+use rho_protocol::UploadError;
 use rho_protocol::{
-    methods::{self, SessionPromptSentParams, UploadLimit},
+    methods::{self, SessionPromptSentParams, UploadBudget, UploadLimit},
     Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptParams,
-    SessionSteerParams, SessionSteerQuery, UploadError, UploadSource as _,
+    SessionSteerParams, SessionSteerQuery,
 };
 
 use super::{Daemon, DaemonInfo, PromptKey, SessionId};
@@ -34,6 +37,13 @@ pub struct UploadProgress {
     pub acknowledged: u64,
 }
 
+/// The extension the daemon keeps on an uploaded file: only a plain one.
+pub(crate) fn upload_extension(name: &Path) -> Option<String> {
+    let extension = name.extension()?.to_str()?;
+    (!extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| extension.to_owned())
+}
+
 /// What stopped a remote send. Never contains a path or a remote error string.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteSendError {
@@ -51,10 +61,12 @@ pub enum RemoteSendError {
     #[error("upload cancelled")]
     Cancelled,
     /// A named, measured limit, from the client or daemon.
-    #[error("{name}: asked {asked}, limit {limit}")]
+    #[error("{name}: {}", unit.compare(*asked, *limit))]
     Limit {
         /// A known budget name.
         name: String,
+        /// What the amounts count.
+        unit: LimitUnit,
         /// Requested amount.
         asked: u64,
         /// Allowed amount.
@@ -77,6 +89,54 @@ pub enum RemoteSendError {
     Uncertain,
 }
 
+/// What a limit of a remote send counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitUnit {
+    /// Files, or other whole things.
+    Count,
+    /// Bytes, worded in MiB.
+    Bytes,
+}
+
+impl LimitUnit {
+    fn compare(self, asked: u64, limit: u64) -> String {
+        let mib = (crate::mebibytes(asked), crate::mebibytes(limit));
+        match self {
+            Self::Bytes if mib.0 != mib.1 => format!("asked {}, limit {}", mib.0, mib.1),
+            // So close that only the bytes tell them apart.
+            Self::Bytes => format!("asked {asked} bytes, limit {limit}"),
+            Self::Count => format!("asked {asked}, limit {limit}"),
+        }
+    }
+}
+
+impl From<UploadLimit> for RemoteSendError {
+    fn from(limit: UploadLimit) -> Self {
+        match limit {
+            UploadLimit::Exceeded { name, asked, limit } => Self::Limit {
+                name: match name {
+                    UploadBudget::Files => "files in one message".to_owned(),
+                    UploadBudget::SessionBytes => "files kept for one session".to_owned(),
+                    UploadBudget::StorageBytes => "room for files on that machine".to_owned(),
+                    name => format!("{name:?}"),
+                },
+                unit: match name {
+                    UploadBudget::ExtensionBytes
+                    | UploadBudget::ChunkBytes
+                    | UploadBudget::BodyBytes
+                    | UploadBudget::StorageBytes
+                    | UploadBudget::SessionBytes => LimitUnit::Bytes,
+                    _ => LimitUnit::Count,
+                },
+                asked,
+                limit,
+            },
+            UploadLimit::Invalid | UploadLimit::Overflow => Self::Refused,
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl From<UploadError> for RemoteSendError {
     fn from(error: UploadError) -> Self {
         match error {
@@ -84,11 +144,7 @@ impl From<UploadError> for RemoteSendError {
             UploadError::Cancelled => Self::Cancelled,
             UploadError::Connection => Self::Interrupted,
             UploadError::Source { file } => Self::Source { files: vec![file] },
-            UploadError::Limit(UploadLimit::Exceeded { name, asked, limit }) => Self::Limit {
-                name: format!("{name:?}"),
-                asked,
-                limit,
-            },
+            UploadError::Limit(limit) => limit.into(),
             _ => Self::Refused,
         }
     }
@@ -163,6 +219,7 @@ impl Daemon {
         if sources.is_empty() {
             return Err(RemoteSendError::Source { files: Vec::new() });
         }
+        #[cfg(not(target_family = "wasm"))]
         let uploaded = self
             .client
             .upload_attachments(id.to_wire(), sources, cancel, |p| {
@@ -171,9 +228,16 @@ impl Daemon {
                     acknowledged: p.acknowledged,
                 });
             })
-            .await;
+            .await
+            .map_err(RemoteSendError::from);
+        #[cfg(target_family = "wasm")]
+        let uploaded =
+            super::page_upload::upload(&self.client, id.to_wire(), &sources, cancel, &mut progress)
+                .await;
         let mut files = match uploaded {
-            Err(UploadError::Source { file }) => return Err(unreadable(original, Some(file)).await),
+            Err(RemoteSendError::Source { files }) => {
+                return Err(unreadable(original, files.first().copied()).await)
+            }
             uploaded => uploaded?.into_iter(),
         };
         let (text, mut attachments) = original.clone().into_parts();
@@ -220,6 +284,8 @@ impl Daemon {
     /// After rechecking the outgoing ticket, send once on the original
     /// connection. The protocol checks the full serialized line, including
     /// links, environment and actual request ID, before writing any bytes.
+    /// A prompt refused only for the client's trust in the project's hooks
+    /// changed nothing, and goes once more with the session's.
     ///
     /// # Errors
     ///
@@ -234,8 +300,7 @@ impl Daemon {
         }
         match &prepared.request {
             Request::Prompt(params) => self
-                .client
-                .request::<methods::SessionPrompt>(params)
+                .send_prompt(params)
                 .await
                 .map(|r| UploadReceipt::Prompt(TurnId::from_wire(&r.turn))),
             Request::Steer(query) => self
@@ -308,7 +373,7 @@ async fn unreadable(original: &Prompt, stopped_at: Option<u32>) -> RemoteSendErr
     let mut files = Vec::new();
     for (at, file) in (0..).zip(to_upload(original)) {
         let readable = match file.upload() {
-            Some(source) => stopped_at != Some(at) && source.open().await.is_ok(),
+            Some(source) => stopped_at != Some(at) && source.readable().await,
             None => false,
         };
         if !readable {
@@ -321,7 +386,8 @@ async fn unreadable(original: &Prompt, stopped_at: Option<u32>) -> RemoteSendErr
 fn dispatch_error(error: ClientError) -> RemoteSendError {
     match error {
         ClientError::Frame(FrameError::LineTooLong { limit, observed }) => RemoteSendError::Limit {
-            name: "message bytes".to_owned(),
+            name: "message size".to_owned(),
+            unit: LimitUnit::Bytes,
             asked: u64::try_from(observed).unwrap_or(u64::MAX),
             limit: u64::try_from(limit).unwrap_or(u64::MAX),
         },

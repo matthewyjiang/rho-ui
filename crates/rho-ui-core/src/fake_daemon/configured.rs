@@ -15,8 +15,7 @@
 //!
 //! The hooks files are listed from their text (`fake_daemon/hooks_files.rs`):
 //! the user's defines `user:notify`; given a workspace, its project's
-//! defines `project:fmt`, and is untrusted whatever the client's
-//! environment says, so a test doesn't follow the environment it runs in;
+//! defines `project:fmt`, and is trusted as the client's environment says;
 //! but the project's file in [`INVALID_HOOKS_WORKSPACE`] is trusted, and
 //! doesn't parse, which disables the user's.
 //! With [`Script::configured`] [`ConfiguredMethods::Unserved`] it is a
@@ -34,7 +33,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::{FakeDaemon, Script, State, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_NOTES};
+use super::{
+    hook_trust, FakeDaemon, Script, State, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_NOTES,
+};
 use crate::platform;
 
 /// Which MCP servers the fake's `config.toml` starts with.
@@ -371,7 +372,10 @@ impl State {
             params.workspace.as_deref(),
             HOOKS_LIST,
         )?;
-        Ok(self.hooks_files.list(params.workspace.as_deref()))
+        Ok(self.hooks_files.list(
+            params.workspace.as_deref(),
+            hook_trust::of(&params.environment),
+        ))
     }
 }
 

@@ -8,8 +8,8 @@
 //! Each file starts as a seed: the user's runs `notify` when a run ends; a
 //! project's runs `./scripts/fmt.sh` before an edit, but
 //! [`super::INVALID_HOOKS_WORKSPACE`]'s doesn't parse. Projects are
-//! untrusted, as no test's environment trusts them, but for that one, so
-//! its broken file stops the user's hooks.
+//! trusted as the client says, but for that one, which always is, so its
+//! broken file stops the user's hooks.
 
 mod check;
 mod list;
@@ -22,12 +22,14 @@ use std::{
 
 use rho_protocol::{
     ConfigRevision, ErrorCode, HookConfigChange, HookConfigEntry, HooksConfigGetResponse,
-    HooksConfigScope, HooksConfigSetParams, HooksFileGetResponse, HooksFileSetParams, RpcError,
+    HooksConfigScope, HooksConfigSetParams, HooksFileGetResponse, HooksFileSetParams,
+    HooksProjectTrust, RpcError,
 };
 use serde_json::{Map, Value};
 
 use super::configured::{in_workspace, rho_home};
 use super::INVALID_HOOKS_WORKSPACE;
+use crate::HookTrust;
 
 const USER_SEED: &str = "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
 command = [\"notify-send\", \"rho: turn done\"]\ntimeout = \"5s\"\n";
@@ -112,9 +114,13 @@ impl FakeHooksFiles {
         }
     }
 
-    /// Whether sessions trust `workspace`'s project hooks.
-    pub(super) fn trusted(workspace: &Path) -> bool {
-        workspace == Path::new(INVALID_HOOKS_WORKSPACE)
+    /// How a client that says `client` trusts `workspace`'s project hooks.
+    pub(super) fn trust(workspace: &Path, client: HookTrust) -> HooksProjectTrust {
+        if client == HookTrust::Trusted || workspace == Path::new(INVALID_HOOKS_WORKSPACE) {
+            HooksProjectTrust::Trusted
+        } else {
+            HooksProjectTrust::Untrusted
+        }
     }
 
     /// Answers `rho/hooks/file/get`.

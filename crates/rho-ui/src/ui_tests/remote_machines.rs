@@ -5,6 +5,8 @@
 use rho_ui_core::fake_daemon::FakeDaemon;
 
 use super::machines::inspect_machine;
+use rho_ui_core::HookTrust;
+
 use super::*;
 
 fn status(ui: &mut Harness, id: &str) -> Option<MachineStatus> {
@@ -107,7 +109,8 @@ pub(super) fn type_host(ui: &mut Harness, host: &str) {
 
 /// An ssh machine's host changes under the same ID: rho-ui reaches the
 /// new host, whose sessions are then the machine's. A host another machine
-/// has is refused, and the machine keeps its own.
+/// has is refused, and the machine keeps its own. Trust in the projects'
+/// hooks there was given to the machine at the host it had.
 #[test]
 fn an_ssh_machines_host_changes_under_the_same_id() {
     let (local, remote) = (
@@ -117,6 +120,7 @@ fn an_ssh_machines_host_changes_under_the_same_id() {
     keep(&remote, &["old"]);
     let mut settings = Settings::default();
     settings.machines = ["box", "vps"].map(RemoteMachine::new).into();
+    settings.machines[0].hook_trust = HookTrust::Trusted;
     let mut ui = Harness::open_with(
         "remote-host",
         local.target(),
@@ -133,17 +137,19 @@ fn an_ssh_machines_host_changes_under_the_same_id() {
     let host = |ui: &mut Harness| {
         ui.cx.update(|cx| {
             let settings = cx.global::<Settings>();
-            settings.machine("box").map(RemoteMachine::host)
+            let machine = settings.machine("box").expect("the machine");
+            (machine.host(), machine.hook_trust)
         })
     };
     type_host(&mut ui, "vps");
     ui.act(|window, _| assert!(is_visible(window, "machine-host-problem")));
     ui.shot("taken");
-    assert_eq!(host(&mut ui).as_deref(), Some("box"));
+    assert_eq!(host(&mut ui), ("box".to_owned(), HookTrust::Trusted));
 
     type_host(&mut ui, "me@devbox");
     ui.act(|window, _| assert!(!is_visible(window, "machine-host-problem")));
-    assert_eq!(host(&mut ui).as_deref(), Some("me@devbox"));
+    let moved = ("me@devbox".to_owned(), HookTrust::Untrusted);
+    assert_eq!(host(&mut ui), moved);
     ui.poll(
         WAIT,
         "box, reached at its new host",

@@ -43,10 +43,9 @@ mod prompt;
 pub mod release;
 mod rho_install;
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
+#[cfg_attr(target_family = "wasm", path = "page_file.rs")]
 mod selection;
 pub mod server;
-#[cfg(not(target_family = "wasm"))]
 pub use selection::{SelectedFile, SelectionError};
 mod session;
 pub mod session_list;
@@ -83,25 +82,25 @@ pub use connection::{
     Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
-#[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
-    PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+    LimitUnit, PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
     BrowserWatch, BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
     DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
     ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
-    HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, LimitsError, LinkAllOutcome,
-    LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError,
-    McpLogin, McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
-    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
-    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
-    PendingUpgrade, PluginError, PromptKey, ProviderLimit, ProxyQuota, ProxySetupError,
-    PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
-    RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
-    SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
-    Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, LeftSecret, LimitsError,
+    LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal, Location,
+    MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpSave, McpServe,
+    McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer, McpServeToken,
+    McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook, Mesh, MeshError,
+    OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, ProviderLimit,
+    ProxyQuota, ProxySetupError, PullRequestError, PushError, Report, ReportError,
+    ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit,
+    SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start,
+    SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting,
+    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use guest_pack::{GuestPackError, GuestPackSource};
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]

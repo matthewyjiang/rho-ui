@@ -139,6 +139,11 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Shows the page chosen, not the list, in a narrow window.
+    pub(super) fn show_page(&mut self) {
+        self.narrow.listed = false;
+    }
+
     /// Notes a press or Enter until the next frame: what it picks has
     /// changed the panel by then, and what changes it later isn't a pick.
     fn pressed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

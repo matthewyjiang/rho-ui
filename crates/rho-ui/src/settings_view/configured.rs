@@ -2,7 +2,8 @@
 //! up for a session in the chosen project (see [`crate::configured`]). Its
 //! MCP servers, from `config.toml` and the plugins that apply, each with
 //! how a session reaches it and how it stands, which `config.toml`'s can
-//! be added, edited, turned on or off and removed ([`mcp`]); then its
+//! be added, edited, turned on or off and removed ([`mcp`]); then, for
+//! hooks, the switch that trusts projects' ([`hooks::trust`]) and its
 //! hooks files, the user's and the project's, each saying whether it loads
 //! and, when it doesn't, why, and their hooks by event,
 //! which can be added, edited, turned on or off and removed ([`hooks`]).
@@ -129,6 +130,10 @@ pub(super) struct ConfiguredFields {
     /// catches up, and anew after a reconnect, so this follows it, with
     /// what redraws the page as it changes.
     session_mcp: Option<(Entity<McpStatus>, Subscription)>,
+    /// Whether Settings opened at the switch that trusts projects' hooks
+    /// and the page's read isn't in yet
+    /// ([`SettingsView::keep_hook_trust_revealed`]).
+    revealing_trust: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -169,6 +174,7 @@ impl ConfiguredFields {
             shown,
             picked: Vec::new(),
             session_mcp: None,
+            revealing_trust: false,
         };
         fields.follow_mark(mark, cx);
         fields
@@ -214,6 +220,33 @@ impl SettingsView {
         let machine = self.machine(cx);
         let workspace = self.configured.workspace(&machine);
         Spot { machine, workspace }
+    }
+
+    /// Shows the switch that trusts projects' hooks.
+    pub(super) fn reveal_hook_trust(&mut self, cx: &mut Context<'_, Self>) {
+        self.configured.revealing_trust = true;
+        self.show_page();
+        self.panel
+            .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
+    }
+
+    /// Shows the switch again once the page's read is in, whose MCP servers
+    /// push it down, unless the user went to a page other than `page_ix`,
+    /// this one, meanwhile.
+    pub(super) fn keep_hook_trust_revealed(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
+        let Spot { machine, workspace } = self.configured_target(cx);
+        let read = self.configured.configured.read(cx);
+        if !self.configured.revealing_trust
+            || read.asking(&machine)
+            || read.reading_in(&machine, workspace.as_deref()).is_none()
+        {
+            return;
+        }
+        self.configured.revealing_trust = false;
+        if self.panel.read(cx).selected_index().page_ix == page_ix {
+            self.panel
+                .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
+        }
     }
 
     /// Reads the machine shown for `workspace`, and keeps it picked there.
@@ -284,9 +317,20 @@ impl SettingsView {
     pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let view = cx.entity().downgrade();
         let page = Destination::new("MCP & hooks", Lucide::Plug);
+        let trust = {
+            let machine = self.machine(cx);
+            let shown = Shown {
+                machine: &machine,
+                label: &self.machine_list.read(cx).label(&machine),
+                home: None,
+            };
+            hooks::trust::item(&machine, &shown.place(), &self.configured.configured, cx)
+        };
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
-            Err(page) => return *page,
+            Err(page) => {
+                return page.groups(trust.map(|trust| Section::named("Hooks").item(trust)))
+            }
         };
         let reading = head.reading;
         if let Reading {
@@ -296,7 +340,8 @@ impl SettingsView {
         } = reading
         {
             let status = too_old(&head.shown(), "its MCP servers and hooks");
-            return head.page([Section::named("Status").item(status)]);
+            let hooks = trust.map(|trust| Section::named("Hooks").item(trust));
+            return head.page(std::iter::once(Section::named("Status").item(status)).chain(hooks));
         }
         let fields = &self.configured;
         let machine = &head.spot.machine;
@@ -327,6 +372,7 @@ impl SettingsView {
                 held: head.configured.hooks_busy(machine),
                 entries: &reading.hook_entries,
             },
+            trust,
             cx,
         );
         head.page(std::iter::once(mcp).chain(hooks))

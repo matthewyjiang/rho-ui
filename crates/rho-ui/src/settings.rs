@@ -22,7 +22,7 @@ use rho_ui_core::server::settings::{with_changes, without_late_trust};
 use rho_ui_core::server::wire::SettingsFile;
 #[cfg(target_family = "wasm")]
 use rho_ui_core::server::{wire::StateWrite, StateWriter, NO_SERVER};
-use rho_ui_core::{BridgeAddress, LocalNetwork};
+use rho_ui_core::{BridgeAddress, Daemon, HookTrust, LocalNetwork};
 
 use crate::{
     attention::Call,
@@ -385,6 +385,8 @@ pub(crate) struct Settings {
     pub(crate) local_clone_folder: String,
     /// This machine's forge CLIs' programs; see [`CliPaths`].
     pub(crate) local_cli: CliPaths,
+    /// Whether this machine's sessions trust their projects' hooks.
+    pub(crate) local_hook_trust: HookTrust,
     /// The remote machines, in the order added.
     pub(crate) machines: Vec<RemoteMachine>,
     /// Where [`Self::save`] writes.
@@ -401,8 +403,8 @@ pub(crate) struct Settings {
 /// Where [`Settings::save`] writes.
 #[derive(Clone, Debug, Default)]
 enum Saved {
-    /// Nowhere: changes last until rho-ui quits (tests, and a file that
-    /// couldn't be read).
+    /// Nowhere: changes last until rho-ui quits, and projects' hooks aren't
+    /// trusted (tests, and a file that couldn't be read).
     #[default]
     Nowhere,
     /// The settings file.
@@ -432,6 +434,7 @@ impl Default for Settings {
             local_icon: None,
             local_clone_folder: String::new(),
             local_cli: CliPaths::default(),
+            local_hook_trust: HookTrust::default(),
             machines: Vec::new(),
             saved: Saved::Nowhere,
             written: String::new(),
@@ -496,7 +499,7 @@ impl Settings {
 
     /// The defaults, in place of settings that can't be read, because of
     /// `why`, and aren't written over.
-    fn unreadable(why: impl Into<SharedString>) -> Self {
+    pub(crate) fn unreadable(why: impl Into<SharedString>) -> Self {
         Self {
             unsaved: Some(why.into()),
             ..Self::default()
@@ -620,6 +623,105 @@ impl Settings {
         }
     }
 
+    /// Whether the user chose to have `machine`'s sessions trust their
+    /// projects' hooks. The environment they run in may say otherwise:
+    /// [`rho_ui_core::Daemon::hook_trust`].
+    pub(crate) fn hook_trust(&self, machine: &MachineId) -> HookTrust {
+        if machine.is_local() {
+            return self.local_hook_trust;
+        }
+        self.machine(machine.as_str())
+            .map_or_else(HookTrust::default, |remote| remote.hook_trust)
+    }
+
+    /// Chooses whether `machine`'s sessions trust their projects' hooks.
+    pub(crate) fn set_hook_trust(&mut self, machine: &MachineId, trust: HookTrust) {
+        if machine.is_local() {
+            self.local_hook_trust = trust;
+        } else if let Some(remote) = self.machine_mut(machine.as_str()) {
+            remote.hook_trust = trust;
+        }
+    }
+
+    /// Has the sessions `daemon` opens on `machine` from now on trust their
+    /// projects' hooks as the user chose, for as long as
+    /// [`Self::hook_trust_now`] does.
+    pub(crate) fn give_hook_trust(&self, machine: &MachineId, daemon: &Daemon) {
+        let (settings, machine) = (self.clone(), machine.clone());
+        daemon.set_hook_trust(move || settings.hook_trust_now(&machine));
+    }
+
+    /// [`Self::hook_trust`], unless the settings file doesn't say so now:
+    /// another app may have taken it back since. A file that is gone or
+    /// can't be read gives none.
+    fn hook_trust_now(&self, machine: &MachineId) -> HookTrust {
+        if self.hook_trust(machine) == HookTrust::Untrusted {
+            return HookTrust::Untrusted;
+        }
+        self.trust_in_file()
+            .is_some_and(|text| self.is_trusted_in(&parse(&text), machine))
+            .into()
+    }
+
+    /// The settings file as it is now, or in a browser its lines that say
+    /// where projects' hooks are trusted; `None` if that can't be known.
+    fn trust_in_file(&self) -> Option<String> {
+        match &self.saved {
+            Saved::Nowhere => None,
+            #[cfg(not(target_family = "wasm"))]
+            Saved::File(path) => match read(path) {
+                SettingsFile::Text { text } => Some(text),
+                SettingsFile::Missing => Some(String::new()),
+                SettingsFile::Unreadable { .. } => None,
+            },
+            #[cfg(target_family = "wasm")]
+            Saved::Server(writer) => writer.hook_trust(),
+        }
+    }
+
+    /// Whether `file` trusts projects' hooks on `machine`, meaning the one
+    /// that has the same address here: another app may have moved the ID to
+    /// another machine.
+    fn is_trusted_in(&self, file: &Self, machine: &MachineId) -> bool {
+        let address = |settings: &Self| {
+            let remote = settings.machine(machine.as_str())?;
+            Some(remote.reach.address().to_owned())
+        };
+        file.hook_trust(machine) == HookTrust::Trusted && address(file) == address(self)
+    }
+
+    /// Forgets the trust in projects' hooks that the settings file's `text`
+    /// no longer has: another app took it back. It counts as not written
+    /// either, so trusting them here again is a change to save.
+    fn drop_hook_trust(&mut self, text: &str) {
+        let file = parse(text);
+        let machines = self.machines.iter().map(RemoteMachine::id);
+        for machine in machines.chain([MachineId::local()]).collect::<Vec<_>>() {
+            if self.is_trusted_in(&file, &machine) {
+                continue;
+            }
+            self.set_hook_trust(&machine, HookTrust::Untrusted);
+            let place = if machine.is_local() {
+                machine.to_string()
+            } else {
+                format!("machine.{machine}")
+            };
+            let trusts = format!("{place}.trust_project_hooks = true");
+            let lines = self.written.lines().filter(|line| *line != trusts);
+            self.written = lines.flat_map(|line| [line, "\n"]).collect();
+        }
+    }
+
+    /// Shows trust in projects' hooks as the server says the settings file
+    /// has it now ([`Self::hook_trust_now`]), also while a dialog keeps
+    /// [`Self::take_over`] waiting.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn show_hook_trust(cx: &mut App) {
+        let settings = cx.global::<Self>().clone();
+        cx.set_global(settings);
+        cx.refresh_windows();
+    }
+
     /// The icon `machine` shows: the one chosen, else its default.
     pub(crate) fn icon(&self, machine: &MachineId) -> MachineIcon {
         let chosen = if machine.is_local() {
@@ -644,7 +746,9 @@ impl Settings {
     /// each of this machine's CLIs with a program set, and for each remote
     /// machine `machine.<id>.label`, how it is reached (`.ssh` and `.rho`,
     /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
-    /// `local.icon` and `machine.<id>.icon` once one is chosen.
+    /// `local.icon` and `machine.<id>.icon` once one is chosen, and
+    /// `local.trust_project_hooks` and `machine.<id>.trust_project_hooks`
+    /// while on.
     fn to_text(&self) -> String {
         let mut text = String::new();
         let mut line = |key: &str, value: &dyn Display| write_line(&mut text, key, value);
@@ -663,6 +767,9 @@ impl Settings {
         line("local.clone_folder", &self.local_clone_folder);
         if let Some(icon) = self.local_icon {
             line("local.icon", &icon.name());
+        }
+        if self.local_hook_trust == HookTrust::Trusted {
+            line("local.trust_project_hooks", &true);
         }
         for (cli, path) in self.local_cli.iter() {
             line(&format!("local.{}", cli.program()), &path);
@@ -686,6 +793,9 @@ impl Settings {
             line("clone_folder", &machine.clone_folder);
             if let Some(icon) = machine.icon {
                 line("icon", &icon.name());
+            }
+            if machine.hook_trust == HookTrust::Trusted {
+                line("trust_project_hooks", &true);
             }
             for (cli, path) in machine.cli.iter() {
                 line(cli.program(), &path);
@@ -769,6 +879,18 @@ pub(crate) fn font_families(cx: &App) -> Vec<String> {
 /// [`Settings::unsaved`].
 pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let mut settings = cx.global::<Settings>().clone();
+    // First, so that trusting projects' hooks again is a change. A page
+    // waits for what the server says of its last one, which this would undo.
+    #[cfg(target_family = "wasm")]
+    let trust = match &settings.saved {
+        Saved::Server(writer) => writer.settled_hook_trust(),
+        Saved::Nowhere => None,
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let trust = settings.trust_in_file();
+    if let Some(text) = trust {
+        settings.drop_hook_trust(&text);
+    }
     change(&mut settings);
     settings.save();
     settings.apply(cx);
@@ -891,6 +1013,7 @@ fn parse(text: &str) -> Settings {
             }
             "local.label" if !value.is_empty() => settings.local_label = value.to_owned().into(),
             "local.icon" => settings.local_icon = MachineIcon::from_name(value),
+            "local.trust_project_hooks" => settings.local_hook_trust = (value == "true").into(),
             "local.clone_folder" => value.clone_into(&mut settings.local_clone_folder),
             key => {
                 if let Some(cli) = key.strip_prefix("local.").and_then(ForgeCli::from_program) {
@@ -931,6 +1054,7 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
     match (field, &mut machine.reach) {
         ("label", _) => value.clone_into(&mut machine.label),
         ("icon", _) => machine.icon = MachineIcon::from_name(value),
+        ("trust_project_hooks", _) => machine.hook_trust = (value == "true").into(),
         ("clone_folder", _) => value.clone_into(&mut machine.clone_folder),
         ("ssh", Reach::Ssh { host, .. }) if !value.is_empty() => value.clone_into(host),
         ("rho", Reach::Ssh { rho, .. }) if !value.is_empty() => value.clone_into(rho),
@@ -1012,6 +1136,39 @@ mod tests {
         assert_eq!(parse(&settings.to_text()).streaming(), Streaming::Live);
     }
 
+    /// Trust counts only while the settings file gives it to the machine at
+    /// the address this app has for it, wherever another app moved its ID;
+    /// an app that couldn't read the file at its start gives none.
+    #[test]
+    fn trust_in_projects_hooks_is_the_settings_files_now() {
+        use HookTrust::{Trusted, Untrusted};
+        const TRUSTING: &str = "local.trust_project_hooks = true\n\
+                                machine.box.bridge = ws://127.0.0.1:8766\n\
+                                machine.box.trust_project_hooks = true\n";
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("settings");
+        std::fs::write(&path, TRUSTING).expect("a settings file");
+        let mut settings = Settings::load_from(path.clone());
+        let machines = [MachineId::local(), MachineId::remote("box")];
+        let now = |settings: &Settings| machines.clone().map(|it| settings.hook_trust_now(&it));
+        assert_eq!(now(&settings), [Trusted; 2]);
+        let moved = TRUSTING.replace("8766", "9000");
+        std::fs::write(&path, &moved).expect("another app's change");
+        assert_eq!(now(&settings), [Trusted, Untrusted]);
+        for gone in ["", "local.trust_project_hooks = false\n"] {
+            std::fs::write(&path, gone).expect("another app's change");
+            assert_eq!(now(&settings), [Untrusted; 2]);
+        }
+        std::fs::remove_file(&path).expect("the settings file");
+        assert_eq!(now(&settings), [Untrusted; 2]);
+
+        std::fs::write(&path, b"\xff").expect("a file that can't be read");
+        assert_eq!(now(&settings), [Untrusted; 2]);
+        settings = Settings::load_from(path);
+        settings.set_hook_trust(&MachineId::local(), Trusted);
+        assert_eq!(now(&settings), [Untrusted; 2]);
+    }
+
     /// A renamed machine's Rho answers the name it kept.
     #[test]
     fn a_machines_name_sets_nothing_else() {
@@ -1041,6 +1198,7 @@ mod tests {
             local_label: "laptop".into(),
             local_icon: Some(MachineIcon::Desktop),
             local_clone_folder: "~/code".to_owned(),
+            local_hook_trust: HookTrust::Trusted,
             ..Settings::default()
         };
         settings
@@ -1054,6 +1212,7 @@ mod tests {
         };
         workstation.clone_folder = "/scratch/me".to_owned();
         workstation.icon = Some(MachineIcon::Gpu);
+        workstation.hook_trust = HookTrust::Trusted;
         workstation
             .cli
             .set(ForgeCli::Gh, "~/.local/bin/gh".to_owned());
@@ -1084,6 +1243,7 @@ mod tests {
         assert_eq!(read.local_icon, Some(MachineIcon::Desktop));
         assert_eq!(read.local_clone_folder, "~/code");
         assert_eq!(read.local_cli, settings.local_cli);
+        assert_eq!(read.local_hook_trust, HookTrust::Trusted);
         assert_eq!(read.machines[1].shown_label(), "me@node0.example.edu");
         assert!(
             parse("machine.local.label = x\nmachine.-x.rho = y\n")

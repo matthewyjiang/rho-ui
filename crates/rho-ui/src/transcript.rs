@@ -1930,7 +1930,7 @@ fn shows_images_of(previews: &[Preview], entry: &Entry) -> bool {
         && previews
             .iter()
             .zip(images())
-            .all(|(preview, image)| preview.image().is_some_and(|shown| shown.shows(image)))
+            .all(|(preview, image)| preview.shows(image))
 }
 
 /// One row of a user message's attachments, against the message's edge;

@@ -11,7 +11,7 @@ use std::{
     future,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -20,9 +20,10 @@ use futures::{
     channel::{mpsc, oneshot},
     FutureExt as _, StreamExt as _,
 };
+use web_time::SystemTime;
 
 use super::{
-    settings::{with_changes, without_late_trust, without_trust},
+    settings::{trust_lines, with_changes, with_new_trust, without_late_trust, without_trust},
     wire::{self, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
     ws::{self, Frame, Unopened},
     ServerLink, ServerTarget,
@@ -34,8 +35,10 @@ use crate::{
 };
 
 /// How long the server may take to answer a change before it is sent again
-/// over a new connection: as long as a daemon's connection may be silent
-/// (`heartbeat.rs`). Writing one takes the server about 10 ms.
+/// over a new connection, and to say again that projects' hooks are trusted,
+/// which it does every second, before they no longer are: as long as a
+/// daemon's connection may be silent (`heartbeat.rs`). Writing a change
+/// takes the server about 10 ms.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The state on the server's machine, as it was when opened, and where to
@@ -65,6 +68,7 @@ pub struct StateWriter {
     queue: mpsc::UnboundedSender<StateWrite>,
     /// How many of them were the settings.
     settings: Arc<AtomicU64>,
+    trust: HookTrustNow,
 }
 
 impl StateWriter {
@@ -82,6 +86,69 @@ impl StateWriter {
     /// [`SharedNews::Settings`] knows of, which would undo it.
     pub fn wrote_since(&self, writes: u64) -> bool {
         self.settings.load(Ordering::Relaxed) != writes
+    }
+
+    /// The settings file's lines that say which machines' Rho trusts
+    /// projects' hooks ([`trust_lines`]), as they are now; `None` if the
+    /// server hasn't said for a while, so nobody knows.
+    pub fn hook_trust(&self) -> Option<String> {
+        self.trust.at(SystemTime::now())
+    }
+
+    /// [`Self::hook_trust`], but `None` too until the server said it after
+    /// the page's last change of the settings, which may turn it on or off.
+    pub fn settled_hook_trust(&self) -> Option<String> {
+        let settled = self.trust.writes();
+        self.hook_trust()
+            .filter(|_| settled.is_some_and(|writes| !self.wrote_since(writes)))
+    }
+}
+
+/// What the server last said of trust in projects' hooks.
+#[derive(Clone, Debug, Default)]
+struct HookTrustNow(Arc<Mutex<HookTrustSaid>>);
+
+#[derive(Debug, Default)]
+struct HookTrustSaid {
+    /// [`StateNews::HookTrust`]'s, and when it said so.
+    lines: Option<(String, SystemTime)>,
+    /// How many of the page's changes of the settings it had answered, if
+    /// all it was sent.
+    writes: Option<u64>,
+}
+
+impl HookTrustNow {
+    /// The server said `lines` at `now`, having answered `writes`. Returns
+    /// whether the lines are new.
+    fn hear(&self, lines: String, writes: Option<u64>, now: SystemTime) -> bool {
+        let new = self.at(now).as_ref() != Some(&lines);
+        *self.0.lock().expect("the trust's lock") = HookTrustSaid {
+            lines: Some((lines, now)),
+            writes,
+        };
+        new
+    }
+
+    /// What it said, if that still counts at `now`: that none trusts does
+    /// until it says otherwise. The wall clock goes on while the device
+    /// sleeps; one set back leaves nothing known.
+    fn at(&self, now: SystemTime) -> Option<String> {
+        let said = self.0.lock().expect("the trust's lock");
+        let (lines, when) = said.lines.as_ref()?;
+        let recent = now.duration_since(*when).is_ok_and(|age| age < ANSWER_WAIT);
+        (recent || lines.is_empty()).then(|| lines.clone())
+    }
+
+    /// [`HookTrustSaid::writes`].
+    fn writes(&self) -> Option<u64> {
+        self.0.lock().expect("the trust's lock").writes
+    }
+
+    /// Whether it said some machine trusts, so it goes on saying so.
+    fn is_given(&self) -> bool {
+        let said = self.0.lock().expect("the trust's lock");
+        let lines = said.lines.as_ref();
+        lines.is_some_and(|(lines, _)| !lines.is_empty())
     }
 }
 
@@ -103,6 +170,9 @@ pub enum SharedNews {
     /// Why the page's last changes aren't saved, in words for people, as
     /// "couldn't write …"; `None` once they are.
     Unsaved(Option<String>),
+    /// Maybe another answer from [`StateWriter::hook_trust`], also while the
+    /// page's own changes keep [`Self::Settings`] back.
+    HookTrust,
 }
 
 /// When the server is done with the shared state; see [`SharedState::done`].
@@ -151,8 +221,12 @@ impl ServerTarget {
             let (writer, queued) = mpsc::unbounded();
             let (tell, news) = mpsc::unbounded();
             let (finished, done) = oneshot::channel();
+            let trust = HookTrustNow::default();
+            socket.hear_trust(&trust, Some(0));
+            let hears = trust.clone();
             spawn_io(async move {
-                if Box::pin(save(&server, socket, queued, tell)).await.is_ok() {
+                let saved = Box::pin(save(&server, socket, queued, tell, hears)).await;
+                if saved.is_ok() {
                     let _ = finished.send(());
                 }
             });
@@ -163,6 +237,7 @@ impl ServerTarget {
                 writer: StateWriter {
                     queue: writer,
                     settings: Arc::default(),
+                    trust,
                 },
                 news,
                 done: StateDone(done),
@@ -186,6 +261,28 @@ struct Socket {
 }
 
 impl Socket {
+    /// Takes trust in projects' hooks from the file it sent on opening, and
+    /// returns whether that is new. A server that won't say when it changes
+    /// gives none.
+    fn hear_trust(&self, trust: &HookTrustNow, writes: Option<u64>) -> bool {
+        self.page.is_some() && trust.hear(trust_lines(&self.file), writes, SystemTime::now())
+    }
+
+    /// What the server says next, or that it is gone if it says nothing
+    /// for as long as `silence`.
+    async fn hear(&mut self, silence: Option<Duration>) -> Next {
+        let frame = self.receive.recv();
+        let frame = match silence {
+            Some(silence) => within(silence, frame).await.unwrap_or(None),
+            None => frame.await,
+        };
+        match frame {
+            Some(Frame::Text(json)) => serde_json::from_str(&json).map_or(Next::Gone, Next::News),
+            Some(Frame::Binary(_)) => Next::Database,
+            None => Next::Gone,
+        }
+    }
+
     /// Sends `write`, and says whether it went.
     async fn write(&mut self, write: &StateWrite) -> bool {
         let json = match write {
@@ -263,7 +360,10 @@ impl Outbox {
         match write {
             StateWrite::Settings { was, text, .. } => {
                 self.settings += 1;
-                self.saved = self.saved.take().or(was);
+                self.saved = match (self.saved.take(), was) {
+                    (Some(saved), Some(was)) => Some(with_new_trust(&saved, &was, &text)),
+                    (saved, was) => saved.or(was),
+                };
                 self.latest = Some(text);
             }
             StateWrite::Sql { .. } => self.waiting.push_back(write),
@@ -321,6 +421,13 @@ impl Outbox {
                 }));
         }
         self.waiting.get(self.sent)
+    }
+
+    /// How many changes of the settings came, if the server answered all.
+    fn settled(&self) -> Option<u64> {
+        let mut waiting = self.waiting.iter();
+        let under_way = waiting.any(|write| matches!(write, StateWrite::Settings { .. }));
+        (!under_way && self.latest.is_none()).then_some(self.settings)
     }
 
     fn is_empty(&self) -> bool {
@@ -384,6 +491,7 @@ async fn save(
     socket: Socket,
     mut writes: mpsc::UnboundedReceiver<StateWrite>,
     tell: mpsc::UnboundedSender<SharedNews>,
+    trust: HookTrustNow,
 ) -> Result<(), Unopened> {
     let page = socket.page;
     let mut socket = Some(socket);
@@ -401,6 +509,9 @@ async fn save(
             match resumed.unwrap_or_else(|_| Err(Unopened::Away("no answer".to_owned()))) {
                 Ok((opened, _)) => {
                     outbox.come_late();
+                    if opened.hear_trust(&trust, outbox.settled()) {
+                        let _ = tell.unbounded_send(SharedNews::HookTrust);
+                    }
                     socket = Some(opened);
                 }
                 Err(Unopened::Away(_)) => {
@@ -436,19 +547,10 @@ async fn save(
             break;
         }
         let news = async {
-            let frame = match &mut socket {
-                Some(socket) if outbox.waiting.is_empty() => socket.receive.recv().await,
-                Some(socket) => within(ANSWER_WAIT, socket.receive.recv())
-                    .await
-                    .unwrap_or(None),
+            let owes = !outbox.waiting.is_empty() || trust.is_given();
+            match &mut socket {
+                Some(socket) => socket.hear(owes.then_some(ANSWER_WAIT)).await,
                 None => future::pending().await,
-            };
-            match frame {
-                Some(Frame::Text(json)) => {
-                    serde_json::from_str(&json).map_or(Next::Gone, Next::News)
-                }
-                Some(Frame::Binary(_)) => Next::Database,
-                None => Next::Gone,
             }
         };
         let next = tokio::select! {
@@ -471,8 +573,19 @@ async fn save(
                     let _ = tell.unbounded_send(SharedNews::Settings { text, writes });
                 }
             }
+            Next::News(StateNews::HookTrust { lines }) => {
+                if trust.hear(lines, outbox.settled(), SystemTime::now()) {
+                    let _ = tell.unbounded_send(SharedNews::HookTrust);
+                }
+            }
             Next::Database => {}
-            Next::Gone => socket = None,
+            Next::Gone => {
+                if trust.is_given() {
+                    // Unknown soon, if not already.
+                    let _ = tell.unbounded_send(SharedNews::HookTrust);
+                }
+                socket = None;
+            }
         }
     }
     if let Some(mut socket) = socket {
@@ -485,7 +598,31 @@ async fn save(
 
 #[cfg(test)]
 mod tests {
-    use super::{with_changes, Outbox, SharedNews, StateWrite};
+    use std::time::Duration;
+
+    use web_time::SystemTime;
+
+    use super::{with_changes, HookTrustNow, Outbox, SharedNews, StateWrite, ANSWER_WAIT};
+
+    /// A server that goes quiet, as one behind a network that went dark or
+    /// a device that slept, may have missed telling that trust went.
+    #[test]
+    fn trust_the_server_no_longer_confirms_is_unknown() {
+        let trust = HookTrustNow::default();
+        let said = SystemTime::now();
+        assert_eq!(trust.at(said), None);
+        assert!(trust.hear("local".to_owned(), None, said));
+        let soon = said + ANSWER_WAIT / 2;
+        assert_eq!(trust.at(soon).as_deref(), Some("local"));
+        assert_eq!(trust.at(said + ANSWER_WAIT), None);
+        assert_eq!(trust.at(said - Duration::from_secs(1)), None);
+        assert!(!trust.hear("local".to_owned(), None, soon));
+        assert_eq!(trust.at(said + ANSWER_WAIT).as_deref(), Some("local"));
+        let late = said + ANSWER_WAIT * 2;
+        assert!(trust.hear("local".to_owned(), None, late), "known again");
+        assert!(trust.hear(String::new(), None, late));
+        assert_eq!(trust.at(late + ANSWER_WAIT).as_deref(), Some(""));
+    }
 
     /// The page's settings go through `texts`, all before the server answers
     /// the first change, and it fails to save the first `fails` it gets.
@@ -584,6 +721,30 @@ mod tests {
             "size = 2\nfont = a\n",
             "with the next change"
         );
+        outbox.answered(Some("couldn't write".to_owned()));
+        outbox.add(change("size = 2\nfont = a\n", next));
+        assert_eq!(saves(&mut outbox, "size = 1\n"), next, "turned on again");
+
+        // Turned off, it is off however late.
+        let trusting = "size = 1\nlocal.trust_project_hooks = true\n";
+        let larger = trusting.replace('1', "2");
+        for fails in [true, false] {
+            let mut outbox = Outbox::default();
+            outbox.add(change(trusting, &larger));
+            if fails {
+                outbox.unsent();
+                outbox.answered(Some("couldn't write".to_owned()));
+            }
+            outbox.add(change(&larger, "size = 2\n"));
+            if !fails {
+                outbox.come_late();
+            }
+            assert_eq!(
+                saves(&mut outbox, trusting),
+                "size = 2\n",
+                "failed: {fails}"
+            );
+        }
 
         // Nothing was under way yet.
         let mut outbox = Outbox::default();

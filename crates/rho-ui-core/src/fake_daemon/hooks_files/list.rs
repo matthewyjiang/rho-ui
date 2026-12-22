@@ -13,6 +13,7 @@ use super::check::{self, event, strings};
 use super::{FakeHooksFiles, Whose};
 use crate::fake_daemon::configured::{in_workspace, rho_home};
 use crate::hook_draft::timeout_millis;
+use crate::HookTrust;
 
 /// The edit tools a session may register, one of which it does.
 const EDIT_TOOLS: [&str; 3] = ["edit", "write", "apply_patch"];
@@ -29,11 +30,15 @@ struct Read {
 
 impl FakeHooksFiles {
     /// The user's file, then `workspace`'s project's, as `rho/hooks/list`
-    /// lists them.
-    pub(in crate::fake_daemon) fn list(&mut self, workspace: Option<&Path>) -> HooksListResponse {
-        let mut files = vec![self.read(Whose::User)];
+    /// lists them to a client that trusts projects as `client` says.
+    pub(in crate::fake_daemon) fn list(
+        &mut self,
+        workspace: Option<&Path>,
+        client: HookTrust,
+    ) -> HooksListResponse {
+        let mut files = vec![self.read(Whose::User, client)];
         if let Some(workspace) = workspace {
-            files.push(self.read(Whose::Project(workspace)));
+            files.push(self.read(Whose::Project(workspace), client));
         }
         // A file a session would load that doesn't stops every hook.
         let broken = files.iter().find_map(|file| match &file.status {
@@ -61,7 +66,7 @@ impl FakeHooksFiles {
         HooksListResponse::new(files)
     }
 
-    fn read(&mut self, whose: Whose<'_>) -> Read {
+    fn read(&mut self, whose: Whose<'_>, client: HookTrust) -> Read {
         let programs = self.programs;
         let text = self.text(whose).clone();
         let path = Self::path(whose);
@@ -69,10 +74,10 @@ impl FakeHooksFiles {
         // user's always loads.
         let (scope, trust) = match whose {
             Whose::User => (HooksFileScope::User, None),
-            Whose::Project(workspace) if Self::trusted(workspace) => {
-                (HooksFileScope::Project, Some(HooksProjectTrust::Trusted))
-            }
-            Whose::Project(_) => (HooksFileScope::Project, Some(HooksProjectTrust::Untrusted)),
+            Whose::Project(workspace) => (
+                HooksFileScope::Project,
+                Some(Self::trust(workspace, client)),
+            ),
         };
         let trusted = trust != Some(HooksProjectTrust::Untrusted);
         let parsed = text

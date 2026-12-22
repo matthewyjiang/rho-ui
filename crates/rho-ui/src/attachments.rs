@@ -16,10 +16,42 @@ use gpui_kit::component::Icon;
 use gpui_kit::{rems, App, Axis, ParentElement as _, SharedString, Styled as _};
 use rho_ui_core::{Attachment, Image, ImageFormat};
 
-#[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
 
 use crate::{decoded, pictures::MAX_SIDE};
+
+/// A file to attach that hasn't been read yet: its path, or in a browser,
+/// which gives a page none, the file itself.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type Picked = std::path::PathBuf;
+#[cfg(target_family = "wasm")]
+pub(crate) type Picked = SelectedFile;
+
+/// The name of `picked`, for a message about it.
+pub(crate) fn picked_name(picked: &Picked) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    let name = picked.file_name().unwrap_or(picked.as_os_str());
+    #[cfg(target_family = "wasm")]
+    let name = OsStr::new(picked.name());
+    name.to_string_lossy().into_owned()
+}
+
+/// Whether files come from a browser, which gives a page none of their
+/// paths.
+pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
+
+/// The most one image may take decoded in a browser, where the page ends
+/// for good at 4 GiB and GPUI keeps every frame of a GIF or WebP: four times
+/// a still's at [`MAX_SIDE`], and room for a message of several.
+const PAGE_DECODED: u64 = 256 << 20;
+
+/// Whether `bytes`, an image of `width` × `height` px, passes
+/// [`PAGE_DECODED`]; `None` when a frame doesn't decode. Decodes an
+/// animation's frames up to that, one at a time.
+fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> Option<bool> {
+    let most = PAGE_DECODED / (u64::from(width) * u64::from(height) * 4);
+    crate::pictures::frames(bytes, most + 1).map(|frames| frames > most)
+}
 
 /// The narrowest and widest a tile gets, as width over height: a phone's
 /// 9:19.5 screenshot (0.46) and a 32:9 ultrawide one (3.56) both show
@@ -38,6 +70,8 @@ pub(crate) enum Preview {
         tooltip: SharedString,
         /// What kind of file it is, by its name.
         icon: Lucide,
+        /// The image it stands for, as one too large to preview.
+        image: Option<Image>,
     },
 }
 
@@ -56,42 +90,50 @@ impl Preview {
                     },
                     None => "Sent by path".into(),
                 },
-                tooltip: file
-                    .path()
-                    .map_or_else(|| file.uri().to_owned(), |path| path.display().to_string())
-                    .into(),
+                tooltip: file.place().into(),
                 icon: file_icon(file.name()),
+                image: None,
             }),
         }
     }
 
     /// The preview of `image`: a tile, or for one with a side over
-    /// [`MAX_SIDE`] px, a chip saying it is too large to preview. `None`
+    /// [`MAX_SIDE`] px, or in a browser, more frames than fit
+    /// [`PAGE_DECODED`], a chip saying it is too large to preview. `None`
     /// when its header doesn't read as its format.
     pub(crate) fn of_image(image: &Image) -> Option<Self> {
         let (width, height) = dimensions(image.format(), image.bytes())?;
-        if width.max(height) <= MAX_SIDE {
+        let most = if width.max(height) > MAX_SIDE {
+            format!("{MAX_SIDE} px")
+        } else if IN_PAGE {
+            match past_page_memory(image.bytes(), width, height) {
+                Some(true) => format!("{} of frames", mebibytes(PAGE_DECODED)),
+                Some(false) => return Some(Self::Image(ImagePreview::new(image, width, height))),
+                None => return Some(Self::unreadable(Some(image.clone()))),
+            }
+        } else {
             return Some(Self::Image(ImagePreview::new(image, width, height)));
-        }
+        };
         let format = image.format().name();
         Some(Self::File {
             name: "Too large to preview".into(),
-            detail: format!("{format} image, {width} × {height} px (max {MAX_SIDE} px)").into(),
-            tooltip: format!(
-                "rho-ui previews images up to {MAX_SIDE} px a side; this one is sent all the same."
-            )
-            .into(),
+            detail: format!("{format} image, {width} × {height} px (max {most})").into(),
+            tooltip: format!("rho-ui previews images up to {most}; this one is sent all the same.")
+                .into(),
             icon: Lucide::FileImage,
+            image: Some(image.clone()),
         })
     }
 
-    /// The preview of an image whose header doesn't read as its format.
-    pub(crate) fn unreadable() -> Self {
+    /// The preview of an image that doesn't read as its format: `image`,
+    /// where the chip has to know it again.
+    pub(crate) fn unreadable(image: Option<Image>) -> Self {
         Self::File {
             name: "Image".into(),
             detail: "Can’t be previewed".into(),
             tooltip: "Can’t be previewed".into(),
             icon: Lucide::FileImage,
+            image,
         }
     }
 
@@ -139,6 +181,7 @@ impl Preview {
                 detail,
                 tooltip,
                 icon,
+                image: _,
             } => Card::new()
                 .tooltip(tooltip.clone())
                 .media(AttachmentMedia::new().child(Icon::new(*icon)))
@@ -161,6 +204,16 @@ impl Preview {
         }
     }
 
+    /// Whether it was made from `image`. Cheap when it was: clones of an
+    /// image share its bytes, which compare by address first.
+    pub(crate) fn shows(&self, image: &Image) -> bool {
+        let source = match self {
+            Self::Image(preview) => &preview.source,
+            Self::File { image, .. } => image,
+        };
+        source.as_ref() == Some(image)
+    }
+
     /// Frees what GPUI decoded of an image, once nothing draws it.
     pub(crate) fn release(&self, cx: &mut App) {
         if let Self::Image(image) = self {
@@ -174,7 +227,7 @@ impl Preview {
 #[derive(Clone, Debug)]
 pub(crate) struct ImagePreview {
     /// The image it was made from, sharing its bytes, to tell whether it
-    /// still shows the same one; see [`Self::shows`]. `None` for a file's
+    /// still shows the same one; see [`Preview::shows`]. `None` for a file's
     /// picture, whose bytes it doesn't keep twice.
     source: Option<Image>,
     image: Arc<gpui_kit::Image>,
@@ -241,12 +294,6 @@ impl ImagePreview {
             ));
         }
         Ok(Self::drawn(format, bytes, width, height))
-    }
-
-    /// Whether it was made from `image`. Cheap when it was: clones of an
-    /// image share its bytes, which compare by address first.
-    pub(crate) fn shows(&self, image: &Image) -> bool {
-        self.source.as_ref() == Some(image)
     }
 
     /// The image, for GPUI to draw.
@@ -377,7 +424,6 @@ pub(crate) struct ReadFile {
     pub(crate) why_linked: Option<String>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl ReadFile {
     fn whole(attachment: Attachment) -> Self {
         Self {
@@ -428,41 +474,50 @@ pub(crate) fn read(path: &Path) -> Result<ReadFile, String> {
 #[cfg(not(target_family = "wasm"))]
 fn classify(path: &Path) -> Result<ReadFile, String> {
     let mut file = SelectedFile::read(path).map_err(|error| error.to_string())?;
-    let Some(bytes) = file.take_bytes() else {
-        let len = usize::try_from(file.size()).unwrap_or(usize::MAX);
+    let bytes = file.take_bytes();
+    Ok(sort(file, bytes))
+}
+
+/// The file given to the page as an attachment, as on the desktop.
+///
+/// # Errors
+///
+/// Says why when the browser can't read it.
+#[cfg(target_family = "wasm")]
+pub(crate) async fn read(file: SelectedFile) -> Result<ReadFile, String> {
+    let bytes = file.read().await.map_err(|error| error.to_string())?;
+    Ok(sort(file, bytes))
+}
+
+/// `file` as what its `bytes` make it; `None` for one too large to hold.
+fn sort(file: SelectedFile, bytes: Option<Vec<u8>>) -> ReadFile {
+    let Some(bytes) = bytes else {
         let why = format!(
             "{}, over the {} a message carries",
-            mebibytes(len),
+            mebibytes(file.size()),
             mebibytes(SelectedFile::INLINE_BYTES)
         );
-        return Ok(ReadFile::linked(file, Some(why)));
+        return ReadFile::linked(file, Some(why));
     };
     if let Sniffed::Image(format) = sniff(&bytes) {
         if dimensions(format, &bytes).is_some() {
-            return Ok(ReadFile::whole(Attachment::Image(Image::new(
-                format, bytes,
-            ))));
+            return ReadFile::whole(Attachment::Image(Image::new(format, bytes)));
         }
         let why = format!("its {} data doesn't read", format.name());
-        return Ok(ReadFile::linked(file, Some(why)));
+        return ReadFile::linked(file, Some(why));
     }
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => {
             let chars = text.chars().count();
             if chars <= MAX_ATTACHED_TEXT_CHARS {
                 let file = file.with_text(text);
-                return Ok(ReadFile::whole(Attachment::File(file)));
+                return ReadFile::whole(Attachment::File(file));
             }
             let why = format!("{chars} characters, over the {MAX_ATTACHED_TEXT_CHARS} sent whole");
-            Ok(ReadFile::linked(file, Some(why)))
+            ReadFile::linked(file, Some(why))
         }
-        _ => Ok(ReadFile::linked(file, None)),
+        _ => ReadFile::linked(file, None),
     }
-}
-
-#[cfg(target_family = "wasm")]
-pub(crate) fn read(_: &Path) -> Result<ReadFile, String> {
-    Err("select files in the desktop app".to_owned())
 }
 
 fn decoder(format: ImageFormat) -> image::ImageFormat {
