@@ -61,6 +61,8 @@ pub(super) struct FakeDevices {
     pub(super) methods: DeviceMethods,
     /// The bridge set up for it.
     bridge: Option<SetUp>,
+    /// The bridge `rho/mesh/listen` sets up for it.
+    on_listen: Option<SetUp>,
     /// Each open connection a bridge opened, and the device it named.
     bridged: HashMap<ConnectionId, String>,
     /// Each device registered for push, and its registration.
@@ -98,6 +100,15 @@ impl FakeDevices {
             methods,
             ..Self::default()
         }
+    }
+
+    /// Sets up the bridge kept for `rho/mesh/listen`, if there is one, and
+    /// answers its address.
+    pub(super) fn turn_on_bridge(&mut self) -> Option<String> {
+        let bridge = self.on_listen.take()?;
+        let address = bridge.address.clone();
+        self.bridge = Some(bridge);
+        Some(address)
     }
 
     /// Whether it serves `method`, as a daemon from before paired devices
@@ -355,5 +366,11 @@ impl FakeDaemon {
     pub(crate) fn set_up_bridge(&self, address: String, tokens: SharedTokens) {
         self.mint_on(address.clone(), std::sync::Arc::clone(&tokens));
         self.service.lock().devices.bridge = Some(SetUp { address, tokens });
+    }
+
+    /// Has `rho/mesh/listen` set up the bridge at `address`, whose tokens
+    /// are `tokens`; none is until then.
+    pub(crate) fn keep_bridge(&self, address: String, tokens: SharedTokens) {
+        self.service.lock().devices.on_listen = Some(SetUp { address, tokens });
     }
 }

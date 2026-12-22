@@ -31,7 +31,7 @@ use rho_ui_core::{Daemon, Device, DeviceError, DeviceKind, PairedDevice, Pending
 
 use self::pairing::Pairing;
 use super::rows::section;
-use super::{list, SettingsView};
+use super::{is_bridge, list, SettingsView};
 use crate::confirm::{Confirmation, Stakes};
 use crate::{
     design::space,
@@ -76,9 +76,20 @@ struct MachineDevices {
     /// What last failed of what a person asked of its devices, and why,
     /// until they ask again.
     failed: Option<(Doing, Problem)>,
+    /// What its daemon said a person should know of the bridge it turned
+    /// on, such as a firewall that blocks it.
+    bridge_notes: Vec<SharedString>,
     /// The revokes it sent everywhere that linked machines have yet to
     /// make, as last read (rho 3.19 on).
     revokes: Vec<PendingRevoke>,
+}
+
+impl MachineDevices {
+    /// Forgets why its bridge couldn't be turned on, if that failed last.
+    fn forget_turn_on_failure(&mut self) {
+        self.failed
+            .take_if(|(doing, _)| *doing == Doing::TurnOnBridge);
+    }
 }
 
 /// What a read of a machine's devices found.
@@ -131,6 +142,8 @@ impl From<DeviceError> for Problem {
 enum Doing {
     Read,
     Pair,
+    /// Turning on its bridge, to pair one.
+    TurnOnBridge,
     /// Revoking the device named so, on the machine.
     Revoke(String),
     /// Revoking it on every linked machine.
@@ -154,6 +167,9 @@ impl Problem {
             (Self::NoBridge(_), _) => format!("{label} isn't listening for devices."),
             (Self::Failed(why), Doing::Read) => format!("Couldn't read its devices: {why}"),
             (Self::Failed(why), Doing::Pair) => format!("Couldn't pair: {why}"),
+            (Self::Failed(why), Doing::TurnOnBridge) => {
+                format!("Couldn't turn on {label}'s bridge: {why}")
+            }
             (Self::Failed(why), Doing::Revoke(name)) => format!("Couldn't revoke {name}: {why}"),
             (Self::Failed(why), Doing::RevokeEverywhere(name)) => {
                 format!("Couldn't revoke {name} everywhere: {why}")
@@ -263,6 +279,7 @@ impl SettingsView {
                 reading: false,
                 again: false,
                 failed: None,
+                bridge_notes: Vec::new(),
                 revokes: Vec::new(),
             };
             devices.machines.insert(machine.clone(), known);
@@ -327,6 +344,12 @@ impl SettingsView {
             if pairing.machine == *machine && pairing.redeemed(listed) {
                 devices.pairing = None;
             }
+        }
+        // A bridge runs that didn't at the last read: one that failed to
+        // start in time has since. One started by hand ran all along, and
+        // says nothing of the one that was refused.
+        if matches!(read, Read::Listed(_)) && !matches!(known.read, Some(Read::Listed(_))) {
+            known.forget_turn_on_failure();
         }
         known.read = Some(read);
         if let Some(revokes) = revokes {
@@ -393,6 +416,13 @@ impl SettingsView {
         let mut rows: Vec<AnyElement> = Vec::new();
         match known.and_then(|known| known.read.as_ref()) {
             Some(Read::Listed(listed)) => {
+                // Only a running bridge lists its devices. One Rho UI
+                // reaches the machine over has its address below.
+                let url = machines.bridge_url(machine);
+                if let Some(url) = url.filter(|_| !is_bridge(machine, cx)) {
+                    let notes = known.map_or(&[][..], |known| &known.bridge_notes);
+                    rows.push(listening_row(machine, url, notes, &label, cx));
+                }
                 let daemon = devices.daemon(machine, cx);
                 // Unknown without a daemon: warn, as an older one would.
                 let revokes = daemon
@@ -442,6 +472,17 @@ impl SettingsView {
             let words = problem.words(&label, doing);
             let id = SharedString::from(format!("devices-failed-{machine}"));
             rows.push(problem_line(id, machine, problem, words, cx));
+            // A bridge that didn't start in time stays installed, so it may
+            // listen yet.
+            if *doing == Doing::TurnOnBridge && machines.bridge_url(machine).is_some() {
+                rows.push(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("It may still start. {}", how_to_turn_off(&label)))
+                        .into_any_element(),
+                );
+            }
         }
         let listed = (!rows.is_empty()).then(|| {
             section(
@@ -454,6 +495,44 @@ impl SettingsView {
         let pairing = pairing.map(|pairing| pairing.section(&label, &view, cx));
         listed.into_iter().chain(pairing).collect()
     }
+}
+
+/// What turns off the bridge of the machine called `label`.
+fn how_to_turn_off(label: &str) -> String {
+    format!("To turn it off, run `rho daemon bridge remove` on {label}.")
+}
+
+/// Where `machine`'s bridge listens, and what turns it off there, as no
+/// call to its daemon does, then `notes` its daemon had about it.
+fn listening_row(
+    machine: &MachineId,
+    url: &str,
+    notes: &[SharedString],
+    label: &str,
+    cx: &App,
+) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let listening = format!("Listening at {url}");
+    v_flex()
+        .w_full()
+        .gap(space::PART)
+        .text_sm()
+        .child(
+            div()
+                .id(SharedString::from(format!("bridge-listening-{machine}")))
+                .test_support()
+                .aria_label(SharedString::from(listening.clone()))
+                .child(listening),
+        )
+        .child(div().text_color(muted).child(how_to_turn_off(label)))
+        .children(notes.iter().enumerate().map(|(i, note)| {
+            div()
+                .id(SharedString::from(format!("bridge-note-{machine}={i}")))
+                .test_support()
+                .text_color(muted)
+                .child(note.clone())
+        }))
+        .into_any_element()
 }
 
 /// `machine`'s devices, under its row in the list: each one's name, and

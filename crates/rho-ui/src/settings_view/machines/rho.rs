@@ -239,6 +239,7 @@ fn render(
         Shown::Updating { said: Some(said) } => v_flex()
             .items_end()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .gap(space::PART)
             .child(working("Updating…"))
             .child(progress(machine, said, cx))
@@ -255,6 +256,7 @@ fn render(
         }
         Shown::InTerminal { command } => render_by_hand(machine, command, names.copy.clone(), cx)
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .into_any_element(),
     }
 }

@@ -9,7 +9,7 @@ use gpui_kit::component::{
     setting::{SettingField, SettingItem},
     Sizable as _, Size,
 };
-use gpui_kit::{IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{Div, ParentElement as _, Styled as _};
 
 use super::edit::{self, Opened, Where};
 use super::paste;
@@ -17,9 +17,11 @@ use crate::design::space;
 use rho_ui_core::McpServerDraft;
 
 /// The two buttons, at `size`.
-pub(super) fn buttons(target: &Where, size: Size) -> impl IntoElement {
+pub(super) fn buttons(target: &Where, size: Size) -> Div {
     let (add, pasted) = (target.clone(), target.clone());
     h_flex()
+        .max_w_full()
+        .flex_wrap()
         .gap(space::SIBLING)
         .child(
             Button::new("mcp-paste-open")

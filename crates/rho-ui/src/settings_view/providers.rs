@@ -487,7 +487,7 @@ impl SettingsView {
                 .id(SharedString::from(ids.clone()))
                 .test_support()
                 .gap_1()
-                .when(!full_width, |this| this.w(rems(CONTROL_REMS)))
+                .when(!full_width, |this| this.w(rems(CONTROL_REMS)).max_w_full())
                 .child(controls)
                 .when_some(note.as_ref(), |this, note| {
                     this.child(sign_in::note_line(&ids, note, cx))
