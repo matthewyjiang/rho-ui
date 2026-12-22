@@ -72,6 +72,13 @@ fn pick_mode_above(ui: &mut Harness, ups: usize) {
 /// Types `folder` into Add folder's field on box, opening it unless open
 /// from the last, and adds it with Enter.
 fn add_folder(ui: &mut Harness, folder: &str) {
+    type_folder(ui, folder);
+    ui.act(|window, cx| window.press("enter", cx));
+}
+
+/// Types `folder` into Add folder's field on box, as [`add_folder`] does,
+/// and leaves it there.
+fn type_folder(ui: &mut Harness, folder: &str) {
     ui.settle();
     let mut open = false;
     ui.act(|window, _| open = is_visible(window, "grant-folder-path-box"));
@@ -83,7 +90,6 @@ fn add_folder(ui: &mut Harness, folder: &str) {
     });
     ui.click("grant-folder-path-box");
     ui.act(|window, cx| window.input(folder, cx));
-    ui.act(|window, cx| window.press("enter", cx));
 }
 
 /// The update `change` makes to what this machine, `local`, may do.
@@ -96,7 +102,9 @@ fn update(local: &FakeDaemon, change: GrantChange) -> GrantCall {
 
 /// Each control of box's grant sends box the part it changes alone,
 /// naming this machine by its daemon's id: the switch, the mode, a folder
-/// added, a folder removed and Any folder.
+/// added, a folder removed and Any folder. A folder typed and not added is
+/// gone once the inspector shows something else, so it can't be added to
+/// another link's grant.
 #[test]
 fn each_control_changes_only_its_part() {
     let (mut ui, [local, remote]) = open_the_link("machine-grant-parts", MeshMethods::Served);
@@ -105,6 +113,14 @@ fn each_control_changes_only_its_part() {
         |count: usize| move |_: &Window, _: &App, _: &RhoApp| sent.grant_calls().len() == count;
     ui.settle();
     ui.shot("before");
+    type_folder(&mut ui, OTHER_FOLDER);
+    ui.click("machine-inspector-close");
+    configured::wait_gone(&mut ui, "grant-sessions-box");
+    ui.act(|window, cx| window.click(chip("local", "box"), cx));
+    to_details(&mut ui);
+    ui.wait_until("the link again", |window, _, _| {
+        is_visible(window, "grant-sessions-box")
+    });
 
     pick_mode_above(&mut ui, 3);
     ui.wait_until("the mode sent", calls(1));

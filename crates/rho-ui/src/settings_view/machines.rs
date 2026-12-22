@@ -388,6 +388,8 @@ impl SettingsView {
                     .set_offset(point(Pixels::ZERO, Pixels::ZERO));
             }
             self.machines.inspected = inspected;
+            // A folder typed for one link's Add folder isn't for the next's.
+            self.machines.pickers.clear();
             cx.notify();
         }
     }
