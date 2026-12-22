@@ -184,11 +184,11 @@ impl AgentsSurface {
     }
 }
 
+/// The board of `lanes`, a part each with its cards.
 pub(super) fn board(
-    lanes: [(Part, Vec<AnyElement>); 3],
+    lanes: impl Iterator<Item = (Part, Vec<AnyElement>)>,
     cx: &App,
 ) -> impl StatefulInteractiveElement + IntoElement {
-    let lanes = lanes.into_iter().filter(|(_, cards)| !cards.is_empty());
     let lanes = lanes.map(|(part, cards)| {
         v_flex()
             .min_w_0()

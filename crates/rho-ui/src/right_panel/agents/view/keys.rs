@@ -3,18 +3,17 @@
 
 use gpui_kit::{Context, SharedString, Window};
 
-use rho_ui_core::Kind;
+use rho_ui_core::InputId;
 
-use super::{AgentsSurface, Item, Rows};
+use super::{AgentsSurface, Item, Part};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
 
 /// What the keyboard can be at.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum RowId {
-    /// A session's request that waits on the person, by its place among
-    /// the session's.
-    Ask(SessionKey, usize),
+    /// A session's request that waits on the person.
+    Ask(SessionKey, InputId),
     /// A session, as a row or a card.
     Session(SessionKey),
     /// The header that folds the finished part.
@@ -22,9 +21,17 @@ pub(super) enum RowId {
 }
 
 impl RowId {
+    /// The session it opens, if it opens one.
+    pub(super) fn session(&self) -> Option<&SessionKey> {
+        match self {
+            Self::Ask(id, _) | Self::Session(id) => Some(id),
+            Self::Finished => None,
+        }
+    }
+
     pub(super) fn element_id(&self) -> SharedString {
         match self {
-            Self::Ask(id, ask) => format!("agents-row-{id}-ask-{ask}").into(),
+            Self::Ask(id, ask) => format!("agents-row-{id}-ask-{ask:?}").into(),
             Self::Session(id) => format!("agents-row-{id}").into(),
             Self::Finished => "agents-row-finished".into(),
         }
@@ -44,28 +51,18 @@ impl AgentsSurface {
         }
     }
 
-    /// The keyboard walks `rows` now. A filter and the board show the
-    /// finished ones without the header that folds them.
-    pub(super) fn follow_rows(&mut self, rows: &Rows) {
-        let folds = self.kind != Kind::Lead || !(self.filters.active() || self.board);
-        let open = [
-            &rows.needs_you,
-            &rows.workstreams,
-            &rows.in_progress,
-            &rows.leads,
-        ];
-        let header = (folds && rows.finished_count > 0).then_some(RowId::Finished);
-        let finished = (!folds || self.finished.is_open()).then_some(&rows.finished);
-        let ids = |items: &Vec<Item>| -> Vec<RowId> {
-            let rows = items.iter().filter_map(|item| item.row.as_ref());
-            rows.map(|(id, _)| id.clone()).collect()
-        };
-        self.walked = open
-            .into_iter()
-            .flat_map(ids)
-            .chain(header)
-            .chain(finished.into_iter().flat_map(ids))
-            .collect();
+    /// The keyboard walks `parts` now, the finished one under `fold`, its
+    /// header, if it folds.
+    pub(super) fn follow_rows(&mut self, parts: &[(Part, Vec<Item>)], fold: Option<&Item>) {
+        self.walked.clear();
+        for (part, items) in parts {
+            let header = fold.filter(|_| *part == Part::Finished);
+            let folded = header.is_some() && !self.finished.is_open();
+            let items = items.iter().filter(|_| !folded);
+            let rows = header.into_iter().chain(items);
+            let rows = rows.filter_map(|item| item.row.as_ref());
+            self.walked.extend(rows.map(|(id, _)| id.clone()));
+        }
         self.cursor.follow(&self.walked);
     }
 

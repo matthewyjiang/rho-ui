@@ -42,6 +42,9 @@ const CONTEXT: &str = "Rows";
 /// is bound here.
 const LIST_CONTEXT: &str = "RowList";
 
+/// The key context around a list whose rows hold Tab stops ([`leaves`]).
+const AROUND_CONTEXT: &str = "AroundRows";
+
 /// Binds the keys. Kit's single-line input passes these on, so they work
 /// from a search box. Call it after `gpui_kit::init`, whose Shift+F10 it
 /// overrides.
@@ -60,7 +63,10 @@ pub(crate) fn init(cx: &mut App) {
         ]
         .map(|(key, action)| KeyBinding::new(key, action, Some(CONTEXT))),
     );
-    cx.bind_keys([KeyBinding::new("space", RowKey::Open, Some(LIST_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("space", RowKey::Open, Some(LIST_CONTEXT)),
+        KeyBinding::new("escape", RowKey::Leave, Some(AROUND_CONTEXT)),
+    ]);
 }
 
 /// Has `element`, a search box's frame, hand `act` the keys that walk the
@@ -73,6 +79,12 @@ pub(crate) fn listen<E: InteractiveElement, V: 'static>(
     element
         .key_context(CONTEXT)
         .on_action(cx.listener(move |view, key: &RowKey, window, cx| act(view, *key, window, cx)))
+}
+
+/// Has Escape anywhere in `element`, as on a button in a row, leave the list
+/// it is around. Not for one that holds a text box.
+pub(crate) fn leaves<E: InteractiveElement>(element: E) -> E {
+    element.key_context(AROUND_CONTEXT)
 }
 
 /// Which of a list's rows the keyboard is at. It holds the row by its key,
@@ -117,6 +129,11 @@ impl<K: Clone + PartialEq> RowCursor<K> {
 
     pub(crate) fn focus_handle(&self) -> &FocusHandle {
         &self.list
+    }
+
+    /// Whether the list or its search had the keyboard as last drawn.
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.keyboard.is_some()
     }
 
     pub(crate) fn at(&self) -> Option<&K> {

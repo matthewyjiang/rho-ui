@@ -75,12 +75,9 @@ impl FilesSurface {
             .test_support()
             .aria_label("Files")
             // A click takes the keyboard to the tree, for the arrows to go
-            // on from there: to the list around Kit's tree, which would take
-            // it itself.
-            .capture_any_mouse_down(move |_, window, cx| {
-                window.focus(&list, cx);
-                window.prevent_default();
-            });
+            // on from there: to the list, after Kit's tree inside takes it.
+            // Its scrollbar keeps a press to itself.
+            .on_any_mouse_down(move |_, window, cx| window.focus(&list, cx));
         let tree = self.cursor.list(tree, Self::row_key, window, cx);
         gpui_kit::div()
             .key_context(CONTEXT)
@@ -131,6 +128,10 @@ impl FilesSurface {
             self.have_tree(&Confirm { secondary: false }, window, cx);
         } else {
             let path = entry.item().id.clone();
+            // The file takes room from the tree, which keeps the row in it.
+            if let Some(ix) = self.cursor.index() {
+                self.go_to(ix, cx);
+            }
             self.open_file(path, cx);
         }
     }

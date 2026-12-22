@@ -54,11 +54,11 @@ fn a_leads_agents_open_from_the_keyboard() {
         assert!(row.bottom() <= panel.bottom(), "scrolled to: {row:?}");
     });
     press(&mut ui, "space");
-    ui.settle();
     press(&mut ui, "down");
     ui.frame();
     let docs = "agents-row-local-docs";
     assert_eq!(highlighted(&mut ui).as_deref(), Some(docs));
+    ui.act(|window, _| assert!(is_visible(window, "agents-item-local-docs")));
     ui.shot("finished");
 
     press(&mut ui, "escape");
@@ -73,7 +73,7 @@ fn a_leads_agents_open_from_the_keyboard() {
 
 /// The tree in Files opens folders and files from the keyboard, goes on
 /// from a row the user clicked, and keeps its row as a turn adds a file
-/// above it.
+/// above it, or its place as the file goes.
 #[test]
 fn files_open_from_the_keyboard() {
     let repo = tempfile::tempdir().unwrap();
@@ -145,5 +145,17 @@ fn files_open_from_the_keyboard() {
     assert_eq!(
         highlighted(&mut ui).as_deref(),
         Some("files-entry-todo.txt")
+    );
+
+    std::fs::remove_file(repo.join("todo.txt")).unwrap();
+    ui.click("files-refresh");
+    ui.wait_until("the file gone", |window, _, _| {
+        !is_visible(window, "files-entry-todo.txt")
+    });
+    ui.frame();
+    assert_eq!(
+        highlighted(&mut ui).as_deref(),
+        Some("files-entry-notes.txt"),
+        "the last row, in its place"
     );
 }

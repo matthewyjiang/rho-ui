@@ -5,19 +5,20 @@ mod keys;
 mod lead;
 
 use self::keys::RowId;
-use super::parts::{ask_row, header_type, part, part_header, question_text, row};
+use super::parts::{ask_row, header_type, part, part_header, part_rows, question_text, row};
 use super::{Agent, Part, Stage};
 use crate::right_panel::{message, Surface};
 use rho_ui_core::{Kind, PullRequestId};
 use std::collections::HashSet;
 
 use crate::{
+    fold::Folding,
     in_view::InView,
     logos,
     machines::SessionKey,
     pr_mark::state_icon,
     pull_requests::PullRequests,
-    row_keys::RowCursor,
+    row_keys::{self, RowCursor},
     session_list::{AskLine, Progress, Rollup, Row, SessionList, Stream},
     sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
@@ -83,6 +84,27 @@ struct Rows {
 }
 
 impl Rows {
+    /// The parts that hold any, in the order they show. The keyboard passes
+    /// by a session only another machine's daemon lists, which can't open.
+    fn parts(self, list: &SessionList) -> Vec<(Part, Vec<Item>)> {
+        let opens = |id: &RowId| {
+            let row = id.session().and_then(|id| list.row(id));
+            !row.is_some_and(Row::only_heard)
+        };
+        let mut parts = [
+            (Part::NeedsYou, self.needs_you),
+            (Part::Workstreams, self.workstreams),
+            (Part::InProgress, self.in_progress),
+            (Part::Leads, self.leads),
+            (Part::Finished, self.finished),
+        ];
+        for item in parts.iter_mut().flat_map(|(_, items)| items) {
+            item.row.take_if(|(id, _)| !opens(id));
+        }
+        let shown = parts.into_iter().filter(|(_, items)| !items.is_empty());
+        shown.collect()
+    }
+
     fn push(&mut self, stage: Stage, row: Item) {
         match stage {
             Stage::NeedsYou => self.needs_you.push(row),
@@ -338,18 +360,6 @@ impl AgentsSurface {
         Item::row(RowId::Session(lead.id.clone()), title, row)
     }
 
-    /// The finished part's header over its `count` rows, which fold away
-    /// and back with it.
-    fn render_folded(
-        &self,
-        count: usize,
-        rows: Vec<AnyElement>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let header = self.draw(self.render_fold(count, cx), cx);
-        part(Part::Finished.id(), header, self.finished, |_, _| rows)
-    }
-
     /// A request under the lead that waits on the person: the question over
     /// who asks. It opens the asking session.
     fn render_ask(&self, list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> Item {
@@ -362,7 +372,11 @@ impl AgentsSurface {
             // Among the board's cards, it looks like one.
             .when(self.board, |row| row.py_2().bg(cx.theme().background))
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
-        Item::row(RowId::Ask(asker.id.clone(), line.ask), question, row)
+        Item::row(
+            RowId::Ask(asker.id.clone(), asker.asks[line.ask].id()),
+            question,
+            row,
+        )
     }
 
     /// `stream`'s row, its rollup at its right, then its workers' rows, set
@@ -477,13 +491,9 @@ impl AgentsSurface {
             })
             .child(Icon::new(chevron).xsmall())
             .child(label.clone())
-            .on_change(move |open, _, _, cx| {
+            .on_change(move |_, _, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    this.finished = if open {
-                        Disclosure::Open
-                    } else {
-                        Disclosure::Folded
-                    };
+                    this.finished.toggle();
                     cx.notify();
                 });
             });
@@ -492,20 +502,30 @@ impl AgentsSurface {
 }
 
 impl AgentsSurface {
+    /// The parts that hold any rows, and the header the finished one folds
+    /// under. A filter and the board show it whole, with none.
+    fn parts(&self, cx: &Context<'_, Self>) -> (Vec<(Part, Vec<Item>)>, Option<Item>) {
+        let rows = self.rows(cx);
+        let whole = self.kind == Kind::Lead && (self.filters.active() || self.board);
+        let folds = rows.finished_count > 0 && !whole;
+        let fold = folds.then(|| self.render_fold(rows.finished_count, cx));
+        (rows.parts(self.sidebar.read(cx).list()), fold)
+    }
+
     fn content(&mut self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         self.follow_keyboard(window);
-        let rows = self.rows(cx);
+        let was = self.cursor.at().cloned();
+        let (mut parts, mut fold) = self.parts(cx);
+        self.follow_rows(&parts, fold.as_ref());
+        if self.cursor.at() != was.as_ref() {
+            // The highlighted row left: the one in its place has the Tab
+            // stop its pull request's number is.
+            (parts, fold) = self.parts(cx);
+        }
         let lead = self.kind == Kind::Lead;
-        let filtered = lead && self.filters.active();
-        self.follow_rows(&rows);
-        if rows.needs_you.is_empty()
-            && rows.workstreams.is_empty()
-            && rows.in_progress.is_empty()
-            && rows.leads.is_empty()
-            && rows.finished.is_empty()
-        {
+        if parts.is_empty() {
             return message(
-                if filtered {
+                if lead && self.filters.active() {
                     "No matching agents."
                 } else {
                     "No agents yet."
@@ -513,42 +533,28 @@ impl AgentsSurface {
                 None,
             );
         }
-        let draw = |items: Vec<Item>| -> Vec<AnyElement> {
-            let items = items.into_iter();
-            items.map(|item| self.draw(item, cx)).collect()
-        };
-        if lead && self.board {
-            let lanes = [
-                (Part::NeedsYou, draw(rows.needs_you)),
-                (Part::InProgress, draw(rows.in_progress)),
-                (Part::Finished, draw(rows.finished)),
-            ];
-            return self.scrolled(lead::board(lanes, cx), window, cx);
-        }
-        let open = [
-            (Part::NeedsYou, rows.needs_you),
-            (Part::Workstreams, rows.workstreams),
-            (Part::InProgress, rows.in_progress),
-            (Part::Leads, rows.leads),
-        ]
-        .into_iter()
-        .filter(|(_, rows)| !rows.is_empty())
-        .map(|(shown, rows)| {
-            let rows = draw(rows);
-            let header = part_header(shown.id(), shown.label(), cx);
-            part(shown.id(), header, Disclosure::Open, |_, _| rows)
+        let parts = parts.into_iter().map(|(shown, items)| {
+            let items = items.into_iter().map(|item| self.draw(item, cx));
+            (shown, items.collect::<Vec<_>>())
         });
-        let mut parts: Vec<AnyElement> = open.collect();
-        if rows.finished_count > 0 {
-            let finished = draw(rows.finished);
-            if filtered {
-                let id = Part::Finished.id();
-                let header = part_header(id, Part::Finished.label(), cx);
-                parts.push(part(id, header, Disclosure::Open, |_, _| finished));
-            } else {
-                parts.push(self.render_folded(rows.finished_count, finished, cx));
-            }
+        if lead && self.board {
+            return self.scrolled(lead::board(parts, cx), window, cx);
         }
+        let parts = parts.map(|(shown, rows)| {
+            let id = shown.id();
+            match fold.take_if(|_| shown == Part::Finished) {
+                Some(header) => {
+                    let rows = part_rows(id, self.finished, |_, _| rows);
+                    // For the arrows to scroll to a row as soon as it shows.
+                    let rows = rows.when(self.cursor.has_keyboard(), Folding::at_once);
+                    part(self.draw(header, cx), rows)
+                }
+                None => {
+                    let header = part_header(id, shown.label(), cx);
+                    part(header, part_rows(id, Disclosure::Open, |_, _| rows))
+                }
+            }
+        });
         let list = v_flex()
             .id("agents")
             .test_support()
@@ -562,18 +568,28 @@ impl AgentsSurface {
     /// `item` as its part shows it: a row the keyboard goes to says where
     /// it is drawn, and is highlighted while the keyboard is at it.
     fn draw(&self, item: Item, cx: &Context<'_, Self>) -> AnyElement {
-        let Some((id, name)) = item.row else {
-            return item.element;
+        let element = match item.row {
+            Some((id, name)) => {
+                let row = v_flex()
+                    .id(id.element_id())
+                    .aria_label(name)
+                    // Said here, as the highlighted row is what is read out.
+                    // Its outline has room around the chevron, which still
+                    // lines up with the other parts' headers.
+                    .when(id == RowId::Finished, |row| {
+                        let open = self.finished.is_open();
+                        row.aria_expanded(open).px_1().mx_neg_1()
+                    })
+                    .child(item.element);
+                let row = self.scroll.note(row, id.clone());
+                self.cursor.mark(row, &id, cx).into_any_element()
+            }
+            None => item.element,
         };
-        let row = v_flex()
-            .id(id.element_id())
-            .aria_label(name)
-            .child(item.element);
-        let row = self.cursor.mark(self.scroll.note(row, id.clone()), &id, cx);
         if item.nested {
-            div().pl(rems(NEST_REMS)).child(row).into_any_element()
+            div().pl(rems(NEST_REMS)).child(element).into_any_element()
         } else {
-            row.into_any_element()
+            element
         }
     }
 
@@ -596,7 +612,8 @@ impl AgentsSurface {
             .lock_scroll_axis()
             .child(list);
         let bounce = (ElementId::View(cx.entity_id()), "agents-bounce");
-        div()
+        // Around the list, for Escape on a pull request's number too.
+        row_keys::leaves(div())
             .relative()
             .size_full()
             .child(ScrollBounce::new(bounce, scroll, area))

@@ -239,11 +239,16 @@ impl FilesSurface {
             Ok((listing, nodes)) => {
                 if listing != self.listing {
                     let items = items(&nodes, &self.expanded);
+                    let place = self.cursor.index().filter(|_| self.cursor.has_keyboard());
                     self.tree.update(cx, |tree, cx| {
                         // The tree forgets which row it selects.
                         let selected = tree.selected_item().map(|item| item.id.clone());
                         tree.set_items(items, cx);
-                        let ix = selected.and_then(|id| tree.index_of(&id));
+                        let ix = selected
+                            .and_then(|id| tree.index_of(&id))
+                            // It's gone: the keyboard goes to the row in
+                            // its place, or the last.
+                            .or_else(|| (0..=place?).rev().find(|&ix| tree.entry(ix).is_some()));
                         tree.set_selected_index(ix, cx);
                     });
                     self.listing = listing;
@@ -726,6 +731,10 @@ fn render_entry(
         .accessibility_label(item.label.clone())
         .p_0()
         .text_sm()
+        // Said here too, as the highlighted row is what is read out.
+        .when(entry.is_folder(), |row| {
+            row.aria_expanded(entry.is_expanded())
+        })
         .child(
             // Padded here, not on the row, so the keyboard's highlight goes
             // around all of it.
