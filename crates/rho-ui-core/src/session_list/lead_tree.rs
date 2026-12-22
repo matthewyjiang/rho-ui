@@ -204,7 +204,8 @@ impl SessionList {
             let Some(starter) = &child.starter else {
                 continue;
             };
-            if listed.contains(id) {
+            let kind = self.kind(id, Kind::Session);
+            if listed.contains(id) || !child.folds(kind) {
                 continue;
             }
             let parent = SessionKey::new(id.machine.clone(), starter.clone());
@@ -240,7 +241,7 @@ impl SessionList {
             if row.is_delegated() {
                 continue;
             }
-            if let Some(parent) = row.parent_id() {
+            if let Some(parent) = row.folds_under() {
                 children.entry(parent).or_default().push(ix);
             }
             if let Activity::Waiting(since) = row.activity {
@@ -1067,7 +1068,11 @@ mod tests {
         let remote = crate::MachineId::remote("other");
         let there = SessionKey::new(remote.clone(), id("worker").id);
         list.set_children(&remote, HashMap::from([(there, child.clone())]));
-        list.set_children(&here(), HashMap::from([(id("worker"), child)]));
+        // A lead the orchestrator started is no worker of its.
+        let mut second = crate::Child::started(Some("lead"));
+        second.starter.clone_from(&child.starter);
+        let children = HashMap::from([(id("worker"), child), (id("second"), second)]);
+        list.set_children(&here(), children);
         rebuild(&mut list, 10);
         let set = SessionPullRequests::new(None, vec![linked("repo", 1, PullRequestState::Merged)]);
         let prs = |key: &SessionKey| (key.id.as_str() == "worker").then_some(&set);

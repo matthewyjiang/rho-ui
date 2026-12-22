@@ -4,7 +4,7 @@ title: Done, Failed, Waiting and Watching
 
 **Done** means a session's turn ended. Rho keeps it, so every app connected to the daemon agrees. A session stays Done until you open it in any of them, and a turn that ends while Rho UI is closed leaves its session Done too. The session on screen turns Done as well if its turn ends while Rho UI's window doesn't have the focus, until you come back to the window.
 
-**Failed** takes Done's place when the last turn failed or ran out of time, and clears the same way. A session an agent started keeps it in its starter's **Agents** list even after you open it, until its next turn or until it is marked Done. A turn you stopped isn't a failure. Neither is one a restart of Rho cut short, except in a session an agent started, as Rho doesn't continue those.
+**Failed** takes Done's place when the last turn failed or ran out of time, and clears the same way. A session an agent started, unless it is a lead, keeps it in its starter's **Agents** list even after you open it, until its next turn or until it is marked Done. A turn you stopped isn't a failure. Neither is one a restart of Rho cut short, except in a session an agent started, as Rho doesn't continue those.
 
 Two states look like Done but aren't:
 

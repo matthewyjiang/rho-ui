@@ -450,6 +450,31 @@ mod tests {
         assert_eq!(shown(&list), ["Build the Swift app"]);
     }
 
+    /// What a starter's machine hears of a session names no agent, so a
+    /// lead on another machine folds under its starter until its own
+    /// machine lists it. From then on it heads a family of its own.
+    #[test]
+    fn a_lead_on_another_machine_is_its_own_once_that_machine_lists_it() {
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&workstation(), vec![lead()]);
+        list.set_remote(&workstation(), vec![heard_worker(None)]);
+        rebuild(&mut list, 30);
+        assert_eq!(shown(&list), ["Mesh links"]);
+
+        let there = SavedSession {
+            kind: Kind::Lead,
+            ..worker()
+        };
+        list.set_saved(&mac(), vec![there]);
+        rebuild(&mut list, 30);
+        let listed = ["[Leads]", "Build the Swift app", "[Sessions]", "Mesh links"];
+        assert_eq!(shown(&list), listed);
+        let starter = on(&workstation(), "lead");
+        assert_eq!(list.family(&starter), std::slice::from_ref(&starter));
+    }
+
     /// The sessions one machine's started on another are found by daemon,
     /// in that direction only, and once though the machine is added twice.
     #[test]

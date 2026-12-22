@@ -108,6 +108,9 @@ use crate::{
     workspaces::{Workspace, Workspaces},
 };
 
+/// What stands for a lead.
+pub(crate) const LEAD_ICON: Lucide = Lucide::Network;
+
 // A row's parts, in rems so they follow the UI scale.
 /// The workspace and branch lines.
 const LINE_REMS: f32 = 1.;
@@ -2598,7 +2601,7 @@ fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {
     Button::new("new-lead")
         .ghost()
         .with_size(CHROME)
-        .icon(Lucide::Network)
+        .icon(LEAD_ICON)
         .accessibility_label("New lead")
         .tooltip("New lead")
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewLead)))

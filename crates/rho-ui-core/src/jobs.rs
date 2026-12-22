@@ -245,12 +245,13 @@ impl Job {
         self.turn_elapsed
     }
 
-    /// The session this one folds under: a subagent's parent, when that is
-    /// a session or another subagent; for a session started through
-    /// session control, as rho's `sessions` tool does, the nearest session
-    /// or subagent up its job's parents, as a workflow node that starts a
-    /// session runs in its session's turn. It names a session that saved
-    /// nothing yet too, which the saved list can't.
+    /// The session that started this one, which it folds under unless it is
+    /// a lead ([`crate::session_list::Row::folds_under`]): a subagent's
+    /// parent, when that is a session or another subagent; for a session
+    /// started through session control, as rho's `sessions` tool does, the
+    /// nearest session or subagent up its job's parents, as a workflow node
+    /// that starts a session runs in its session's turn. It names a session
+    /// that saved nothing yet too, which the saved list can't.
     pub fn parent(&self) -> Option<&SessionId> {
         self.parent.as_ref()
     }
