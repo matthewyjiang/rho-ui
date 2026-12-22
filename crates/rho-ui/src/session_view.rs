@@ -71,7 +71,13 @@ mod unsent;
 mod uploads;
 mod waiting;
 
-use std::{collections::HashSet, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use web_time::Instant;
 
