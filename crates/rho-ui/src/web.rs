@@ -11,6 +11,7 @@
 //! its changes back.
 
 mod copy;
+mod notifications;
 mod paste;
 mod reduce_motion;
 #[cfg(feature = "browser-test")]
@@ -47,6 +48,8 @@ use crate::{
     themes::CustomThemes,
     Assets,
 };
+
+pub(crate) use notifications::PageNotifier;
 
 /// The fonts the page loads, from the server's `/fonts/`: its default UI
 /// and code fonts (`settings.rs`), in the styles rho-ui draws.
@@ -112,7 +115,9 @@ pub(crate) fn main() {
         });
         return;
     }
-    let server = ServerTarget::new(origin, token(&window));
+    let token = token(&window);
+    let notifier = Notifier::Page(PageNotifier::new(&token));
+    let server = ServerTarget::new(origin, token);
     reload_on_new_token(&window);
     let launch = LaunchConfig {
         dir: LaunchDir::Default(None),
@@ -124,11 +129,12 @@ pub(crate) fn main() {
             let server = server.clone();
             Rc::new(move |remote: &RemoteMachine| remote.server_targets(&server))
         },
-        notifier: Notifier::System,
+        notifier,
     };
     run(async move |cx| {
         let (db, settings, custom, news) = shared_state(&server).await;
         cx.update(|cx| {
+            notifications::init(cx);
             open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
             paste::listen(cx);
         });

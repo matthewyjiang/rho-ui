@@ -762,7 +762,10 @@ impl RhoApp {
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
         };
-        Self::answer_notifications(window, cx);
+        app.answer_notifications(window, cx);
+        // A page can open behind another, and nothing says so later.
+        #[cfg(target_family = "wasm")]
+        app.focus_changed(Focus::of(window), cx);
         app.sync_machines(window, cx);
         app.resume(window, cx);
         app

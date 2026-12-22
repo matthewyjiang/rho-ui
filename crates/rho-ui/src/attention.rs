@@ -21,8 +21,16 @@
 //!   manager clears on focus, one bounce of the Dock icon on macOS, and one
 //!   flash of the title bar and the taskbar button on Windows
 //!   (`FlashWindowEx`). On Wayland it does nothing.
+//! - In a browser, neither: the page posts through the browser itself
+//!   (`web/notifications.rs`), which has to allow it ([`browser`]).
 //! - No badge. The Dock's is set here through `AppKit` ([`set_dock_badge`]),
 //!   which GPUI's Mac platform builds already; Linux has no common one.
+
+#[cfg_attr(
+    not(any(target_family = "wasm", test)),
+    expect(dead_code, reason = "only a page has a browser to set it")
+)]
+pub(crate) mod browser;
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
@@ -235,12 +243,14 @@ pub(crate) fn set_dock_badge(count: usize) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn set_dock_badge(_count: usize) {}
 
-/// Where notifications go: the desktop's, except in UI tests, which keep
-/// them to check.
+/// Where notifications go: the desktop's, a page's browser's, or a list UI
+/// tests check.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum Notifier {
     #[default]
     System,
+    #[cfg(target_family = "wasm")]
+    Page(crate::web::PageNotifier),
     #[cfg(test)]
     Kept(Rc<RefCell<Vec<SystemNotification>>>),
 }
@@ -249,8 +259,24 @@ impl Notifier {
     pub(crate) fn post(&self, notification: SystemNotification, cx: &App) {
         match self {
             Notifier::System => cx.show_system_notification(notification),
+            #[cfg(target_family = "wasm")]
+            Notifier::Page(page) => page.post(&notification),
             #[cfg(test)]
             Notifier::Kept(kept) => kept.borrow_mut().push(notification),
+        }
+    }
+
+    /// Has `clicked` answer a click on one, by its tag, from now on.
+    pub(crate) fn on_click(&self, clicked: impl Fn(&str, &mut App) + 'static, cx: &App) {
+        match self {
+            Notifier::System => {
+                cx.on_system_notification_response(move |response, cx| clicked(&response.tag, cx));
+            }
+            #[cfg(target_family = "wasm")]
+            Notifier::Page(page) => page.on_click(clicked, cx),
+            // A test calls what a click does itself.
+            #[cfg(test)]
+            Notifier::Kept(_) => {}
         }
     }
 }
