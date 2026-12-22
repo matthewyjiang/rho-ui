@@ -27,7 +27,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 /// database of another version starts over empty, as rho-ui writes no
 /// migrations. A new table goes in [`ADDED`] instead, with no bump, so a
 /// database keeps its data.
-const SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = 15;
 
 /// The tables as of [`SCHEMA_VERSION`]; see also [`ADDED`]. Each belongs
 /// to the module that reads and writes it.
@@ -445,10 +445,6 @@ impl StateDb {
 /// sent yet. SQLite makes the files beside it with its mode; those another
 /// rho-ui has open are there already.
 #[cfg(unix)]
-#[expect(
-    clippy::print_stderr,
-    reason = "rho-ui has no log; stderr reaches the terminal or the journal"
-)]
 fn keep_private(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -458,7 +454,10 @@ fn keep_private(path: &Path) {
         let private = std::fs::Permissions::from_mode(0o600);
         match std::fs::set_permissions(&file, private) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                eprintln!("rho-ui: couldn't make {} private: {error}", file.display());
+                rho_ui_core::platform::say(format_args!(
+                    "rho-ui: couldn't make {} private: {error}",
+                    file.display()
+                ));
             }
             Ok(()) | Err(_) => {}
         }

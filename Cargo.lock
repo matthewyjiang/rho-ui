@@ -7753,6 +7753,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "image",
  "js-sys",
+ "libc",
  "libghostty-vt",
  "log",
  "markdown",

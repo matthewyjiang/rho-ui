@@ -2298,9 +2298,9 @@ impl SidebarView {
                     .title(format!("Rho{on} is newer than Rho UI"));
                 alert_with("newer", alert, Vec::new())
             }
-            // Only a new link helps, not another try.
+            // Only a new link or a reload helps, not another try.
             MachineStatus::Failed(crate::machines::Failure { why, .. })
-                if server::refused_token(why) =>
+                if server::refused_page(why) =>
             {
                 let id = SharedString::from(format!("machine-error-{machine}"));
                 alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())

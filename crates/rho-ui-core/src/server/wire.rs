@@ -6,7 +6,9 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DaemonError, Redial};
+#[cfg(doc)]
+use crate::OfferState;
+use crate::{AppOffer, DaemonError, Redial};
 
 /// The port `rho-ui serve` listens on unless told: any free one would do,
 /// but one that stays put keeps a bookmark or a tunnel working across
@@ -20,6 +22,19 @@ pub const DEFAULT_PORT: u16 = 8765;
 pub fn token_protocol(token: &str) -> String {
     format!("rho-ui-token.{token}")
 }
+
+/// The WebSocket subprotocol that names the page's rho-ui `version`, which
+/// each WebSocket offers beside its token. The server answers only pages of
+/// its own version, others with 409: the page and the server read each
+/// other's messages, and write to one state database.
+#[must_use]
+pub fn version_protocol(version: &str) -> String {
+    format!("rho-ui-version.{version}")
+}
+
+/// The header that names the page's version on a plain request to
+/// [`PULSE`], as [`version_protocol`] does on a WebSocket.
+pub const VERSION_HEADER: &str = "rho-ui-version";
 
 /// The query key that names a remote machine: on [`SCRIPT`] and
 /// [`SOCKET`], `machine=HOST` does the work on ssh host `HOST` instead,
@@ -42,7 +57,8 @@ pub const SOCKET: &str = "/socket";
 /// Answers each text message with it, so a page knows its server still
 /// listens. A browser lets a page send no ping of WebSocket's own, nor
 /// says why a WebSocket failed: a plain request here, with the token as its
-/// `Authorization: Bearer`, is answered 401 if the server refuses it.
+/// `Authorization: Bearer`, is answered 401 if the server refuses it, and
+/// 409 if the server is of another version than [`VERSION_HEADER`] names.
 pub const PULSE: &str = "/pulse";
 
 /// How a [`SCRIPT`] ended, and what it wrote to stderr.
@@ -256,4 +272,94 @@ pub enum StateNews {
     /// Something a newer server says, which this version passes over.
     #[serde(other)]
     Unknown,
+}
+
+/// The server's own update. The server sends an [`UpdateStatus`] as JSON
+/// text at once and whenever it changes; the client sends [`UpdateAsk`]s.
+/// Every page is told the same, whichever asked, but for
+/// [`UpdateStatus::others`].
+pub const UPDATE: &str = "/update";
+
+/// Whether a newer rho-ui is out for the server, and how updating it goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    /// The newer release, if one is out or installed. Never one for a
+    /// server that doesn't update itself.
+    pub offer: Option<AppOffer>,
+    /// How the last check for a newer release went. No offer means that none
+    /// is out only if this is [`Check::Done`].
+    pub check: Check,
+    /// How restarting into it goes.
+    pub restart: RestartState,
+    /// The `PRAGMA user_version` of the state databases that the version
+    /// installed reads, once it is ([`OfferState::Installed`]). It starts one
+    /// of another over empty, a page's own too. `None` then: it didn't say.
+    pub schema: Option<i32>,
+    /// What the pages other than the one told would lose in a restart.
+    pub others: Holds,
+}
+
+/// How the server's last check for a newer release went.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// None ended yet.
+    #[default]
+    Pending,
+    /// It found out whether one is out.
+    Done,
+    /// It didn't, as when GitHub is out of reach.
+    Failed,
+    /// This server never checks, as it doesn't update itself.
+    Never,
+}
+
+/// What a page would lose if the server restarted now, as it says itself.
+/// The server only passes it on: the page that restarts it asks first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holds {
+    /// Work that it can't keep.
+    pub unsaved: bool,
+    /// An open terminal.
+    pub terminal: bool,
+}
+
+/// How restarting the server into the program installed goes. If that can't
+/// take over, the offer says so ([`OfferState::Failed`]) and the old server
+/// goes on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RestartState {
+    /// Nobody asked for it.
+    #[default]
+    Idle,
+    /// The server tries the new program beside itself.
+    Trying,
+    /// It waits for scripts to end, such as an install of Rho.
+    Waiting {
+        /// How many still run.
+        scripts: usize,
+    },
+    /// The server restarts once each page has said [`UpdateAsk::Ready`], or
+    /// took too long to.
+    Restarting,
+}
+
+/// What a page asks of [`UPDATE`]. One that fits no more, as another page
+/// asked first, does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UpdateAsk {
+    /// Install the release on offer.
+    Install,
+    /// Restart into the program installed.
+    Restart {
+        /// Whether to stop the scripts that still run rather than wait.
+        now: bool,
+    },
+    /// The page kept what it needs, and the server may go. Said anew each
+    /// time the status comes to [`RestartState::Restarting`].
+    Ready,
+    /// The page now holds this, until it says otherwise or closes.
+    Holds(Holds),
 }

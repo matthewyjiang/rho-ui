@@ -14,9 +14,17 @@
 use std::process::{Command, Stdio};
 use std::{
     ffi::{OsStr, OsString},
-    io,
+    fmt,
+    io::{self, Write as _},
     path::{Component, Path, PathBuf},
 };
+
+/// Writes `line` to stderr, where a launch from a terminal shows it: neither
+/// the desktop app nor `rho-ui serve` has a log. Unlike `eprintln!`, it goes
+/// on if nobody reads that any more, as once the terminal closed.
+pub fn say(line: impl fmt::Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
 
 /// The user's home directory: `$HOME`, else on Windows `%USERPROFILE%`,
 /// then `%HOMEDRIVE%%HOMEPATH%`, as rho finds it. An empty variable counts

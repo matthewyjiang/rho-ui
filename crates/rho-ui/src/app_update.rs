@@ -11,7 +11,7 @@ use gpui_kit::Task;
 use rho_ui_core::AppOffer;
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{
-    release::{self, Installation},
+    release::{self, Installation, Replaced},
     OfferState,
 };
 
@@ -20,7 +20,23 @@ use rho_ui_core::{
 /// which the install scripts put where an update puts the next one. A
 /// build from source never replaces itself with a release.
 #[cfg(not(target_family = "wasm"))]
-const UPDATES: bool = option_env!("RHO_UI_RELEASE").is_some();
+pub(crate) const UPDATES: bool = option_env!("RHO_UI_RELEASE").is_some();
+
+/// This rho-ui as the install scripts put it in place, which an update
+/// replaces. `None` if they didn't, which it says on stderr, where a launch
+/// from a terminal shows it.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn installation() -> Option<Installation> {
+    // Without symlinks, as macOS's `rho-ui` on PATH is one.
+    let exe = std::env::current_exe().and_then(|exe| rho_ui_core::platform::canonicalize(&exe));
+    let installation = exe.as_deref().ok().and_then(Installation::of);
+    if installation.is_none() {
+        rho_ui_core::platform::say(format_args!(
+            "rho-ui: not updating itself: {exe:?} isn't laid out as the install scripts lay it out"
+        ));
+    }
+    installation
+}
 
 /// rho-ui's own updates.
 pub(crate) struct AppUpdate {
@@ -59,24 +75,14 @@ impl AppUpdate {
     }
 
     /// Starts the checks, if this build updates itself and the install
-    /// scripts put it in place. Says why not on stderr, where a launch from
-    /// a terminal shows it.
+    /// scripts put it in place.
     #[cfg(not(target_family = "wasm"))]
-    #[expect(clippy::print_stderr, reason = "the desktop app has no log")]
     fn updater(cx: &mut Context<'_, Self>) -> Option<Updater> {
         if !UPDATES {
             return None;
         }
-        // Without symlinks, as macOS's `rho-ui` on PATH is one.
-        let exe = std::env::current_exe().and_then(|exe| rho_ui_core::platform::canonicalize(&exe));
-        let Some(installation) = exe.as_deref().ok().and_then(Installation::of) else {
-            eprintln!(
-                "rho-ui: not updating itself: {exe:?} isn't laid out as the install scripts lay it out"
-            );
-            return None;
-        };
         Some(Updater {
-            installer: Installer::Release(installation),
+            installer: Installer::Release(installation()?),
             _checks: Self::check(cx),
             install: None,
         })
@@ -90,7 +96,8 @@ impl AppUpdate {
             release::watch(
                 env!("CARGO_PKG_VERSION"),
                 |wait| timers.timer(wait),
-                |newer| {
+                |found| {
+                    let Ok(newer) = found else { return };
                     let _ = this.update(cx, |this, cx| {
                         if AppOffer::check_found(&mut this.offer, newer) {
                             cx.notify();
@@ -122,7 +129,7 @@ impl AppUpdate {
                 if let Some(offer) = &mut this.offer {
                     offer.state = match installed {
                         Ok(()) => OfferState::Installed,
-                        Err(why) => OfferState::Failed { why },
+                        Err(why) => OfferState::Failed { why, command: None },
                     };
                 }
                 cx.notify();
@@ -199,6 +206,7 @@ impl Installer {
         match self {
             Self::Release(installation) => release::install_release(latest, installation)
                 .await
+                .map(Replaced::accept)
                 .map_err(|error| error.to_string()),
             #[cfg(test)]
             Self::Fake(release) => release.install().await.map_err(|why| why.to_string()),

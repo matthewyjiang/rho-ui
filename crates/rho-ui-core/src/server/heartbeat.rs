@@ -46,10 +46,10 @@ struct Asked {
 pub(super) fn start(target: &ServerTarget) -> Arc<Pulse> {
     let pulse = Arc::new(Pulse::new(Clock::Wall));
     let kept = Arc::downgrade(&pulse);
-    let (url, token) = (target.link().url(wire::PULSE, &[]), target.token.clone());
+    let (url, target) = (target.link().url(wire::PULSE, &[]), target.clone());
     spawn_io(async move {
         while kept.strong_count() > 0 {
-            match ws::open(&url, &token).await {
+            match ws::open(&url, &target).await {
                 Ok((send, receive)) => {
                     beat(send, receive, &kept).await;
                     // Its end is the link's: the daemon's WebSocket went
@@ -62,7 +62,7 @@ pub(super) fn start(target: &ServerTarget) -> Arc<Pulse> {
                 Err(Unopened::Away(_)) => {
                     let _ = within(REDIAL_WAIT, future::pending::<()>()).await;
                 }
-                Err(Unopened::Refused(_)) => return,
+                Err(Unopened::Refused(_) | Unopened::Page(_)) => return,
             }
         }
     });

@@ -49,7 +49,7 @@ required-features = ["test-support"]
 # rho versions: whether a rho-ui release is newer than this one and the Rho
 # it needs (`release.rs`), and whether a daemon serves a report read-only
 # (`daemon/reports.rs`), in the browser too. Already in rho-ui's.
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 # The A2UI processor behind the surfaces a session's `ui` tool shows
 # (`surface.rs`): rho's A2UI v1.0 core, released with rho, the same
 # processor and catalog the daemon checks a `ui` call's surface with.
@@ -105,7 +105,8 @@ tokio = { version = "1.36", features = ["io-util", "macros", "sync"] }
 # Off the browser: the ssh client, this machine's daemon and programs, and
 # the runtime they run on.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-# Private staging for native transcript saves and fake daemon fixtures.
+# Private staging for native transcript saves and fake daemon fixtures, and the
+# program an install replaces.
 tempfile = { version = "3", optional = true }
 # File reads off the caller and socket threads, on the pool GPUI already uses.
 blocking = "1"
@@ -158,7 +159,8 @@ keyring = { version = "4.1.2", optional = true }
 netdev = { version = "0.46.3", default-features = false, features = ["gateway"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-# Open without following links or blocking on a substituted pipe.
+# Open without following links or blocking on a substituted pipe, and on macOS
+# swap two apps (`release.rs`).
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

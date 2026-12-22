@@ -402,8 +402,7 @@ async fn open(
     let themes = themes.join(",");
     let mut query = vec![("themes", themes.as_str())];
     query.extend(page.iter().map(|page| ("page", page.as_str())));
-    let (send, mut receive) =
-        ws::open(&server.url(wire::STATE, &query), &server.target.token).await?;
+    let (send, mut receive) = ws::open(&server.url(wire::STATE, &query), &server.target).await?;
     let closed = || Unopened::Away("it closed before it sent the state".to_owned());
     let unread = |why: String| Unopened::Refused(why);
     let snapshot: StateSnapshot = match receive.recv().await.ok_or_else(closed)? {
@@ -974,7 +973,9 @@ mod tests {
         let (stream, _) = listener.accept().await.expect("a page connects");
         #[expect(clippy::result_large_err, reason = "tungstenite's own callback")]
         let name_token = |request: &Request, mut response: Response| {
-            let token = request.headers()[SEC_WEBSOCKET_PROTOCOL].clone();
+            let offered = request.headers()[SEC_WEBSOCKET_PROTOCOL].to_str();
+            let token = offered.expect("a token").split(',').next();
+            let token = token.expect("a token").parse().expect("a header");
             response.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, token);
             Ok(response)
         };
@@ -1002,7 +1003,7 @@ mod tests {
         let page = async move {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
             let address = listener.local_addr().expect("its address");
-            let target = ServerTarget::new(format!("http://{address}"), "token");
+            let target = ServerTarget::new(format!("http://{address}"), "token", "1.0.0");
             let old = [
                 state(""),
                 Message::binary(Vec::new()),

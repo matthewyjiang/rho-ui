@@ -1278,7 +1278,7 @@ mod tests {
     /// server reaches for it; one that went on its own still shows.
     #[test]
     fn a_page_says_once_that_its_server_is_gone() {
-        let server = rho_ui_core::ServerTarget::new("http://127.0.0.1:8765", "token");
+        let server = rho_ui_core::ServerTarget::new("http://127.0.0.1:8765", "token", "1.0.0");
         let devbox = RemoteMachine::new("devbox").id();
         let machine = |id: &MachineId, target: rho_ui_core::ServerTarget| Machine {
             id: id.clone(),

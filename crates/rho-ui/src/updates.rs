@@ -697,7 +697,7 @@ impl Updates {
             OfferState::Available => RowState::Available,
             OfferState::Installing => RowState::Installing,
             OfferState::Installed => RowState::Installed,
-            OfferState::Failed { why } => RowState::Failed {
+            OfferState::Failed { why, .. } => RowState::Failed {
                 why: why.clone().into(),
             },
         };

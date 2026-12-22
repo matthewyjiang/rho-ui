@@ -12,6 +12,11 @@
 //! `Origin` says: with the token alone, a page another server on this
 //! machine serves, which can't read this page's storage, couldn't connect
 //! anyway, but this keeps it so even if the token leaked to one.
+//!
+//! Last, the page must be of the server's own version, which it names as a
+//! second subprotocol ([`wire::version_protocol`]). The token outlives an
+//! update of the server (`restart.rs`), so a page from before one still has
+//! it, and would write its own version's state.
 
 use std::{fmt::Write as _, sync::Arc};
 
@@ -41,6 +46,12 @@ impl Token {
             hex
         });
         Self(hex)
+    }
+
+    /// The token whose hex is `hex`, if it is one's.
+    pub(crate) fn from_hex(hex: String) -> Option<Self> {
+        let whole = hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+        whole.then_some(Self(hex))
     }
 
     /// The token, for the URL the server prints.
@@ -74,29 +85,47 @@ impl Default for Token {
     }
 }
 
-/// Lets a WebSocket through if it offers the token and comes from a page
-/// of this server's. Any other request is for the page's files, or for the
-/// fixed page a sign-in comes back to (`oauth_return.rs`), but one to
-/// `wire::PULSE`: a page asks there whether its token is still the
-/// server's, as a browser doesn't say why a WebSocket failed.
+/// What a page must show to be let in.
+#[derive(Debug)]
+pub(crate) struct Entry {
+    pub(crate) token: Arc<Token>,
+    /// The server's rho-ui version, which the page's must equal.
+    pub(crate) version: String,
+}
+
+/// Lets a WebSocket through if it offers the token, comes from a page of
+/// this server's, and is of its version. Any other request is for the page's
+/// files, or for the fixed page a sign-in comes back to (`oauth_return.rs`),
+/// but one to `wire::PULSE`: a page asks there whether the server still takes
+/// it, as a browser doesn't say why a WebSocket failed.
 ///
 /// # Panics
 ///
 /// Never: an offer that matched the token is a header value already.
 pub(crate) async fn check(
-    State(token): State<Arc<Token>>,
+    State(entry): State<Arc<Entry>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let Entry { token, version } = &*entry;
     let headers = request.headers();
     let refused = (
         StatusCode::UNAUTHORIZED,
         "rho-ui serve: open the URL it printed when it started, with its token",
     );
+    let updated = (
+        StatusCode::CONFLICT,
+        "rho-ui serve: this page is of another version; reload it",
+    );
     if !is_websocket(headers) {
-        let asks = request.uri().path() == wire::PULSE;
-        if asks && !bearer(headers).is_some_and(|offered| token.matches(&offered)) {
-            return refused.into_response();
+        if request.uri().path() == wire::PULSE {
+            if !bearer(headers).is_some_and(|offered| token.matches(&offered)) {
+                return refused.into_response();
+            }
+            let named = headers.get(wire::VERSION_HEADER);
+            if named.is_none_or(|named| named.as_bytes() != version.as_bytes()) {
+                return updated.into_response();
+            }
         }
         return next.run(request).await;
     }
@@ -109,6 +138,10 @@ pub(crate) async fn check(
             "rho-ui serve: a WebSocket from another site",
         )
             .into_response();
+    }
+    let ours = wire::version_protocol(version);
+    if !offered_protocols(headers).any(|offered| offered == ours) {
+        return updated.into_response();
     }
     let accepted = HeaderValue::from_str(offered).expect("the token's protocol is a header value");
     let mut response = next.run(request).await;
