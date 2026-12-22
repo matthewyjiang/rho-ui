@@ -71,6 +71,8 @@ impl FilesSurface {
     ) -> impl IntoElement {
         let list = self.cursor.focus_handle().clone();
         let tree = tree
+            // Before the list takes the focus, for tests to see that.
+            .test_support()
             .aria_label("Files")
             // A click takes the keyboard to the tree, for the arrows to go
             // on from there: to the list around Kit's tree, which would take
@@ -90,7 +92,7 @@ impl FilesSurface {
             }))
             .flex_1()
             .min_h_0()
-            .child(tree.test_support())
+            .child(tree)
     }
 
     /// Does what `key`, pressed in the tree, asks.

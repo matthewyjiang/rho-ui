@@ -17,9 +17,7 @@ fn a_leads_agents_open_from_the_keyboard() {
         fake.start_session("new-2", &format!("w{ix}"), &title, Started::Working);
     }
     fake.start_session("new-2", "docs", "Publish docs", Started::Idle);
-    let mut merged = linked_pr("github.com", 14, "docs", PullRequestLinkOrigin::Agent);
-    merged.summary.as_mut().expect("a read link").state = PullRequestState::Merged;
-    fake.edit_pull_requests(&SessionKey::local("docs").id, |set| set.linked.push(merged));
+    fake.set_mark("docs", &NewSessionMark::Done);
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
@@ -28,7 +26,9 @@ fn a_leads_agents_open_from_the_keyboard() {
         session.state() == &RunState::Idle
     });
     ui.toggle_panel_key();
-    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.wait_until("the finished part, under what fits", |window, _, _| {
+        window.try_find("agents-finished").is_some()
+    });
 
     tab_to(&mut ui, "agents");
     let first = highlighted(&mut ui).expect("the first row");

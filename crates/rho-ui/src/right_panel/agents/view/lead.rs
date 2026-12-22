@@ -184,7 +184,10 @@ impl AgentsSurface {
     }
 }
 
-pub(super) fn board(lanes: [(Part, Vec<AnyElement>); 3], cx: &App) -> Stateful<Div> {
+pub(super) fn board(
+    lanes: [(Part, Vec<AnyElement>); 3],
+    cx: &App,
+) -> impl StatefulInteractiveElement + IntoElement {
     let lanes = lanes.into_iter().filter(|(_, cards)| !cards.is_empty());
     let lanes = lanes.map(|(part, cards)| {
         v_flex()
@@ -201,6 +204,7 @@ pub(super) fn board(lanes: [(Part, Vec<AnyElement>); 3], cx: &App) -> Stateful<D
     });
     h_flex()
         .id("agents-board")
+        .test_support()
         .flex_wrap()
         .items_start()
         .p_3()

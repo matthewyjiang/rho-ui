@@ -30,9 +30,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, rems, AnyElement, App, ClickEvent, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window,
 };
 
 /// Something a part lists: a row the keyboard goes to, or a plain line.
@@ -549,7 +549,13 @@ impl AgentsSurface {
                 parts.push(self.render_folded(rows.finished_count, finished, cx));
             }
         }
-        let list = v_flex().id("agents").gap_4().px_4().py_3().children(parts);
+        let list = v_flex()
+            .id("agents")
+            .test_support()
+            .gap_4()
+            .px_4()
+            .py_3()
+            .children(parts);
         self.scrolled(list, window, cx)
     }
 
@@ -573,7 +579,12 @@ impl AgentsSurface {
 
     /// `list`, which the keyboard walks, scrolling under Kit's scrollbar: its
     /// `overflow_y_scrollbar` taken apart, to keep the scroll handle.
-    fn scrolled(&self, list: Stateful<Div>, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+    fn scrolled(
+        &self,
+        list: impl StatefulInteractiveElement + IntoElement,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         let scroll = &self.scroll.scroll;
         let list = list.aria_label(Surface::Agents.label());
         let list = self.cursor.list(list, Self::row_key, window, cx);
@@ -583,7 +594,7 @@ impl AgentsSurface {
             .track_scroll(scroll)
             .overflow_y_scroll()
             .lock_scroll_axis()
-            .child(list.test_support());
+            .child(list);
         let bounce = (ElementId::View(cx.entity_id()), "agents-bounce");
         div()
             .relative()
