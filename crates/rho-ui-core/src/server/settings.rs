@@ -8,6 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::BridgeAddress;
+
 /// What the key of the guarded setting ends with, `local.` or `machine.ID.`
 /// before it. The setting is off where it has no line.
 const TRUST: &str = ".trust_project_hooks";
@@ -76,13 +78,17 @@ fn machine(key: &str) -> Option<&str> {
 
 /// Where the machine `id` is reached, by `lines`: over ssh at its ID unless
 /// they say otherwise.
-fn address<'a>(lines: &HashMap<&'a str, &'a str>, id: &'a str) -> &'a str {
+fn address(lines: &HashMap<&str, &str>, id: &str) -> String {
     let value = |field: &str| {
         let line = lines.get(format!("machine.{id}.{field}").as_str())?;
         let (_, value) = line.split_once('=')?;
-        Some(value.trim())
+        Some(value.trim()).filter(|value| !value.is_empty())
     };
-    value("bridge").or_else(|| value("ssh")).unwrap_or(id)
+    let ssh = || value("ssh").unwrap_or(id).to_owned();
+    // One written by hand may leave out what the app adds.
+    value("bridge").map_or_else(ssh, |bridge| {
+        BridgeAddress::parse(bridge).map_or_else(|_| bridge.to_owned(), |known| known.to_string())
+    })
 }
 
 /// The line that counts for each key of `text`.
@@ -110,9 +116,10 @@ pub fn without_late_trust(was: &str, now: &str) -> String {
         .collect()
 }
 
-/// `text` without the guarded setting, for a server that writes it over the
-/// whole file, whatever was turned off there meanwhile.
-pub(super) fn without_trust(text: &str) -> String {
+/// `text` without the guarded setting, where a page or its server is from
+/// before 0.27 and `text` is written over the whole file, whatever was
+/// turned off there meanwhile.
+pub fn without_trust(text: &str) -> String {
     let lines = text.lines().filter(|line| !key(line).ends_with(TRUST));
     lines.flat_map(|line| [line, "\n"]).collect()
 }
@@ -210,6 +217,16 @@ mod tests {
                 "machine.a.bridge = ws://c\n"
             ),
             "machine.a.bridge = ws://c\n"
+        );
+        // Written by hand, it is the same one.
+        let by_hand = "machine.a.bridge = a:80\n";
+        assert_eq!(
+            with_changes(
+                by_hand,
+                "machine.a.bridge = ws://a:80/ws\n",
+                "machine.a.bridge = ws://a:80/ws\nmachine.a.trust_project_hooks = true\n"
+            ),
+            format!("{by_hand}machine.a.trust_project_hooks = true\n")
         );
         // One this app knows keeps it as it moves.
         assert_eq!(

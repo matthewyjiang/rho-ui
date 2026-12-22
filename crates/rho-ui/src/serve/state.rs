@@ -17,6 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{SinkExt as _, StreamExt as _};
+use rho_ui_core::server::settings::without_trust;
 use rho_ui_core::server::wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -321,7 +322,7 @@ fn apply(
             Some(path),
         ) => match unreadable {
             Some(why) => Err(why.to_owned()),
-            None => settings::write(path, &text),
+            None => settings::write(path, &without_trust(&text)),
         },
     }
 }

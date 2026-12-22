@@ -393,10 +393,18 @@ impl Proxy {
 
     /// Breaks every link open now.
     fn cut(&self) {
-        for link in self.take() {
+        self.cut_during(|| ());
+    }
+
+    /// Breaks every link open now, and lets nothing through a new one until
+    /// `meanwhile` is done.
+    fn cut_during(&self, meanwhile: impl FnOnce()) {
+        let mut links = self.links.lock().expect("links");
+        for link in links.drain(..) {
             let _ = link.page.shutdown(Shutdown::Both);
             let _ = link.server.shutdown(Shutdown::Both);
         }
+        meanwhile();
     }
 }
 
@@ -771,10 +779,11 @@ fn trust_once_turned_off_stays_off_whatever_an_older_page_changes() {
     old.writer.write(settings(&on(125), &on(150)));
     hears(&mut old, &off(150));
 
-    // One from before 0.27 doesn't know the setting.
+    // One from before 0.27 doesn't know the setting, so a line of it can
+    // only come from a machine's name with a line break in it.
     other.writer.write(StateWrite::Settings {
         was: None,
-        text: "ui_scale = 90\n".to_owned(),
+        text: "ui_scale = 90\nlocal.trust_project_hooks = true\n".to_owned(),
         number: 0,
     });
     hears(&mut old, "ui_scale = 90\n");
@@ -867,10 +876,10 @@ fn a_page_the_server_refused_is_told_that_nothing_is_saved() {
     let mut page = block_on(target.open_state()).expect("the state loads");
     let restarted = Server::start(&home);
     proxy.lead_to(&restarted.address);
-    proxy.cut();
-    assert!(page
-        .writer
-        .write(settings("ui_scale = 100\n", "ui_scale = 110\n")));
+    proxy.cut_during(|| {
+        let change = settings("ui_scale = 100\n", "ui_scale = 110\n");
+        assert!(page.writer.write(change), "it tries to connect again");
+    });
     let told = block_on(page.news.next());
     let nothing_saved = SharedNews::Unsaved(Some(NO_SERVER.to_owned()));
     assert_eq!(told, Some(nothing_saved));
