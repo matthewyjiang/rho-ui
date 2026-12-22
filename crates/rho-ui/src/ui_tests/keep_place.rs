@@ -155,9 +155,10 @@ fn changes_keep_the_readers_place() {
     // The reader's line is no longer changed, nor those around it.
     let number = line.split(['_', '(']).nth(1).unwrap().to_owned();
     let number: usize = number.parse().unwrap();
-    let mixed: Vec<&str> = steps("before")
+    let (before, after) = (steps("before"), steps("after"));
+    let mixed: Vec<&str> = before
         .lines()
-        .zip(steps("after").lines())
+        .zip(after.lines())
         .enumerate()
         .map(|(ix, (before, after))| {
             let near = (ix + 1).abs_diff(number) < 20;

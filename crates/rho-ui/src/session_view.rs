@@ -1790,6 +1790,14 @@ impl SessionView {
         }
     }
 
+    /// Says that the view has caught up, if it was behind.
+    fn keep_pace(&mut self, cx: &mut Context<'_, Self>) {
+        if self.pace == Pace::Behind {
+            self.pace = Pace::CaughtUp;
+            cx.emit(SessionEvent::CaughtUp);
+        }
+    }
+
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1868,10 +1876,7 @@ impl SessionView {
             }
             None => {}
         }
-        if self.pace == Pace::Behind {
-            self.pace = Pace::CaughtUp;
-            cx.emit(SessionEvent::CaughtUp);
-        }
+        self.keep_pace(cx);
         if let Some(mcp) = &self.mcp {
             let refused = self.unavailable(Capability::McpReload);
             mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
