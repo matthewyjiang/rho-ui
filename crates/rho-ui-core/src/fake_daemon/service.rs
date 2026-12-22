@@ -24,10 +24,10 @@ use rho_protocol::{
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
     AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ChildInfo, ChildRole, ClientInfo,
-    ConfigGetParams, ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
-    ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch,
-    ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason,
-    DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
+    ConfigGetParams, ConfigSchema, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse,
+    ConfigTableGetParams, ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse,
+    ConfigWatch, ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer,
+    DetachReason, DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
     HooksConfigSetParams, HooksConfigSetResponse, HooksFileGetParams, HooksFileGetResponse,
     HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
     InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
@@ -2776,6 +2776,10 @@ impl SettingsService for Fake {
     }
 
     async fn config_schema(&self) -> Result<ConfigSchema, RpcError> {
+        Ok(self.lock().config.schema().schema)
+    }
+
+    async fn answer_config_schema(&self) -> Result<ConfigSchemaAnswer, RpcError> {
         Ok(self.lock().config.schema())
     }
 

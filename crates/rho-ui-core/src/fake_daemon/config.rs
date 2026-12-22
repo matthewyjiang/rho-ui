@@ -7,13 +7,27 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use rho_protocol::{
     Applies, ConfigCategory, ConfigGetResponse, ConfigNamespace, ConfigRevision, ConfigSchema,
-    ConfigSetParams, ConfigSetResponse, ConfigWatch, ConfigWriter, ErrorCode, IntegerUnit,
-    ModelRuntime, ModelSelection, RpcError, SettingChange, SettingChoice, SettingEntry, SettingKey,
-    SettingKind, SettingSpec, SettingValue, ValueSource,
+    ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse, ConfigWatch, ConfigWriter, ErrorCode,
+    IntegerUnit, ModelRuntime, ModelSelection, RpcError, SettingChange, SettingChoice,
+    SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, ValueSource,
 };
 use tokio::sync::watch;
 
 use super::ConversationModel;
+
+/// The setting that caps how many agents run at once.
+const AGENT_CAP: &str = "behavior.agent_concurrency";
+
+/// What the fake daemon's cap on concurrent agents,
+/// `behavior.agent_concurrency`, takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentCap {
+    /// As rho 3.29: 1 to 512, or no cap.
+    #[default]
+    Unlimited,
+    /// As a daemon from before that: 1 to 64.
+    Numbers,
+}
 
 /// One setting of [`agent_schema`]: `place` is its category and section,
 /// `text` its label and help.
@@ -40,9 +54,29 @@ fn spec(
     }
 }
 
-/// rho's own settings as the fake describes them: two pages, with every
+/// [`AGENT_CAP`], which takes what `cap` says.
+fn agent_cap(cap: AgentCap) -> SettingSpec {
+    let max = match cap {
+        AgentCap::Unlimited => 512,
+        AgentCap::Numbers => 64,
+    };
+    spec(
+        AGENT_CAP,
+        SettingKind::Integer {
+            min: 1,
+            max: Some(max),
+            unit: None,
+        },
+        Some(SettingValue::Integer(10)),
+        ("agent", None),
+        ("Concurrent agents", "How many agents may run at once."),
+        Applies::Immediately,
+    )
+}
+
+/// rho's own settings as the fake describes them: three pages, with every
 /// kind of setting a page shows.
-pub(super) fn agent_schema() -> ConfigSchema {
+fn agent_schema(cap: AgentCap) -> ConfigSchema {
     let choice = |value: &str, label: &str| SettingChoice {
         value: value.to_owned(),
         label: label.to_owned(),
@@ -59,6 +93,10 @@ pub(super) fn agent_schema() -> ConfigSchema {
             ConfigCategory {
                 id: "tools".to_owned(),
                 label: "Tools".to_owned(),
+            },
+            ConfigCategory {
+                id: "agent".to_owned(),
+                label: "Agent".to_owned(),
             },
         ],
         settings: vec![
@@ -131,6 +169,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
                 ("Shell", "The shell commands run in."),
                 Applies::Restart,
             ),
+            agent_cap(cap),
         ],
         file_only: Vec::new(),
     }
@@ -139,7 +178,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
 /// The fake's agent settings and who wrote them.
 #[derive(Debug)]
 pub(super) struct FakeConfig {
-    schema: ConfigSchema,
+    schema: ConfigSchemaAnswer,
     /// The current state, which every client that read the settings
     /// follows.
     state: watch::Sender<Arc<ConfigGetResponse>>,
@@ -152,9 +191,14 @@ pub(super) struct FakeConfig {
 impl FakeConfig {
     /// Every setting at its default, at revision `r0`, and `model` set
     /// as `model` says.
-    pub(super) fn new(model: ConversationModel) -> Self {
-        let schema = agent_schema();
+    pub(super) fn new(model: ConversationModel, cap: AgentCap) -> Self {
+        let unlimited = match cap {
+            AgentCap::Unlimited => vec![SettingKey::new(AGENT_CAP)],
+            AgentCap::Numbers => Vec::new(),
+        };
+        let schema = ConfigSchemaAnswer::new(agent_schema(cap), unlimited);
         let mut values: BTreeMap<SettingKey, SettingEntry> = schema
+            .schema
             .settings
             .iter()
             .map(|spec| {
@@ -188,7 +232,7 @@ impl FakeConfig {
         }
     }
 
-    pub(super) fn schema(&self) -> ConfigSchema {
+    pub(super) fn schema(&self) -> ConfigSchemaAnswer {
         self.schema.clone()
     }
 
@@ -224,6 +268,7 @@ impl FakeConfig {
         let mut values = self.state.borrow().values.clone();
         for change in params.changes {
             let Some(spec) = self
+                .schema
                 .schema
                 .settings
                 .iter()

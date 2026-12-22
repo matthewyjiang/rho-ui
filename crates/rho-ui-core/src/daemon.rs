@@ -2445,7 +2445,7 @@ impl Daemon {
     pub async fn agent_settings(&self) -> Result<AgentSettings, DaemonError> {
         let schema = self
             .client
-            .request::<methods::ConfigSchemaMethod>(&ConfigSchemaParams {})
+            .request::<methods::ConfigSchemaAnswered>(&ConfigSchemaParams {})
             .await?;
         let params = ConfigGetParams {
             namespace: ConfigNamespace::Agent,

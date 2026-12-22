@@ -4,10 +4,10 @@ use std::{
 };
 
 use rho_protocol::{
-    Applies, ConfigCategory, ConfigGetResponse, ConfigRevision, ConfigSchema, Plugin,
-    PluginInstallSource, PluginScope, PluginSource, PluginStatus, SettingChange, SettingChoice,
-    SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, SyncItem, TableEntry,
-    ValueSource,
+    Applies, ConfigCategory, ConfigGetResponse, ConfigRevision, ConfigSchema, ConfigSchemaAnswer,
+    Plugin, PluginInstallSource, PluginScope, PluginSource, PluginStatus, SettingChange,
+    SettingChoice, SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, SyncItem,
+    TableEntry, ValueSource,
 };
 use serde_json::{json, Value};
 
@@ -160,6 +160,7 @@ fn machine(
         values,
         errors: Vec::new(),
     };
+    let schema = ConfigSchemaAnswer::new(schema, Vec::new());
     let settings = AgentSettings::new(schema, read, ListedModels::Unsupported);
     Side {
         label: label.to_owned(),
