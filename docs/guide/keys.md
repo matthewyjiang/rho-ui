@@ -58,7 +58,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 ## Lists
 
-The sidebar, Agents and Files are one <kbd>Tab</kbd> stop each. The arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, and <kbd>Escape</kbd> leaves.
+The sidebar, Agents and Files are one <kbd>Tab</kbd> stop each: arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, and <kbd>Escape</kbd> leaves.
 
 ## Terminal
 
