@@ -1,4 +1,4 @@
-//! Search across sessions (Cmd/Ctrl+Shift+F): a palette that asks every
+//! Search conversations (Cmd/Ctrl+Shift+F): a palette that asks every
 //! connected machine's daemon for the saved sessions whose conversation
 //! holds the query (`rho/session/search`), lists them newest first with
 //! the text that matched, and opens the one picked with the find bar on
@@ -528,7 +528,7 @@ impl Render for SessionSearch {
         Command::new(&self.state)
             .filterable(false)
             .bordered(false)
-            .placeholder("Search all sessions")
+            .placeholder("Search conversations")
             .max_h(gpui_kit::rems(28.))
             .items(items)
             .empty(move |_, _, cx| {

@@ -539,7 +539,7 @@ impl SidebarView {
             projects,
             prs,
         } = models;
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
         let cursor = RowCursor::new(cx);
         let subscriptions = [
             cx.subscribe_in(&search, window, |this, state, event: &InputEvent, _, cx| {
@@ -2657,8 +2657,8 @@ fn new_session_button(cx: &Context<'_, SidebarView>) -> Button {
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewSession)))
 }
 
-/// Hands the search's `query` on to the search of every session's
-/// conversation, as the sidebar's search matches only titles and names.
+/// Hands the filter's `query` on to Search conversations, as the sidebar's
+/// Filter sessions matches only titles and names.
 fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button {
     let query = SharedString::from(query.to_owned());
     Button::new("search-sessions")
@@ -2667,7 +2667,7 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
         .w_full()
         .icon(IconName::Search)
         .label("Search conversations")
-        .tooltip_with_action("Search sessions", &crate::SearchSessions, Some("RhoApp"))
+        .tooltip_with_action("Search conversations", &crate::SearchSessions, Some("RhoApp"))
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(SidebarEvent::SearchSessions {
                 query: query.clone(),

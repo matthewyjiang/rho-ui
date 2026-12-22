@@ -76,7 +76,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
             MenuItem::action("Find…", FindInTranscript),
-            MenuItem::action("Search Sessions…", SearchSessions),
+            MenuItem::action("Search Conversations…", SearchSessions),
         ]),
         Menu::new("View").items([
             MenuItem::action("Command Palette…", ShowCommands),
