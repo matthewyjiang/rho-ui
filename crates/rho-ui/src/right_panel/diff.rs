@@ -17,7 +17,6 @@ use gpui_kit::component::{
     button::Button,
     diff::{Diff, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
     h_flex,
-    menu::ContextMenuExt as _,
     spinner::Spinner,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, ElementExt as _, StyledExt as _, ThemeStyled as _,
@@ -39,7 +38,11 @@ use super::{
 };
 use crate::design::{space, IconLine};
 use crate::{
-    design::OnIconLine as _, folders::NoHost, live_diff::LiveDiff, machines::Place,
+    design::OnIconLine as _,
+    folders::NoHost,
+    held_menu::{HeldMenu, HeldMenuExt as _},
+    live_diff::LiveDiff,
+    machines::Place,
     workspaces::Workspaces,
 };
 
@@ -81,6 +84,8 @@ pub(super) struct DiffSurface {
     /// The session's folder.
     place: Place,
     links: TabLinks,
+    /// The menu open on a file's header.
+    menu: Entity<HeldMenu>,
     state: Entity<DiffState>,
     top_header: TopHeader,
     /// The files of [`Self::patch`] until the next render puts them in
@@ -108,6 +113,7 @@ impl DiffSurface {
             workspaces,
             place,
             links,
+            menu: cx.new(|_| HeldMenu::default()),
             state: cx.new(|cx| DiffState::new([], cx)),
             top_header: TopHeader::default(),
             unshown: None,
@@ -299,6 +305,7 @@ impl DiffSurface {
             topmost: Rc::clone(&self.top_header),
             repository: self.patch.top.clone(),
             links: self.links.clone(),
+            menu: self.menu.clone(),
             changes: self.state.focus_handle(cx),
         };
         v_flex()
@@ -451,6 +458,7 @@ struct Header {
     /// The repository's top folder, which the files' paths are from.
     repository: PathBuf,
     links: TabLinks,
+    menu: Entity<HeldMenu>,
     /// The keyboard's place in the changes, which scrolls them.
     changes: FocusHandle,
 }
@@ -541,7 +549,9 @@ fn file_header(
         .when(counted, |this| {
             this.child(line_counts(file.additions(), file.deletions(), cx))
         })
-        .context_menu(move |menu, _, cx| links.file_menu(&repository, &menu_path, menu, cx))
+        .held_menu(&header.menu, move |menu, _, cx| {
+            links.file_menu(&repository, &menu_path, menu, cx)
+        })
 }
 
 impl Render for DiffSurface {
@@ -551,7 +561,7 @@ impl Render for DiffSurface {
                 self.show(files, window, cx);
             }
         }
-        match &self.status {
+        let changes = match &self.status {
             Status::Loading => message(
                 "Reading the changes…",
                 Some(Spinner::new().into_any_element()),
@@ -580,7 +590,9 @@ impl Render for DiffSurface {
                         .child(self.render_changes(window, cx)),
                 )
                 .into_any_element(),
-        }
+        };
+        // Whatever the changes become, their menu is in sight while open.
+        div().size_full().child(self.menu.clone()).child(changes)
     }
 }
 

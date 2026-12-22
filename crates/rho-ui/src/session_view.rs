@@ -124,9 +124,10 @@ use crate::{
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     failure,
+    held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     keys,
-    link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
+    link_menu::{self, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -449,7 +450,7 @@ pub(crate) struct SessionView {
     /// it changes; see [`Self::with_pull_requests`].
     prs: Option<(Entity<PullRequests>, Subscription)>,
     /// The menu of a link in the transcript, while one is open.
-    link_menu: Entity<LinkMenu>,
+    link_menu: Entity<HeldMenu>,
     /// Where the title bar reads the session's machine.
     machines: Entity<Machines>,
     /// Where the transcript reads what the sessions its steps acted on are
@@ -653,7 +654,7 @@ impl SessionView {
             transcript,
             composer,
             settings,
-            link_menu: cx.new(|_| LinkMenu::default()),
+            link_menu: cx.new(|_| HeldMenu::default()),
             sign_in: None,
             prs: None,
             machines: machines.clone(),
@@ -3146,8 +3147,14 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let (entries, on_pick) = self.link_entries(link, cx);
-        self.link_menu
-            .update(cx, |menu, cx| menu.show(entries, at, on_pick, window, cx));
+        self.link_menu.update(cx, |menu, cx| {
+            menu.show(
+                at,
+                |menu, _, _| link_menu::fill(menu, entries, &on_pick),
+                window,
+                cx,
+            );
+        });
     }
 
     /// What `link`'s menu offers, and what does what is picked.

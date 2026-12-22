@@ -60,7 +60,7 @@ use gpui_kit::component::{
     h_flex,
     hover_card::HoverCard,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenu, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _,
     Sizable as _, Size, StyledExt as _, Theme, VirtualListScrollHandle,
@@ -69,7 +69,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
     Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     Pixels, Rems, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
 };
@@ -82,6 +82,7 @@ use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
+    held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
     machines::{
         self, DaemonAction, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag, Machines,
@@ -480,6 +481,10 @@ pub(crate) struct SidebarView {
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
     cursor: RowCursor<RowId>,
+    /// The menu open on a row, which stays put as the rows move.
+    menu: Entity<HeldMenu>,
+    /// The row it was last opened on: see [`Self::menu_row`].
+    menu_on: Option<RowId>,
     scroll: VirtualListScrollHandle,
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
@@ -617,6 +622,8 @@ impl SidebarView {
             pressed: None,
             search,
             cursor,
+            menu: cx.new(|_| HeldMenu::default()),
+            menu_on: None,
             scroll: VirtualListScrollHandle::new(),
             viewport: Pixels::ZERO,
             _subscriptions: subscriptions,
@@ -1303,6 +1310,8 @@ impl SidebarView {
                 input.select_all(window, cx);
                 input.focus(window, cx);
             });
+            // It may have moved out of view while its menu was open.
+            self.reveal(&RowId::Session(id.clone()));
         }
         cx.notify();
     }
@@ -1657,7 +1666,11 @@ impl SidebarView {
         let id = EntityId::from(draft.id);
         let state = RowState {
             active: self.is_draft_active(id),
-            hovered: self.draft_hover == Some(id),
+            hovered: self
+                .menu_row(cx)
+                .map_or(self.draft_hover == Some(id), |on| {
+                    *on == RowId::Draft(draft.id)
+                }),
         };
         let discard = state.hovered.then(|| {
             Button::new("discard-draft")
@@ -1728,14 +1741,17 @@ impl SidebarView {
                 }
             }))
             .map(|this| Self::pressable(this, RowId::Draft(draft.id), cx))
-            .context_menu(move |menu, _, _| {
-                menu.item(
-                    PopupMenuItem::new("Discard draft")
-                        .icon(Icon::new(Lucide::Trash))
-                        .on_click(on_view(&view, move |_, _, cx| {
-                            cx.emit(SidebarEvent::DiscardDraft(id));
-                        })),
-                )
+            .map(|this| {
+                let discard = move |menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
+                    menu.item(
+                        PopupMenuItem::new("Discard draft")
+                            .icon(Icon::new(Lucide::Trash))
+                            .on_click(on_view(&view, move |_, _, cx| {
+                                cx.emit(SidebarEvent::DiscardDraft(id));
+                            })),
+                    )
+                };
+                self.with_menu(this, RowId::Draft(draft.id), discard, cx)
             });
         div()
             .h(lines.height())
@@ -1750,11 +1766,22 @@ impl SidebarView {
         !self.limits_open && self.active_draft == Some(id)
     }
 
-    fn row_state(&self, row: &Row) -> RowState {
+    fn row_state(&self, row: &Row, cx: &App) -> RowState {
+        let hovered = self.hover.as_ref().is_some_and(|hover| hover.id == row.id);
         RowState {
             active: self.list.represents_on_screen(row),
-            hovered: self.hover.as_ref().is_some_and(|hover| hover.id == row.id),
+            hovered: self.menu_row(cx).map_or(
+                hovered,
+                |on| matches!(on, RowId::Session(id) if *id == row.id),
+            ),
         }
+    }
+
+    /// The row a menu is open on. It alone is lit meanwhile, as another may
+    /// have moved under the pointer.
+    fn menu_row(&self, cx: &App) -> Option<&RowId> {
+        let open = self.menu.read(cx).is_open();
+        self.menu_on.as_ref().filter(|_| open)
     }
 
     /// Common highlight, hover tracking, opening and context menu.
@@ -1802,14 +1829,48 @@ impl SidebarView {
         let inner = if row.only_heard() {
             inner.cursor_default().into_any_element()
         } else {
-            inner
-                .context_menu(move |popup, window, cx| {
-                    let (view, row, list) = &menu;
-                    row_menu(popup, view, row, list, window, cx)
-                })
-                .into_any_element()
+            let id = RowId::Session(row.id.clone());
+            let menu = move |popup: PopupMenu, window: &mut Window, cx: &mut Context<'_, _>| {
+                let (view, row, list) = &menu;
+                row_menu(popup, view, row, list, window, cx)
+            };
+            self.with_menu(inner, id, menu, cx).into_any_element()
         };
         div().h(height).px_2().py(rems(GUTTER_REMS)).child(inner)
+    }
+
+    /// Has a right click on `element`, which draws `row`, or what does the
+    /// same, open the menu `build` makes.
+    fn with_menu<E>(
+        &self,
+        element: E,
+        row: RowId,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<'_, PopupMenu>) -> PopupMenu + 'static,
+        cx: &Context<'_, Self>,
+    ) -> ContextMenu<E>
+    where
+        E: InteractiveElement + ParentElement + Styled,
+    {
+        let view = cx.weak_entity();
+        element.held_menu(&self.menu, move |menu, window, cx| {
+            let _ = view.update(cx, |this, _| this.menu_on = Some(row.clone()));
+            build(menu, window, cx)
+        })
+    }
+
+    /// Closes the menu once the row it was opened on has left the list, or
+    /// the list is gone for the rail: after this frame, as the keyboard
+    /// moves then.
+    fn close_stray_menu(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self
+            .menu_row(cx)
+            .is_some_and(|on| self.is_collapsed() || !self.row_ids().contains(on))
+        {
+            let menu = self.menu.clone();
+            window.defer(cx, move |window, cx| {
+                menu.update(cx, |menu, cx| menu.close(window, cx));
+            });
+        }
     }
 
     /// The moves a one-line row offers, Settle and Restore, as buttons with
@@ -1866,7 +1927,7 @@ impl SidebarView {
         let theme = cx.theme();
         let workspace = self.workspaces.read(cx).get(row.workspace);
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
-        let state = self.row_state(row);
+        let state = self.row_state(row, cx);
         let wakes = shelf::wakes(row.mark);
         let right =
             if let Some(actions) = state.hovered.then(|| Self::icon_actions(row, cx)).flatten() {
@@ -2540,10 +2601,12 @@ fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.close_stray_menu(window, cx);
         let theme = cx.theme();
         let frame = v_flex()
             .id("sidebar")
             .test_support()
+            .child(self.menu.clone())
             .relative()
             .size_full()
             .bg(theme.sidebar)
@@ -3143,8 +3206,7 @@ fn row_menu(
 ) -> PopupMenu {
     let id = row.id.clone();
     // The menu takes the keyboard once it is built. It goes back to the
-    // list from anything in it: this menu when opened again over itself, or
-    // a rename's box, both of which go away.
+    // list from a rename's box in it, which goes away.
     let back = window
         .focused(cx)
         .filter(|focused| !list.contains(focused, window))

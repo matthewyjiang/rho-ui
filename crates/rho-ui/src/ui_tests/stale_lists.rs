@@ -5,14 +5,19 @@
 
 use std::path::Path;
 
-use gpui_kit::{test::TestWindowExt as _, WindowVisibility};
+use gpui_kit::{
+    test::{TestQueryExt as _, TestWindowExt as _},
+    WindowVisibility,
+};
 
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
     JobFeed, NewSessionMark,
 };
 
-use super::{advance_until, bounds, click_label, is_visible, keep, restore, Harness, Machines};
+use super::{
+    advance_until, bounds, click_label, is_visible, keep, menu_labels, restore, Harness, Machines,
+};
 use crate::app::RELIST;
 
 /// Whether element `id` is in sight.
@@ -301,4 +306,68 @@ fn a_rename_undone_unheard_goes_with_the_next_list() {
     advance_until(&mut ui, RELIST, "the title it had", |ui| {
         ui.label("session-local-oldest").as_deref() == Some("oldest")
     });
+}
+
+/// A row's menu stays where it opened as a list read again moves the row
+/// from under it, and still acts on that row's session.
+#[test]
+fn a_rows_menu_stays_as_its_row_moves() {
+    let mut ui = at_rest("menu-stays");
+    ui.act(|window, cx| window.right_click("session-local-older", cx));
+    let place = |ui: &mut Harness| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                let item = window.try_find_by_label("Rename…")?;
+                Some(item.bounds())
+            })
+            .expect("window is open")
+    };
+    let opened = place(&mut ui).expect("the menu");
+    let row = ui.bounds_of("session-local-older");
+    ui.fake().set_mark("oldest", &NewSessionMark::Pinned);
+    advance_until(&mut ui, RELIST, "another row above", |ui| {
+        is_above(ui, "session-local-oldest", "session-local-older")
+    });
+    assert_ne!(ui.bounds_of("session-local-older"), row, "it moved");
+    ui.shot("moved");
+    assert_eq!(place(&mut ui), Some(opened), "the menu didn't");
+
+    click_label(&mut ui, "Rename…");
+    ui.act(|window, cx| {
+        window.input("The one asked for", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_for_daemon("its title saved", |fake| {
+        fake.title("older").as_deref() == Some("The one asked for")
+    });
+}
+
+/// A row's menu closes once its session leaves the list, or the sidebar
+/// collapses, and the keyboard is back where it was.
+#[test]
+fn a_rows_menu_closes_as_its_session_leaves() {
+    let mut ui = at_rest("menu-closes");
+    ui.click("session-local-newest");
+    ui.wait_for_session("the session", |session| session.id().as_str() == "newest");
+    ui.act(|window, cx| window.right_click("session-local-older", cx));
+    ui.act(|window, _| assert!(!menu_labels(window).is_empty(), "the menu"));
+    ui.fake().set_mark("older", &NewSessionMark::Done);
+    advance_until(&mut ui, RELIST, "the session settled", |ui| {
+        !shows(ui, "session-local-older")
+    });
+    ui.frame();
+    ui.act(|window, cx| {
+        assert!(menu_labels(window).is_empty(), "no menu");
+        window.input("typed", cx);
+    });
+
+    ui.act(|window, cx| window.right_click("session-local-oldest", cx));
+    ui.act(|window, _| assert!(!menu_labels(window).is_empty(), "the menu"));
+    ui.act(|window, cx| window.press("secondary-b", cx));
+    ui.settle();
+    ui.act(|window, cx| {
+        assert!(menu_labels(window).is_empty(), "no menu over the rail");
+        window.input(" on", cx);
+    });
+    assert_eq!(ui.composer_text(), "typed on");
 }
