@@ -104,7 +104,8 @@ fn shoot_sizes(ui: &mut Harness, step: &str) {
 /// Install in a draft's picker installs the adapter through its daemon,
 /// once: the picker reopened, and another session's, show the same install
 /// under way. Once it is over, the picker left open offers Claude Code's
-/// models, and a draft opens its session on one.
+/// models, none picked by an Enter meant for the install, and a draft opens
+/// its session on one.
 #[test]
 fn an_install_makes_claude_codes_models_pickable() {
     let mut ui = without_adapter("runtime-install", FakeInstall::Works);
@@ -132,12 +133,21 @@ fn an_install_makes_claude_codes_models_pickable() {
     search_claude(&mut ui);
     ui.wait_until("the same install, in a session", installing);
     assert_eq!(ui.fake().waiting(Answers::RuntimeInstalls), 1);
+    // The keyboard waits on the install's row.
+    ui.act(|window, cx| window.press("down", cx));
 
     ui.fake().release(Answers::RuntimeInstalls);
     ui.wait_until("Claude Code's models, no reopening", |window, _, _| {
         offers_models(window)
     });
-    ui.cx.advance_clock(Duration::from_millis(200));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "config-panel-content") && offers_models(window),
+            "Enter picks no model that took the row's place"
+        );
+    });
     shoot_sizes(&mut ui, "installed");
     ui.act(|window, cx| window.press("escape", cx));
 
@@ -154,8 +164,8 @@ fn an_install_makes_claude_codes_models_pickable() {
 
 /// A failed install says why, with the command to run instead and npm's
 /// output on request. The keyboard alone installs, from the list's row and
-/// from the button, and no Enter on either picks a model, even as the
-/// models take the row's place.
+/// from the button, which picks no model and hands the keyboard back to the
+/// search once it is gone.
 #[test]
 fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     let mut ui = without_adapter(
@@ -196,6 +206,8 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
 
     ui.fake().lose_claude_code(FakeInstall::Works);
     ui.fake().hold(Answers::RuntimeInstalls);
+    // Off the install's row, so Enter on the button is the button's alone.
+    ui.act(|window, cx| window.press("down", cx));
     for _ in 0..8 {
         ui.act(|window, cx| {
             if window.find(INSTALL).focused() != Some(true) {
@@ -250,9 +262,8 @@ fn what_an_install_cannot_fix_says_why() {
     shoot_sizes(&mut ui, "needs-node");
 }
 
-/// A connection lost mid-install fails nothing: the next one shows what its
-/// list says, in the picker left open too, and Install joins or starts one
-/// there.
+/// A connection lost mid-install fails nothing: the install goes on, and a
+/// picker left open shows what the next connection's list says of it.
 #[test]
 fn a_connection_lost_mid_install_is_no_failure() {
     let mut ui = without_adapter("runtime-install-dropped", FakeInstall::Works);
@@ -263,31 +274,10 @@ fn a_connection_lost_mid_install_is_no_failure() {
     ui.wait_for_daemon("the install", |fake| {
         fake.waiting(Answers::RuntimeInstalls) == 1
     });
-    ui.fake().crash();
-    ui.wait_until("the lost connection", |window, _, _| {
-        is_visible(window, "retry-local")
+    let hellos = ui.fake().hellos();
+    ui.fake().restart();
+    ui.wait_for_daemon("the next connection", |fake| fake.hellos() > hellos);
+    ui.wait_until("Claude Code's models, no reopening", |window, _, _| {
+        offers_models(window)
     });
-    ui.act(|window, _| assert!(!is_visible(window, REASON)));
-    ui.shot("lost");
-    let lists = ui.fake().runtime_lists();
-    ui.click("retry-local");
-    ui.wait_until("the session followed again", |window, _, _| {
-        is_usable(window, "config-panel")
-    });
-    let open = |ui: &mut Harness| {
-        let mut open = false;
-        ui.act(|window, _| open = is_visible(window, "config-panel-content"));
-        open
-    };
-    if !open(&mut ui) {
-        search_claude(&mut ui);
-    }
-    ui.wait_for_daemon("a list on the new connection", |fake| {
-        fake.runtime_lists() > lists
-    });
-    ui.wait_until("Install again", |window, _, _| is_usable(window, INSTALL));
-    ui.act(|window, _| assert!(!is_visible(window, REASON)));
-    ui.click(INSTALL);
-    ui.fake().release(Answers::RuntimeInstalls);
-    ui.wait_until("Claude Code's models", |window, _, _| offers_models(window));
 }

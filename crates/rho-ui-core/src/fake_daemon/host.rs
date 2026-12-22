@@ -420,24 +420,23 @@ impl HostService for Fake {
         _: Caller,
         params: rho_protocol::RuntimeInstallParams,
     ) -> Result<rho_protocol::RuntimeInstallResponse, RpcError> {
-        // An install outlives the connection that asked, which closes only
-        // once its calls end.
         let mut closed = self.closed.subscribe();
         let wait = self
             .lock()
             .answer_holds
             .of(Answers::RuntimeInstalls)
             .arrive();
-        tokio::select! {
-            over = released(wait) => over?,
-            _ = closed.changed() => {
-                return Err(RpcError::new(
-                    ErrorCode::DaemonStopping,
-                    "the connection closed before the install was over",
-                ));
-            }
-        }
-        self.lock().install_runtime(params.runtime)
+        let answers = tokio::select! {
+            released = released(wait) => released,
+            _ = closed.changed() => Err(RpcError::new(
+                ErrorCode::DaemonStopping,
+                "the connection closed before the install was over",
+            )),
+        };
+        // It goes on without the connection, and is over by the next one.
+        let installed = self.lock().install_runtime(params.runtime);
+        answers?;
+        installed
     }
 }
 
