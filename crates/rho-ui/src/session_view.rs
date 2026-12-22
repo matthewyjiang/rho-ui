@@ -323,6 +323,17 @@ struct Listed {
     back: Option<Back>,
 }
 
+/// How well a view has kept up with its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    CaughtUp,
+    /// The app let the session go, off screen, and hasn't followed it again.
+    LetGo,
+    /// It follows the session again after it may have missed some, and
+    /// hasn't caught up yet; see [`SessionEvent::CaughtUp`].
+    Behind,
+}
+
 pub(crate) struct SessionView {
     daemon: Daemon,
     session: Session,
@@ -387,12 +398,7 @@ pub(crate) struct SessionView {
     /// connection ended goes again at once if one answered since it went,
     /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
-    /// Whether the view may have missed something of the session since it
-    /// was last caught up; see [`SessionEvent::CaughtUp`].
-    missed: bool,
-    /// Whether the app let the session go, off screen, and hasn't followed
-    /// it again.
-    let_go: bool,
+    hold: Hold,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -571,8 +577,7 @@ impl SessionView {
             opening: None,
             link: Link::Following,
             attachments: 0,
-            missed: false,
-            let_go: false,
+            hold: Hold::CaughtUp,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1493,14 +1498,17 @@ impl SessionView {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         // The panel reads as the session shows again, unless it can't yet.
-        let shown_again = std::mem::take(&mut self.let_go) && self.link == Link::Following;
+        let let_go = std::mem::replace(&mut self.hold, Hold::CaughtUp) == Hold::LetGo;
+        let shown_again = let_go && self.link == Link::Following;
         self.link = Link::Following;
         cx.notify();
         if !self.follows_again() {
             return None;
         }
         self.unloaded = false;
-        self.missed = !shown_again;
+        if !shown_again {
+            self.hold = Hold::Behind;
+        }
         self.follow_asked();
         self.reported = None;
         self.command_refresh.reattached();
@@ -1860,7 +1868,8 @@ impl SessionView {
             }
             None => {}
         }
-        if std::mem::take(&mut self.missed) {
+        if self.hold == Hold::Behind {
+            self.hold = Hold::CaughtUp;
             cx.emit(SessionEvent::CaughtUp);
         }
         if let Some(mcp) = &self.mcp {

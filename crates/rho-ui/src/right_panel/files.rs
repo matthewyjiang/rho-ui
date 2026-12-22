@@ -607,7 +607,7 @@ impl FilesSurface {
         });
         let home = self.workspaces.read(cx).home(&self.place.machine);
         let (name, folder) = header_parts(&path, home.as_deref());
-        let whole = path.clone();
+        let whole = path;
         let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
         let header = h_flex()

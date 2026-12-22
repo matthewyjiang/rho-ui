@@ -29,7 +29,8 @@ fn steps(version: &str) -> String {
             };
             format!("fn step_{n}() {{ {version}({n}); }}{long}\n")
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 /// A guide whose steps are one list, so one block, after 20 short parts.
@@ -154,16 +155,20 @@ fn changes_keep_the_readers_place() {
     // The reader's line is no longer changed, nor those around it.
     let number = line.split(['_', '(']).nth(1).unwrap().to_owned();
     let number: usize = number.parse().unwrap();
-    let mixed: String = steps("before")
+    let mixed: Vec<&str> = steps("before")
         .lines()
         .zip(steps("after").lines())
         .enumerate()
         .map(|(ix, (before, after))| {
             let near = (ix + 1).abs_diff(number) < 20;
-            format!("{}\n", if near { before } else { after })
+            if near {
+                before
+            } else {
+                after
+            }
         })
         .collect();
-    std::fs::write(repo.join("z.rs"), mixed).unwrap();
+    std::fs::write(repo.join("z.rs"), mixed.join("\n") + "\n").unwrap();
     ui.send("background");
     ui.wait_until("the changes without the line", |_, cx, app| {
         app.diff_place(cx)

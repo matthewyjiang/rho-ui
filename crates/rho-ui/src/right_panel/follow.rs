@@ -8,8 +8,8 @@ use std::{collections::HashMap, hash::Hash};
 pub(super) enum Followed {
     /// The line itself.
     Same(usize),
-    /// The line is gone or was rewritten: what stands in its place, or
-    /// else the nearest line left.
+    /// The line is gone: the one that stands in its place, if as many lines
+    /// do as stood there before, or else the nearest line left.
     Near(usize),
 }
 
@@ -83,10 +83,24 @@ pub(super) fn follow<L: Copy + Eq + Hash>(old: &[L], new: &[L], at: usize) -> Op
         .into_iter()
         .flatten()
         .find(|&ix| new.get(ix) == Some(&line));
-    Some(match same {
-        Some(ix) => Followed::Same(ix),
-        None => Followed::Near(down.min(new_to).min(last)),
-    })
+    if let Some(ix) = same {
+        return Some(Followed::Same(ix));
+    }
+    let left_before = new_from.checked_sub(1);
+    let left_after = (new_to <= last).then_some(new_to);
+    let near = match (left_before, left_after) {
+        _ if new_to.checked_sub(new_from) == Some(old_to - old_from) => down,
+        (Some(before), Some(after)) => {
+            if at + 1 - old_from < old_to - at {
+                before
+            } else {
+                after
+            }
+        }
+        (Some(left), None) | (None, Some(left)) => left,
+        (None, None) => down.min(last),
+    };
+    Some(Followed::Near(near))
 }
 
 #[cfg(test)]
@@ -98,7 +112,7 @@ mod tests {
     #[test]
     fn a_line_is_followed_through_edits() {
         let old = ["a", "}", "b", "}", "c", "}", "d"];
-        let cases: [(&str, &[&str], usize, _); 9] = [
+        let cases: [(&str, &[&str], usize, _); 10] = [
             ("unchanged", &old, 3, Some(Same(3))),
             (
                 "added above",
@@ -123,6 +137,12 @@ mod tests {
                 &["a", "}", "b", "}", "C", "}", "d"],
                 4,
                 Some(Near(4)),
+            ),
+            (
+                "cut nearer the line before, as others came elsewhere",
+                &["a", "x", "y", "z", "w", "v", "u", "d"],
+                1,
+                Some(Near(0)),
             ),
             ("cut with those around it", &["a", "d"], 3, Some(Near(1))),
             ("cut at the end", &["a", "}", "b"], 6, Some(Near(2))),
