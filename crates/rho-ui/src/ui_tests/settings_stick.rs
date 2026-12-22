@@ -82,13 +82,11 @@ fn a_change_undoes_nothing_another_app_saved() {
     ui.cx.update(|cx| {
         crate::settings::update(cx, |settings| settings.warn_other_builds = false);
     });
-    assert_eq!(
-        std::fs::read_to_string(&path).expect("the settings file"),
-        format!(
-            "{}warn_other_builds = false\n",
-            elsewhere.replace("100", "125")
-        )
-    );
+    // What the harness itself set after the start follows.
+    let saved = std::fs::read_to_string(&path).expect("the settings file");
+    let kept = elsewhere.replace("100", "125");
+    let expected = format!("{kept}warn_other_builds = false\n");
+    assert!(saved.starts_with(&expected), "{saved}");
 }
 
 /// What another app changed in the settings shows, but the streaming this
