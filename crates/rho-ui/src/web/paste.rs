@@ -78,8 +78,8 @@ pub(super) fn listen(cx: &App) {
 }
 
 /// The image `data` holds, unless it is a picture of the text beside it, as
-/// a spreadsheet copies its cells. A file's own name isn't such text. The
-/// file stays readable after the event, which `data` doesn't.
+/// a spreadsheet copies its cells. A file's own name or path isn't such
+/// text. The file stays readable after the event, which `data` doesn't.
 fn image(data: &web_sys::DataTransfer) -> Option<(ImageFormat, web_sys::File)> {
     let items = data.items();
     let (format, file) = (0..items.length()).find_map(|ix| {
@@ -88,5 +88,6 @@ fn image(data: &web_sys::DataTransfer) -> Option<(ImageFormat, web_sys::File)> {
         Some((format, item.get_as_file().ok().flatten()?))
     })?;
     let text = data.get_data("text/plain").unwrap_or_default();
-    (text.is_empty() || text == file.name()).then_some((format, file))
+    let name = text.rsplit(['/', '\\']).next();
+    (text.is_empty() || name == Some(file.name().as_str())).then_some((format, file))
 }

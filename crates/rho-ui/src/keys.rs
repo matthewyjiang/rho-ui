@@ -40,14 +40,18 @@ pub(crate) fn in_tab(cx: &App) -> bool {
 
 #[cfg(target_family = "wasm")]
 fn in_app_window() -> bool {
-    // A tab gone full screen is still a tab.
-    web_sys::window()
-        .and_then(|window| {
-            window
-                .match_media("(display-mode: browser), (display-mode: fullscreen)")
-                .ok()?
-        })
-        .is_some_and(|tab| !tab.matches())
+    // Asked once, as the keys are bound: later, an app's window gone full
+    // screen looks as a tab does.
+    static IN_APP_WINDOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        web_sys::window()
+            .and_then(|window| {
+                window
+                    .match_media("(display-mode: browser), (display-mode: fullscreen)")
+                    .ok()?
+            })
+            .is_some_and(|tab| !tab.matches())
+    });
+    *IN_APP_WINDOW
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -250,6 +254,7 @@ mod tests {
             (OperatingSystem::Mac, "cmd-v", [true, true]),
             (OperatingSystem::Mac, "cmd-r", [true, true]),
             (OperatingSystem::Mac, "cmd-p", [true, true]),
+            (OperatingSystem::Mac, "cmd-alt-left", [true, true]),
             (OperatingSystem::Mac, "cmd-z", [false, false]),
             (OperatingSystem::Mac, "ctrl-r", [false, false]),
             (OperatingSystem::Mac, "v", [false, false]),
@@ -258,6 +263,7 @@ mod tests {
             (OperatingSystem::Linux, "ctrl-r", [false, true]),
             (OperatingSystem::Linux, "ctrl-p", [false, false]),
             (OperatingSystem::Linux, "ctrl-c", [false, false]),
+            (OperatingSystem::Linux, "ctrl-tab", [true, true]),
             (OperatingSystem::Linux, "f5", [false, true]),
         ];
         for (os, keys, lets_go) in expected {
