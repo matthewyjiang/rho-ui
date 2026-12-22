@@ -7,7 +7,9 @@
 //! let mut session = Session::from_setup(daemon.new_session(&cwd, &[], Checkout::Local, OpenWith::on(Runtime::Rho)).await?);
 //! session.attached(daemon.attach(session.id(), None).await?);
 //! let key = PromptKey::generate();
-//! session.turn_began(&daemon.prompt(session.id(), &"hello".into(), &key).await?);
+//! let sent_after = session.ended_turn().cloned();
+//! let turn = daemon.prompt(session.id(), &"hello".into(), &key).await?;
+//! session.turn_began(&turn, sent_after.as_ref());
 //! while let Some(event) = events.recv().await { /* route by session id */ }
 //! ```
 //!
@@ -2033,8 +2035,10 @@ impl Daemon {
     /// Sends a prompt, named `key`. Returns once its turn began; pass the
     /// turn to [`crate::Session::turn_began`]. The turn itself streams as
     /// events. Sending it again with the same key, on this connection or a
-    /// later one, answers with the same turn and starts no other, until
-    /// another turn starts on the session.
+    /// later one, answers with the same turn, though others may have run
+    /// since, and starts no other. A daemon without
+    /// [`DaemonFeature::PromptRetries`] forgets the key once another turn
+    /// starts on the session.
     ///
     /// # Errors
     ///

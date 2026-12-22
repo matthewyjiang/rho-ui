@@ -1480,7 +1480,7 @@ fn turn(id: &str) -> TurnId {
 fn a_prompts_answer_and_its_turns_events_may_come_in_either_order() {
     // The answer first: the session runs before any event says so.
     let mut session = session();
-    session.turn_began(&turn("t1"));
+    session.turn_began(&turn("t1"), None);
     assert_eq!(session.state(), &RunState::Running);
     session.apply(update(
         json!({"type": "state", "state": "running", "turn": "t1"}),
@@ -1490,7 +1490,7 @@ fn a_prompts_answer_and_its_turns_events_may_come_in_either_order() {
     assert_eq!(session.state(), &RunState::Idle);
 
     // The whole turn first: the late answer must not start it again.
-    session.turn_began(&turn("t1"));
+    session.turn_began(&turn("t1"), None);
     assert_eq!(session.state(), &RunState::Idle);
 
     // A turn the daemon's restart cut short ends without a `turn_ended`.
@@ -1500,7 +1500,11 @@ fn a_prompts_answer_and_its_turns_events_may_come_in_either_order() {
     session.apply(update(
         json!({"type": "state", "state": "interrupted", "turn": "t2"}),
     ));
-    session.turn_began(&turn("t2"));
+    session.turn_began(&turn("t2"), Some(&turn("t1")));
+    assert_eq!(session.state(), &RunState::Idle);
+
+    // Nor when another turn ended after it, as one of the daemon's own.
+    session.turn_began(&turn("t1"), None);
     assert_eq!(session.state(), &RunState::Idle);
 }
 
