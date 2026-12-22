@@ -1076,7 +1076,8 @@ impl FakeDaemon {
         self.service.lock().host.shells.running()
     }
 
-    /// Makes `forges` those it lists: until then github.com's alone,
+    /// Makes `forges` those it lists, with those of its `forges` table
+    /// ([`Self::edit_config_table`]): until then github.com's alone,
     /// without its `gh`.
     pub fn set_forges(&self, forges: Vec<rho_protocol::ListedForge>) {
         self.service.lock().host.forge.forges = forges;
@@ -1830,6 +1831,13 @@ impl FakeDaemon {
         self.service.lock().config.edit(key, value);
     }
 
+    /// Has `config.toml` not load, for a setting and why, as after a hand
+    /// edit rho can't use, or load again: rho goes on with what it had, and
+    /// every client that read the settings hears of it.
+    pub fn set_config_error(&self, error: Option<(&str, &str)>) {
+        self.service.lock().config.set_error(error);
+    }
+
     /// Moves rho's settings' revision with no value changed, as a hand
     /// edit of a key the values don't carry does, such as an agent model's
     /// auth profile: clients hear only the new revision.
@@ -1855,6 +1863,17 @@ impl FakeDaemon {
     /// Entry `key` of `table` now, if it has it.
     pub fn config_table_entry(&self, table: ConfigTable, key: &str) -> Option<Value> {
         self.service.lock().config_files.entry(table, key)
+    }
+
+    /// Makes `config.toml` unreadable, as a hand edit that isn't TOML does:
+    /// reading a table fails, saying `why`.
+    pub fn break_config_file(&self, why: &str) {
+        self.service.lock().config_files.unreadable = Some(why.to_owned());
+    }
+
+    /// How many writes of its tables landed, each all its changes at once.
+    pub fn config_table_writes(&self) -> usize {
+        self.service.lock().config_files.writes
     }
 
     /// Replaces the user's hooks file with `text`, or deletes it when

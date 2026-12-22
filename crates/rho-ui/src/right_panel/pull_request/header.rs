@@ -174,7 +174,7 @@ fn pr_name(id: &PullRequestId, line: IconLine, cx: &Context<'_, PullRequestSurfa
 }
 
 /// The title, then its state, author and branches, then its size and
-/// review.
+/// review, without the author or branches the forge left out.
 pub(super) fn identity(
     summary: &PullRequestSummary,
     detail: Option<&PullRequestDetail>,
@@ -196,25 +196,35 @@ pub(super) fn identity(
                 .child(Icon::new(icon).with_size(pill::ICON))
                 .child(label),
         )
-        .when_some(detail, |this, detail| {
-            this.child(
-                div()
-                    .text_color(theme.foreground)
-                    .child(format!("@{}", detail.author)),
-            )
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap_1()
-                    .child(Icon::new(Lucide::GitBranch).xsmall())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("{} → {}", detail.head, detail.base)),
-                    ),
-            )
-        });
+        .children(
+            detail
+                .filter(|detail| !detail.author.is_empty())
+                .map(|detail| {
+                    div()
+                        .id("pull-request-author")
+                        .test_support()
+                        .text_color(theme.foreground)
+                        .child(format!("@{}", detail.author))
+                }),
+        )
+        .children(
+            detail
+                .filter(|detail| !detail.head.is_empty() && !detail.base.is_empty())
+                .map(|detail| {
+                    h_flex()
+                        .id("pull-request-branches")
+                        .test_support()
+                        .min_w_0()
+                        .gap_1()
+                        .child(Icon::new(Lucide::GitBranch).xsmall())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{} → {}", detail.head, detail.base)),
+                        )
+                }),
+        );
     v_flex()
         .gap_2()
         .child(

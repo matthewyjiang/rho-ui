@@ -20,6 +20,22 @@ fn revision(content: &impl Hash) -> ConfigRevision {
     ConfigRevision::new(format!("{:x}", hasher.finish()))
 }
 
+/// The program forge `entry` names: a `gh` or a `command`, not both.
+pub(super) fn forge_program(entry: &Value) -> Option<&str> {
+    match (entry.get("gh"), entry.get("command")) {
+        (Some(gh), None) => gh.as_str(),
+        (None, Some(command)) => command.get(0)?.as_str(),
+        _ => None,
+    }
+}
+
+/// Whether a daemon on Unix takes the program forge `entry` names.
+fn names_program(entry: &Value) -> bool {
+    forge_program(entry).is_some_and(|program| {
+        program.starts_with('/') || program.starts_with("~/") || !program.contains(['/', '\\'])
+    })
+}
+
 /// One table's entries, in order.
 #[derive(Debug, Default)]
 struct Table {
@@ -41,6 +57,10 @@ impl Table {
 #[derive(Debug, Default)]
 pub(super) struct FakeConfigFiles {
     tables: HashMap<ConfigTable, Table>,
+    /// How many writes landed.
+    pub(super) writes: usize,
+    /// Why the file can't be read, if it can't.
+    pub(super) unreadable: Option<String>,
 }
 
 impl FakeConfigFiles {
@@ -55,7 +75,8 @@ impl FakeConfigFiles {
     }
 
     /// Answers `rho/config/table/set`: every change, or none. A favorite
-    /// that isn't `provider/model` is refused, as rho refuses it.
+    /// that isn't `provider/model` is refused, as rho refuses it, and so is
+    /// a forge whose program is no path or name of a Unix machine's.
     pub(super) fn set_table(
         &mut self,
         params: ConfigTableSetParams,
@@ -79,6 +100,18 @@ impl FakeConfigFiles {
                         format!("favorite {key} isn't provider/model"),
                     ));
                 }
+                TableChange::Put { key, value }
+                    if table == ConfigTable::Forges && !names_program(&value) =>
+                {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "forges.\"{key}\": a forge's program is an absolute path, one from \
+                             the home (\"~/bin/gh\"), or a name on the PATH; got {}",
+                            forge_program(&value).unwrap_or_default(),
+                        ),
+                    ));
+                }
                 TableChange::Put { key, value } => {
                     match entries.iter_mut().find(|entry| entry.key == key) {
                         Some(entry) => entry.value = value,
@@ -97,6 +130,7 @@ impl FakeConfigFiles {
                 }
             }
         }
+        self.writes += 1;
         let read = self.table(table);
         read.entries = entries;
         Ok(read.revision())
@@ -111,6 +145,11 @@ impl FakeConfigFiles {
             (None, Some(value)) => entries.push(TableEntry::new(key.to_owned(), value)),
             (_, None) => entries.retain(|entry| entry.key != key),
         }
+    }
+
+    /// Every entry of `table`.
+    pub(super) fn entries(&mut self, table: ConfigTable) -> &[TableEntry] {
+        &self.table(table).entries
     }
 
     /// `key` of `table`, if it has it.

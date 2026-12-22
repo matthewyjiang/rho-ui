@@ -17,6 +17,7 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
+mod forge_draft;
 mod guest_pack;
 mod heartbeat;
 #[cfg(all(feature = "test-support", local))]
@@ -89,18 +90,21 @@ pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
     BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent,
     DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement,
-    Excerpt, ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces,
-    HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, LeftSecret,
-    LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal,
-    Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpSave, McpServe,
-    McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer, McpServeToken,
-    McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook, Mesh, MeshError,
-    OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, ProviderLimit,
-    ProxyQuota, ProxySetupError, PullRequestError, PushError, Report, ReportError,
+    Excerpt, ExcerptRole, FeedWait, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
+    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
+    LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
+    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
+    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
+    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
+    Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey,
+    ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError, PushError, Report, ReportError,
     ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit,
     SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start,
     SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting,
     LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+};
+pub use forge_draft::{
+    forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
 };
 pub use guest_pack::{GuestPackError, GuestPackSource};
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]

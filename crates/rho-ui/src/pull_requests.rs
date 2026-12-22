@@ -344,7 +344,7 @@ pub(crate) fn same(a: &PullRequestId, b: &PullRequestId) -> bool {
 }
 
 /// What is said of a machine that isn't connected.
-fn not_connected(machine: &MachineId) -> SharedString {
+pub(crate) fn not_connected(machine: &MachineId) -> SharedString {
     let on = on(machine);
     format!("Not connected to {on}.").into()
 }

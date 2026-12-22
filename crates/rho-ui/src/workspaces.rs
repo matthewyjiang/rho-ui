@@ -237,6 +237,8 @@ pub(crate) fn reads_here(machine: &MachineId) -> bool {
 struct Hosted {
     epoch: u64,
     machine: MachineId,
+    /// For its forges' entries in `config.toml`.
+    daemon: Daemon,
     /// For its files, folders, git and pictures.
     host: Result<Host, NoHost>,
     /// For its terminals, which a rho that serves the rest may not run.
@@ -342,6 +344,11 @@ impl Workspaces {
             .map_or(Err(NoHost::Unconnected), |hosted| hosted.forges.clone())
     }
 
+    /// `machine`'s daemon, while it is connected.
+    pub(crate) fn daemon(&self, machine: &MachineId) -> Option<&Daemon> {
+        self.hosted(machine).map(|hosted| &hosted.daemon)
+    }
+
     /// Why `machine` can't run another terminal now: it runs as many as
     /// rho-ui allows ([`Shells::refusal`]). `None` while it can, or while it
     /// runs none at all, as the terminal's pane says itself.
@@ -380,6 +387,7 @@ impl Workspaces {
         let hosted = Hosted {
             epoch,
             machine: machine.clone(),
+            daemon: daemon.clone(),
             host: daemon.host().cloned().ok_or_else(|| older(HOST_RHO)),
             shells: daemon.shells().cloned().ok_or_else(|| older(SHELL_RHO)),
             forges: forges.cloned().ok_or_else(|| older(FORGES_RHO)),

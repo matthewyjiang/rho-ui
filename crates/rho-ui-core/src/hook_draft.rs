@@ -313,7 +313,7 @@ fn owns(event: HookEvent, key: &str) -> bool {
 /// letter, digit or `.`, which no one escapes on purpose: an unquoted
 /// Windows path, as `C:\Tools\hook.exe`. A backslash in quotes, or one
 /// escaping a backslash, a quote or a space, is meant.
-fn drops_backslash(command: &str) -> bool {
+pub(crate) fn drops_backslash(command: &str) -> bool {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Quote {
         None,

@@ -168,6 +168,7 @@ mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;
 mod source_control;
+mod source_control_edit;
 mod stale_lists;
 mod started_leads;
 mod started_reasoning;

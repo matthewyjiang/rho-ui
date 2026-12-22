@@ -35,26 +35,44 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
     ui.fake().release(Answers::ForgeLists);
 }
 
-/// A forge that leaves out a PR's size shows none of it, rather than
-/// zeros.
+/// What a forge leaves out of a PR is not shown, rather than as zeros, a
+/// bare "@" or an arrow between no branches.
 #[test]
-fn a_pr_whose_forge_left_out_its_size_shows_none() {
+fn a_pr_shows_only_what_its_forge_told() {
+    const PARTS: [&str; 3] = [
+        "pull-request-author",
+        "pull-request-branches",
+        "pull-request-size",
+    ];
     let pictures = serve_pictures();
-    let (mut ui, _) = open_pr_surface_with("source-control-size", None, |fake, session| {
+    let (mut ui, _) = open_pr_surface_with("source-control-left-out", None, |fake, session| {
         fake.open_pull_request(session, &pictures);
-        fake.edit_pull_request_details(|detail| detail.counts_incomplete = true);
+        fake.edit_pull_request_details(|detail| {
+            detail.author.clear();
+            // One branch alone says nothing.
+            detail.head.clear();
+            detail.counts_incomplete = true;
+        });
     });
     ui.wait_until("the PR", |window, _, _| {
         is_usable(window, "pull-request-refresh") && is_visible(window, "pull-request-merge")
     });
-    ui.act(|window, _| assert!(window.try_find("pull-request-size").is_none()));
-    ui.shot("no-size");
-    ui.fake()
-        .edit_pull_request_details(|detail| detail.counts_incomplete = false);
-    ui.click("pull-request-refresh");
-    ui.wait_until("its size", |window, _, _| {
-        is_visible(window, "pull-request-size")
+    ui.act(|window, _| {
+        for part in PARTS {
+            assert!(window.try_find(part).is_none(), "{part}");
+        }
     });
+    ui.shot("left-out");
+    ui.fake().edit_pull_request_details(|detail| {
+        detail.author = "ana".to_owned();
+        detail.head = "fix/login".to_owned();
+        detail.counts_incomplete = false;
+    });
+    ui.click("pull-request-refresh");
+    ui.wait_until("all of it", |window, _, _| {
+        PARTS.iter().all(|&part| is_visible(window, part))
+    });
+    ui.shot("told");
 }
 
 /// While the machine's forges are being listed, a PR's images load without

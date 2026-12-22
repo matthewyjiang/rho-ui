@@ -1,5 +1,6 @@
 //! The fake daemon's forge calls (`rho/forge/*`), scripted rather than run:
 //! a test says which forges it has ([`super::FakeDaemon::set_forges`]),
+//! to which it adds those of the `forges` table, which Settings writes,
 //! and reads back how often they were listed and what was done to which
 //! pull request. An action on a host with no forge fails, as rho's does.
 //! A fetch reads a picture over plain HTTP from the tests'
@@ -8,18 +9,19 @@
 //! redirect and signs nothing; rho's own tests cover those.
 
 use rho_protocol::{
-    Caller, ErrorCode, ForgeActParams, ForgeActResponse, ForgeFetchParams, ForgeFetchResponse,
-    ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction, ForgeService,
-    ForgeSource, ForgeState, ForgeStatusParams, GhState, GhStatus, HostStreamWriter, ListedForge,
-    PullRequestId, RpcError,
+    Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeFetchParams,
+    ForgeFetchResponse, ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction,
+    ForgeService, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy, GhState, GhStatus,
+    HostPath, HostStreamWriter, ListedForge, PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{
+    config_files::forge_program,
     hold::released,
     host::{failed, stream_out},
     service::Fake,
-    Answers,
+    Answers, State,
 };
 
 /// What the fake daemon's forges are, and what was done through them.
@@ -98,13 +100,55 @@ async fn get(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+impl State {
+    /// The forges scripted, with those of the `forges` table in place of
+    /// github.com's and those `gh` is signed in to. Each works, unless its
+    /// program is under `/nonexistent/`.
+    fn listed_forges(&mut self) -> Vec<ListedForge> {
+        let mut forges = self.host.forge.forges.clone();
+        for entry in self.config_files.entries(ConfigTable::Forges) {
+            let Some(program) = forge_program(&entry.value) else {
+                continue;
+            };
+            let missing = program.starts_with("/nonexistent/");
+            let state = if missing {
+                ForgeState::Missing
+            } else {
+                ForgeState::Ready {
+                    version: Some("2.99.0".to_owned()),
+                }
+            };
+            let (label, kind) = if entry.value.get("gh").is_some() {
+                let kind = ForgeKind::Gh {
+                    program: (!missing).then(|| HostPath::new(program)),
+                    found_by: (!missing).then_some(GhFoundBy::Path),
+                };
+                ("GitHub", kind)
+            } else {
+                let kind = ForgeKind::Adapter {
+                    program: HostPath::new(program),
+                };
+                ("Gitea", kind)
+            };
+            let forge = ListedForge::new(&entry.key, label, kind, ForgeSource::Config, state);
+            match forges.iter_mut().find(|it| it.host == entry.key) {
+                // Scripted as set in `config.toml`: the test says how it is.
+                Some(scripted) if scripted.source == ForgeSource::Config => {}
+                Some(scripted) => *scripted = forge,
+                None => forges.push(forge),
+            }
+        }
+        forges
+    }
+}
+
 impl ForgeService for Fake {
     async fn list(&self, _: Caller, _: ForgeListParams) -> Result<ForgeListResponse, RpcError> {
         let (forges, wait) = {
             let mut state = self.lock();
             state.host.forge.lists += 1;
             let wait = state.answer_holds.of(Answers::ForgeLists).arrive();
-            (state.host.forge.forges.clone(), wait)
+            (state.listed_forges(), wait)
         };
         released(wait).await?;
         Ok(ForgeListResponse::new(forges))
