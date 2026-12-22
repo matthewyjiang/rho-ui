@@ -781,7 +781,6 @@ fn init(cx: &mut App, db: &StateDb) {
     #[cfg(target_os = "macos")]
     app_menu::install(cx);
     keys::leave_paste_to_browser(cx);
-    web_keys::write_as_mac(cx);
 }
 
 /// The keys that differ by more than Cmd for Ctrl, by the computer or by

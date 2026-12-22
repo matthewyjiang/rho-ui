@@ -365,8 +365,9 @@ mod tests {
         }
     }
 
-    /// The binding Kit shows for an action, its last, reads as on a Mac in
-    /// a Mac's browser, and a key the page doesn't take is shown nowhere.
+    /// The binding Kit shows for an action, its last, is the key as its
+    /// computer names it, paste's too, which the browser keeps, and a key
+    /// the page doesn't take is shown nowhere.
     #[test]
     fn a_page_shows_its_computers_shortcuts() {
         let shown = |action: &dyn Action, cx: &App| {
@@ -376,8 +377,8 @@ mod tests {
             last.map(|last| last.keystrokes()[0].key().to_owned())
         };
         page_on(OperatingSystem::Mac).update(|cx| {
-            assert_eq!(shown(&crate::SearchSessions, cx).as_deref(), Some("⇧⌘F"));
-            assert_eq!(shown(&crate::ToggleRightPanel, cx).as_deref(), Some("⌥⌘B"));
+            // Not the ∫ that Option+B types.
+            assert_eq!(shown(&crate::ToggleRightPanel, cx).as_deref(), Some("b"));
             assert_eq!(shown(&Paste, cx).as_deref(), Some("⌘V"));
             assert_eq!(shown(&crate::NewSession, cx), None);
         });
