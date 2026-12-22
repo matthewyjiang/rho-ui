@@ -76,7 +76,7 @@ use rho_ui_core::{
 use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
-    composer::{Composer, ComposerMode, ComposerState},
+    composer::{self, Composer, ComposerMode, ComposerState},
     folders::ReadError,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
@@ -311,7 +311,7 @@ impl DraftView {
                 &input,
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::PressEnter { shift: false, .. } => this.send(cx),
+                    event if composer::sends(event, cx) => this.send(cx),
                     InputEvent::Change => cx.notify(),
                     _ => {}
                 },
