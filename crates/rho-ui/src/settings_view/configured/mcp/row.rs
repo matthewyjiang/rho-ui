@@ -55,7 +55,11 @@ impl Target {
         let task = self.configured.update(cx, |configured, cx| {
             configured.probe_mcp_server(&self.machine, self.identity.clone(), cx)
         });
-        let (identity, place) = (self.identity.clone(), self.place.clone());
+        let (machine, identity, place) = (
+            self.machine.clone(),
+            self.identity.clone(),
+            self.place.clone(),
+        );
         let Some(task) = task else {
             let tested = Tested::unreachable(&place);
             window.push_notification(tested.notification(&identity), cx);
@@ -65,7 +69,7 @@ impl Target {
         window
             .spawn(cx, async move |cx| {
                 let answer = task.await;
-                let tested = Tested::of(&answer, &place);
+                let tested = Tested::of(&answer, &machine, &place);
                 let _ = cx.update(|window, cx| {
                     window.push_notification(tested.notification(&identity), cx);
                 });

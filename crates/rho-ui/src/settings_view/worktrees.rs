@@ -21,9 +21,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, App, Context, Entity, ParentElement as _, SharedString, Subscription};
 use rho_ui_core::{ReportedWorktree, WorktreeVerdict};
 
-use super::{described, machine_picker, status_field, value, Mark, SettingsView, Tone};
+use super::{described, machine_picker, status_field, unreachable_item, Mark, SettingsView};
 use crate::{
-    machines::{unreachable_note, MachineId, Machines, SessionKey},
+    machines::{MachineId, Machines, SessionKey},
     repo::folder_name,
     sidebar::SidebarView,
     worktrees::{Listing, Pass, Worktrees},
@@ -86,10 +86,8 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let mut page = Destination::new("Worktrees", Lucide::FolderGit2);
         let scope = machine_picker(machines, &machine, view);
-        if let Some(why) = unreachable_note(machines, &machine) {
-            return page
-                .tools(scope)
-                .group(Section::new().item(SettingItem::new("Status", value(why, Tone::Muted))));
+        if let Some(status) = unreachable_item(machines, &machine) {
+            return page.tools(scope).group(Section::new().item(status));
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);

@@ -9,7 +9,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::{AnyElement, Context, IntoElement as _, Task};
 use rho_ui_core::ReportError;
 
-use super::message;
+use super::{message, message_with_action};
+use crate::{machines::MachineId, updates::UpdateRho};
 
 /// What a surface says in place of its report until a read finds it.
 pub(super) struct Placeholder {
@@ -19,6 +20,8 @@ pub(super) struct Placeholder {
     pub(super) busy: &'static str,
     /// When the session's rho is too old to serve the report.
     pub(super) unserved: String,
+    /// The session's machine, whose rho to update then.
+    pub(super) machine: MachineId,
 }
 
 /// The reads of a report `T`, which a surface holds.
@@ -116,7 +119,10 @@ impl<T: 'static> ReportRead<T> {
             Some(ReportError::NotLoaded) => {
                 message("Waiting for rho to load the session…", spinner())
             }
-            Some(ReportError::Unserved) => message(says.unserved, None),
+            Some(ReportError::Unserved) => {
+                let update = UpdateRho::new("report", &says.machine).into_any_element();
+                message_with_action(says.unserved, None, Some(update))
+            }
             Some(ReportError::Daemon(error)) => message(error.to_string(), None),
         }
     }

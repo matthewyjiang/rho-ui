@@ -237,6 +237,7 @@ fn a_machine_that_cant_pair_says_why() {
         says(window, "pairing-problem-local").as_deref()
             == Some("Update Rho on local to pair devices.")
     });
+    ui.shot("too-old");
 
     super::machines::inspect_machine(&mut ui, "box");
     ui.click("machines-pair");

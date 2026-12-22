@@ -65,7 +65,7 @@ use crate::{
     auths::Auths,
     configured::Configured,
     forge::Forges,
-    machines::{MachineId, Machines, Place},
+    machines::{unreachable_note, MachineId, MachineStatus, Machines, Place},
     projects::Projects,
     rho_install::Installs,
     rho_settings::RhoSettings,
@@ -75,7 +75,7 @@ use crate::{
         DEFAULT_CODE_FONT, DEFAULT_UI_FONT, SYSTEM_FONT,
     },
     sidebar::SidebarView,
-    updates::Updates,
+    updates::{UpdateRho, Updates},
     workspaces::Workspaces,
     worktrees::Worktrees,
 };
@@ -658,6 +658,37 @@ impl Tone {
 fn value(text: impl Into<SharedString>, tone: Tone) -> SettingField<SharedString> {
     let text = text.into();
     SettingField::render(move |_, _, cx| tone.text(text.clone(), cx))
+}
+
+/// Why `machine`'s daemon can't be asked yet ([`unreachable_note`]), with
+/// what updates its Rho where that is older than rho-ui; `None` once it is
+/// connected.
+fn unreachable_item(machines: &Machines, machine: &MachineId) -> Option<SettingItem> {
+    let why = unreachable_note(machines, machine)?;
+    if machines.status(machine) != Some(&MachineStatus::OlderRho) {
+        return Some(SettingItem::new("Status", value(why, Tone::Muted)));
+    }
+    Some(outdated_item("machine-too-old", why, machine))
+}
+
+/// The quiet line `text`, element `id`, which says Rho on `machine` is too
+/// old, with what updates it.
+fn outdated_item(id: impl Into<SharedString>, text: String, machine: &MachineId) -> SettingItem {
+    let (id, machine) = (id.into(), machine.clone());
+    SettingItem::render(move |_, _, cx| {
+        h_flex()
+            .id(id.clone())
+            .test_support()
+            .w_full()
+            .justify_between()
+            .gap_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            // Wraps, so what updates it keeps its room.
+            .child(div().flex_1().min_w_0().child(text.clone()))
+            .child(UpdateRho::new(&id, &machine))
+    })
+    .keywords(["Status"])
 }
 
 /// How a row's status reads.

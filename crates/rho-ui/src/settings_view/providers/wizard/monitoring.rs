@@ -236,7 +236,12 @@ impl Visit {
                 w.stale = true;
             }
         })?;
-        self.message(cx, &format!("{context} · {reason}")).await;
+        let text = format!("{context} · {reason}");
+        let prompt = match inspected {
+            Availability::UpdateRequired => Prompt::OlderRho(text),
+            _ => Prompt::Message(text),
+        };
+        self.ask(cx, prompt).await;
         None
     }
 

@@ -14,6 +14,7 @@ use rho_ui_core::{PullRequestLinkOrigin, PullRequestRollup, PullRequestState, Pu
 use super::{header::full_name, *};
 use crate::{
     design::{CHROME, TOOL},
+    machines::MachineId,
     pr_mark::state_shown,
     pull_requests::Choice,
     session_list::Status,
@@ -266,7 +267,7 @@ impl PullRequestSurface {
             })
             .collect();
         let content = if rows.is_empty() {
-            empty(&choices, &reading, cx)
+            empty(&choices, &reading, &self.session.machine, cx)
         } else {
             let list = if overview.board {
                 board(&rows, &self.under_way, cx)
@@ -519,8 +520,11 @@ fn board(
 fn empty(
     choices: &[Choice<'_>],
     reading: &crate::pull_requests::Reading<'_>,
+    machine: &MachineId,
     cx: &App,
 ) -> AnyElement {
+    let update = (choices.is_empty() && matches!(reading.seen, Seen::Unserved(_)))
+        .then(|| UpdateRho::new("pull-request", machine));
     let (id, text): (_, SharedString) = if choices.is_empty() {
         match &reading.seen {
             Seen::Disconnected(why) | Seen::Unserved(why) => ("pull-request-unserved", why.clone()),
@@ -546,5 +550,6 @@ fn empty(
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(Lucide::GitPullRequest).large())
         .child(text)
+        .children(update)
         .into_any_element()
 }

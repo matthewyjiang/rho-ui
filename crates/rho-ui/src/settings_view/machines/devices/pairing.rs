@@ -150,7 +150,7 @@ impl Pairing {
                 let id = SharedString::from(format!("pairing-problem-{machine}"));
                 return v_flex()
                     .gap_2()
-                    .child(problem_line(id, problem, words, cx))
+                    .child(problem_line(id, machine, problem, words, cx))
                     .child(h_flex().gap_2().child(again("Try again")).child(close()))
                     .into_any_element();
             }

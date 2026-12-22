@@ -38,6 +38,7 @@ use crate::{
     machines::{MachineId, Machines},
     rho_settings::RhoSettings,
     time,
+    updates::UpdateRho,
 };
 
 /// How often each connected machine's devices are read while Settings is
@@ -424,7 +425,7 @@ impl SettingsView {
             Some(Read::Failed(problem @ Problem::Failed(_))) => {
                 let words = problem.words(&label, &Doing::Read);
                 let id = SharedString::from(format!("devices-problem-{machine}"));
-                rows.push(problem_line(id, problem, words, cx));
+                rows.push(problem_line(id, machine, problem, words, cx));
             }
             Some(Read::Failed(_)) | None => {}
         }
@@ -440,7 +441,7 @@ impl SettingsView {
         if let Some((doing, problem)) = known.and_then(|known| known.failed.as_ref()) {
             let words = problem.words(&label, doing);
             let id = SharedString::from(format!("devices-failed-{machine}"));
-            rows.push(problem_line(id, problem, words, cx));
+            rows.push(problem_line(id, machine, problem, words, cx));
         }
         let listed = (!rows.is_empty()).then(|| {
             section(
@@ -672,10 +673,17 @@ fn confirm_unpair(
     });
 }
 
-/// `problem`, said as `words`, in a line `id` names: muted for what the
-/// user can fix there, with the daemon's own words under it where the
-/// machine has no bridge; in the danger colour for a failure.
-fn problem_line(id: SharedString, problem: &Problem, words: String, cx: &App) -> AnyElement {
+/// `machine`'s `problem`, said as `words`, in a line `id` names: muted for
+/// what the user can fix there, with the daemon's own words under it where
+/// the machine has no bridge, or what updates its Rho where that is older;
+/// in the danger colour for a failure.
+fn problem_line(
+    id: SharedString,
+    machine: &MachineId,
+    problem: &Problem,
+    words: String,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let color = match problem {
         Problem::Unserved | Problem::NoBridge(_) => theme.muted_foreground,
@@ -685,6 +693,7 @@ fn problem_line(id: SharedString, problem: &Problem, words: String, cx: &App) ->
         Problem::NoBridge(why) => Some(why.clone()),
         Problem::Unserved | Problem::Failed(_) => None,
     };
+    let update = matches!(problem, Problem::Unserved).then(|| UpdateRho::new(&id, machine));
     v_flex()
         .gap_1()
         .text_sm()
@@ -696,6 +705,7 @@ fn problem_line(id: SharedString, problem: &Problem, words: String, cx: &App) ->
                 .text_color(color)
                 .child(words),
         )
+        .children(update)
         .children(details.map(|why| {
             div()
                 .text_xs()

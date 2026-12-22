@@ -112,11 +112,28 @@ pub(super) struct Wizard {
     running: Option<Task<()>>,
 }
 
+/// Why the profile couldn't be read or shown.
+#[derive(Clone, Copy)]
+pub(super) enum Problem {
+    /// Rho there is too old to set it up.
+    OlderRho,
+    Said(&'static str),
+}
+
+impl Problem {
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Self::OlderRho => session::UPDATE,
+            Self::Said(words) => words,
+        }
+    }
+}
+
 pub(super) struct Load {
     machine: MachineId,
     daemon: Daemon,
     task: Option<Task<()>>,
-    pub(super) problem: Option<&'static str>,
+    pub(super) problem: Option<Problem>,
 }
 
 impl Load {
@@ -183,7 +200,7 @@ impl SettingsView {
 
     fn loaded(
         &mut self,
-        result: Result<Option<Profile>, &'static str>,
+        result: Result<Option<Profile>, Problem>,
         session: Session,
         cx: &mut Context<'_, Self>,
     ) {
@@ -261,7 +278,7 @@ impl Wizard {
                     }
                 };
                 if let Some(load) = &mut this.providers.load {
-                    load.problem = problem;
+                    load.problem = problem.map(Problem::Said);
                 }
                 cx.notify();
             });

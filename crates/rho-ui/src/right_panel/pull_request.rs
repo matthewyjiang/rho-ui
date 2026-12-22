@@ -57,7 +57,9 @@ use crate::{
     machines::SessionKey,
     pictures::{self, PictureRead, Pictures},
     pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
-    time, web_link,
+    time,
+    updates::UpdateRho,
+    web_link,
     workspaces::Workspaces,
 };
 
@@ -537,7 +539,14 @@ impl Render for PullRequestSurface {
                     .test_support()
                     .aria_label(text.clone())
                     .h_full()
-                    .child(message_with_action(text.clone(), None, None))
+                    .child(message_with_action(
+                        text.clone(),
+                        None,
+                        Some(
+                            UpdateRho::new("pull-request", &self.session.machine)
+                                .into_any_element(),
+                        ),
+                    ))
                     .into_any_element(),
             ),
             // The trouble says why there is nothing yet.
