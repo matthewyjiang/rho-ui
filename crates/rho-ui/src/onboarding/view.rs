@@ -98,7 +98,8 @@ pub(crate) fn render(
         .when(centered, gpui_kit::Styled::items_center)
         .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
         .child(body);
-    let column = if short {
+    // An agent's sign-in is taller than the shortest window that isn't.
+    let column = if short || matches!(step, Step::AgentSignIn(_)) {
         column
             .overflow_y_scrollbar()
             .id(SharedString::from(format!("onboarding-short-{machine}")))

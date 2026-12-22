@@ -7,6 +7,7 @@ use rho_ui_core::fake_daemon::runtime_logins::{AGENT_CODE, AGENT_LOGIN_COMMAND, 
 use rho_ui_core::fake_daemon::{Answers, Antigravity, ClaudeCode, DevinOptions};
 use rho_ui_core::{Runtime, RuntimeSignInState};
 
+use super::configured::wait_gone;
 use super::onboarding::{next, unset};
 use super::runtimes::draft_on_claude;
 use super::setup_agents::{open_in, wait_for_draft, wait_for_row, with_workstation, Row};
@@ -264,18 +265,14 @@ fn the_picker_signs_claude_code_in() {
     shoot_sizes(&mut ui, "dialog");
     // Escape in the box goes to the dialog.
     ui.act(|window, cx| window.press("escape", cx));
-    ui.wait_until("the dialog closed", |window, _, _| {
-        !is_visible(window, "agent-sign-in")
-    });
+    wait_gone(&mut ui, "agent-sign-in");
     wait_for_login_to_stop(&mut ui, None);
 
     search_claude(&mut ui);
     ui.click(PICKER);
     wait_for_page(&mut ui);
     paste_code(&mut ui, AGENT_CODE);
-    ui.wait_until("the dialog closed", |window, _, _| {
-        !is_visible(window, "agent-sign-in")
-    });
+    wait_gone(&mut ui, "agent-sign-in");
     search_claude(&mut ui);
     ui.wait_until("the models alone", |window, _, _| {
         is_usable(window, "model-claude-code/opus") && !is_visible(window, PICKER)
@@ -299,12 +296,10 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     ui.click("turn-sign-in");
     wait_for_page(&mut ui);
     paste_code(&mut ui, AGENT_CODE);
+    wait_gone(&mut ui, "agent-sign-in");
     ui.wait_until("Retry alone", |window, _, _| {
-        !is_visible(window, "agent-sign-in")
-            && !is_visible(window, "turn-sign-in")
-            && is_usable(window, "turn-retry")
+        !is_visible(window, "turn-sign-in") && is_usable(window, "turn-retry")
     });
-    ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "signed-in");
     ui.click("turn-retry");
     ui.wait_for_session("the answer", |session| {

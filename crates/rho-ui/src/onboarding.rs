@@ -614,8 +614,9 @@ impl Onboarding {
                 }
             })
         });
+        let begun = machine.clone();
         self.journeys.push(Under {
-            machine: machine.clone(),
+            machine,
             journey,
             reopened,
             key,
@@ -624,7 +625,7 @@ impl Onboarding {
             task: Task::ready(()),
             _enter: enter,
         });
-        self.check_claude(&machine, cx);
+        self.check_claude(&begun, cx);
     }
 
     /// What [`Auths`] answered, for the journey waiting on it.

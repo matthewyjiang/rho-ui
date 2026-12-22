@@ -272,7 +272,7 @@ impl AgentSignIn {
                     cx.open_url(page);
                 }
             });
-        let copy = match page.clone() {
+        let copy = match page {
             Some(page) => Clipboard::new("agent-sign-in-copy-link")
                 .with_size(Size::Medium)
                 .label("Copy link")
