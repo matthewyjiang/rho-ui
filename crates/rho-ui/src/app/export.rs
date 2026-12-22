@@ -122,7 +122,6 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                         .entrance(DialogEntrance::Fade)
                         .centered()
                         .w(window.rem_size() * 28.)
-                        .on_ok(|_, _, _| false)
                         .on_cancel(move |_, _, cx| {
                             cancel
                                 .upgrade()

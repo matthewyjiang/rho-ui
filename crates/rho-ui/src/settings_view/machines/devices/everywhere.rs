@@ -7,11 +7,10 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant},
-    dialog::DialogEntrance,
+    button::Button,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
-    v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _,
@@ -23,6 +22,7 @@ use rho_ui_core::{
 };
 
 use super::{confirm_unpair, daemon_label, DeviceFields, Doing, Unpair};
+use crate::confirm::{Confirmation, Tone};
 use crate::design::space;
 use crate::machines::{MachineId, Machines, Presence};
 use crate::settings_view::machines::words::{self, listed};
@@ -178,24 +178,22 @@ fn confirm_everywhere(
     cx: &mut App,
 ) {
     let (everywhere, view) = (everywhere.clone(), view.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (everywhere, view) = (everywhere.clone(), view.clone());
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Unlink).text_color(cx.theme().danger))
-            .title(format!("Revoke {} everywhere?", everywhere.device))
-            .description(everywhere.effect())
-            .confirm()
-            .ok_text("Revoke everywhere")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                let (machine, client) = (everywhere.machine.clone(), everywhere.client.clone());
-                let device = everywhere.device.clone();
-                let _ = view.update(cx, |this, cx| {
-                    this.revoke_everywhere(&machine, client, device, cx);
-                });
-                true
-            })
+    Confirmation {
+        icon: Lucide::Unlink,
+        tone: Tone::Danger,
+        title: format!("Revoke {} everywhere?", everywhere.device).into(),
+        consequence: everywhere.effect().into(),
+        confirm: "Revoke everywhere".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        let _ = view.update(cx, |this, cx| {
+            this.revoke_everywhere(
+                &everywhere.machine,
+                everywhere.client,
+                everywhere.device,
+                cx,
+            );
+        });
     });
 }
 

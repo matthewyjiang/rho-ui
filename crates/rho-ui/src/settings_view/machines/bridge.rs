@@ -235,6 +235,24 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Puts `machine`'s token box away with what was pasted in it: the
+    /// token kept stays.
+    fn cancel_token(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(fields) = self.bridge_fields(machine) else {
+            return;
+        };
+        fields.replacing = false;
+        fields.token_problem = None;
+        let input = fields.token.clone();
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
     /// Keeps the token pasted for `machine` in the keychain, over the one
     /// kept, then connects to it again with it: at the pairing string's
     /// address, where it has moved, unless another machine is there. A
@@ -566,8 +584,13 @@ pub(super) fn token_row(
             });
             row_of(std::iter::once(note).chain(retry).collect())
         }
-        TokenRow::Open { moves, note } => {
+        TokenRow::Open {
+            moves,
+            note,
+            closes,
+        } => {
             let keeping = fields.keeping.is_some();
+            let cancel = closes.then(|| cancel_button(id, view).disabled(keeping));
             let save = save_button(id, view).disabled(keeping).loading(keeping);
             let trust_id = id.clone();
             let trust = note_trust(
@@ -580,6 +603,7 @@ pub(super) fn token_row(
             );
             let name = list::control_name("Token", id, cx);
             token_box(id, &fields.token, name, save)
+                .children(cancel.map(|cancel| h_flex().justify_end().child(cancel)))
                 .children(moves.map(|moves| line("moves", moves, muted)))
                 .children(note.map(|note| line("note", note.text, danger)))
                 .children(trust)
@@ -597,6 +621,17 @@ fn save_button(id: &MachineId, view: &WeakEntity<SettingsView>) -> Button {
         .label("Save")
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| this.save_token(&save_id, window, cx));
+        })
+}
+
+/// Cancel, which puts away the box Replace opened for bridge machine `id`.
+fn cancel_button(id: &MachineId, view: &WeakEntity<SettingsView>) -> Button {
+    let (cancel_id, view) = (id.clone(), view.clone());
+    Button::new(SharedString::from(format!("machine-token-cancel-{id}")))
+        .ghost()
+        .label("Cancel")
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| this.cancel_token(&cancel_id, window, cx));
         })
 }
 
@@ -639,6 +674,9 @@ enum TokenRow {
         /// Why the box is open, or why what was pasted can't be saved,
         /// with the network to trust where that is the fix.
         note: Option<Note>,
+        /// Whether Cancel can put it away: the bridge hasn't refused the
+        /// token kept.
+        closes: bool,
     },
 }
 
@@ -668,6 +706,7 @@ fn token_shown(
         _ if fields.replacing => None,
         _ => return TokenRow::Kept,
     };
+    let closes = refused.is_none();
     let kept_address = cx
         .global::<Settings>()
         .machine(machine.as_str())
@@ -696,7 +735,11 @@ fn token_shown(
         Some(Ok(_)) => fields.token_problem.clone(),
         None => fields.token_problem.clone().or(refused.map(Note::says)),
     };
-    TokenRow::Open { moves, note }
+    TokenRow::Open {
+        moves,
+        note,
+        closes,
+    }
 }
 
 /// Reaches bridge machine `id` at `address`, a pairing string's, from now

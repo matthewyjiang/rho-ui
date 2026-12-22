@@ -453,16 +453,10 @@ impl Form {
         let input = self.input.clone().expect("editor step");
         let masked = matches!(self.prompt, Prompt::Key(..) | Prompt::Management { .. });
         let field = SettingField::render(move |o, _, _| {
-            // A single-line Kit input propagates Enter to the dialog after PressEnter.
-            div()
-                .w_full()
-                .on_action(|_: &gpui_kit::component::dialog::Confirm, _, _| {})
-                .child(
-                    Input::new(&input)
-                        .id("cp-input")
-                        .with_size(o.size())
-                        .when(masked, Input::mask_toggle),
-                )
+            Input::new(&input)
+                .id("cp-input")
+                .with_size(o.size())
+                .when(masked, Input::mask_toggle)
         });
         let item = SettingItem::new(title, field)
             .layout(Axis::Vertical)

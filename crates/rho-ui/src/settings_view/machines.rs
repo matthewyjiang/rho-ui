@@ -361,7 +361,7 @@ impl MachineFields {
             devices: DeviceFields::new(rho_settings, cx),
             links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
             mcp: McpFields::new(rho_settings, workspaces),
-            pickers: GrantPickers::new(window, cx),
+            pickers: GrantPickers::new(),
             view_scroll: ScrollHandle::new(),
             reveal: false,
 

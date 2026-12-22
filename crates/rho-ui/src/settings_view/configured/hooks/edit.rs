@@ -211,7 +211,7 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
         if initial_focus.replace(false) {
             focus.focus_handle(cx).focus(window, cx);
         }
-        let (content, closing, entered) = (view.clone(), view.downgrade(), view.downgrade());
+        let (content, closing) = (view.clone(), view.downgrade());
         // A save under way can't be cancelled: it closes the dialog
         // itself, or says why it failed there.
         let saving = matches!(view.read(cx).phase, Phase::Saving);
@@ -222,10 +222,6 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
             .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
-            .on_ok(move |_, window, cx| {
-                let _ = entered.update(cx, |this, cx| this.submit(window, cx));
-                false
-            })
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.closed = true);
             })
@@ -252,25 +248,25 @@ impl HookForm {
         let mut edits: Vec<Subscription> = [&tools, &timeout, &env]
             .into_iter()
             .map(|input| {
-                cx.subscribe(input, |this: &mut Self, _, event, cx| {
-                    if let InputEvent::Change = event {
-                        this.edited(cx);
-                    }
+                cx.subscribe_in(input, window, |this: &mut Self, _, event, window, cx| {
+                    this.typed(event, window, cx);
                 })
             })
             .collect();
-        edits.push(cx.subscribe(&name, |this: &mut Self, _, event, cx| {
-            if let InputEvent::Change = event {
-                this.named = true;
-                this.edited(cx);
-            }
-        }));
+        edits.push(
+            cx.subscribe_in(&name, window, |this: &mut Self, _, event, window, cx| {
+                if let InputEvent::Change = event {
+                    this.named = true;
+                }
+                this.typed(event, window, cx);
+            }),
+        );
         edits.push(
             cx.subscribe_in(&command, window, |this, _, event, window, cx| {
                 if let InputEvent::Change = event {
                     this.name_from_command(window, cx);
-                    this.edited(cx);
                 }
+                this.typed(event, window, cx);
             }),
         );
         let selected = EVENTS
@@ -319,6 +315,15 @@ impl HookForm {
         self.name.update(cx, |name, cx| {
             name.set_value(suggested_hook_id(&command), window, cx);
         });
+    }
+
+    /// What `event` in one of the text fields does: Enter saves.
+    fn typed(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match event {
+            InputEvent::Change => self.edited(cx),
+            InputEvent::PressEnter { .. } => self.submit(window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
     }
 
     /// A field changed: what the daemon said of the last save no longer

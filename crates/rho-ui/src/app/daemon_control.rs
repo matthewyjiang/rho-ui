@@ -4,10 +4,7 @@
 //! protocol. One that refused rho-ui for its older protocol takes no
 //! request, so `rho daemon restart` restarts it, as rho says to.
 
-use gpui_kit::component::{
-    button::ButtonVariant, dialog::DialogEntrance, notification::Notification, ActiveTheme as _,
-    Icon, WindowExt as _,
-};
+use gpui_kit::component::{notification::Notification, WindowExt as _};
 use std::{pin::pin, time::Duration};
 
 use futures::future::{self, Either};
@@ -15,6 +12,7 @@ use gpui_kit::{assets::IconName as Lucide, Context, Styled as _, Window};
 use rho_ui_core::{Daemon, DaemonError, RestartCost, RhoInstall};
 
 use super::{Ending, RhoApp};
+use crate::confirm::{Confirmation, Tone};
 use crate::machines::{DaemonAction, MachineId, MachineStatus};
 
 /// How long Restart and Stop wait for the daemon's status, to say what
@@ -148,7 +146,7 @@ impl RhoApp {
     }
 
     /// Opens the dialog that asks to confirm `control` of `machine`'s
-    /// daemon, `target`, which would cut `cut` short; OK does it.
+    /// daemon, `target`, which would cut `cut` short.
     fn ask_first(
         &self,
         machine: &MachineId,
@@ -167,25 +165,18 @@ impl RhoApp {
             Control::Restart => (format!("Restart Rho{on}?"), "Restart", Lucide::RotateCw),
             Control::Stop => (format!("Stop Rho{on}?"), "Stop", Lucide::Square),
         };
-        let description = description(control, cut);
         let (view, machine) = (cx.entity().downgrade(), machine.clone());
-        window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (view, machine, target) = (view.clone(), machine.clone(), target.clone());
-            alert
-                .entrance(DialogEntrance::Fade)
-                .icon(Icon::new(icon).text_color(cx.theme().danger))
-                .title(title.clone())
-                .description(description.clone())
-                .confirm()
-                .ok_text(ok)
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let target = target.clone();
-                    let _ = view.update(cx, |this, cx| {
-                        this.confirmed(&machine, control, target, window, cx);
-                    });
-                    true
-                })
+        Confirmation {
+            icon,
+            tone: Tone::Danger,
+            title: title.into(),
+            consequence: description(control, cut).into(),
+            confirm: ok.into(),
+        }
+        .ask(window, cx, move |window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.confirmed(&machine, control, target, window, cx);
+            });
         });
     }
 

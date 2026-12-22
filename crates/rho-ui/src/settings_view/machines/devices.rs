@@ -21,10 +21,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    button::ButtonVariant, dialog::DialogEntrance, h_flex, tag::Tag, v_flex, ActiveTheme as _,
-    Icon, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, tag::Tag, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     div, rems, AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -35,6 +32,7 @@ use rho_ui_core::{Daemon, Device, DeviceError, DeviceKind, PairedDevice, Pending
 use self::pairing::Pairing;
 use super::rows::section;
 use super::{list, SettingsView};
+use crate::confirm::{Confirmation, Tone};
 use crate::{
     design::space,
     machines::{MachineId, Machines},
@@ -660,24 +658,17 @@ fn confirm_unpair(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (unpair, view) = (unpair.clone(), view.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let effect = unpair.effect();
-        let (machine, name) = (unpair.machine.clone(), unpair.device.device.name.clone());
-        let view = view.clone();
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Unlink).text_color(cx.theme().danger))
-            .title(format!("Revoke {name}?"))
-            .description(effect)
-            .confirm()
-            .ok_text("Revoke")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                let (machine, name) = (machine.clone(), name.clone());
-                let _ = view.update(cx, |this, cx| this.unpair(&machine, name, cx));
-                true
-            })
+    let (machine, name) = (unpair.machine.clone(), unpair.device.device.name.clone());
+    let view = view.clone();
+    Confirmation {
+        icon: Lucide::Unlink,
+        tone: Tone::Danger,
+        title: format!("Revoke {name}?").into(),
+        consequence: unpair.effect().into(),
+        confirm: "Revoke".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        let _ = view.update(cx, |this, cx| this.unpair(&machine, name, cx));
     });
 }
 
