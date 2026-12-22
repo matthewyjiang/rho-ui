@@ -146,12 +146,12 @@ pub(crate) struct Agent {
     /// doesn't say.
     pub(crate) modes: Option<Vec<PermissionMode>>,
     pub(crate) presence: Presence,
-    pub(crate) sign_in: SignIn,
+    pub(crate) sign_in: KnownSignIn,
 }
 
 /// What is known of an [`Agent`]'s own sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SignIn {
+pub(crate) enum KnownSignIn {
     /// Its daemon can tell, and is asked as the user continues with it.
     Unasked,
     /// As the daemon said, or unknown.
@@ -183,8 +183,8 @@ impl Agent {
     /// What it needs signing in for, if it does, in short.
     pub(crate) fn needs_sign_in(&self) -> Option<&'static str> {
         match self.sign_in {
-            SignIn::Said(state) => agent_sign_in::needs(state),
-            SignIn::Unasked => None,
+            KnownSignIn::Said(state) => agent_sign_in::needs(state),
+            KnownSignIn::Unasked => None,
         }
     }
 
@@ -819,7 +819,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 Some(Picked::Agent(runtime)) if asked => facts.pickable(*runtime),
                 _ => None,
             };
-            let waits = agent.is_some_and(|agent| agent.sign_in == SignIn::Unasked);
+            let waits = agent.is_some_and(|agent| agent.sign_in == KnownSignIn::Unasked);
             match agent {
                 // Signed in, as far as its daemon can tell. Signed out, its
                 // row says so, for the user to go on from.
@@ -878,7 +878,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 Some(agent) if agent.presence == Presence::Found => {
                     if agent.needs_sign_in().is_some() {
                         to(Step::AgentSignIn(runtime))
-                    } else if agent.sign_in == SignIn::Unasked {
+                    } else if agent.sign_in == KnownSignIn::Unasked {
                         (Some(step(true)), Some(Effect::CheckAgent(runtime)))
                     } else {
                         (None, Some(Effect::UseAgent(runtime)))

@@ -43,8 +43,8 @@ use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Models,
-    Place, Presence, Provider, Rho, Scope, SignIn, Step,
+    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, KnownSignIn, Method,
+    MethodKind, Models, Place, Presence, Provider, Rho, Scope, Step,
 };
 
 /// What the setup opened from a failed draft must suit.
@@ -469,8 +469,8 @@ impl Onboarding {
             let asked = auths.agent_state(machine, agent.runtime);
             let waits = auths.signs_in(machine, agent.runtime) && !asks_freely(agent.runtime);
             agent.sign_in = match asked {
-                None if waits => SignIn::Unasked,
-                state => SignIn::Said(state.unwrap_or(RuntimeSignInState::Unknown)),
+                None if waits => KnownSignIn::Unasked,
+                state => KnownSignIn::Said(state.unwrap_or(RuntimeSignInState::Unknown)),
             };
         }
         agents
@@ -939,7 +939,7 @@ fn agents_in(runtimes: &[RuntimeInfo], before: Option<&[Agent]>) -> Vec<Agent> {
                 preview: info.preview(),
                 modes: info.permission_modes().map(<[_]>::to_vec),
                 presence,
-                sign_in: SignIn::Said(RuntimeSignInState::Unknown),
+                sign_in: KnownSignIn::Said(RuntimeSignInState::Unknown),
             })
         })
         .collect();
