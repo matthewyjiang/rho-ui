@@ -113,7 +113,9 @@ fn remote_files_survive_selection_and_machine_changes() {
         assert!(closing_loses_files(&mut ui), "attached to a draft");
         ui.act(|w, cx| w.press("enter", cx));
         ui.wait_until("sent", |w, _, _| is_visible(w, "approval-allow-once"));
-        assert!(!closing_loses_files(&mut ui), "the session has them");
+        ui.wait_until("the session has them", |_, cx, app| {
+            !app.closing_loses_files(cx)
+        });
         let session = ui.session();
         let Entry::User(sent) = &session.entries()[0] else {
             panic!()

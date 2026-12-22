@@ -878,8 +878,10 @@ impl Harness {
     /// Waits for the active session to satisfy `ready`, once its replay
     /// has caught up: a state the replay reaches holds before its last
     /// event, but the view builds its rows and sends what is typed only
-    /// once that arrives. A session nothing follows again never catches
-    /// up: wait for it with [`Self::wait_until`].
+    /// once that arrives. A turn's end can come before its prompt's answer
+    /// too, and the view shows the turn as running until both are in. To
+    /// wait for something in that gap, or in a session nothing follows
+    /// again, which never catches up, use [`Self::wait_until`].
     fn wait_for_session(&mut self, what: &str, ready: impl Fn(&Session) -> bool) {
         self.wait_for_session_within(WAIT, what, ready);
     }
@@ -891,11 +893,12 @@ impl Harness {
         what: &str,
         ready: impl Fn(&Session) -> bool,
     ) {
-        let replaying = |ui: &mut Self| {
+        let behind = |ui: &mut Self| {
             let app = ui.app.clone();
             ui.cx.update(|cx| {
                 let view = app.read(cx).active_session()?;
-                Some(view.read(cx).session().is_replaying())
+                let view = view.read(cx);
+                Some((view.session().is_replaying(), view.awaits_answer()))
             })
         };
         self.poll(
@@ -906,13 +909,21 @@ impl Harness {
                 let app = ui.app.clone();
                 ui.cx.update(|cx| {
                     app.read(cx).active_session().is_some_and(|view| {
-                        let session = view.read(cx).session();
-                        !session.is_replaying() && ready(session)
+                        let view = view.read(cx);
+                        let session = view.session();
+                        let settled = session.state().is_busy() || !view.awaits_answer();
+                        !session.is_replaying() && settled && ready(session)
                     })
                 })
             },
-            // The wait's own condition, which `what` doesn't name.
-            |ui| format!("replaying: {:?}; {}", replaying(ui), ui.labels_seen()),
+            // The wait's own conditions, which `what` doesn't name.
+            |ui| {
+                format!(
+                    "(replaying, awaits an answer): {:?}; {}",
+                    behind(ui),
+                    ui.labels_seen()
+                )
+            },
         );
     }
 
@@ -1503,10 +1514,7 @@ fn new_session_with(ui: &mut Harness, prompt: &str) {
     });
 }
 
-/// Starts a session with the prompt "report" and waits for its reply,
-/// and for the composer to offer Send again: the reply can end the turn
-/// before the prompt's own answer comes, and until then Enter sends
-/// nothing and the text stays in the composer (#411).
+/// Starts a session with the prompt "report" and waits for its reply.
 fn replied(ui: &mut Harness) {
     new_session_with(ui, "report");
     // Idle alone holds before the prompt reaches the session, too, when
@@ -1515,7 +1523,6 @@ fn replied(ui: &mut Harness) {
         session.state() == &RunState::Idle
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
-    ui.wait_until("Send", |window, _, _| is_visible(window, "composer-send"));
 }
 
 /// The last thing the agent said in the active session.
@@ -7095,8 +7102,10 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     let app = ui.app.clone();
     ui.wait_until("the side chat's answer", |_, cx, _| {
         app.read(cx).side_chat(cx).is_some_and(|view| {
-            let session = view.read(cx).session();
+            let view = view.read(cx);
+            let session = view.session();
             session.state() == &RunState::Idle
+                && !view.awaits_answer()
                 && matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "you chose allow_once")
         })
     });

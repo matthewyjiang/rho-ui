@@ -121,8 +121,11 @@ fn a_message_behind_one_whose_turn_already_ended_goes_as_a_prompt() {
     let mut ui = open_old("waiting-behind-ended");
     ui.fake().hold(Answers::PromptAnswers);
     ui.send("report");
-    ui.wait_for_session("its turn's end", |session| {
-        session.ended_turn().is_some() && !session.state().is_busy()
+    ui.wait_until("its turn's end", |_, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let session = view.read(cx).session();
+            session.ended_turn().is_some() && !session.state().is_busy()
+        })
     });
     send_behind(&mut ui, "list files");
     ui.fake().release(Answers::PromptAnswers);
