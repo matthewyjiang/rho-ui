@@ -125,9 +125,7 @@ fn copy(
     let names = secrets::stored(identity, &entry.value);
     let (mut stored, mut left) = (Vec::new(), Vec::new());
     let mut stored_same = true;
-    if !secrets.too_old().is_empty() {
-        left.extend(names);
-    } else {
+    if secrets.too_old().is_empty() {
         for name in names {
             match secrets.held(&SecretItem::mcp_stored(identity, &name)) {
                 // Sent all the same: the target may store another value for
@@ -142,6 +140,8 @@ fn copy(
                 Err(why) => return Some(Copy::Cannot(why.to_owned())),
             }
         }
+    } else {
+        left.extend(names);
     }
     if same && stored_same {
         return None;
