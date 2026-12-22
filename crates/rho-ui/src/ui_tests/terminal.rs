@@ -268,6 +268,7 @@ fn a_dropped_link_keeps_the_terminals_last_screen() {
     ui.click("terminal");
     ui.press_in_terminal("shift-pageup");
     assert!(ui.terminal_numbers()[0] < 70, "the lines above are kept");
+    let up = (ui.terminal_lines(), ui.bounds_of("terminal"));
 
     sshd.reachable();
     ui.poll(
@@ -291,7 +292,9 @@ fn a_dropped_link_keeps_the_terminals_last_screen() {
     ui.wait_until("the shell that can't start", |window, _, _| {
         is_visible(window, "terminal-stopped")
     });
-    assert!(ui.terminal_numbers()[0] < 70, "still the last screen");
+    // A reason several lines long, in any font.
+    let still = (ui.terminal_lines(), ui.bounds_of("terminal"));
+    assert_eq!(still, up, "the last screen stays where it was");
     remote.set_shell(&TEST_SHELL);
     ui.click("terminal");
     ui.press_in_terminal("tab");
