@@ -4055,6 +4055,12 @@ impl SessionView {
         &self.session
     }
 
+    /// Whether Enter is ignored until the daemon answers the prompt just
+    /// sent, for UI tests. With the connection down, it is refused instead.
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(_)))
+    }
+
     /// The kind of session the empty composer is worded for, for UI tests.
     #[cfg(test)]
     pub(crate) fn composer_placeholder(&self) -> Kind {
