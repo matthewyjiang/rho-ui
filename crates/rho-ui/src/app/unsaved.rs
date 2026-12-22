@@ -2,7 +2,7 @@
 //! own, and Rho's whose machine went before it answered. One that Rho
 //! refused says so beside the setting instead.
 
-use gpui_kit::component::{notification::Notification, WindowExt as _};
+use gpui_kit::component::{notification::NotificationType, WindowExt as _};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
 use super::RhoApp;
@@ -42,12 +42,15 @@ impl RhoApp {
             window.remove_notification::<SettingsUnsaved>(cx);
             return;
         };
+        let why = format!("Rho UI {why}. Changes last only until it closes.");
+        let title = "Settings aren't being saved";
         let notice =
-            Notification::error(format!("Rho UI {why}. Changes last only until it closes."))
-                .id::<SettingsUnsaved>()
-                .title("Settings aren't being saved")
-                .autohide(false);
-        window.push_notification(failure::closed_by_tap(notice, |_, _| None), cx);
+            failure::closed_by_tap(NotificationType::Error, title, Some(why.into()), |_, _| {
+                None
+            })
+            .id::<SettingsUnsaved>()
+            .autohide(false);
+        window.push_notification(notice, cx);
     }
 
     /// Says which of Rho's settings `lost` names went without an answer: one

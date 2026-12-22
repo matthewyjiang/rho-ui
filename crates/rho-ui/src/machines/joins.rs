@@ -15,10 +15,7 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    notification::{Notification, NotificationType},
-    v_flex, WindowExt as _,
-};
+use gpui_kit::component::{notification::NotificationType, v_flex, WindowExt as _};
 use gpui_kit::{
     div, App, Context, EventEmitter, Global, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -212,13 +209,8 @@ impl JoinToast {
             .join(" ")
             .into();
         let (id, lines) = (self.id.clone(), self.lines.clone());
-        let notification = Notification::new()
-            .with_type(self.tone)
-            // One that says what went wrong stays, as other failures do
-            // ([`crate::failure`]).
-            .autohide(matches!(self.tone, NotificationType::Success))
-            .title(self.title.clone());
-        let notification = failure::closed_by_tap(notification, move |_, _| {
+        let title = self.title.clone();
+        let notification = failure::closed_by_tap(self.tone, title, None, move |_, _| {
             let lines = v_flex()
                 .id(id.clone())
                 .test_support()
@@ -226,7 +218,10 @@ impl JoinToast {
                 .text_sm()
                 .children(lines.iter().map(|line| div().child(line.clone())));
             Some(lines.into_any_element())
-        });
+        })
+        // One that says what went wrong stays, as other failures do
+        // ([`crate::failure`]).
+        .autohide(matches!(self.tone, NotificationType::Success));
         window.push_notification(notification, cx);
     }
 }
