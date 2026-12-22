@@ -95,17 +95,40 @@ tmp="$(mktemp -d)"
 # The new rho-ui, beside the one it replaces until it's whole: under a name
 # of its own, so two installs at once never write the same file.
 staged=""
+# A folder that only one install at a time has, while it swaps Rho.app.
+turn=""
 
 # Leaves nothing behind but one whole rho-ui, however the script ends.
 clean_up() {
-  # The app the new one was about to replace goes back.
-  if [ -n "$staged" ] && [ -d "$staged/old.app" ] && [ ! -e "$apps/Rho.app" ]; then
+  # A second Ctrl-C must not stop the old app from going back.
+  trap '' HUP INT PIPE TERM
+  # The app the new one was about to replace goes back, unless the new one
+  # made it: then another install is replacing that.
+  if [ -n "$staged" ] && [ -d "$staged/old.app" ] && [ -d "$staged/Rho.app" ] &&
+    [ ! -e "$apps/Rho.app" ]; then
     mv "$staged/old.app" "$apps/Rho.app" || {
       echo "error: Rho.app is in $staged/old.app: move it back to $apps/Rho.app" >&2
       staged=""
     }
   fi
+  # Only now may another install move its own app.
+  if [ -n "$turn" ]; then
+    rmdir "$turn" 2>/dev/null || true
+  fi
   rm -rf "$tmp" ${staged:+"$staged"}
+}
+
+# Waits for this install's turn to swap Rho.app: `mv` puts an app inside one
+# that another install put there first. A swap takes milliseconds, so after
+# 10 s it goes ahead: a killed install left its turn.
+take_turn() {
+  waits=100
+  until mkdir "$apps/.Rho.app.turn" 2>/dev/null; do
+    [ "$waits" -gt 0 ] || break
+    waits=$((waits - 1))
+    sleep 0.1
+  done
+  turn="$apps/.Rho.app.turn"
 }
 trap clean_up EXIT
 # A trap that doesn't exit would let the script go on.
@@ -180,12 +203,13 @@ case "$target" in
     mkdir -p "$apps"
     staged="$(mktemp -d "$apps/.Rho.app.new.XXXXXX")"
     mv "$dir/Rho.app" "$staged/Rho.app"
+    take_turn
     if [ -e "$apps/Rho.app" ]; then
       mv "$apps/Rho.app" "$staged/old.app"
     fi
     mv "$staged/Rho.app" "$apps/Rho.app"
-    # Where another install put its app there in between, mv moved this one
-    # into it.
+    # Where an install that didn't wait for its turn, as an older script
+    # doesn't, put its app there in between, mv moved this one into it.
     rm -rf "$apps/Rho.app/Rho.app"
     # What an install that was killed left, once over a day old: one under
     # way is younger. Not +0, which on macOS means over a second.
