@@ -146,7 +146,7 @@ enum SessionState {
     /// The app is opening it.
     Opening,
     Open {
-        daemon: Daemon,
+        daemon: Box<Daemon>,
         session: Box<Session>,
         settings: Entity<SessionSettings>,
         /// The sign-in its model's auth profile needs, while it is signed
@@ -894,7 +894,7 @@ impl DraftView {
         ));
         let subscription = cx.subscribe_in(&settings, window, Self::on_settings_event);
         self.state = SessionState::Open {
-            daemon,
+            daemon: Box::new(daemon),
             session: Box::new(session),
             settings,
             sign_in,
@@ -1328,7 +1328,8 @@ impl Render for DraftView {
                 let _ = view.update(cx, DraftView::send);
             },
             |_, _| {},
-        );
+        )
+        .on_machine(&self.cwd.machine);
         let needs_setup = matches!(self.state, SessionState::Failed) && self.lacks_model(cx);
         let error = self.error.clone().map(|error| {
             v_flex()

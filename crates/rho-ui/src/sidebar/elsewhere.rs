@@ -8,8 +8,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::SidebarView;
-use crate::machines::{KnownDaemons, MachineId, MachineTag, Machines, Presence};
+use super::{SidebarView, LEAD_ICON};
+use crate::machines::{icon_tag, KnownDaemons, MachineId, MachineTag, Machines, Presence};
 use crate::session_list::{Origin, Row};
 
 /// Whether machine `id` is there, as its mark says.
@@ -129,8 +129,15 @@ impl SidebarView {
     /// "from node0 · grok", `-from`: the tag on `row` when a linked machine
     /// started its session for an outside agent there and it folds under
     /// nothing here, as under its holder's row, which says it
-    /// ([`origin_tag`]).
+    /// ([`origin_tag`]). "from Ship the parser" on a search's match, the
+    /// lead it is under.
     pub(super) fn row_origin_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+        if let Some(lead) = self.list.lead_left_out(&row.id) {
+            let id = format!("{}-from", row.element_id).into();
+            let label = SharedString::from(format!("from {}", lead.display_title()));
+            let tag = icon_tag(id, LEAD_ICON, label.clone(), label, None, cx.theme());
+            return Some(tag.into_any_element());
+        }
         if row.parent.is_some() {
             return None;
         }

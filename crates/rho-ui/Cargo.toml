@@ -76,7 +76,7 @@ js-sys = "0.3"
 log = "0.4"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemEntry", "Headers", "History", "HtmlElement", "HtmlInputElement", "Location", "MouseEvent", "Node", "RequestInit", "RequestMode", "RequestRedirect", "Response", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "ClipboardEvent", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemEntry", "Headers", "History", "HtmlDocument", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Location", "MediaQueryList", "MouseEvent", "Navigator", "Node", "RequestInit", "RequestMode", "RequestRedirect", "Response", "Storage", "Window"] }
 # rusqlite's SQLite in a browser: this feature gives it the clock, sleep
 # and randomness it links against, from the page.
 sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }

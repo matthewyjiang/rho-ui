@@ -280,6 +280,12 @@ impl SessionList {
         Some(&self.rows[top.unwrap_or(ix)]).filter(|row| row.listed())
     }
 
+    /// The lead session `id` is under, where a search lists `id` in the
+    /// active shelf without that lead, as of the last rebuild.
+    pub fn lead_left_out(&self, id: &SessionKey) -> Option<&Row> {
+        self.left_out.get(id).map(|&ix| &self.rows[ix])
+    }
+
     /// Puts session `id` on screen, or none.
     pub fn set_on_screen(&mut self, id: Option<&SessionKey>) {
         self.on_screen = id.cloned();
@@ -954,6 +960,43 @@ mod tests {
         mark(&mut list, "first", SessionMark::Done { at: 12 });
         rebuild(&mut list, 12);
         assert_eq!(shown(&list), ["[Leads]", "Second", "~", "[Settled 1]"]);
+    }
+
+    /// A match under a lead the search leaves out says which, even under a
+    /// listed orchestrator, as matches aren't nested. One whose lead the
+    /// search lists, or whose starter is no lead, doesn't, nor any without
+    /// a search.
+    #[test]
+    fn a_match_says_which_lead_the_search_leaves_out() {
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![
+                started("worker", "Write the parser", 5, "orch"),
+                started("orch", "Plan the parser", 4, "lead"),
+                SavedSession {
+                    kind: Kind::Lead,
+                    ..saved("lead", Some("Ship the release"), 3)
+                },
+                started("child", "Test the parser", 2, "plain"),
+                saved("plain", Some("Other work"), 1),
+            ],
+        );
+        for (query, says) in [
+            ("parser", &[("worker", "lead"), ("orch", "lead")][..]),
+            ("write", &[("worker", "lead")]),
+            ("the", &[]),
+            ("", &[]),
+        ] {
+            list.set_query(query);
+            rebuild(&mut list, 10);
+            let named: Vec<_> = ["worker", "orch", "lead", "child", "plain"]
+                .into_iter()
+                .filter_map(|text| Some((text, list.lead_left_out(&id(text))?.id.clone())))
+                .collect();
+            let says: Vec<_> = says.iter().map(|&(text, lead)| (text, id(lead))).collect();
+            assert_eq!(named, says, "searching {query:?}");
+        }
     }
 
     /// Only matches appear. A started session has its own rank and

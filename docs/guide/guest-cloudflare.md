@@ -6,7 +6,7 @@ Use this when guests can sign in through Cloudflare Access but can't join a VPN.
 
 Use a domain on Cloudflare DNS, a Zero Trust account and a login method your guest can use. Reserve a new hostname just for guests. Don't use a Quick Tunnel.
 
-[Install the guest pack](./guest-links#install-or-upgrade-the-pack) on the machine running the session. Run the connector there too.
+Run the connector on the machine running the session.
 
 ## Require login first
 

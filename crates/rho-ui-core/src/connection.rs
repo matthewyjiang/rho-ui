@@ -9,7 +9,9 @@
 //! - [`DaemonError::redial`] says what a redial does after a try fails:
 //!   try again, every [`REDIAL_WAIT`], while the network is what fails;
 //!   stop otherwise; and when the bridge refused the app, cut a stalled
-//!   connection too ([`Redial`]).
+//!   connection too ([`Redial`]). A machine that couldn't be reached to
+//!   begin with is tried again too, waiting twice as long each time, up to
+//!   [`RETRY_WAIT_MOST`].
 //! - [`CONNECT_TIMEOUT`] bounds how long reaching a remote machine may take.
 
 use std::time::Duration;
@@ -29,6 +31,14 @@ use crate::{
 /// so a link that returns between them isn't left waiting a second more.
 /// A second bounds how often a dead link is tried.
 pub const REDIAL_WAIT: Duration = Duration::from_secs(1);
+
+/// The longest an app waits between tries of a machine it couldn't reach to
+/// begin with, as one that is off for days: the wait starts at
+/// [`REDIAL_WAIT`] and doubles until this, about 4 minutes in. A machine
+/// that comes back later waits at most this, and one that stays off costs
+/// 20 tries an hour, each a SYN every second or few for up to
+/// [`CONNECT_TIMEOUT`].
+pub const RETRY_WAIT_MOST: Duration = Duration::from_secs(180);
 
 /// How long reaching a remote machine may take before the try fails as
 /// the network's ([`DaemonError::Offline`]). Over ssh, the TCP connection

@@ -7,6 +7,7 @@ use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
 use super::RhoApp;
 use crate::{
+    failure,
     rho_settings::{ChangesLost, RhoSettings},
     settings::Settings,
     words::listed,
@@ -53,9 +54,8 @@ impl RhoApp {
     /// may have saved, which its setting shows once the machine is back.
     fn tell_lost(&self, lost: &ChangesLost, window: &mut Window, cx: &mut Context<'_, Self>) {
         let machine = self.machines.read(cx).label(&lost.machine);
-        let notice = Notification::error(format!("The connection to {machine} dropped first."))
-            .title(format!("{} may not have saved", listed(&lost.labels)))
-            .autohide(false);
-        window.push_notification(notice, cx);
+        let title = format!("{} may not have saved", listed(&lost.labels));
+        let why = format!("The connection to {machine} dropped first.");
+        failure::tell(title, why, window, cx);
     }
 }

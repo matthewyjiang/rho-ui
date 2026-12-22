@@ -480,6 +480,48 @@ fn a_late_change_from_a_lost_connection_undoes_no_newer_one() {
     assert_eq!(size, "new");
 }
 
+/// A browser that has the page asks about it on every load, and is sent it
+/// again only once it has changed: a reload costs next to nothing, and
+/// never runs an older build's files.
+#[test]
+fn a_file_is_sent_again_only_once_it_changed() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = Server::start(home.path());
+    let header = |response: &str, name: &str| {
+        let mut lines = response.lines().filter_map(|line| line.split_once(": "));
+        lines
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.to_owned())
+    };
+    let first = server.http("GET / HTTP/1.1");
+    assert_eq!(
+        header(&first, "cache-control").as_deref(),
+        Some("no-cache"),
+        "{first}"
+    );
+    let tag = header(&first, "etag").expect("a tag");
+
+    // As a browser asks, and through a proxy that packs the page anew.
+    for known in [tag.clone(), format!("\"other\", W/{tag}")] {
+        let again = server.http(&format!("GET / HTTP/1.1\r\nIf-None-Match: {known}"));
+        assert!(again.starts_with("HTTP/1.1 304"), "{known}: {again}");
+        assert_eq!(header(&again, "etag").as_ref(), Some(&tag), "{again}");
+    }
+
+    // As long as the old one, and as old: a build may set its files' times.
+    let page = home.path().join("web/index.html");
+    let written = std::fs::metadata(&page).and_then(|page| page.modified());
+    std::fs::write(&page, "<p>rho-UI</p>").expect("a page");
+    std::fs::File::options()
+        .write(true)
+        .open(&page)
+        .and_then(|page| page.set_modified(written?))
+        .expect("the old time");
+    let changed = server.http(&format!("GET / HTTP/1.1\r\nIf-None-Match: {tag}"));
+    assert!(changed.starts_with("HTTP/1.1 200"), "{changed}");
+    assert_ne!(header(&changed, "etag"), Some(tag), "{changed}");
+}
+
 /// The page shares the desktop app's settings file and state database on
 /// the server's machine: it loads them as they are, and what it writes
 /// back is in both files once the server has applied it.

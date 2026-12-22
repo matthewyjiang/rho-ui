@@ -21,6 +21,7 @@
 //! otherwise waits for the user's Reconnect.
 //!
 //! A link over the network that stalls or drops by itself is dialed again,
+//! and so is a machine the network kept rho-ui from reaching to begin with,
 //! with no Reconnect (see [`link`]).
 //!
 //! The view stays, too, while the session is off screen with nothing under
@@ -40,7 +41,6 @@ use gpui_kit::component::{
     empty::{Empty, EmptyContent},
     h_flex,
     input::Search,
-    notification::Notification,
     ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
@@ -52,7 +52,7 @@ use gpui_kit::{
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
-    NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
+    NewSessionMark, PendingUpgrade, Prompt, Redial, Runtime, Session, SessionId, Start, LEAD_AGENT,
 };
 
 mod attention;
@@ -86,6 +86,7 @@ use crate::{
     composer::ComposerState,
     configured::Configured,
     draft::{DraftEvent, DraftSettings, DraftView},
+    failure,
     forge::Forges,
     kinetic::Kinetic,
     machines::{
@@ -111,7 +112,7 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view,
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
-    updates::Updates,
+    updates::{AppUpdates, Updates},
     window_chrome,
     window_fit::{self, Push},
     workspaces::{self, WorkspaceRef, Workspaces},
@@ -249,8 +250,9 @@ struct Connection {
     /// Connects to the daemon, then pumps its events. Dropping or replacing
     /// it stops both.
     task: Task<()>,
-    /// Dials the machine again while its ssh link stalled or dropped, for
-    /// the connection that gets through to take over ([`link`]).
+    /// Dials the machine again while its ssh link stalled or dropped, or
+    /// while the network keeps rho-ui from reaching it, for the connection
+    /// that gets through to take over ([`link`]).
     redial: Option<Task<()>>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
@@ -658,6 +660,7 @@ impl RhoApp {
         let app_update = cx.new(crate::app_update::AppUpdate::new);
         let updates =
             cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
+        cx.set_global(AppUpdates(updates.clone()));
         let forges = cx.new(|_| Forges::new(workspaces.clone()));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let sidebar = cx.new(|cx| {
@@ -834,8 +837,10 @@ impl RhoApp {
             cx.notify();
         });
         // A machine at another address has another daemon, which doesn't
-        // follow the sessions opened on this one.
+        // follow the sessions opened on this one, and another rho.
         for machine in stale {
+            self.installs
+                .update(cx, |installs, cx| installs.forget(&machine, cx));
             self.forget_sessions(&machine, window, cx);
             // Nor does it take what didn't save on this one.
             self.rho_settings
@@ -1156,7 +1161,8 @@ impl RhoApp {
 
     /// `machine`'s daemon couldn't be reached, because of `error`, didn't
     /// come back from a restart in time, or stopped. Its open sessions say
-    /// so, and wait for the user's Reconnect or Start.
+    /// so, and wait for the user's Reconnect or Start, or for a try that gets
+    /// through where the network is what failed ([`Self::keep_trying`]).
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -1196,7 +1202,13 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = ConnectionFailure::of(error, circumstances).into();
+        let status = match ConnectionFailure::of(error, circumstances) {
+            ConnectionFailure::Failed(why) if error.redial() == Redial::Again => {
+                self.keep_trying(machine, window, cx);
+                MachineStatus::Offline(why.into())
+            }
+            failure => failure.into(),
+        };
         self.set_status(machine, status, cx);
         // A machine without rho can't connect: say so, and offer it. After
         // `set_status`: `Installs` checks a bridge machine through its
@@ -2914,10 +2926,7 @@ impl RhoApp {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => this.session_deleted(&id, window, cx),
                 Err(error) => {
-                    window.push_notification(
-                        Notification::error(error.to_string()).title("Couldn't delete the session"),
-                        cx,
-                    );
+                    failure::tell("Couldn't delete the session", error.to_string(), window, cx);
                     // Its view no longer follows it: follow it again.
                     this.reattach(&id, window, cx);
                 }
@@ -2946,10 +2955,7 @@ impl RhoApp {
             let result = daemon.rename_session(&id.id, &title).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
-                    window.push_notification(
-                        Notification::error(error.to_string()).title("Couldn't rename the session"),
-                        cx,
-                    );
+                    failure::tell("Couldn't rename the session", error.to_string(), window, cx);
                 }
                 this.refresh_sessions(&id.machine, cx);
             });
@@ -3032,8 +3038,7 @@ impl RhoApp {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
-                    window
-                        .push_notification(Notification::error(error.to_string()).title(title), cx);
+                    failure::tell(title, error.to_string(), window, cx);
                 }
                 this.refresh_sessions(&machine, cx);
             });
@@ -3053,10 +3058,7 @@ impl RhoApp {
         cx: &mut App,
     ) {
         let label = self.machines.read(cx).label(machine);
-        window.push_notification(
-            Notification::error(format!("Not connected to {label}")).title(title),
-            cx,
-        );
+        failure::tell(title, format!("Not connected to {label}"), window, cx);
     }
 
     /// Drops the open sessions `which` picks; the right panel closes the
@@ -3605,10 +3607,8 @@ impl RhoApp {
     /// Opens session `id` as its row in the sidebar does, or says why not.
     fn go_to_session(&self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) {
-            let note =
-                Notification::error("It isn't in the session list: it may have been deleted.")
-                    .title("Couldn't open the session");
-            window.push_notification(note, cx);
+            let why = "It isn't in the session list: it may have been deleted.";
+            failure::tell("Couldn't open the session", why, window, cx);
         }
     }
 
@@ -4149,6 +4149,11 @@ impl RhoApp {
                     this.terminal_shortcut(*shortcut, window, cx);
                 }),
             )
+            // Here, as GPUI tells only the focused element and those around it.
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                this.panel
+                    .update(cx, |panel, cx| panel.follow_modifiers(cx));
+            }))
     }
 }
 

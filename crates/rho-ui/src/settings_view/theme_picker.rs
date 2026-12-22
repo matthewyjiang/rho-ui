@@ -116,7 +116,7 @@ impl ThemePicker {
     /// uses the new theme, and opens the file to edit. Says so if it can't.
     #[cfg(not(target_family = "wasm"))]
     fn customize(&self, window: &mut Window, cx: &mut App) {
-        use gpui_kit::component::notification::Notification;
+        use crate::failure;
 
         let base = &self.shown;
         let themes = cx.global::<Themes>();
@@ -131,8 +131,7 @@ impl ThemePicker {
         let path = match themes::folder::add(&name, &text, cx) {
             Ok(path) => path,
             Err(error) => {
-                let note = Notification::error(error.to_string()).title("Couldn't write the theme");
-                window.push_notification(note, cx);
+                failure::tell("Couldn't write the theme", error.to_string(), window, cx);
                 return;
             }
         };
@@ -142,11 +141,8 @@ impl ThemePicker {
             let file = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned());
-            let note = Notification::error(format!(
-                "{} doesn't read: the Appearance page says why",
-                file.unwrap_or_default()
-            ));
-            window.push_notification(note, cx);
+            let title = format!("Couldn't read {}", file.unwrap_or_default());
+            failure::tell(title, "The Appearance page says why.", window, cx);
         }
         cx.open_with_system(&path);
     }

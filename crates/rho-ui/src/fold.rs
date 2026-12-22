@@ -28,6 +28,7 @@ type Content = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
 pub(crate) struct Folding {
     id: ElementId,
     shows: Disclosure,
+    at_once: bool,
     content: Content,
 }
 
@@ -40,17 +41,29 @@ impl Folding {
         Self {
             id: id.into(),
             shows,
+            at_once: false,
             content: Box::new(content),
         }
+    }
+
+    /// Opens and folds at once, with no spring: what scrolls to something in
+    /// it needs its whole height from the first frame.
+    pub(crate) fn at_once(mut self) -> Self {
+        self.at_once = true;
+        self
     }
 }
 
 impl RenderOnce for Folding {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let target = if self.shows.is_open() { 1. } else { 0. };
-        let policy = cx.theme().motion_tokens().spring_control;
-        let shown: f32 = spring((self.id.clone(), "fold"), target, policy, window, cx);
-        let shown = shown.clamp(0., 1.);
+        let shown = if self.at_once {
+            target
+        } else {
+            let policy = cx.theme().motion_tokens().spring_control;
+            let shown: f32 = spring((self.id.clone(), "fold"), target, policy, window, cx);
+            shown.clamp(0., 1.)
+        };
         // Faded faster than it folds: clipped mid-line, text at full
         // strength reads as a rendering glitch.
         let child = (shown > 0.).then(|| {

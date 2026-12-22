@@ -9,7 +9,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, ClickEvent, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window,
+    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled,
+    WeakEntity, Window,
 };
 use rho_ui_core::{InputRequest, PullRequestState};
 
@@ -225,6 +226,8 @@ fn activity(
                         })),
                 ),
         )
+        // It does something else than its row.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             if !requester.as_ref().is_some_and(|key| this.open(key, cx)) {

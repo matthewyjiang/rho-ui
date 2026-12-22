@@ -29,7 +29,7 @@ use rho_ui_core::{
 
 use super::report_read::{Placeholder, ReportRead};
 use crate::design::space;
-use crate::{usage::tokens, workspaces::tilde};
+use crate::{machines::MachineId, usage::tokens, workspaces::tilde};
 
 /// The reports the surface draws, as one read found them.
 struct Reports {
@@ -159,14 +159,17 @@ fn category(source: Source, mut parts: Vec<(String, u64)>) -> Category {
 /// says which daemon to read and when.
 pub(super) struct ContextSurface {
     reads: ReportRead<Reports>,
+    /// The session's machine, whose rho may be too old for the reports.
+    machine: MachineId,
     /// The sources whose parts show.
     open: Vec<Source>,
 }
 
 impl ContextSurface {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(machine: MachineId) -> Self {
         Self {
             reads: ReportRead::new(),
+            machine,
             open: Vec::new(),
         }
     }
@@ -270,7 +273,8 @@ impl Render for ContextSurface {
             let body = self.reads.placeholder(Placeholder {
                 reading: "Reading the session's context…",
                 busy: "Waiting for turn to end…",
-                unserved: "This machine's rho is too old to report context. Update rho.".to_owned(),
+                unserved: "This machine's rho is too old to report context.".to_owned(),
+                machine: self.machine.clone(),
             });
             return div()
                 .id("context-empty")

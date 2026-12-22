@@ -244,7 +244,8 @@ impl Onboarding {
         let machines = self.machines.read(cx);
         let action = match machines.status(machine)? {
             MachineStatus::Ready { .. } | MachineStatus::Connecting => return None,
-            MachineStatus::Failed(_)
+            MachineStatus::Offline(_)
+            | MachineStatus::Failed(_)
             | MachineStatus::Refused(_)
             | MachineStatus::NotBack(_)
             | MachineStatus::Stopped => Some(DaemonAction::Connect(machine.clone())),

@@ -4,7 +4,6 @@
 //! protocol. One that refused rho-ui for its older protocol takes no
 //! request, so `rho daemon restart` restarts it, as rho says to.
 
-use gpui_kit::component::{notification::Notification, WindowExt as _};
 use std::{pin::pin, time::Duration};
 
 use futures::future::{self, Either};
@@ -13,6 +12,7 @@ use rho_ui_core::{Daemon, DaemonError, RestartCost, RhoInstall};
 
 use super::{Ending, RhoApp};
 use crate::confirm::{Confirmation, Stakes};
+use crate::failure;
 use crate::machines::{DaemonAction, MachineId, MachineStatus};
 
 /// How long Restart and Stop wait for the daemon's status, to say what
@@ -217,9 +217,8 @@ impl RhoApp {
         cx.spawn_in(window, async move |_, cx| {
             if let Err(error) = daemon.restart().await {
                 let _ = cx.update(|window, cx| {
-                    let note = Notification::error(error.to_string())
-                        .title(format!("Couldn't restart Rho on {label}"));
-                    window.push_notification(note, cx);
+                    let title = format!("Couldn't restart Rho on {label}");
+                    failure::tell(title, error.to_string(), window, cx);
                 });
             }
         })
@@ -260,9 +259,8 @@ impl RhoApp {
                         }
                     }
                     Err(error) => {
-                        let note = Notification::error(error.to_string())
-                            .title(format!("Couldn't restart Rho on {label}"));
-                        window.push_notification(note, cx);
+                        let title = format!("Couldn't restart Rho on {label}");
+                        failure::tell(title, error.to_string(), window, cx);
                     }
                 }
                 this.connect(&id, window, cx);
@@ -297,9 +295,8 @@ impl RhoApp {
                         if let Some(connection) = this.connection_mut(&id) {
                             connection.ending = was;
                         }
-                        let note = Notification::error(error.to_string())
-                            .title(format!("Couldn't stop Rho on {label}"));
-                        window.push_notification(note, cx);
+                        let title = format!("Couldn't stop Rho on {label}");
+                        failure::tell(title, error.to_string(), window, cx);
                     });
                 }
             }

@@ -1,0 +1,400 @@
+//! Which keys the app takes: Cmd or Ctrl by the computer the keyboard is
+//! on, which for the web build is the browser's, and in a page only what
+//! the browser leaves it.
+
+use gpui_kit::{
+    component::{input::Paste, notification::Notification},
+    App, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
+};
+
+/// Whether shortcuts take Cmd, as on a Mac and on an iPad's or iPhone's
+/// keyboard, rather than Ctrl. GPUI's `secondary-` and `is_mac` leave the
+/// last two out.
+pub(crate) fn mac_keys(cx: &App) -> bool {
+    matches!(
+        cx.platform_info().os,
+        OperatingSystem::Mac | OperatingSystem::Ios
+    )
+}
+
+/// Whether `modifiers` hold the shortcuts' own: Cmd or Ctrl ([`mac_keys`]).
+pub(crate) fn main_modifier(modifiers: Modifiers, cx: &App) -> bool {
+    if mac_keys(cx) {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}
+
+/// Whether the app runs in a browser, as rho-ui's web build does.
+pub(crate) fn in_page(cx: &App) -> bool {
+    cx.platform_info().target == PlatformTarget::Web
+}
+
+/// Whether the app runs in a browser's tab, where the browser keeps the
+/// keys for tabs and windows, and a page never sees them. A page installed
+/// as an app, in a window of its own, does.
+pub(crate) fn in_tab(cx: &App) -> bool {
+    in_page(cx) && !in_app_window()
+}
+
+#[cfg(target_family = "wasm")]
+fn in_app_window() -> bool {
+    // Asked once, as the keys are bound: later, an app's window gone full
+    // screen looks as a tab does.
+    static IN_APP_WINDOW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        web_sys::window()
+            .and_then(|window| {
+                window
+                    .match_media("(display-mode: browser), (display-mode: fullscreen)")
+                    .ok()?
+            })
+            .is_some_and(|tab| !tab.matches())
+    });
+    *IN_APP_WINDOW
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn in_app_window() -> bool {
+    false
+}
+
+/// In a page, leaves the paste key in text fields to the browser, over
+/// Kit's binding of it: the browser then hands the page what was copied,
+/// where reading the clipboard asks the user first. A menu's Paste still
+/// names the key, by a binding no keyboard can send. Call it after the
+/// other bindings, as Kit shows an action's last.
+pub(crate) fn leave_paste_to_browser(cx: &mut App) {
+    if !in_page(cx) {
+        return;
+    }
+    let (paste, shown) = if mac_keys(cx) {
+        ("cmd-v", "⌘V->⌘V")
+    } else {
+        ("ctrl-v", "Ctrl+V->Ctrl+V")
+    };
+    cx.bind_keys([
+        KeyBinding::new(paste, NoAction, Some("Input")),
+        KeyBinding::new(shown, Paste, Some("Input")),
+    ]);
+}
+
+/// Says a menu's Paste failed: the browser didn't let the page read the
+/// clipboard, which its own paste key doesn't need. One at a time.
+pub(crate) fn couldnt_paste() -> Notification {
+    struct CouldntPaste;
+    Notification::error("Paste with the keyboard instead.")
+        .title("Couldn't paste")
+        .id::<CouldntPaste>()
+}
+
+/// A panel that sends every key it gets to what runs in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Terminal,
+    Browser,
+}
+
+/// Whether `panel` lets `keystroke` go on to the browser the app runs in:
+/// paste, reload and the address bar, and in a tab, the keys for tabs and
+/// windows. Never on the desktop.
+/// Off a Mac, a shell's own Ctrl keys stay the terminal's, such as Ctrl+R
+/// and Ctrl+L.
+pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bool {
+    if !in_page(cx) {
+        return false;
+    }
+    let held = keystroke.modifiers;
+    let key = keystroke.key.as_str();
+    let tab = in_tab(cx);
+    let letter = matches!(key, "v" | "r" | "l") || (tab && matches!(key, "t" | "n" | "w"));
+    let digit = tab && matches!(key.as_bytes(), [b'1'..=b'9']);
+    if mac_keys(cx) {
+        let switch = matches!(key, "{" | "}") || (held.alt && matches!(key, "left" | "right"));
+        let kept = letter || digit || (tab && switch) || matches!(key, "k" | "p" | "q");
+        return held.platform && !held.control && kept;
+    }
+    if key == "f5" {
+        return panel == Panel::Browser;
+    }
+    if !held.control || held.alt || held.platform {
+        return false;
+    }
+    let switch = tab && matches!(key, "tab" | "pageup" | "pagedown");
+    switch
+        || match panel {
+            Panel::Terminal => letter && held.shift,
+            Panel::Browser => letter || digit,
+        }
+}
+
+/// Whether the browser won't say when `keystroke`'s key comes up: on a Mac,
+/// none does for a key released while Cmd is held.
+pub(crate) fn loses_key_up(keystroke: &Keystroke, cx: &App) -> bool {
+    in_page(cx) && mac_keys(cx) && keystroke.modifiers.platform
+}
+
+/// Whether the browser has to type `keystroke`: it types a character
+/// outside ASCII, such as `ö`, whose text GPUI's web platform leaves out.
+/// Unless the key is taken, the text then comes as an input method's does.
+/// Delete it with `web/typing.rs`.
+pub(crate) fn browser_types(keystroke: &Keystroke, cx: &App) -> bool {
+    if !in_page(cx) || keystroke.key_char.is_some() {
+        return false;
+    }
+    let held = keystroke.modifiers;
+    // Option types characters on a Mac, and AltGr, held as Ctrl and Alt,
+    // elsewhere.
+    let types = if mac_keys(cx) {
+        !held.control
+    } else {
+        held.control == held.alt
+    };
+    // A key that types nothing has an ASCII name, such as `left`.
+    !keystroke.key.is_ascii() && types && !held.platform
+}
+
+/// A key pressed in a page, as the browser's `keydown` tells it, for
+/// whether an input method takes it. Delete it with `web/typing.rs`.
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) struct Composing<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) key_code: u32,
+    /// Whether the browser says a composition is under way.
+    pub(crate) active: bool,
+    /// Cmd and Ctrl alone.
+    pub(crate) held: Modifiers,
+}
+
+#[cfg(any(target_family = "wasm", test))]
+impl Composing<'_> {
+    /// The `KeyboardEvent.keyCode` of a key an input method took.
+    const TAKEN: u32 = 229;
+
+    /// Whether the key is the input method's, and the app mustn't see it.
+    pub(crate) fn takes_key(&self) -> bool {
+        // Safari ends the composition before the key that ended it, which
+        // only its code then tells. Android's keyboards give every key that
+        // code, and no name.
+        let took = self.key_code == Self::TAKEN && self.key != "Unidentified";
+        // A shortcut is the app's still, whatever is being composed, but not
+        // one with Enter: that would send the unfinished text.
+        let shortcut = self.key != "Enter" && (self.held.platform || (self.held.control && !took));
+        (self.active || took) && !shortcut
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Action, KeyContext, PlatformInfo, TestAppContext, TestDispatcher};
+
+    use super::*;
+    use crate::store::StateDb;
+
+    /// The app with its keys, as in the browser of a computer running `os`.
+    fn page_on(os: OperatingSystem) -> TestAppContext {
+        let text_system = crate::ui_tests::text_system();
+        let mut cx =
+            TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
+        cx.set_platform_info(PlatformInfo {
+            os,
+            target: PlatformTarget::Web,
+        });
+        cx.update(|cx| crate::init(cx, &StateDb::in_memory()));
+        cx
+    }
+
+    fn key(source: &'static str) -> Keystroke {
+        Keystroke::parse(source).expect("a keystroke")
+    }
+
+    /// The name of what `keys` do with the keyboard in `context`; `-` for
+    /// nothing, which leaves them to the browser.
+    fn does(keys: &'static str, context: &str, cx: &App) -> &'static str {
+        let stack = ["Root", "RhoApp", context].map(|name| KeyContext::parse(name).expect(name));
+        let keymap = cx.key_bindings();
+        let (found, _) = keymap.borrow().bindings_for_input(&[key(keys)], &stack);
+        let name = found.first().map_or("-", |found| found.action().name());
+        name.rsplit("::").next().unwrap_or(name)
+    }
+
+    /// In a page, every layer's keys, Kit's and rho-ui's, are those of the
+    /// computer its browser runs on, and the browser keeps paste, quit and
+    /// the keys of its tabs.
+    #[test]
+    fn a_pages_keys_are_its_computers() {
+        // Keys, where the keyboard is, and what they do on a Mac, on an
+        // iPad, and elsewhere.
+        let expected = [
+            ("cmd-c", "Input", ["Copy", "-"]),
+            ("ctrl-c", "Input", ["-", "Copy"]),
+            ("cmd-c", "TextView", ["Copy", "-"]),
+            ("ctrl-c", "TextView", ["-", "Copy"]),
+            ("cmd-c", "Terminal", ["Copy", "-"]),
+            ("ctrl-c", "Terminal", ["-", "-"]),
+            ("ctrl-shift-c", "Terminal", ["-", "Copy"]),
+            ("cmd-c", "StoppedTerminal", ["Copy", "-"]),
+            ("ctrl-shift-c", "StoppedTerminal", ["-", "Copy"]),
+            ("ctrl-a", "Input", ["MoveHome", "SelectAll"]),
+            ("cmd-z", "Input", ["Undo", "-"]),
+            ("cmd-enter", "List", ["Confirm", "-"]),
+            ("ctrl-enter", "List", ["-", "Confirm"]),
+            ("cmd-b", "Input", ["ToggleSidebar", "-"]),
+            ("ctrl-b", "Input", ["MoveLeft", "ToggleSidebar"]),
+            ("ctrl-b", "Terminal", ["-", "-"]),
+            ("cmd-alt-∫", "Input", ["ToggleRightPanel", "-"]),
+            ("cmd-v", "Input", ["-", "-"]),
+            ("ctrl-v", "Input", ["-", "-"]),
+            ("cmd-v", "Terminal", ["-", "-"]),
+            ("ctrl-shift-v", "Terminal", ["-", "-"]),
+            ("cmd-n", "Input", ["-", "-"]),
+            ("ctrl-n", "Input", ["-", "-"]),
+            ("cmd-q", "Input", ["-", "-"]),
+            ("ctrl-q", "Input", ["-", "-"]),
+            ("cmd-t", "Terminal", ["-", "-"]),
+            ("ctrl-shift-t", "Terminal", ["-", "-"]),
+            ("cmd-d", "Terminal", ["TerminalShortcut", "-"]),
+            ("ctrl-shift-o", "Terminal", ["-", "TerminalShortcut"]),
+        ];
+        for (os, computer) in [
+            (OperatingSystem::Mac, 0),
+            (OperatingSystem::Ios, 0),
+            (OperatingSystem::Linux, 1),
+            (OperatingSystem::Windows, 1),
+        ] {
+            // Kit built on macOS has a Mac's keys everywhere, as no web
+            // build does; `web_keys` has a test of its own there.
+            if cfg!(target_os = "macos") && computer == 1 {
+                continue;
+            }
+            page_on(os).update(|cx| {
+                for (keys, context, actions) in expected {
+                    let done = does(keys, context, cx);
+                    assert_eq!(done, actions[computer], "{keys} in {context} on {os:?}");
+                }
+            });
+        }
+    }
+
+    /// The binding Kit shows for an action, its last, reads as on a Mac in
+    /// a Mac's browser, and a key the page doesn't take is shown nowhere.
+    #[test]
+    fn a_page_shows_its_computers_shortcuts() {
+        let shown = |action: &dyn Action, cx: &App| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let last = keymap.bindings_for_action(action).next_back();
+            last.map(|last| last.keystrokes()[0].key().to_owned())
+        };
+        page_on(OperatingSystem::Mac).update(|cx| {
+            assert_eq!(shown(&crate::SearchSessions, cx).as_deref(), Some("⇧⌘F"));
+            assert_eq!(shown(&crate::ToggleRightPanel, cx).as_deref(), Some("⌥⌘B"));
+            assert_eq!(shown(&Paste, cx).as_deref(), Some("⌘V"));
+            assert_eq!(shown(&crate::NewSession, cx), None);
+        });
+        page_on(OperatingSystem::Linux).update(|cx| {
+            assert_eq!(shown(&Paste, cx).as_deref(), Some("Ctrl+V"));
+        });
+    }
+
+    /// The panels send what runs in them every key but the browser's own,
+    /// and a shell keeps the Ctrl keys it reads.
+    #[test]
+    fn the_panels_leave_the_browser_its_keys() {
+        // Keys, and whether the terminal and the browser panel let them go.
+        let expected = [
+            (OperatingSystem::Mac, "cmd-v", [true, true]),
+            (OperatingSystem::Mac, "cmd-r", [true, true]),
+            (OperatingSystem::Mac, "cmd-p", [true, true]),
+            (OperatingSystem::Mac, "cmd-alt-left", [true, true]),
+            (OperatingSystem::Mac, "cmd-z", [false, false]),
+            (OperatingSystem::Mac, "ctrl-r", [false, false]),
+            (OperatingSystem::Mac, "v", [false, false]),
+            (OperatingSystem::Linux, "ctrl-shift-v", [true, true]),
+            (OperatingSystem::Linux, "ctrl-v", [false, true]),
+            (OperatingSystem::Linux, "ctrl-r", [false, true]),
+            (OperatingSystem::Linux, "ctrl-p", [false, false]),
+            (OperatingSystem::Linux, "ctrl-c", [false, false]),
+            (OperatingSystem::Linux, "ctrl-tab", [true, true]),
+            (OperatingSystem::Linux, "f5", [false, true]),
+        ];
+        for (os, keys, lets_go) in expected {
+            page_on(os).update(|cx| {
+                let kept = [Panel::Terminal, Panel::Browser]
+                    .map(|panel| browser_keeps(&key(keys), panel, cx));
+                assert_eq!(kept, lets_go, "{keys} on {os:?}");
+            });
+        }
+    }
+
+    /// A character the browser must type is one the browser panel would
+    /// otherwise drop, and the terminal might too, or send with Esc before
+    /// it. Any other key is still theirs.
+    #[test]
+    fn the_browser_types_what_gpui_has_no_text_for() {
+        let text_system = crate::ui_tests::text_system();
+        let mut cx =
+            TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
+        let (mac, linux) = (OperatingSystem::Mac, OperatingSystem::Linux);
+        let (web, native) = (PlatformTarget::Web, PlatformTarget::Native);
+        for (os, target, keys, expected) in [
+            (linux, web, "ö", true),
+            (linux, web, "shift-ж", true),
+            // GPUI lowercases a Turkish İ to an i and a dot.
+            (linux, web, "shift-i\u{307}", true),
+            (linux, web, "ctrl-alt-€", true),
+            (linux, web, "ctrl-ж", false),
+            (linux, web, "alt-ж", false),
+            (linux, web, "left", false),
+            (linux, web, "o", false),
+            (mac, web, "alt-ß", true),
+            (mac, web, "cmd-alt-∫", false),
+            (linux, native, "ö", false),
+        ] {
+            cx.set_platform_info(PlatformInfo { os, target });
+            let keystroke = Keystroke::parse(keys).expect("a keystroke");
+            let types = cx.update(|cx| browser_types(&keystroke, cx));
+            assert_eq!(types, expected, "{keys} on {os:?}, {target:?}");
+        }
+    }
+
+    /// While composing, Enter is the input method's whatever is held with
+    /// it, or it would send the unfinished text; other shortcuts are the
+    /// app's, unless the input method took them.
+    #[test]
+    fn an_input_method_takes_enter_from_every_shortcut() {
+        let (none, cmd, ctrl) = (
+            Modifiers::default(),
+            Modifiers::command(),
+            Modifiers::control(),
+        );
+        // The key, its code, whether the browser says it is composing, what
+        // is held, and whether the input method takes it.
+        for (key, key_code, active, held, taken) in [
+            ("Enter", 229, true, none, true),
+            ("Enter", 229, true, cmd, true),
+            ("Enter", 13, true, cmd, true),
+            ("Enter", 13, true, ctrl, true),
+            // Safari's order: the composition has ended.
+            ("Enter", 229, false, none, true),
+            ("Escape", 229, true, none, true),
+            ("f", 229, true, cmd, false),
+            ("b", 66, true, ctrl, false),
+            // Such as Ctrl+N, down an input method's list of words.
+            ("n", 229, true, ctrl, true),
+            // Not composing.
+            ("Enter", 13, false, none, false),
+            ("Enter", 13, false, cmd, false),
+            ("Unidentified", 229, false, none, false),
+        ] {
+            let pressed = Composing {
+                key,
+                key_code,
+                active,
+                held,
+            };
+            let case = format!("{key} {key_code}, composing {active}, {held:?}");
+            assert_eq!(pressed.takes_key(), taken, "{case}");
+        }
+    }
+}

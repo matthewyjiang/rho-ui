@@ -126,6 +126,9 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
     let card = ui.label("link-notice").unwrap_or_default();
     assert!(card.starts_with("Waiting on box:"), "{card}");
     ui.shot("stalled");
+    ui.toggle_pane("toggle-sidebar");
+    shots(&mut ui, "stalled-rail");
+    ui.toggle_pane("rail-machines");
     ui.send("still there?");
     assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");
     sshd.resume();
@@ -319,24 +322,7 @@ pub(super) fn open_old_on_box(
     name: &'static str,
     script: Script,
 ) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let home = dir.path().join("home");
-    let remote = FakeDaemon::start(script);
-    install_rho(&home, &remote);
-    let sshd = FakeSshd::start(&home);
-    let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine::new("box")];
-    let local = FakeDaemon::start(Script::default());
-    let mut ui = Harness::open_with(
-        name,
-        local.target(),
-        Some(local),
-        Machines {
-            settings,
-            remote_ssh: vec![("box".to_owned(), sshd.target())],
-            ..Machines::default()
-        },
-    );
+    let (dir, remote, sshd, mut ui) = open_box(name, FakeDaemon::start(script));
     ui.wait_until("the settled entry", |window, _, _| {
         is_visible(window, "toggle-settled")
     });
@@ -346,6 +332,32 @@ pub(super) fn open_old_on_box(
     });
     ui.click("session-box-old");
     ui.wait_for_session("the replayed history", |session| !session.is_replaying());
+    (dir, remote, sshd, ui)
+}
+
+/// The app with an ssh machine "box" whose daemon is `remote`: that daemon,
+/// the sshd, and the folder they live in, which must outlast the test.
+pub(super) fn open_box(
+    name: &'static str,
+    remote: FakeDaemon,
+) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    install_rho(&home, &remote);
+    let sshd = FakeSshd::start(&home);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let local = FakeDaemon::start(Script::default());
+    let ui = Harness::open_with(
+        name,
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
+            ..Machines::default()
+        },
+    );
     (dir, remote, sshd, ui)
 }
 

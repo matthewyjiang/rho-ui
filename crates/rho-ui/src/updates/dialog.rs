@@ -19,12 +19,12 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
-use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
+use super::{AppUpdates, Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
 use crate::{
     app::RESTART_DEADLINE,
     design,
     machines::{self, DaemonAction, MachineId, Machines},
-    rho_install::{last_lines, render_command, Installs},
+    rho_install::{last_lines, render_by_hand, Installs},
 };
 
 /// The dialog's width: the mockup's 600 px at a 16 px rem.
@@ -43,9 +43,29 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    show(updates.clone(), machines.clone(), None, window, cx);
+}
+
+/// Opens the dialog on `machine`, for a message that asks to update Rho
+/// there: its row comes first, and the next run includes it.
+pub(super) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
+    let updates = cx.global::<AppUpdates>().0.clone();
+    let machines = updates.read(cx).machines.clone();
+    let asked = Item::Rho(machine.clone());
+    updates.update(cx, |updates, cx| updates.include(&asked, cx));
+    show(updates, machines, Some(asked), window, cx);
+}
+
+fn show(
+    updates: Entity<Updates>,
+    machines: Entity<Machines>,
+    asked: Option<Item>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let installs = updates.read(cx).installs.clone();
+    let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, cx));
     installs.update(cx, Installs::check_bridges);
-    let view = cx.new(|cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();
         dialog
@@ -59,6 +79,8 @@ pub(crate) fn open(
 struct UpdatesDialog {
     updates: Entity<Updates>,
     machines: Entity<Machines>,
+    /// The row a message asked for ([`open_on`]), which comes first.
+    asked: Option<Item>,
     _subscription: Subscription,
 }
 
@@ -66,12 +88,14 @@ impl UpdatesDialog {
     fn new(
         updates: Entity<Updates>,
         machines: Entity<Machines>,
+        asked: Option<Item>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         Self {
             updates,
             machines,
+            asked,
             _subscription: subscription,
         }
     }
@@ -97,7 +121,10 @@ pub(crate) fn tasks(n: u64) -> String {
 impl Render for UpdatesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let updates = self.updates.read(cx);
-        let rows = updates.rows(cx);
+        let mut rows = updates.rows(cx);
+        if let Some(asked) = &self.asked {
+            rows.sort_by_key(|row| row.item != *asked);
+        }
         let phase = updates.phase(&rows, cx);
         let chosen = updates.chosen(&rows);
         let together = updates.together(&rows, cx);
@@ -140,10 +167,14 @@ impl Render for UpdatesDialog {
                 ))
                 .into_any_element()
         });
-        let lists: Vec<_> = [list(&group, header), list(&rest, None)]
-            .into_iter()
-            .flatten()
-            .collect();
+        let asked_in_rest = rest
+            .iter()
+            .any(|row| Some(&row.item) == self.asked.as_ref());
+        let mut lists = [list(&group, header), list(&rest, None)];
+        if asked_in_rest {
+            lists.reverse();
+        }
+        let lists: Vec<_> = lists.into_iter().flatten().collect();
         let footer = self.render_footer(phase, &rows, chosen);
         v_flex()
             .id("updates-dialog")
@@ -401,13 +432,8 @@ impl UpdatesDialog {
             (RowState::InTerminal { command }, Some(machine)) => {
                 let copy = self.machines.read(cx).control_name("Copy", machine);
                 return Some(
-                    v_flex()
+                    render_by_hand(machine, command, copy, cx)
                         .pl_7()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Update it in a terminal there:")
-                        .child(render_command(machine, command, copy, cx))
                         .into_any_element(),
                 );
             }

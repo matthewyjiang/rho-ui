@@ -33,7 +33,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, Size,
 };
 use gpui_kit::{
-    div, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Task,
 };
 use rho_ui_core::{
@@ -314,6 +314,11 @@ impl Installs {
     /// on Unix.
     pub(crate) fn updating(&self, machine: &MachineId) -> bool {
         self.states.get(machine) == Some(&State::Changing(Change::Update))
+    }
+
+    /// Whether a check of `machine`'s rho is under way.
+    pub(crate) fn checking(&self, machine: &MachineId) -> bool {
+        self.states.get(machine) == Some(&State::Checking)
     }
 
     /// The version of the rho installed on `machine`, once a check found it.
@@ -758,9 +763,25 @@ fn control_name(
     }
 }
 
+/// That `command` updates rho on `machine` in a terminal there, with Copy,
+/// named `copy` for assistive technology.
+pub(crate) fn render_by_hand(
+    machine: &MachineId,
+    command: &SharedString,
+    copy: SharedString,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .gap(space::PART)
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child("Update it in a terminal there:")
+        .child(render_command(machine, command, copy, cx))
+}
+
 /// `command`, which updates rho in a terminal, with a button to copy it,
 /// named `copy` for assistive technology.
-pub(crate) fn render_command(
+fn render_command(
     machine: &MachineId,
     command: &SharedString,
     copy: SharedString,

@@ -8,14 +8,19 @@
 //! than waiting for Reconnect. A stalled link stays meanwhile, and lets the
 //! fresh one go if it speaks first; a message sent while it is down waits,
 //! and goes once a connection follows its session again.
+//!
+//! A machine the network kept rho-ui from reaching to begin with, as when
+//! the app opens before the VPN is up, is dialed again too, less and less
+//! often ([`RhoApp::keep_trying`]).
 
 use std::time::Duration;
 
 use gpui_kit::{Context, Task, Window};
-use rho_ui_core::{Daemon, DaemonEvents, Redial, REDIAL_WAIT};
+use rho_ui_core::{Daemon, DaemonEvents, Redial, REDIAL_WAIT, RETRY_WAIT_MOST};
 
 use super::{pump, RhoApp};
 use crate::machines::{Down, Hold, MachineId, MachineStatus};
+use crate::session_view::Link;
 
 impl RhoApp {
     /// Dials `machine`, whose link is `down`, again until a connection
@@ -105,6 +110,60 @@ impl RhoApp {
             }
             None => self.connect(machine, window, cx),
         }
+    }
+
+    /// Tries `machine`, which the network kept rho-ui from reaching, again in
+    /// the background until a connection gets through, starting its daemon if
+    /// none runs, as the try that failed did. Each wait is twice the last,
+    /// from [`REDIAL_WAIT`] up to [`RETRY_WAIT_MOST`]. Meanwhile the machine
+    /// says why the last try failed, and Reconnect tries at once
+    /// ([`Self::connect_now`], which starts this over if it fails). A try
+    /// that fails by more than the network ends it too, for the user to fix.
+    pub(super) fn keep_trying(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(target) = self.target(machine, cx) else {
+            return;
+        };
+        let Some(connection) = self.connection_mut(machine) else {
+            return;
+        };
+        let (id, epoch) = (machine.clone(), connection.epoch);
+        connection.redial = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut wait = REDIAL_WAIT;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let tried = Daemon::connect(target.clone()).await;
+                let still_offline = this.update_in(cx, |this, window, cx| match tried {
+                    Ok((daemon, events)) => {
+                        this.set_link(&id, &Link::Reconnecting, window, cx);
+                        // Its drafts wait for it, rather than fail again.
+                        this.set_status(&id, MachineStatus::Connecting, cx);
+                        this.take_over(&id, epoch, &daemon, events, window, cx);
+                        false
+                    }
+                    Err(error) if error.redial() == Redial::Again => {
+                        let why = error.to_string().into();
+                        this.set_status(&id, MachineStatus::Offline(why), cx);
+                        true
+                    }
+                    Err(error) => {
+                        if let Some(connection) = this.connection_mut(&id) {
+                            connection.redial = None;
+                        }
+                        this.failed(&id, &error, window, cx);
+                        false
+                    }
+                });
+                if !matches!(still_offline, Ok(true)) {
+                    return;
+                }
+                wait = (wait * 2).min(RETRY_WAIT_MOST);
+            }
+        }));
     }
 
     /// Cuts `machine`'s stalled connection, if it is still there, and

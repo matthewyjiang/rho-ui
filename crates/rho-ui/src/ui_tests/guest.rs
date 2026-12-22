@@ -172,22 +172,76 @@ fn guest_copy_checks_the_current_grant() {
     assert_eq!(ui.fake().guest_grant().unwrap().session.as_str(), "another");
 }
 
-/// Neither an old daemon nor a missing pack should offer desktop hosting.
+/// An old daemon should not offer desktop hosting.
 #[test]
-fn guest_setup_requires_daemon_support_and_a_pack() {
-    for (name, guest) in [
-        ("guest-old", None),
-        (
-            "guest-pack",
-            Some(Err("Install rho-ui-guest-v1.zip on this machine.")),
-        ),
-    ] {
-        let mut ui = open(name, guest);
-        wait(&mut ui, "share-refresh");
-        ui.act(|window, _| assert!(!is_visible(window, "share-create")));
-        ui.shot("unavailable");
-        assert!(ui.fake().guest_grant().is_none());
-    }
+fn guest_setup_requires_daemon_support() {
+    let mut ui = open("guest-old", None);
+    wait(&mut ui, "share-refresh");
+    ui.act(|window, _| assert!(!is_visible(window, "share-create")));
+    ui.shot("unavailable");
+}
+
+/// Opening Share on a machine without the page guests open downloads it
+/// there and goes on to the setup with no click. A failed download says so,
+/// and Try again gets there.
+#[cfg(unix)]
+#[test]
+fn guest_setup_downloads_the_missing_page() {
+    let (dir, _remote, _sshd, mut ui) = super::reconnect::open_old_on_box(
+        "guest-pack",
+        Script {
+            guest: Some(Err("no pack")),
+            ..Script::default()
+        },
+    );
+    let home = dir.path().join("home");
+    std::fs::create_dir(home.join("bin")).unwrap();
+    // Answers once the test writes to `gate`: with the files in `release`,
+    // or as a release that isn't there.
+    rho_ui_core::fake_daemon::write_program(
+        &home.join("bin/curl"),
+        r#"#!/bin/sh
+for arg; do [ "$last" = -o ] && out=$arg; last=$arg; done
+case $last in
+  */latest) printf '%s' 'https://github.com/matthewyjiang/rho-ui/releases/tag/v0.27.0'; exit ;;
+  */SHA256SUMS) read -r _ <"$HOME/gate" ;;
+esac
+cp "$HOME/release/${last##*/}" "$out" || { printf 404; exit 22; }
+"#,
+    );
+    let gate = home.join("gate");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&gate)
+        .status()
+        .unwrap()
+        .success());
+    // Opening the pipe waits for curl, which needs the window to go on.
+    let answer = || {
+        let gate = gate.clone();
+        std::thread::spawn(move || std::fs::write(gate, "go\n").unwrap());
+    };
+
+    open_from_menu(&mut ui, "Share session…");
+    ui.settle();
+    wait(&mut ui, "share-downloading");
+    super::shots(&mut ui, "downloading");
+    answer();
+    wait(&mut ui, "share-retry");
+    super::shots(&mut ui, "failed");
+
+    let release = home.join("release");
+    std::fs::create_dir(&release).unwrap();
+    std::fs::write(release.join("rho-ui-guest-v1.zip"), "pack").unwrap();
+    let sum = "4862f447f2c7f272fa2f4aaf89dadb3b1ac09105bd5864f8d1a0c9452bb0a226";
+    std::fs::write(
+        release.join("SHA256SUMS"),
+        format!("{sum}  rho-ui-guest-v1.zip\n"),
+    )
+    .unwrap();
+    ui.click("share-retry");
+    wait(&mut ui, "share-downloading");
+    answer();
+    wait(&mut ui, "share-create");
 }
 
 /// Recovering SSH must not revive an old link or leave management waiting forever.

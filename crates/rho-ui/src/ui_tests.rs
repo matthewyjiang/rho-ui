@@ -93,6 +93,7 @@ mod everywhere;
 pub(crate) mod export;
 mod failed_turns;
 mod filter;
+mod find;
 mod folder_chooser;
 #[cfg(target_os = "macos")]
 mod fonts;
@@ -144,6 +145,7 @@ mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
 mod recorded;
+mod remote_machines;
 mod restore;
 mod runtime_options;
 mod runtime_switch;
@@ -153,6 +155,7 @@ mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
 mod sidebar_keys;
+mod sidebar_press;
 mod sign_ins;
 mod stale_lists;
 mod started_leads;
@@ -160,6 +163,7 @@ mod started_reasoning;
 mod streaming;
 mod surfaces;
 mod sync;
+mod terminal;
 mod themes;
 mod title_bar;
 mod tool_steps;
@@ -323,7 +327,7 @@ struct Harness {
 /// How a test's app reaches a remote machine: a bridge machine the fake
 /// bridge its address names, with the test's keychain, its heartbeat on
 /// `bridge_clock`; an ssh machine the fake ssh server `remote_ssh` lists
-/// for it, or else the fake daemon `remote_sockets` lists, or a socket that
+/// for its host, or else the fake daemon `remote_sockets` lists, or a socket that
 /// isn't there. Never ssh.
 fn fake_remote(
     keychain: Keychain,
@@ -333,7 +337,7 @@ fn fake_remote(
     rho: Option<PathBuf>,
 ) -> crate::app::RemoteTargets {
     Rc::new(move |remote: &RemoteMachine| {
-        let id = remote.id.as_str();
+        let reached = remote.host();
         if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
             let mut targets = remote.targets(&keychain);
             if let DaemonTarget::Bridge(target) = &mut targets.daemon {
@@ -341,7 +345,7 @@ fn fake_remote(
             }
             return Some(targets);
         }
-        if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| host == id) {
+        if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| *host == reached) {
             return Some(Targets {
                 daemon: DaemonTarget::Ssh(target.clone()),
                 rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
@@ -349,7 +353,7 @@ fn fake_remote(
         }
         let socket = remote_sockets
             .iter()
-            .find(|(host, _)| host == id)
+            .find(|(host, _)| *host == reached)
             .map_or_else(
                 || PathBuf::from("/nonexistent/rho.sock"),
                 |(_, socket)| socket.clone(),
@@ -4407,7 +4411,8 @@ fn find_steps_through_matches_into_folded_work() {
 }
 
 /// A match near the end of a long output, in a folded turn: the turn opens
-/// and the transcript scrolls to the match's line, not just to its step.
+/// and the transcript scrolls to the match's line, not just to its step,
+/// and past the fade above the composer.
 #[test]
 fn find_scrolls_to_a_match_deep_in_an_output() {
     use crate::transcript::find::Field;
@@ -4463,7 +4468,9 @@ fn find_scrolls_to_a_match_deep_in_an_output() {
         let output = output.bounds();
         let line = output.top() + output.size.height * (58.5 / 60.);
         let prompt = window.find_by_label("Prompt").bounds();
-        bar.bounds().bottom() < line && line < prompt.top()
+        // Clear of the fade over the last 3 rem too.
+        let fade = window.rem_size() * 3.;
+        bar.bounds().bottom() < line && line < prompt.top() - fade
     });
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("found");
@@ -6689,11 +6696,27 @@ fn process_line(ix: usize) -> ElementId {
     ElementId::from(("process-line", ix))
 }
 
+/// Moves the clock on ten seconds, a frame each, for whatever polls.
+fn pass_ten_seconds(ui: &mut Harness) {
+    for _ in 0..10 {
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.frame();
+    }
+}
+
+/// What the output's Copy button copies.
+fn copy_process_output(ui: &mut Harness) -> Option<String> {
+    ui.click("process-output-copy");
+    let copied = ui.cx.update(|cx| cx.read_from_clipboard());
+    copied.and_then(|item| item.text())
+}
+
 /// A background process's row says how long it has run and been quiet,
 /// and opens its output in the right panel's Background surface, which
 /// reads on while the process runs: what it writes next shows, a line on
-/// stderr marked. Once it ended and its last output is in, nothing is read
-/// again; Back shows the lists, whose ended row opens the output once more.
+/// stderr marked, and Copy takes it all. Once it ended and its last output
+/// is in, nothing is read again; Back shows the lists, whose ended row opens
+/// the output once more.
 #[test]
 fn a_background_process_output_is_followed_until_it_ends() {
     let mut ui = Harness::start("process-output", Script::default());
@@ -6776,6 +6799,8 @@ fn a_background_process_output_is_followed_until_it_ends() {
         |ui| format!("it says {:?}", ui.label("process-output-status")),
     );
     ui.shot("exited");
+    let whole = "Compiling rho-ui\nCompiling rho-ui-core\nwarning: unused";
+    assert_eq!(copy_process_output(&mut ui).as_deref(), Some(whole));
     ui.click("process-output-back");
     ui.act(|window, _| {
         assert!(
@@ -6786,19 +6811,13 @@ fn a_background_process_output_is_followed_until_it_ends() {
     });
     // Nothing runs and the last output is in: the clock moving on reads
     // nothing. Following it again reads once, and no more.
-    for _ in 0..10 {
-        ui.cx.advance_clock(Duration::from_secs(1));
-        ui.frame();
-    }
+    pass_ten_seconds(&mut ui);
     let reads = ui.fake().process_reads();
     ui.click("panel-ended-0");
     ui.wait_until("the output again", |window, _, _| {
         is_visible(window, process_line(2))
     });
-    for _ in 0..10 {
-        ui.cx.advance_clock(Duration::from_secs(1));
-        ui.frame();
-    }
+    pass_ten_seconds(&mut ui);
     assert_eq!(
         ui.fake().process_reads(),
         reads + 1,

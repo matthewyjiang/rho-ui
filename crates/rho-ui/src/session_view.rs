@@ -85,8 +85,8 @@ use gpui_kit::component::{
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, ThemeStyled as _,
-    WindowExt as _,
+    v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, Theme,
+    ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -146,7 +146,7 @@ use crate::{
         Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
-    work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure},
+    work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
     CycleStreaming, FindInTranscript, StopTurn,
 };
@@ -885,7 +885,7 @@ impl SessionView {
         transcript: &Transcript,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> [Subscription; 4] {
+    ) -> [Subscription; 5] {
         [
             cx.observe_global::<Settings>(|this, cx| {
                 if matches!(this.loading, Loading::Ready) {
@@ -893,6 +893,7 @@ impl SessionView {
                         .streaming_changed(this.session.entries(), cx);
                 }
             }),
+            cx.observe_global::<Theme>(|this, cx| this.transcript.find_recolored(cx)),
             cx.observe(transcript.scroller(), Self::scroller_changed),
             cx.subscribe(transcript.pictures(), |this, _, read: &PictureRead, cx| {
                 this.transcript.picture_read(read, cx);
@@ -2945,6 +2946,12 @@ impl SessionView {
         }
     }
 
+    /// Opens web page `url` as a click on a link to it in a message does.
+    pub(crate) fn open_url(&self, url: String, cx: &mut Context<'_, Self>) {
+        let links = self.transcript.links();
+        links.update(cx, |_, cx| cx.emit(LinksEvent::Url(url)));
+    }
+
     /// What the session can do with a link: whether its files and
     /// `localhost` are another machine's, and whether its Browser panel
     /// opens pages, and is the person's to open them in.
@@ -3402,7 +3409,8 @@ impl SessionView {
                     .trailing(SessionSettings::render_panel_button(&self.settings, cx))
                     .status(self.mcp.clone())
                     .usage(Some(self.usage_ring(cx)))
-                    .refused(self.send_refusal(cx)),
+                    .refused(self.send_refusal(cx))
+                    .on_machine(&self.cwd.machine),
                 ),
         )
     }
@@ -3598,6 +3606,19 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
             })
         };
+        let whole: WholeText = {
+            let view = view.clone();
+            Rc::new(move |ix, cut, cx| {
+                let whole = view.upgrade().and_then(|view| {
+                    let this = view.read(cx);
+                    match this.loading.drawn(&this.session)?.get(ix)? {
+                        Entry::Tool(tool) => cut.whole(tool).map(|text| text.to_owned().into()),
+                        _ => None,
+                    }
+                });
+                whole.unwrap_or_default()
+            })
+        };
         let view = view.clone();
         let retry_handoff: HandoffRetry = Rc::new(move |model, window, cx| {
             let _ = view.update(cx, |this, cx| {
@@ -3615,6 +3636,7 @@ impl SessionView {
             reply_text,
             moves,
             retry_older,
+            whole,
             retry_outputs,
             retry_handoff,
         }
@@ -3991,7 +4013,7 @@ impl Render for SessionView {
             })
             .children(self.find.as_ref().map(|bar| {
                 let progress = self.find_progress();
-                bar.render(self.transcript.find_count(), progress, window, cx)
+                bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(cx))
             .child(self.render_footer(cx))

@@ -19,7 +19,6 @@ use gpui_kit::component::{
     form::{field, h_form, Field},
     h_flex,
     input::{Input, InputEvent, InputState},
-    notification::Notification,
     radio::{Radio, RadioGroup},
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -32,6 +31,7 @@ use gpui_kit::{
 use rho_ui_core::{IfExists, PluginConflict, PluginError, PluginInstallSource, PluginScope};
 
 use crate::design::space;
+use crate::failure;
 use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 
 /// The dialog's width, in rems so it follows the UI scale: room for a
@@ -251,10 +251,7 @@ impl AddPlugin {
                     }
                     Err(error) if this.closed => {
                         // The dialog is gone; say it somewhere.
-                        window.push_notification(
-                            Notification::error(error.to_string()).title("Couldn't add the plugin"),
-                            cx,
-                        );
+                        failure::tell("Couldn't add the plugin", error.to_string(), window, cx);
                     }
                     Err(error) => this.phase = Phase::Editing(Some(error.to_string().into())),
                 }

@@ -27,11 +27,10 @@ use gpui_kit::component::{
     alert::Alert,
     h_flex,
     input::TextareaState,
-    notification::Notification,
     skeleton::Skeleton,
     spinner::Spinner,
     text::{TextView, TextViewState, TextViewStyle},
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -52,12 +51,15 @@ use self::{
 };
 use super::{message_with_action, Visibility};
 use crate::design::space;
+use crate::failure;
 use crate::{
     design::IconLine,
     machines::SessionKey,
     pictures::{self, PictureRead, Pictures},
     pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
-    time, web_link,
+    time,
+    updates::UpdateRho,
+    web_link,
     workspaces::Workspaces,
 };
 
@@ -248,7 +250,7 @@ impl PullRequestSurface {
             });
             if let Some(why) = why.filter(|_| !seen.unwrap_or(false)) {
                 let _ = cx.update(|window, cx| {
-                    window.push_notification(Notification::error(why).title(failed), cx);
+                    failure::tell(failed, why, window, cx);
                 });
             }
         })
@@ -537,7 +539,14 @@ impl Render for PullRequestSurface {
                     .test_support()
                     .aria_label(text.clone())
                     .h_full()
-                    .child(message_with_action(text.clone(), None, None))
+                    .child(message_with_action(
+                        text.clone(),
+                        None,
+                        Some(
+                            UpdateRho::new("pull-request", &self.session.machine)
+                                .into_any_element(),
+                        ),
+                    ))
                     .into_any_element(),
             ),
             // The trouble says why there is nothing yet.

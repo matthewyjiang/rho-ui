@@ -66,7 +66,7 @@ jobs:
       # (release.yml), so check them on each change.
       - name: Check install.sh
         if: runner.os == 'Linux'
-        run: shellcheck scripts/install.sh
+        run: shellcheck scripts/install.sh crates/rho-ui-core/src/guest_pack/install.sh
       - name: Check install.ps1
         if: runner.os == 'Windows' && matrix.shard != 2
         shell: powershell

@@ -13,6 +13,10 @@
 //! at once. Its precision touchpads already carry on by themselves, through
 //! Direct Manipulation, and pass through here as pixels.
 //!
+//! In a browser none of this happens: the system and the browser have added
+//! their own momentum, and report a wheel's notches in pixels too, which
+//! this would take for a touchpad's and fling.
+//!
 //! [`SmoothScroll`](crate::settings::SmoothScroll) says whether any of this
 //! happens.
 

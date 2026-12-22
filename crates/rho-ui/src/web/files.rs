@@ -1,6 +1,8 @@
 //! The files a person gives the page: those chosen in the browser's picker,
-//! and those dropped on it, which GPUI's web platform throws away. A guest's
-//! page starts none of this.
+//! and those dropped on it, which GPUI's web platform throws away; [`paste`]
+//! takes the pasted ones. A guest's page starts none of this.
+//!
+//! [`paste`]: super::paste
 
 use std::cell::{Cell, RefCell};
 
@@ -114,7 +116,7 @@ pub(super) fn listen(cx: &App) {
             let Some(data) = event.data_transfer().filter(has_files) else {
                 return;
             };
-            DROPPED.set(dropped(&data));
+            DROPPED.set(held(&data));
             DRAGGING.set(false);
             let position = position(&event);
             tell_window(&app, FileDropEvent::Submit { position });
@@ -144,8 +146,9 @@ fn loses_files(cx: &mut App) -> bool {
     app.is_some_and(|app| app.read(cx).reload_loses_files(cx))
 }
 
-/// What `data` holds, folders too, so they can be refused by name.
-fn dropped(data: &DataTransfer) -> Vec<SelectedFile> {
+/// The files `data` holds, folders too, so they can be refused by name.
+/// They stay readable after its event, which `data` doesn't.
+pub(super) fn held(data: &DataTransfer) -> Vec<SelectedFile> {
     let items = data.items();
     (0..items.length())
         .filter_map(|ix| items.get(ix))
@@ -187,13 +190,13 @@ fn tell_window(app: &AsyncApp, event: FileDropEvent) {
     });
 }
 
-fn document() -> Option<Document> {
+pub(super) fn document() -> Option<Document> {
     web_sys::window()?.document()
 }
 
 /// Calls `on_event` for each `name` event of `target`, before any element
 /// inside it sees one, for as long as the page is open.
-fn listen_to<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
+pub(super) fn listen_to<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
     target: &web_sys::EventTarget,
     name: &str,
     on_event: impl FnMut(E) + 'static,

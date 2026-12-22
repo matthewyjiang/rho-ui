@@ -4,7 +4,7 @@ title: Guest links with Tailscale Serve
 
 Use [Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), not Funnel. Serve keeps the address inside your tailnet. Funnel publishes it to the internet.
 
-[Install the guest pack](./guest-links#install-or-upgrade-the-pack) on the machine running the session. Run Serve there too.
+Run Serve on the machine running the session.
 
 ## Check the tailnet first
 
