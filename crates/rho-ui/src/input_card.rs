@@ -50,7 +50,7 @@ use gpui_kit::component::{
     },
     scroll::ScrollableElement as _,
     tag::Tag,
-    text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
+    text::{MarkdownExtensions, TextViewState, TextViewStyle},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
     Size, ThemeStyled as _,
@@ -822,7 +822,7 @@ impl InputCard {
             ("question-reason", "question-reason-text")
         };
         let text = div().id(text_id).test_support().text_sm().child(
-            TextView::new(prose)
+            crate::decoded::text_view(prose)
                 .style(style)
                 // As HTML, `Vec<Rule>` would lose its `<Rule>` and a comment
                 // would not show, in a plan the user approves.

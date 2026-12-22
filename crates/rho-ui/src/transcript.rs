@@ -65,7 +65,7 @@ use gpui_kit::component::{
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
-    text::{MarkdownExtensions, TextView, TextViewMotion, TextViewState, TextViewStyle},
+    text::{MarkdownExtensions, TextViewMotion, TextViewState, TextViewStyle},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -85,7 +85,7 @@ use crate::previews;
 use crate::session_settings::Availability;
 use crate::{
     attachments::Preview,
-    figures,
+    decoded, figures,
     fold::Folding,
     lightbox, link_menu, motion,
     on_reach::{OnReach, Reach},
@@ -125,6 +125,7 @@ fn message_extensions(
             pictures: pictures.clone(),
             entry,
             on_link: Arc::new(crate::link_menu::on_url_click(links)),
+            data: pictures::DataImages::Drawn,
         })
         .plugin(path_links::Plugin {
             links: links.clone(),
@@ -1266,7 +1267,7 @@ impl Transcript {
     }
 
     /// Part `part` of entry `ix`'s Markdown, if it has that part, to draw
-    /// with Kit's `TextView::new`. Only a reply has more than one.
+    /// with [`decoded::text_view`]. Only a reply has more than one.
     fn text(&self, ix: usize, part: usize) -> Option<&Entity<TextViewState>> {
         Some(&self.markdown.get(ix)?.get(part)?.text)
     }
@@ -1835,7 +1836,7 @@ impl Transcript {
                             act(Action::Card { entry: ix }, window, cx);
                         });
                         if shows {
-                            let detail = TextView::new(text)
+                            let detail = decoded::text_view(text)
                                 .style(message_style(xsmall_text(cx), cx))
                                 .code_block_actions(code_actions)
                                 .on_link_click(link_menu::on_url_click(&self.links))
@@ -2166,7 +2167,7 @@ fn reply_part(
             Some(source) => extensions.plugin(source.block(ix, text, pictures)),
             None => extensions,
         };
-        TextView::new(text)
+        decoded::text_view(text)
             .style(style)
             .code_block_actions(code_actions)
             .markdown_extensions(extensions)
@@ -2296,7 +2297,7 @@ fn render_message(
                         .id(SharedString::from(format!("user-{ix}")))
                         .test_support()
                         .child(
-                            TextView::new(text)
+                            decoded::text_view(text)
                                 .style(message_style(small_text(cx), cx))
                                 .code_block_actions(code_actions)
                                 .markdown_extensions(message_extensions(

@@ -471,7 +471,7 @@ impl BodyView {
     }
 
     fn render(&self, links: &Entity<PathLinks>, whole: &WholeText, cx: &App) -> AnyElement {
-        let view = TextView::new(&self.state)
+        let view = crate::decoded::text_view(&self.state)
             .on_link_click(crate::link_menu::on_url_click(links))
             .selectable(true);
         match self.kind {

@@ -66,7 +66,7 @@ pub(crate) async fn avatar(
 /// image whose header alone reads would show as an empty disc, where one
 /// that fails shows its person's initials.
 fn drawn(bytes: Vec<u8>) -> Result<Arc<Image>, String> {
-    let preview = ImagePreview::from_file(bytes)?;
+    let preview = ImagePreview::from_forge(bytes)?;
     let image = preview.image();
     image::load_from_memory(image.bytes()).map_err(|error| format!("It doesn't draw: {error}"))?;
     Ok(image)
@@ -82,8 +82,9 @@ pub(crate) mod test {
 
     /// A server of pictures over HTTP on this machine, until the tests end.
     /// A path such as `/shot-640x320.png` gets a PNG of that size, `/gone`
-    /// paths a 404, `/login` paths a page to sign in on, and any other a
-    /// 72 px PNG; each of a colour of the path's own.
+    /// paths a 404, `/webp` paths a WebP called a PNG, `/login` paths a page
+    /// to sign in on, and any other a 72 px PNG; each PNG of a colour of the
+    /// path's own.
     pub(crate) struct Pictures {
         /// Such as `http://127.0.0.1:4000`.
         pub(crate) address: String,
@@ -142,6 +143,21 @@ pub(crate) mod test {
                     stream.write_all(answer.as_bytes()).unwrap();
                     continue;
                 }
+                if path.starts_with("/webp") {
+                    let mut webp = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::new(72, 72)
+                        .write_to(&mut webp, image::ImageFormat::WebP)
+                        .unwrap();
+                    let webp = webp.into_inner();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n",
+                        webp.len()
+                    );
+                    stream.write_all(head.as_bytes()).unwrap();
+                    stream.write_all(&webp).unwrap();
+                    continue;
+                }
                 let (width, height) = size(&path).unwrap_or((72, 72));
                 let colour = path.bytes().map(usize::from).sum::<usize>() % COLOURS.len();
                 let picture = crate::attachments::png(width, height, COLOURS[colour]);
@@ -177,5 +193,21 @@ mod tests {
             "its header reads"
         );
         assert!(drawn(bytes).is_err());
+    }
+
+    /// No picture here is a WebP, whatever its address or its server calls
+    /// it; the same picture as a PNG draws.
+    #[test]
+    fn a_webp_is_not_drawn() {
+        for (format, draws) in [
+            (image::ImageFormat::Png, true),
+            (image::ImageFormat::WebP, false),
+        ] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(4, 4)
+                .write_to(&mut bytes, format)
+                .unwrap();
+            assert_eq!(drawn(bytes.into_inner()).is_ok(), draws, "{format:?}");
+        }
     }
 }

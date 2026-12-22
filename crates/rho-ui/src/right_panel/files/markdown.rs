@@ -3,7 +3,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use gpui_kit::component::text::{markdown_ast::Node, CaretAffinity, TextView, TextViewState};
+use gpui_kit::component::text::{markdown_ast::Node, CaretAffinity, TextViewState};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ListOffset, Pixels, Render, Subscription, Window,
 };
@@ -277,7 +277,7 @@ impl Render for MarkdownPreview {
             let _ = this.update(cx, Self::painted);
         });
         let (folder, links) = (self.folder.clone(), self.links.clone());
-        TextView::new(&self.view)
+        crate::decoded::text_view(&self.view)
             .scrollable(true)
             .on_link_click(move |url, event, window, cx| {
                 links.open_from(&folder, url, event, window, cx);

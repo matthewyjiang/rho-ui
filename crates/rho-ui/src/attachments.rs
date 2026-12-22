@@ -300,6 +300,14 @@ impl ImagePreview {
         Ok(Self::drawn(format, bytes, width, height))
     }
 
+    /// [`Self::from_file`], of a picture a forge's page shows: no WebP.
+    pub(crate) fn from_forge(bytes: Vec<u8>) -> Result<Self, String> {
+        if matches!(sniff(&bytes), Sniffed::Image(ImageFormat::Webp)) {
+            return Err("Rho UI doesn't show WebP images here.".to_owned());
+        }
+        Self::from_file(bytes)
+    }
+
     /// The preview, of a file called `name`.
     pub(crate) fn named(self, name: &str) -> Self {
         Self {

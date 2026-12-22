@@ -33,7 +33,7 @@ use gpui_kit::component::{
     input::TextareaState,
     skeleton::Skeleton,
     spinner::Spinner,
-    text::{TextView, TextViewState, TextViewStyle},
+    text::{TextViewState, TextViewStyle},
     v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -413,10 +413,13 @@ impl PullRequestSurface {
             pictures: self.pictures.clone(),
             entry: 0,
             on_link: Arc::clone(&on_link),
+            data: pictures::DataImages::Refused,
         };
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(gpui_kit::Overflow::Scroll);
-        let view = TextView::new(state)
+        let view = crate::decoded::text_view(state)
+            // Those that no plugin draws, inside other HTML.
+            .image_source(crate::decoded::none_in_text)
             .style(TextViewStyle {
                 table,
                 // Kit paints px_3 but measures a fixed 12 px per side unless set.

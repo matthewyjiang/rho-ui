@@ -69,6 +69,39 @@ fn pull_request_table_pictures_load_through_the_forge() {
     });
 }
 
+/// A PR's `data:` images aren't drawn, wherever its text puts them: the
+/// Markdown ones and those on their own say so, under a short name. Nor is
+/// a WebP it links, whose card has its address.
+#[test]
+fn a_prs_data_images_and_webps_are_not_drawn() {
+    let pictures = serve_pictures();
+    let png = crate::attachments::png(640, 320, RED);
+    let url = crate::ui_tests::data_url("png", &png);
+    let body = format!(
+        "![Alone]({url})\n\nIn ![Inline]({url}) a line\n\n<img alt=\"Tag\" src=\"{url}\">\n\n\
+         <p>Within <img alt=\"Within\" src=\"{url}\"> HTML</p>\n\n\
+         ![Linked]({pictures}/webp.png)\n"
+    );
+    let (mut ui, _) = open_pr_surface_with("pull-request-data-images", None, |fake, session| {
+        fake.open_pull_request_with_body(session, &pictures, &body);
+    });
+    ui.wait_until("the four cards", |window, _, _| {
+        window.find_all("picture-failed").len() == 4
+    });
+    ui.act(|window, _| {
+        assert!(window.try_find("picture").is_none());
+        assert_eq!(window.find_all("picture-link").len(), 1);
+        // The one in a line is narrow, and about 200 px high as its font
+        // has it. One named by its whole URL would be thousands.
+        for card in window.find_all("picture-failed") {
+            assert!(card.bounds().size.height < px(400.));
+        }
+    });
+    let holds = |cx: &mut App| crate::decoded::test::holds(&png, cx);
+    assert!(!ui.cx.update(holds));
+    ui.shot("cards");
+}
+
 /// A long PR scrolls under Kit's scrollbar, as the transcript does. Once
 /// scrolled, a button takes it back to its top; with the keyboard in the
 /// page, Home and End (and Ctrl+Home and Ctrl+End, except on macOS) go to

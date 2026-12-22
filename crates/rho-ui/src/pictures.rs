@@ -12,8 +12,10 @@
 //! [`forge::picture`](crate::forge::picture)). A picture that can't be
 //! shown says so in its place, with its address and why; one that
 //! couldn't be read, as a file not written yet, is read again when a turn
-//! ends or it is clicked. `data:` images are GPUI Kit's own. The PR also
-//! shows Markdown images inside a line of text, including in table cells.
+//! ends or it is clicked. A message's `data:` images are left to its text
+//! ([`decoded::text_view`]); a PR's aren't shown, as anyone may write them.
+//! The PR also shows Markdown images inside a line of text, including in
+//! table cells.
 
 mod comparison;
 
@@ -63,7 +65,7 @@ pub(crate) const FILE_LIMIT: usize = 32 << 20;
 const WEB_LIMIT: usize = 32;
 
 /// The most bytes one view's web pictures may take decoded, as GPUI keeps
-/// every frame of an animated GIF or WebP: ten demo GIFs in cli/cli's,
+/// every frame of an animated GIF: ten demo GIFs in cli/cli's,
 /// Zed's and VS Code's PRs took 10 to 841 MiB each, so the largest fits
 /// with the stills around it, and a crafted one of thousands of large
 /// frames doesn't take the machine's memory.
@@ -488,9 +490,10 @@ async fn fetch(
             )
         }
     };
+    let webp = matches!(image::guess_format(&bytes), Ok(image::ImageFormat::WebP));
     let decoded = executor
         .spawn(async move {
-            let preview = ImagePreview::from_file(bytes)?;
+            let preview = ImagePreview::from_forge(bytes)?;
             let (width, height) = preview.pixels();
             let frame = u64::from(width) * u64::from(height) * 4;
             let frames = frames(preview.image().bytes(), most / frame.max(1) + 1);
@@ -514,6 +517,7 @@ async fn fetch(
             ),
             Some(0),
         ),
+        Err(why) if webp => (Load::Failed(why.into()), Some(0)),
         // A forge may answer with a page to sign in on, even with a `gh`
         // here, as that may have no token for it.
         Err(why) => (Load::Unread(why.into()), Some(0)),
@@ -524,7 +528,12 @@ async fn fetch(
 /// frame of a GIF or WebP, counted up to `most`.
 pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
     let most = usize::try_from(most).unwrap_or(usize::MAX);
-    let count = if bytes.starts_with(b"GIF8") {
+    let count = decoded::attempt(|| count_frames(bytes, most)).unwrap_or(1);
+    count.max(1).try_into().unwrap_or(u64::MAX)
+}
+
+fn count_frames(bytes: &[u8], most: usize) -> usize {
+    if bytes.starts_with(b"GIF8") {
         decoded::gif_frames(bytes).take(most).count()
     } else if bytes.get(8..12) == Some(b"WEBP".as_slice()) {
         image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes))
@@ -534,8 +543,7 @@ pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
             .map_or(1, |frames| frames.take(most).count())
     } else {
         1
-    };
-    count.max(1).try_into().unwrap_or(u64::MAX)
+    }
 }
 
 /// `bytes`, of the file at `path`, read as the image they are, off the UI
@@ -633,7 +641,7 @@ fn scheme(src: &str) -> Option<&str> {
 }
 
 /// `path` with each `%XX` escape decoded; `None` if that isn't UTF-8.
-fn percent_decoded(path: &str) -> Option<String> {
+pub(crate) fn percent_decoded(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -662,12 +670,12 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn markdown(image: &mdast::Image) -> Option<Self> {
-        (!image.url.starts_with("data:")).then(|| Self {
+    fn markdown(image: &mdast::Image) -> Self {
+        Self {
             src: image.url.clone(),
             alt: image.alt.clone().into(),
             width: None,
-        })
+        }
     }
 
     /// The widest it shows when it is `pixels` large, and its width over
@@ -701,7 +709,7 @@ impl Wanted {
 
 /// The pictures `html` holds when it is nothing but `<img>` tags, as
 /// GitHub writes an upload (`<img width="1262" alt="image" src="…" />`),
-/// and none is Kit's own `data:` image.
+/// each with a `src`.
 fn img_tags(html: &str) -> Option<Vec<Wanted>> {
     let mut rest = html.trim_start();
     let mut wanted = Vec::new();
@@ -717,7 +725,7 @@ fn img_tags(html: &str) -> Option<Vec<Wanted>> {
                 .find(|(name, _)| name.eq_ignore_ascii_case(key))
                 .map(|(_, value)| value.as_str())
         };
-        let src = attribute("src").filter(|src| !src.is_empty() && !src.starts_with("data:"))?;
+        let src = attribute("src").filter(|src| !src.is_empty())?;
         wanted.push(Wanted {
             src: src.to_owned(),
             alt: attribute("alt").unwrap_or_default().to_owned().into(),
@@ -805,7 +813,39 @@ pub(crate) struct Plugin {
     /// What the text does with its links, for the address of a picture that
     /// can't be shown.
     pub(crate) on_link: LinkHandler,
+    pub(crate) data: DataImages,
 }
+
+/// What a text does with its `data:` images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DataImages {
+    /// Leaves them to its [`decoded::text_view`].
+    Drawn,
+    /// Says in their place that they aren't shown.
+    Refused,
+}
+
+impl DataImages {
+    /// `wanted`, if the plugin draws it: one refused is named by the start
+    /// of its URL, which may be megabytes.
+    fn take(self, wanted: Wanted) -> Option<Wanted> {
+        if !scheme(&wanted.src).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data")) {
+            return Some(wanted);
+        }
+        (self == Self::Refused).then(|| {
+            let kind = wanted.src.split(',').next().unwrap_or_default();
+            let kind: String = kind.chars().take(DATA_NAME).collect();
+            Wanted {
+                src: format!("{kind},…"),
+                ..wanted
+            }
+        })
+    }
+}
+
+/// The most characters shown of a `data:` URL before its data: over
+/// `data:image/svg+xml;charset=utf-8;base64`.
+const DATA_NAME: usize = 48;
 
 impl MarkdownPlugin for Plugin {
     fn is_block(&self) -> bool {
@@ -822,7 +862,7 @@ impl MarkdownPlugin for Plugin {
                 let mut wanted = Vec::new();
                 for child in &paragraph.children {
                     match child {
-                        mdast::Node::Image(image) => wanted.push(Wanted::markdown(image)?),
+                        mdast::Node::Image(image) => wanted.push(Wanted::markdown(image)),
                         // Each tag in a paragraph is a node of its own.
                         mdast::Node::Html(html) => wanted.extend(img_tags(&html.value)?),
                         mdast::Node::Text(text) if text.value.trim().is_empty() => {}
@@ -835,6 +875,10 @@ impl MarkdownPlugin for Plugin {
             mdast::Node::Html(html) => img_tags(&html.value)?,
             _ => return None,
         };
+        let wanted: Vec<Wanted> = wanted
+            .into_iter()
+            .map(|wanted| self.data.take(wanted))
+            .collect::<Option<_>>()?;
         if wanted.is_empty() {
             return None;
         }
@@ -884,7 +928,7 @@ impl MarkdownPlugin for Inline {
         let mdast::Node::Image(image) = node else {
             return None;
         };
-        let wanted = Wanted::markdown(image)?;
+        let wanted = self.0.data.take(Wanted::markdown(image))?;
         let name = wanted.name();
         Some(MarkdownNode::new(self.name(), wanted).text(name))
     }
@@ -1109,7 +1153,7 @@ mod tests {
 
     /// HTML of nothing but `<img>` tags, as GitHub's site writes an
     /// upload, names its pictures, their alt text and width; HTML of
-    /// anything else, or Kit's own `data:` images, names none.
+    /// anything else names none.
     #[test]
     fn img_tags_name_pictures() {
         let picture = |src: &str, alt: &str, width: Option<f32>| Wanted {
@@ -1134,7 +1178,6 @@ mod tests {
                 ]),
             ),
             ("<img alt=\"no source\">", None),
-            ("<img src=\"data:image/png;base64,iVBORw0KGgo=\">", None),
             ("<imgx src=\"a.png\">", None),
             ("<img src=\"a.png\"> and text", None),
             ("<p>text</p>", None),
@@ -1143,5 +1186,28 @@ mod tests {
         for (html, want) in cases {
             assert_eq!(img_tags(html), want, "{html}");
         }
+    }
+
+    /// A `data:` image, however its scheme is written, is left to its text,
+    /// or refused with the start of its URL. Any other is the plugin's.
+    #[test]
+    fn data_images_are_left_or_refused() {
+        let taken = |data: DataImages, src: &str| {
+            let wanted = Wanted {
+                src: src.to_owned(),
+                alt: SharedString::default(),
+                width: None,
+            };
+            data.take(wanted).map(|wanted| wanted.src)
+        };
+        let short = |src: &str| Some(src.to_owned());
+        let (drawn, refused) = (DataImages::Drawn, DataImages::Refused);
+        assert_eq!(taken(drawn, "a.png"), short("a.png"));
+        assert_eq!(taken(refused, "a.png"), short("a.png"));
+        assert_eq!(taken(drawn, "data:image/gif;base64,R0lG"), None);
+        assert_eq!(
+            taken(refused, "Data:image/gif;base64,R0lG"),
+            short("Data:image/gif;base64,…")
+        );
     }
 }

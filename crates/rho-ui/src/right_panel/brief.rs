@@ -7,11 +7,8 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
-    scroll::ScrollableElement as _,
-    spinner::Spinner,
-    text::{TextView, TextViewState},
-    v_flex, Sizable as _,
+    alert::Alert, scroll::ScrollableElement as _, spinner::Spinner, text::TextViewState, v_flex,
+    Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
@@ -199,7 +196,7 @@ fn render_text(
                     .py_3()
                     .child(
                         div().text_sm().child(
-                            TextView::new(view)
+                            crate::decoded::text_view(view)
                                 .on_link_click(move |url, event, window, cx| {
                                     open_link(&links, url, event, window, cx);
                                 })
