@@ -23,8 +23,8 @@ use rho_ui_core::{BridgeAddress, BridgePaste, LocalNetwork};
 
 use super::bridge::{note_trust, pair_and_keep, read_paste, Note, Paired, Unkept};
 use super::rows::section;
-use super::{update, Inspected, SettingsView};
-use crate::machines::{host_problem, Reach, RemoteMachine};
+use super::{ssh_host_problem, update, Inspected, SettingsView};
+use crate::machines::RemoteMachine;
 use crate::settings::Settings;
 
 /// The machine being added.
@@ -127,11 +127,7 @@ impl SettingsView {
         }
         let host = self.machines.add.host.read(cx).value().trim().to_owned();
         let settings = cx.global::<Settings>();
-        let known = settings.machines.iter().any(
-            |machine| matches!(&machine.reach, Reach::Ssh { host: known, .. } if *known == host),
-        );
-        let problem = host_problem(&host).or(known.then_some("That machine is on the list."));
-        if let Some(problem) = problem {
+        if let Some(problem) = ssh_host_problem(&host, None, settings) {
             return self.say(problem, cx);
         }
         let id = settings.new_machine_id(&host);

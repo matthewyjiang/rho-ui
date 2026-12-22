@@ -102,7 +102,7 @@ impl Daemon {
     pub fn can_setup_monitor(&self) -> bool {
         #[cfg(local)]
         {
-            self.link.is_none() && self.wire.is_none()
+            self.is_direct()
         }
         #[cfg(not(local))]
         {

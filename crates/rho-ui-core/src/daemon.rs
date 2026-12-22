@@ -74,7 +74,7 @@ use crate::{
         StartedReasoning, StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
-    runtime::{OptionsListed, Runtime, RuntimeInfo},
+    runtime::{ModeUnsupported, OptionsListed, Runtime, RuntimeInfo},
     server::{self, ServerTarget},
     session::{
         Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
@@ -286,6 +286,10 @@ pub enum DaemonError {
     /// message.
     #[error("{0}")]
     HandoffFailed(String),
+    /// The runtime a session would open on, or switch to, can't run its
+    /// permission mode, so it did neither.
+    #[error("{0}")]
+    ModeUnsupported(ModeUnsupported),
     /// The connection is gone.
     #[error("the Rho daemon closed the connection")]
     Closed,
@@ -331,6 +335,12 @@ impl From<ClientError> for DaemonError {
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
                 Some(ErrorCode::DaemonStopping) => Self::Stopping(error.message),
                 Some(ErrorCode::HandoffFailed) => Self::HandoffFailed(error.message),
+                Some(ErrorCode::PermissionModeUnsupported) => {
+                    match ModeUnsupported::from_wire(&error) {
+                        Some(refusal) => Self::ModeUnsupported(refusal),
+                        None => Self::Refused(error.message),
+                    }
+                }
                 _ => Self::Refused(error.message),
             },
             ClientError::VersionMismatch(mismatch) => Self::Incompatible(mismatch),
@@ -994,6 +1004,10 @@ pub struct Daemon {
     job_changes: JobChanges,
     /// Where the frames of this connection's browser watches go.
     browser_watches: SharedRoutes,
+    /// Why the machine's last guest pack download failed, if it did; held
+    /// while one runs (`guest_pack.rs`).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -1274,6 +1288,8 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
+        #[cfg(not(target_family = "wasm"))]
+        guest_install: Arc::default(),
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
@@ -1415,6 +1431,13 @@ impl Daemon {
     /// ssh or `rho-ui serve`.
     pub fn link(&self) -> Option<&Link> {
         self.link.as_ref()
+    }
+
+    /// Whether its daemon listens on this machine, reached at its own
+    /// socket or pipe.
+    #[cfg(local)]
+    pub(crate) fn is_direct(&self) -> bool {
+        self.link.is_none() && self.wire.is_none()
     }
 
     /// Its machine's files, folders and forge CLI, through host calls:

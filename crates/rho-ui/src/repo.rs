@@ -19,6 +19,10 @@ pub(crate) struct Repo {
     /// so a linked worktree or a subfolder names the same project as the
     /// checkout itself. Outside a git repository, the folder.
     pub(crate) root: PathBuf,
+    /// Why its machine's daemon couldn't look at the folder, as one that
+    /// isn't absolute there. `None` too for a folder that is gone, and with
+    /// a rho from before 3.28, which refuses every folder's read for one.
+    pub(crate) unread: Option<String>,
 }
 
 /// What a checkout has checked out.
@@ -66,7 +70,10 @@ impl Repo {
     /// so a linked worktree isn't named after its own.
     pub(crate) fn from_git(dir: &Path, read: &GitFolder) -> Self {
         let Some(repo) = &read.repo else {
-            return folder(dir);
+            return Self {
+                unread: read.error.clone(),
+                ..folder(dir)
+            };
         };
         let root = PathBuf::from(read.project.as_str());
         Self {
@@ -78,6 +85,7 @@ impl Repo {
             origin: repo.origin_url.clone(),
             head: repo.head.as_ref().and_then(Head::from_git),
             root,
+            unread: None,
         }
     }
 
@@ -122,6 +130,7 @@ pub(crate) fn folder(cwd: &Path) -> Repo {
         origin: None,
         head: None,
         root: cwd.to_path_buf(),
+        unread: None,
     }
 }
 
@@ -225,6 +234,7 @@ mod tests {
             origin: None,
             head: None,
             root: PathBuf::from("/"),
+            unread: None,
         }
     }
 
@@ -299,6 +309,7 @@ mod tests {
                 origin: None,
                 head: Some(Head::Branch("feat/x".into())),
                 root: PathBuf::from("/code/project"),
+                unread: None,
             }
         );
         let detached = GitHead::Detached {

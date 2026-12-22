@@ -56,10 +56,10 @@ use gpui_kit::component::{
     label::Label,
     list::{ListDelegate, ListEvent, ListItem, ListState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
-    notification::Notification,
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
-    Size, WindowExt as _,
+    Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -71,6 +71,7 @@ use gpui_kit::{
 
 use rho_ui_core::{Checkout, Kind};
 
+use crate::failure;
 use crate::{
     badge::Badge,
     cloning::{self, Source},
@@ -696,7 +697,8 @@ impl ProjectPicker {
     /// at a time in this picker, though another draft's can clone the same
     /// repository into the same folder at once: the later one then takes
     /// the finished clone, or fails saying the folder is taken or the clone
-    /// incomplete. A failure says git's or ssh's words.
+    /// incomplete. A failure says git's or ssh's words, even once the draft
+    /// this picker is in is gone.
     fn clone_repo(&mut self, source: Source, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         if list.cloning.is_some() {
@@ -711,16 +713,18 @@ impl ProjectPicker {
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let cloned = cloning::clone(host, source.clone(), folder, style).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.set_cloning(None, cx);
-                match cloned {
-                    Ok(path) => this.landed(Place::new(machine, path), epoch, moves, window, cx),
-                    Err(why) => window.push_notification(
-                        Notification::error(why).title(format!("Couldn't clone {}", source.name)),
-                        cx,
-                    ),
+            let _ = this.update(cx, |this, cx| this.set_cloning(None, cx));
+            match cloned {
+                Ok(path) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.landed(Place::new(machine, path), epoch, moves, window, cx);
+                    });
                 }
-            });
+                Err(why) => {
+                    let title = format!("Couldn't clone {}", source.name);
+                    let _ = cx.update(|window, cx| failure::tell(title, why, window, cx));
+                }
+            }
         })
         .detach();
     }
@@ -839,26 +843,19 @@ impl ProjectPicker {
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let found = folders::resolve(host, folder.path.clone()).await;
-            let _ = this.update_in(cx, |this, window, cx| match found {
+            let why = match found {
                 Ok(Some(found)) => {
-                    this.landed(
-                        Place::new(folder.machine, found.root),
-                        epoch,
-                        moves,
-                        window,
-                        cx,
-                    );
+                    let root = Place::new(folder.machine, found.root);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.landed(root, epoch, moves, window, cx);
+                    });
+                    return;
                 }
-                Ok(None) => window.push_notification(
-                    Notification::error(format!("Couldn't open {}", folder.path.display()))
-                        .title("Couldn't add the project"),
-                    cx,
-                ),
-                Err(why) => window.push_notification(
-                    Notification::error(format!("Couldn't read {label}'s folders: {why}"))
-                        .title("Couldn't add the project"),
-                    cx,
-                ),
+                Ok(None) => format!("Couldn't open {}", folder.path.display()),
+                Err(why) => format!("Couldn't read {label}'s folders: {why}"),
+            };
+            let _ = cx.update(|window, cx| {
+                failure::tell("Couldn't add the project", why, window, cx);
             });
         })
         .detach();
@@ -1480,6 +1477,33 @@ impl ProjectList {
             .into_any_element()
     }
 
+    /// A warning on the row `row_id` of `workspace`, whose folder its machine
+    /// couldn't look at, with why on hover; `None` for one it could.
+    fn unread_mark(&self, workspace: &Workspace, row_id: &str, cx: &App) -> Option<AnyElement> {
+        let mut why = format!("Couldn't read this folder: {}.", workspace.unread()?);
+        // A folder found on its machine isn't from another, nor removable.
+        if !self.projects.read(cx).is_found(workspace.place()) {
+            why.push_str(" If it's from another system, remove it from the list.");
+        }
+        let why = SharedString::from(why);
+        let mark = div()
+            .id(SharedString::from(format!("{row_id}-unread")))
+            .test_support()
+            .flex_shrink_0()
+            .aria_label(why.clone())
+            .tooltip(move |window, cx| {
+                Tooltip::new(why.clone())
+                    .max_w(rems(UNREAD_TIP_REMS))
+                    .build(window, cx)
+            })
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .text_color(cx.theme().warning),
+            );
+        Some(mark.into_any_element())
+    }
+
     /// A project with no checkout on the lead's draft's machine, on one
     /// line: its checkout `ix` on another machine, which its tag names,
     /// with Clone to the draft's machine for a repository with an origin,
@@ -1496,6 +1520,8 @@ impl ProjectList {
                 .into_any_element(),
         };
         let tag = self.machine_tag(held, self.presence(held, cx), cx);
+        let row_id = elsewhere_id(workspace.place());
+        let unread = self.unread_mark(workspace, &row_id, cx);
         let (projects, root) = (self.projects.clone(), workspace.place().clone());
         // In the badges' column, after the checkboxes' room: it has none.
         let tile = h_flex()
@@ -1504,7 +1530,7 @@ impl ProjectList {
             .child(div().size(rems(CHECKBOX_REMS)))
             .child(Badge::new(workspace.mark(), rems(LINE_TILE_REMS)))
             .into_any_element();
-        ListItem::new(elsewhere_id(workspace.place()))
+        ListItem::new(row_id)
             .accessibility_label(workspace.name.clone())
             .child(
                 line(tile, workspace.name.clone(), workspace.path.clone(), cx)
@@ -1517,6 +1543,7 @@ impl ProjectList {
                             .gap_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
+                            .children(unread)
                             .child(tag)
                             .child(trailing),
                     )
@@ -1765,6 +1792,11 @@ fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
         })
 }
 
+/// The widest [`ProjectList::unread_mark`]'s tooltip gets, in rems: under
+/// half of rho-ui's narrowest window, 720 px, at a 16 px rem, so it fits
+/// beside the pointer.
+const UNREAD_TIP_REMS: f32 = 20.;
+
 /// Tile side shared by project badges and folder tiles in picker rows.
 const TILE_REMS: f32 = 1.75;
 /// Tile side in the project window's one-line rows: 20 px at a 16 px rem,
@@ -1800,7 +1832,8 @@ fn line(tile: gpui_kit::AnyElement, name: SharedString, path: SharedString, cx: 
         .gap(space::SIBLING)
         .py_0p5()
         .child(tile)
-        .child(Label::new(name).text_sm().flex_shrink_0())
+        // Whole beside any path, and cut only once it fills the line itself.
+        .child(Label::new(name).text_sm().min_w_0().truncate())
         .child(
             div()
                 .flex_1()

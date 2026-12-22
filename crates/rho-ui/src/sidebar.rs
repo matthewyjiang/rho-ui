@@ -69,9 +69,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
     Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Rems,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Rems, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd, Runtime,
@@ -84,8 +84,8 @@ use crate::{
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     logos,
     machines::{
-        self, DaemonAction, KnownDaemons, MachineId, MachineStatus, MachineTag, Machines, Place,
-        Presence, SessionKey,
+        self, DaemonAction, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag, Machines,
+        Place, Presence, SessionKey, Unreached,
     },
     motion::{Heading, Openness, Pace},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
@@ -104,7 +104,7 @@ use crate::{
     title_bar::TOP_ROW_REMS,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
-    window_fit::{Push, Side},
+    window_fit::{Push, Room, Side},
     workspaces::{Workspace, Workspaces},
 };
 
@@ -157,6 +157,7 @@ mod filter;
 mod inbox;
 mod keys;
 mod lead_card;
+mod press;
 pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
 
@@ -469,6 +470,8 @@ pub(crate) struct SidebarView {
     /// The draft row under the mouse, which offers Discard.
     draft_hover: Option<EntityId>,
     renaming: Option<Renaming>,
+    /// The row or header the mouse is down on.
+    pressed: Option<press::Pressed>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -607,6 +610,7 @@ impl SidebarView {
             hover: None,
             draft_hover: None,
             renaming: None,
+            pressed: None,
             search,
             cursor,
             scroll: VirtualListScrollHandle::new(),
@@ -1050,6 +1054,20 @@ impl SidebarView {
     /// The window narrowed: it may collapse the sidebar the user opened.
     pub(crate) fn release(&mut self) {
         self.layout.release();
+    }
+
+    /// The window has `room` for it: see [`crate::window_fit`].
+    pub(crate) fn set_room(&mut self, room: Room, cx: &mut Context<'_, Self>) {
+        if self.layout.set_room(room) {
+            self.hover = None;
+            self.draft_hover = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether it lies open over the page, in a narrow window.
+    pub(crate) fn is_over(&self) -> bool {
+        self.layout.squeeze().is_over()
     }
 
     /// Whether it is collapsed to its rail.
@@ -1613,7 +1631,7 @@ impl SidebarView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::OpenDraft(id))))
+            .map(|this| Self::pressable(this, RowId::Draft(draft.id), cx))
             .context_menu(move |menu, _, _| {
                 menu.item(
                     PopupMenuItem::new("Discard draft")
@@ -1657,7 +1675,6 @@ impl SidebarView {
         E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
     {
         let theme = cx.theme();
-        let open_id = row.id.clone();
         let list = self.cursor.focus_handle().clone();
         let menu = (view.clone(), MenuRow::new(row), list);
         let (hover_id, hover_view) = (row.id.clone(), view.clone());
@@ -1683,9 +1700,7 @@ impl SidebarView {
                     }
                 });
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open(&open_id, cx);
-            }));
+            .map(|this| Self::pressable(this, RowId::Session(row.id.clone()), cx));
         // A row only another machine's daemon lists offers nothing: no
         // daemon rho-ui reaches has its session.
         let inner = if row.only_heard() {
@@ -1837,10 +1852,11 @@ impl SidebarView {
         };
         let fold = self.list.shelf_fold(which);
         let count = self.list.count(which);
-        let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
         let label = which.label();
-        let header = fold_header(id, label, count, Vec::new(), fold, toggle, cx).aria_label(label);
-        header_slot(self.cursor.mark(header, &RowId::Shelf(which), cx))
+        let row = RowId::Shelf(which);
+        let header =
+            fold_header(id, label, count, Vec::new(), fold, row.clone(), cx).aria_label(label);
+        header_slot(self.cursor.mark(header, &row, cx))
     }
 
     /// "Leads · 3 ⌄" or "Sessions · 5 ⌄": how many rows the section has; a
@@ -1866,19 +1882,18 @@ impl SidebarView {
         };
         let (label, mut words) = children::tally(section.label().to_owned(), parts);
         let parts = words.split_off(1);
-        let toggle =
-            move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle_section(section, cx);
+        let row = RowId::Section(section);
         let header = fold_header(
             id,
             h_flex().children(words),
             line.count,
             parts,
             line.fold,
-            toggle,
+            row.clone(),
             cx,
         )
         .aria_label(label);
-        header_slot(self.cursor.mark(header, &RowId::Section(section), cx))
+        header_slot(self.cursor.mark(header, &row, cx))
     }
 
     /// "Show 25 more" under a shelf that holds back sessions, or as many as
@@ -1897,7 +1912,13 @@ impl SidebarView {
             .size_full()
             .text_color(cx.theme().muted_foreground)
             .label(label.clone())
-            .on_click(cx.listener(move |this, _, _, cx| this.show_more(which, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.press(RowId::More(which), event.position);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.click(&RowId::More(which), cx)));
         let row = div()
             .id("more-row")
             .aria_label(label)
@@ -1943,18 +1964,21 @@ impl SidebarView {
 
     fn render_list(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         if self.list.is_empty() {
-            let connecting = self
-                .machines
-                .read(cx)
-                .troubles()
-                .any(|(_, status, _)| *status == MachineStatus::Connecting);
             let message = if !self.list.query().is_empty() || !self.list.filter().is_empty() {
                 "No matching sessions"
-            } else if connecting {
-                "Connecting…"
             } else {
-                "No sessions yet"
+                match self.machines.read(cx).listings() {
+                    Listings::Connecting => "Connecting…",
+                    Listings::Loading => "Loading sessions…",
+                    Listings::In => "No sessions yet",
+                    Listings::Missing => "",
+                }
             };
+            let message = div()
+                .id("sessions-empty")
+                .test_support()
+                .aria_label(message)
+                .child(message);
             return Empty::new()
                 .header(EmptyHeader::new().description(EmptyDescription::new().child(message)))
                 .into_any_element();
@@ -2059,8 +2083,9 @@ impl SidebarView {
         (label, on): (&str, &str),
         status: &MachineStatus,
         restart_runs: Option<&str>,
-        muted: Hsla,
+        cx: &App,
     ) -> Option<AnyElement> {
+        let muted = cx.theme().muted_foreground;
         let reconnect = || self.reconnect_button(machine);
         let restart = || {
             let action = DaemonAction::Restart(machine.clone());
@@ -2101,18 +2126,10 @@ impl SidebarView {
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
             }
-            MachineStatus::Failed(why) => error(
-                "unreachable",
-                format!("Can't reach {label}"),
-                why.clone(),
-                vec![reconnect()],
-            ),
-            MachineStatus::Refused(why) => error(
-                "unreachable",
-                format!("Can't reach {label}"),
-                why.to_string().into(),
-                vec![reconnect()],
-            ),
+            MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
+                let Unreached { title, why } = self.machines.read(cx).unreached(machine)?;
+                error("unreachable", title, why.into(), vec![reconnect()])
+            }
             MachineStatus::Stopped => h_flex()
                 .px(PANE_INSET)
                 .gap(space::SIBLING)
@@ -2138,6 +2155,28 @@ impl SidebarView {
                 .into_any_element(),
         };
         Some(shown)
+    }
+
+    /// That this machine's daemon can't be reached or is stopped, as the
+    /// footer says it, for the page where the footer isn't on screen.
+    pub(crate) fn render_trouble_here(&self, cx: &App) -> Option<AnyElement> {
+        let machine = MachineId::local();
+        let machines = self.machines.read(cx);
+        let status = machines.status(&machine)?;
+        let lost = matches!(
+            status,
+            MachineStatus::Offline(_)
+                | MachineStatus::Failed(_)
+                | MachineStatus::Refused(_)
+                | MachineStatus::Stopped
+        );
+        if !lost && machines.outage(&machine).is_none() {
+            return None;
+        }
+        let label = machines.label(&machine);
+        let muted = cx.theme().muted_foreground;
+        let on = (machines.tag(&machine)).map_or_default(|_| format!(" on {label}"));
+        self.render_connection(&machine, (label.as_ref(), &on), status, muted, cx)
     }
 
     /// The button asking for `action` on `machine`'s daemon, with element
@@ -2212,7 +2251,8 @@ impl SidebarView {
         // Where rho-ui couldn't get through: its link is down, or it
         // couldn't connect. Not a refusal, which is the user's to fix
         // however the machine is.
-        let cant_reach = outage.is_some() || matches!(status, MachineStatus::Failed(_));
+        let cant_reach = outage.is_some()
+            || matches!(status, MachineStatus::Offline(_) | MachineStatus::Failed(_));
         match (elsewhere::presence(machines, machine, cx), outage) {
             (Presence::Asleep(at), _) if cant_reach => {
                 Some(self.render_asleep(machine, named.0, at, muted))
@@ -2236,7 +2276,7 @@ impl SidebarView {
                     MachineStatus::Ready { version, .. } => installs.restart_runs(machine, version),
                     _ => None,
                 };
-                self.render_status(machine, named, status, restart_runs, muted)
+                self.render_status(machine, named, status, restart_runs, cx)
             }
             _ => None,
         }
@@ -2462,8 +2502,9 @@ impl Render for SidebarView {
             .child(contents)
             .children(stand_in)
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
-            // row the sidebar sits in.
-            .child(
+            // row the sidebar sits in. Over the page, its width is the
+            // window's to say.
+            .children((!self.layout.squeeze().is_narrow()).then(|| {
                 resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
                     .on_drag(ResizeSidebar, |drag, _, _, cx| {
@@ -2473,8 +2514,8 @@ impl Render for SidebarView {
                     .on_double_click(cx.listener(|this, _, _, cx| {
                         this.layout.reset_width();
                         cx.emit(SidebarEvent::Resized);
-                    })),
-            )
+                    }))
+            }))
     }
 }
 
@@ -2519,7 +2560,7 @@ impl SidebarView {
             .children(search_sessions)
             .children(filter::chips(self, cx))
             .child(search_row);
-        v_flex()
+        Self::follow_presses(v_flex(), cx)
             .size_full()
             .child(Self::render_header(window, cx))
             .child(searches)
@@ -2558,17 +2599,18 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 
 /// A header that folds the part of the list under it: `label`, `count`,
 /// any `parts` of that count, and a chevron that says which way `fold` has
-/// it; a click calls `toggle`. A search holding it open ([`Fold::Showing`])
-/// leaves out the chevron and the click, and tells a screen reader nothing
-/// folds. Kit's `Accordion` owns its items, which here are separate rows of
-/// the virtual list, so the header is laid out by hand.
+/// it; a click does what `row`, the header's own ID, does. A search holding
+/// it open ([`Fold::Showing`]) leaves out the chevron and the click, and
+/// tells a screen reader nothing folds. Kit's `Accordion` owns its items,
+/// which here are separate rows of the virtual list, so the header is laid
+/// out by hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,
     count: usize,
     parts: Vec<AnyElement>,
     fold: Fold,
-    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
+    row: RowId,
     cx: &Context<'_, SidebarView>,
 ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement {
     let theme = cx.theme();
@@ -2607,7 +2649,7 @@ fn fold_header(
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(chevron).xsmall().flex_shrink_0())
-                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                .map(|this| SidebarView::pressable(this, row, cx))
         })
 }
 

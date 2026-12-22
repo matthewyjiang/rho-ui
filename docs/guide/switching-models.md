@@ -19,5 +19,9 @@ Switching a Rho session that has a conversation to another model hands the conve
 A Rho session's picker also lists Claude Code's, Antigravity's and Devin's models. Picking one hands the session off to that agent in place: same session, title and transcript, and the agent starts from the summary.
 
 - **It's one way for now.** A session on another runtime can't switch back to Rho or to another agent. Start a new session instead.
-- **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused: Devin runs only in Bypass, so a session switches to Devin only from Bypass.
+- **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused, as [Devin](#devin-in-bypass) refuses any but Bypass.
 - **Some sessions can't switch.** Rho refuses while the session has no reply yet, has sessions, subagents or background work it started still running, or uses what only Rho's loop has, such as added directories. The refusal says why, and the session stays on Rho.
+
+## Devin in Bypass
+
+**Use Devin in Bypass…** on Devin's refusal changes that session's mode alone. An open session gets its own mode back if the switch fails. A new session keeps Bypass if you then pick a Rho model.

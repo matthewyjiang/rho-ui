@@ -25,6 +25,7 @@ use rho_ui_core::{
 
 use super::{header::web_url, quiet, row, PullRequestSurface};
 use crate::design::{space, TOOL};
+use crate::keys::mac_keys;
 use rho_ui_core::ForgePullRequestAction;
 
 use crate::{pull_requests, time};
@@ -119,7 +120,7 @@ impl PullRequestSurface {
                 (note.into(), theme.muted_foreground)
             }
         };
-        let shortcut = if cfg!(target_os = "macos") {
+        let shortcut = if mac_keys(cx) {
             "Comment (⌘Enter)"
         } else {
             "Comment (Ctrl+Enter)"

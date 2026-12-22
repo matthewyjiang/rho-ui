@@ -44,6 +44,7 @@ use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Presence};
 use crate::settings::Settings;
+use crate::updates::UpdateRho;
 
 /// The retained parts of the link inspector: each editable column's, by
 /// the machine that keeps the grant, for the link shown.
@@ -216,6 +217,12 @@ impl SettingsView {
             .find(|(peer, _)| peer == id)
             .map_or_else(|| id.to_string(), |(_, name)| name.clone());
         let muted = cx.theme().muted_foreground;
+        let add = Button::new("peer-add")
+            .outline()
+            .small()
+            .label("Add…")
+            .accessibility_label(format!("Add {name}"))
+            .on_click(cx.listener(|this, _, _, cx| this.pair_bridge_machine(cx)));
         let who = h_flex()
             .gap_3()
             .child(Icon::new(Lucide::Server).text_color(muted))
@@ -238,7 +245,11 @@ impl SettingsView {
                             .child("Not in Rho UI. Add it to change what it allows."),
                     ),
             );
-        vec![section("peer-head", None, [who.into_any_element()]).into_any_element()]
+        let rows = [
+            who.into_any_element(),
+            h_flex().child(add).into_any_element(),
+        ];
+        vec![section("peer-head", None, rows).into_any_element()]
     }
 
     /// What the inspector shows of the link `ends` join: who it joins and
@@ -419,10 +430,17 @@ impl SettingsView {
         };
         let rows = match (link.kept(index), &link.ends[index]) {
             (Kept::Here { keeper, grant, .. }, _) => self.editable_rows(&keeper, &grant, view, cx),
-            (Kept::Newer(grant), _) => read_only(
-                Some(grant),
-                format!("Set by a newer Rho. Update Rho on {keeper_label} to change it."),
-            ),
+            (Kept::Newer(grant), end) => {
+                let mut rows = read_only(
+                    Some(grant),
+                    format!("Set by a newer Rho. Update Rho on {keeper_label} to change it."),
+                );
+                if let Item::Machine(keeper) = end {
+                    let place = format!("grant-{keeper}");
+                    rows.push(UpdateRho::new(&place, keeper).into_any_element());
+                }
+                rows
+            }
             (Kept::Reported(grant), Item::Peer(_)) => read_only(
                 grant,
                 format!("Kept on {keeper_label}. Add it to Rho UI to change it."),

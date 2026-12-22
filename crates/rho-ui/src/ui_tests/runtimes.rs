@@ -3,9 +3,11 @@
 //! Antigravity; what such a session greys out; and the one whose
 //! conversation Claude Code couldn't restore (`fake_daemon/runtimes.rs`).
 
+use std::path::Path;
+
 use rho_ui_core::fake_daemon::{
     runtimes::{ANTIGRAVITY_UNAVAILABLE, LOST_PROMPT},
-    Antigravity, RuntimeMethods, StartedRuntimes,
+    Answers, Antigravity, RuntimeMethods, StartedRuntimes,
 };
 use rho_ui_core::Runtime;
 
@@ -53,6 +55,27 @@ fn draft_on_claude(ui: &mut Harness, name: &str) {
     });
     ui.act(|window, cx| window.press("enter", cx));
     wait_for_draft_on(ui, Runtime::ClaudeCode, Some(&claude(name)));
+}
+
+/// A picker opened while the runtimes are still being listed shows what is
+/// so as it opens, not what that earlier list read: here Claude Code's
+/// adapter went between the two.
+#[test]
+fn a_picker_opened_during_a_list_shows_what_changed_since() {
+    let mut ui = Harness::start("runtime-picker-late-list", Script::default());
+    ui.wait_for_daemon("the connection's list", |fake| fake.runtime_lists() == 1);
+    ui.fake().hold(Answers::RuntimeLists);
+    ui.open_draft();
+    ui.wait_for_daemon("the draft's list", |fake| {
+        fake.waiting(Answers::RuntimeLists) == 1
+    });
+    ui.fake()
+        .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    ui.click("config-panel");
+    ui.fake().release(Answers::RuntimeLists);
+    ui.wait_until("Claude Code gone", |window, _, _| {
+        is_visible(window, "model-reason-claude-code")
+    });
 }
 
 /// A new session's picker lists each runtime's models under its heading,

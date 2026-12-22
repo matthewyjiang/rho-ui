@@ -37,12 +37,13 @@ use rho_ui_core::{
     HandoffMove, SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind,
 };
 
-use super::message;
+use super::{message, message_with_action};
 use crate::design::{space, Pill as _, TOOL};
 use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
+use crate::updates::UpdateRho;
 
 /// How far in each branch of the outline goes, about as far as the dot is
 /// wide and its gap.
@@ -206,11 +207,18 @@ impl Render for HistorySurface {
             )),
             HistoryShown::Waiting => empty(message("Waiting for turn to end…", icon())),
             HistoryShown::Failed => empty(message("Couldn't read history.", icon())),
-            HistoryShown::Unserved => empty(message(
-                "This machine's Rho is too old for a session's history. Update Rho to 3.9 or \
-                 newer.",
-                icon(),
-            )),
+            HistoryShown::Unserved => {
+                let update = self.view.upgrade().map(|view| {
+                    let machine = view.read(cx).key().machine;
+                    UpdateRho::new("history", &machine).into_any_element()
+                });
+                empty(message_with_action(
+                    "This machine's Rho is too old for a session's history. Update Rho to 3.9 or \
+                     newer.",
+                    icon(),
+                    update,
+                ))
+            }
             HistoryShown::Refused(why) => empty(message(
                 format!("Rho can't show this session's history: {why}"),
                 icon(),

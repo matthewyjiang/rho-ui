@@ -92,7 +92,53 @@ need_cmd mktemp
 platform
 url="$(release_url)"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+# The new rho-ui, beside the one it replaces until it's whole: under a name
+# of its own, so two installs at once never write the same file.
+staged=""
+# A folder that only one install at a time has, while it swaps Rho.app.
+turn=""
+
+# Leaves nothing behind but one whole rho-ui, however the script ends.
+clean_up() {
+  # A second Ctrl-C must not stop the old app from going back.
+  trap '' HUP INT PIPE TERM
+  # The app the new one was about to replace goes back, unless the new one
+  # took its place: if that is gone, an install that didn't wait for its
+  # turn is replacing it.
+  if [ -n "$staged" ] && [ -d "$staged/old.app" ] && [ -d "$staged/Rho.app" ] &&
+    [ ! -e "$apps/Rho.app" ]; then
+    mv "$staged/old.app" "$apps/Rho.app" || {
+      echo "error: Rho.app is in $staged/old.app: move it back to $apps/Rho.app" >&2
+      staged=""
+    }
+  fi
+  # Only now may another install move its own app.
+  if [ -n "$turn" ]; then
+    rmdir "$turn" 2>/dev/null || true
+  fi
+  rm -rf "$tmp" ${staged:+"$staged"}
+}
+trap clean_up EXIT
+# A trap that doesn't exit would let the script go on.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+# As when the rho-ui that ran this quits, and nothing reads what it prints.
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
+
+# Waits for this install's turn to swap Rho.app: `mv` puts an app inside one
+# that another install put there first. A swap takes milliseconds, so after
+# 10 s it goes ahead: a killed install left its turn.
+take_turn() {
+  waits=100
+  until mkdir "$apps/.Rho.app.turn" 2>/dev/null; do
+    [ "$waits" -gt 0 ] || break
+    [ "$waits" -lt 100 ] || echo "waiting up to 10 s for another install of Rho.app..."
+    waits=$((waits - 1))
+    sleep 0.1
+  done
+  turn="$apps/.Rho.app.turn"
+}
 
 echo "downloading $asset ($VERSION)..."
 download "$url/$asset" "$tmp/$asset" ||
@@ -120,13 +166,15 @@ case "$target" in
     # Into a temporary name first, then renamed over the old one, so a
     # running rho-ui keeps its file. Checked there, not in $tmp, which may
     # be mounted noexec.
-    cp "$dir/rho-ui" "$bin.new"
-    chmod 0755 "$bin.new"
-    check_runs "$bin.new" || {
-      rm -f "$bin.new"
-      exit 1
-    }
-    mv -f "$bin.new" "$bin"
+    staged="$(mktemp "$bin.new.XXXXXX")"
+    cp "$dir/rho-ui" "$staged"
+    chmod 0755 "$staged"
+    check_runs "$staged" || exit 1
+    mv -f "$staged" "$bin"
+
+    # What an install that was killed left, once over a day old: one under
+    # way is younger. Not +0, which on macOS means over a second.
+    find "$INSTALL_DIR/" -maxdepth 1 -name 'rho-ui.new*' -mtime +1 -exec rm -f {} + || true
 
     # The app menu's entry. The menu doesn't get the shell's PATH, so it
     # names rho-ui by its full path.
@@ -152,12 +200,22 @@ case "$target" in
     # download as quarantined, so Gatekeeper doesn't stop the first open.
     ditto -x -k "$tmp/$asset" "$tmp"
     check_runs "$dir/Rho.app/Contents/MacOS/rho-ui" || exit 1
-    # Beside the old app first, so a failed move leaves the old one.
+    # Beside the old app first, so a failed move leaves the old one, which
+    # then moves aside: clean_up puts it back if the new one doesn't follow.
     mkdir -p "$apps"
-    rm -rf "$apps/.Rho.app.new"
-    mv "$dir/Rho.app" "$apps/.Rho.app.new"
-    rm -rf "$apps/Rho.app"
-    mv "$apps/.Rho.app.new" "$apps/Rho.app"
+    staged="$(mktemp -d "$apps/.Rho.app.new.XXXXXX")"
+    mv "$dir/Rho.app" "$staged/Rho.app"
+    take_turn
+    if [ -e "$apps/Rho.app" ]; then
+      mv "$apps/Rho.app" "$staged/old.app"
+    fi
+    mv "$staged/Rho.app" "$apps/Rho.app"
+    # Where an install that didn't wait for its turn, as an older script
+    # doesn't, put its app there in between, mv moved this one into it.
+    rm -rf "$apps/Rho.app/Rho.app"
+    # What an install that was killed left, once over a day old: one under
+    # way is younger. Not +0, which on macOS means over a second.
+    find "$apps/" -maxdepth 1 -name '.Rho.app.new*' -mtime +1 -exec rm -rf {} + || true
     ln -sf "$apps/Rho.app/Contents/MacOS/rho-ui" "$bin"
     echo "Rho.app installed to $apps"
     ;;

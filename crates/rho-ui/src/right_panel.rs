@@ -53,7 +53,7 @@ mod tab_mark;
 mod tabs;
 mod terminal;
 
-use std::{cmp::Ordering, collections::HashMap};
+use std::{cmp::Ordering, collections::HashMap, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -98,7 +98,7 @@ use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::terminal::add_symbols_font;
-use self::terminal::{Closed, Closing, TerminalTab};
+use self::terminal::{Closed, Closing, OpenLink, TerminalTab};
 pub(crate) use self::terminal::{Direction, PaneCommand};
 #[cfg(test)]
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
@@ -114,7 +114,7 @@ use crate::{
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
     window_chrome::{self, DragArea, MovesWindow as _},
-    window_fit::{Choice, Push, Side, Squeeze},
+    window_fit::{Choice, Push, Room, Side, Squeeze},
     workspaces::Workspaces,
 };
 
@@ -402,10 +402,29 @@ impl PanelLayout {
         }
     }
 
+    /// As the user left it.
+    fn left(&self) -> Toward {
+        if self.shown {
+            Toward::Open
+        } else {
+            Toward::Shut
+        }
+    }
+
     /// Whether the panel shows.
     pub(crate) fn get(cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|this| this.shown && this.squeeze.push() == Push::Kept)
+            .is_some_and(|this| this.squeeze.shows(this.left()))
+    }
+
+    /// Whether the panel lies open over the page, in a narrow window.
+    pub(crate) fn is_over(cx: &App) -> bool {
+        cx.global::<Self>().squeeze.is_over()
+    }
+
+    /// See [`Squeeze::set_room`].
+    pub(crate) fn set_room(room: Room, cx: &mut App) {
+        Self::squeeze(cx, |squeeze| squeeze.set_room(room));
     }
 
     /// How far open the panel is drawn, as it shows or hides, and where it
@@ -481,10 +500,14 @@ impl PanelLayout {
     }
 
     /// Shows the panel, held against a narrow window, or hides it, and saves
-    /// which.
+    /// which. Over the page, it saves nothing.
     pub(crate) fn toggle(cx: &mut App) {
         let shown = !Self::get(cx);
+        let toward = if shown { Toward::Open } else { Toward::Shut };
         cx.update_global(|this: &mut Self, _| {
+            if this.squeeze.turn_over(toward) {
+                return;
+            }
             this.shown = shown;
             if shown {
                 this.squeeze.opened();
@@ -681,7 +704,8 @@ impl RightPanel {
     /// picked, if they picked one. When the tab on screen changes, the
     /// keyboard follows: into the new tab's own field, a terminal's or a
     /// side chat's composer, if they picked it or the panel had the
-    /// keyboard; else, if the panel had it, into the session's composer.
+    /// keyboard; else, if the panel had it, into the session's composer, or
+    /// over the page, the panel itself.
     /// A change that leaves the tab on screen, as closing another, leaves
     /// the keyboard where it is.
     fn change_tabs(
@@ -702,7 +726,13 @@ impl RightPanel {
         let took = active
             .filter(|&key| had_keyboard || picked == Some(key))
             .is_some_and(|key| self.focus_own_field(key, window, cx));
-        if let Some(view) = view.upgrade().filter(|_| had_keyboard && !took) {
+        if !had_keyboard || took {
+            return;
+        }
+        if PanelLayout::is_over(cx) {
+            // The composer is under the panel.
+            window.focus(&self.focus, cx);
+        } else if let Some(view) = view.upgrade() {
             window.focus(&view.read(cx).focus_target(cx), cx);
         }
     }
@@ -1198,7 +1228,13 @@ impl RightPanel {
                 }
             }
             Surface::Terminal => {
-                let tab = cx.new(|cx| TerminalTab::new(workspaces, place, window, cx));
+                let open_link: OpenLink = {
+                    let (panel, session) = (cx.weak_entity(), session.clone());
+                    Rc::new(move |url, cx| {
+                        let _ = panel.update(cx, |this, cx| this.open_link(&session, url, cx));
+                    })
+                };
+                let tab = cx.new(|cx| TerminalTab::new(workspaces, place, open_link, window, cx));
                 let session = session.clone();
                 let subscriptions = [
                     cx.observe(&tab, |_, _, cx| cx.notify()),
@@ -1223,7 +1259,7 @@ impl RightPanel {
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Context => {
-                let context = cx.new(|_| ContextSurface::new());
+                let context = cx.new(|_| ContextSurface::new(place.machine.clone()));
                 if let Some(set) = self.sets.get(session) {
                     read_context(&set.view, &context, cx);
                 }
@@ -1322,6 +1358,13 @@ impl RightPanel {
         // Another tab may show in a closed one's place.
         self.sync_shown(cx);
         cx.notify();
+    }
+
+    /// Opens web page `url` as a click on it in `session`'s messages does.
+    fn open_link(&self, session: &SessionKey, url: String, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.sets.get(session).and_then(|set| set.view.upgrade()) {
+            view.update(cx, |view, cx| view.open_url(url, cx));
+        }
     }
 
     /// Shows the tab `key` of the session on screen.
@@ -1456,6 +1499,14 @@ impl RightPanel {
             }
         }
         true
+    }
+
+    /// Tells the terminal tab on screen that modifiers were pressed or let go
+    /// of, wherever the keyboard is.
+    pub(crate) fn follow_modifiers(&self, cx: &mut App) {
+        if let Some(Tab::Terminal { view, .. }) = self.active_tab() {
+            view.clone().update(cx, |tab, cx| tab.follow_modifiers(cx));
+        }
     }
 
     /// Shows the terminal tab after or before the one on screen, counting
@@ -2083,8 +2134,9 @@ impl Render for RightPanel {
             .child(self.render_header(window, cx))
             .child(div().flex_1().min_h_0().child(body))
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
-            // row the panel sits in.
-            .child(
+            // row the panel sits in. Over the page, its width is the
+            // window's to say.
+            .children((!cx.global::<PanelLayout>().squeeze.is_narrow()).then(|| {
                 resize_handle::<ResizeRightPanel, ResizeRightPanel>(
                     "right-panel-edge",
                     Axis::Horizontal,
@@ -2094,7 +2146,7 @@ impl Render for RightPanel {
                     cx.stop_propagation();
                     cx.new(|_| *drag)
                 })
-                .on_double_click(|_, _, cx| PanelLayout::reset_width(cx)),
-            )
+                .on_double_click(|_, _, cx| PanelLayout::reset_width(cx))
+            }))
     }
 }

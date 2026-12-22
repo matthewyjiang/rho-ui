@@ -19,7 +19,6 @@ use std::cell::Cell;
 use gpui_kit::component::{
     dialog::DialogEntrance,
     input::{InputEvent, InputState},
-    notification::Notification,
     WindowExt as _,
 };
 use gpui_kit::{
@@ -29,6 +28,7 @@ use gpui_kit::{
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::tested::Tested;
+use crate::failure;
 use crate::settings_view::configured::form::Tried;
 use crate::{
     auths::Auths,
@@ -359,10 +359,7 @@ impl ServerForm {
                     }
                     Outcome::Failed(why) if this.closed => {
                         // The dialog is gone; say it somewhere.
-                        window.push_notification(
-                            Notification::error(why).title("Couldn't save the server"),
-                            cx,
-                        );
+                        failure::tell("Couldn't save the server", why, window, cx);
                     }
                     Outcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
                 }
@@ -401,7 +398,7 @@ impl ServerForm {
         let task = cx.spawn(async move |this, cx| {
             let answer = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.test = Test::Said(Tested::of(&answer, &place));
+                this.test = Test::Said(Tested::of(&answer, &this.target.machine, &place));
                 cx.notify();
             });
         });

@@ -415,6 +415,7 @@ impl Render for HooksSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(read) = self.reads.shown() else {
             let body = self.reads.placeholder(Placeholder {
+                machine: self.machine.clone(),
                 reading: "Reading the session's hooks…",
                 busy: "Waiting for turn to end…",
                 unserved: format!(

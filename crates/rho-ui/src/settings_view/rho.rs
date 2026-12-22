@@ -41,12 +41,12 @@ use rho_ui_core::{
 };
 
 use super::model_picker::ModelPickers;
-use super::{machine_picker, reverting, SettingsView, CONTROL_REMS};
+use super::{machine_picker, reverting, unreachable_item, SettingsView, CONTROL_REMS};
 use crate::{
     brand,
     confirm::{Confirmation, Stakes},
     design::space,
-    machines::{unreachable_note, MachineId, Machines},
+    machines::{MachineId, Machines},
     rho_settings::{Loaded, Problem, RhoSettings, Tried},
     words::listed,
 };
@@ -353,18 +353,17 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
         let page = rho_page().tools(machine_picker(machines, &machine, view));
-        let unreachable = unreachable_note(machines, &machine);
+        if let Some(item) = unreachable_item(machines, &machine) {
+            return page.groups([Section::new().item(item)]);
+        }
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = Vec::new();
-        let settings = match (unreachable, rho_settings.loaded(&machine)) {
-            (Some(why), _) => Err(why),
-            (None, Some(Loaded::Ready(settings))) => Ok(settings),
-            (None, Some(Loaded::Failed(why))) => {
+        let settings = match rho_settings.loaded(&machine) {
+            Some(Loaded::Ready(settings)) => Ok(settings),
+            Some(Loaded::Failed(why)) => {
                 Err(format!("Couldn't read Rho's settings on {label}: {why}"))
             }
-            (None, Some(Loaded::Reading) | None) => {
-                Err(format!("Reading Rho's settings on {label}…"))
-            }
+            Some(Loaded::Reading) | None => Err(format!("Reading Rho's settings on {label}…")),
         };
         let settings = match settings {
             Ok(settings) => settings,

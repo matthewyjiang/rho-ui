@@ -21,6 +21,7 @@
 //! otherwise waits for the user's Reconnect.
 //!
 //! A link over the network that stalls or drops by itself is dialed again,
+//! and so is a machine the network kept rho-ui from reaching to begin with,
 //! with no Reconnect (see [`link`]).
 //!
 //! The view stays, too, while the session is off screen with nothing under
@@ -40,19 +41,18 @@ use gpui_kit::component::{
     empty::{Empty, EmptyContent},
     h_flex,
     input::Search,
-    notification::Notification,
     ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, rems, AnyElement, App, AppContext as _, AsyncWindowContext,
-    Context, DragMoveEvent, Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
-    WeakEntity, Window,
+    Context, Div, DragMoveEvent, Entity, EntityId, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StyleRefinement, Styled as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
-    NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
+    NewSessionMark, PendingUpgrade, Prompt, Redial, Runtime, Session, SessionId, Start, LEAD_AGENT,
 };
 
 mod attention;
@@ -69,6 +69,7 @@ mod links;
 #[cfg(test)]
 pub(crate) use links::LINKS_POLL;
 mod opening;
+mod over;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
 mod side_chat;
@@ -83,7 +84,8 @@ use crate::{
     cloning,
     composer::ComposerState,
     configured::Configured,
-    draft::{DraftEvent, DraftSettings, DraftView},
+    draft::{DraftEvent, DraftSettings, DraftView, OpenFailed},
+    failure,
     forge::Forges,
     kinetic::Kinetic,
     machines::{
@@ -109,9 +111,9 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view,
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
-    updates::Updates,
+    updates::{AppUpdates, Updates},
     window_chrome,
-    window_fit::{self, Push},
+    window_fit::{self, Push, Room},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
     FindInTranscript, NewSession, OpenSettings, SearchSessions, ToggleRightPanel, ToggleSidebar,
@@ -247,8 +249,9 @@ struct Connection {
     /// Connects to the daemon, then pumps its events. Dropping or replacing
     /// it stops both.
     task: Task<()>,
-    /// Dials the machine again while its ssh link stalled or dropped, for
-    /// the connection that gets through to take over ([`link`]).
+    /// Dials the machine again while its ssh link stalled or dropped, or
+    /// while the network keeps rho-ui from reaching it, for the connection
+    /// that gets through to take over ([`link`]).
     redial: Option<Task<()>>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
@@ -607,6 +610,8 @@ pub(crate) struct RhoApp {
     /// want the user while the window is in the background.
     attention: Attention,
     focus_handle: FocusHandle,
+    /// The keyboard's place in the side over the page; see [`over`].
+    over_focus: FocusHandle,
     _subscriptions: [Subscription; 5],
     _onboarding: [Subscription; 2],
     _window: [Subscription; 6],
@@ -656,6 +661,7 @@ impl RhoApp {
         let app_update = cx.new(crate::app_update::AppUpdate::new);
         let updates =
             cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
+        cx.set_global(AppUpdates(updates.clone()));
         let forges = cx.new(|_| Forges::new(workspaces.clone()));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let sidebar = cx.new(|cx| {
@@ -722,6 +728,7 @@ impl RhoApp {
             kinetic: Rc::default(),
             attention: Attention::new(notifier),
             focus_handle,
+            over_focus: cx.focus_handle(),
             _subscriptions: [
                 sidebar_subscription,
                 installs_subscription,
@@ -832,8 +839,10 @@ impl RhoApp {
             cx.notify();
         });
         // A machine at another address has another daemon, which doesn't
-        // follow the sessions opened on this one.
+        // follow the sessions opened on this one, and another rho.
         for machine in stale {
+            self.installs
+                .update(cx, |installs, cx| installs.forget(&machine, cx));
             self.forget_sessions(&machine, window, cx);
             // Nor does it take what didn't save on this one.
             self.rho_settings
@@ -1154,7 +1163,8 @@ impl RhoApp {
 
     /// `machine`'s daemon couldn't be reached, because of `error`, didn't
     /// come back from a restart in time, or stopped. Its open sessions say
-    /// so, and wait for the user's Reconnect or Start.
+    /// so, and wait for the user's Reconnect or Start, or for a try that gets
+    /// through where the network is what failed ([`Self::keep_trying`]).
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -1194,7 +1204,13 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = ConnectionFailure::of(error, circumstances).into();
+        let status = match ConnectionFailure::of(error, circumstances) {
+            ConnectionFailure::Failed(why) if error.redial() == Redial::Again => {
+                self.keep_trying(machine, window, cx);
+                MachineStatus::Offline(why.into())
+            }
+            failure => failure.into(),
+        };
         self.set_status(machine, status, cx);
         // A machine without rho can't connect: say so, and offer it. After
         // `set_status`: `Installs` checks a bridge machine through its
@@ -1539,7 +1555,10 @@ impl RhoApp {
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
             SidebarEvent::ToggleCollapsed => self.toggle_sidebar(window, cx),
-            SidebarEvent::Leave => self.focus_pane(window, cx),
+            SidebarEvent::Leave => {
+                self.uncover(window, cx);
+                self.focus_pane(window, cx);
+            }
             // Back at its default width, but leaving the pane its room as a
             // drag does.
             SidebarEvent::Resized => {
@@ -1560,6 +1579,7 @@ impl RhoApp {
     /// machine.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.close_limits(window, cx);
+        self.uncover(window, cx);
         let app = settings_view::AppState {
             machines: self.machines.clone(),
             rho_settings: self.rho_settings.clone(),
@@ -2308,7 +2328,7 @@ impl RhoApp {
                             let draft = draft.read(cx);
                             let stuck = Stuck {
                                 needs_rho: draft.needs_rho(),
-                                mode: draft.open_with(cx).mode,
+                                mode: draft.own_mode(cx),
                             };
                             (draft.cwd().machine.clone(), stuck)
                         };
@@ -2464,10 +2484,20 @@ impl RhoApp {
     /// stays where it is, unless it was in the sidebar's search or list,
     /// which collapsing hides: then it goes to the main pane.
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sidebar.read(cx).is_over() {
+            self.uncover(window, cx);
+            return;
+        }
         let had_keyboard = self.sidebar.read(cx).has_keyboard(window, cx);
         let collapsed = self.sidebar.update(cx, SidebarView::toggle_collapsed);
         if collapsed && had_keyboard {
             self.focus_pane(window, cx);
+        }
+        if self.sidebar.read(cx).is_over() {
+            if PanelLayout::is_over(cx) {
+                PanelLayout::toggle(cx);
+            }
+            window.focus(&self.over_focus, cx);
         }
         // The sidebar's width is laid out here.
         cx.notify();
@@ -2480,6 +2510,10 @@ impl RhoApp {
     /// when the user collapses it. It runs on every frame, so it changes the
     /// sidebar and the panel, which notifies, only when they change.
     fn fit_sides(&mut self, row: f32, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if Room::of(window) == Room::Page {
+            self.row = Some(row);
+            return;
+        }
         let narrowed = self.row.is_some_and(|last| row < last);
         // A side the window's resize pushes out or lets back is there at
         // once, as the resize moves everything; one that makes room for the
@@ -2530,6 +2564,8 @@ impl RhoApp {
     /// the sidebar's search, which finds sessions.
     fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let (None, Pane::Session(view)) = (&self.limits, &self.pane) {
+            let view = view.clone();
+            self.uncover(window, cx);
             view.update(cx, |view, cx| view.open_find(window, cx));
             return;
         }
@@ -2757,7 +2793,7 @@ impl RhoApp {
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             draft.update(cx, |draft, cx| {
-                draft.launch_failed("Reconnect and send again.".into(), cx);
+                draft.launch_failed("Reconnect and send again.".to_owned().into(), cx);
             });
             return;
         };
@@ -2805,7 +2841,7 @@ impl RhoApp {
                     }
                     Err(error) => Err(error),
                 };
-                Ok::<_, String>((id, dir, attached))
+                Ok::<_, OpenFailed>((id, dir, attached))
             }
             .await;
             let abandoned = this.update_in(cx, |this, window, cx| {
@@ -2838,8 +2874,7 @@ impl RhoApp {
                         })
                         .detach();
                         if let (Err(error), Some(draft)) = (attached, draft) {
-                            draft
-                                .update(cx, |draft, cx| draft.launch_failed(error.to_string(), cx));
+                            draft.update(cx, |draft, cx| draft.launch_failed(error.into(), cx));
                         }
                         Some(dir)
                     }
@@ -2917,10 +2952,7 @@ impl RhoApp {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => this.session_deleted(&id, window, cx),
                 Err(error) => {
-                    window.push_notification(
-                        Notification::error(error.to_string()).title("Couldn't delete the session"),
-                        cx,
-                    );
+                    failure::tell("Couldn't delete the session", error.to_string(), window, cx);
                     // Its view no longer follows it: follow it again.
                     this.reattach(&id, window, cx);
                 }
@@ -2949,10 +2981,7 @@ impl RhoApp {
             let result = daemon.rename_session(&id.id, &title).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
-                    window.push_notification(
-                        Notification::error(error.to_string()).title("Couldn't rename the session"),
-                        cx,
-                    );
+                    failure::tell("Couldn't rename the session", error.to_string(), window, cx);
                 }
                 this.refresh_sessions(&id.machine, cx);
             });
@@ -3035,8 +3064,7 @@ impl RhoApp {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
-                    window
-                        .push_notification(Notification::error(error.to_string()).title(title), cx);
+                    failure::tell(title, error.to_string(), window, cx);
                 }
                 this.refresh_sessions(&machine, cx);
             });
@@ -3056,10 +3084,7 @@ impl RhoApp {
         cx: &mut App,
     ) {
         let label = self.machines.read(cx).label(machine);
-        window.push_notification(
-            Notification::error(format!("Not connected to {label}")).title(title),
-            cx,
-        );
+        failure::tell(title, format!("Not connected to {label}"), window, cx);
     }
 
     /// Drops the open sessions `which` picks; the right panel closes the
@@ -3147,10 +3172,17 @@ impl RhoApp {
         }
     }
 
-    /// Shows `pane` in the main area and puts the keyboard in it.
+    /// Shows `pane` in the main area and puts the keyboard in it. Gone to
+    /// from a side over the page, that shuts, and the keyboard goes to no
+    /// field, as [`Self::uncover`] says.
     fn show(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let covered = self.is_covered(cx);
+        self.uncover(window, cx);
         self.limits = None;
         self.replace_pane(pane, window, cx);
+        if covered {
+            self.focus_pane_view(window, cx);
+        }
         self.sidebar.update(cx, SidebarView::restart_cursor);
     }
 
@@ -3241,8 +3273,8 @@ impl RhoApp {
     }
 
     /// Shows the requested tab of the session on screen, opening it if closed.
-    fn show_panel(&self, request: &PanelRequest, window: &Window, cx: &mut Context<'_, Self>) {
-        PanelLayout::show(cx);
+    fn show_panel(&self, request: &PanelRequest, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.reveal_panel(window, cx);
         self.panel
             .update(cx, |panel, cx| panel.show_request(request, window, cx));
     }
@@ -3254,15 +3286,27 @@ impl RhoApp {
         if self.limits.is_some() {
             return;
         }
-        if PanelLayout::get(cx) && self.panel.read(cx).has_keyboard(window, cx) {
-            self.focus_pane(window, cx);
+        if PanelLayout::is_over(cx) {
+            self.uncover(window, cx);
+            return;
         }
-        PanelLayout::toggle(cx);
+        if PanelLayout::get(cx) {
+            if self.panel.read(cx).has_keyboard(window, cx) {
+                self.focus_pane(window, cx);
+            }
+            PanelLayout::toggle(cx);
+        } else {
+            self.reveal_panel(window, cx);
+        }
     }
 
     /// The right panel shown or hidden: lays it out, and redraws the pane's
     /// title bar, which offers the toggle while it is hidden.
     fn panel_toggled(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        // One side at a time lies over the page.
+        if PanelLayout::is_over(cx) && self.sidebar.read(cx).is_over() {
+            self.sidebar.update(cx, SidebarView::toggle_collapsed);
+        }
         match &self.pane {
             Pane::Session(view) => view.update(cx, |_, cx| cx.notify()),
             Pane::Draft(view) => view.update(cx, |_, cx| cx.notify()),
@@ -3274,7 +3318,7 @@ impl RhoApp {
     /// Puts the keyboard in the main pane's composer, unless a dialog such
     /// as settings is open: it keeps the keyboard until it closes.
     fn focus_pane(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if window.has_active_dialog(cx) {
+        if window.has_active_dialog(cx) || self.keep_in_side(window, cx) {
             return;
         }
         if self.limits.is_some() {
@@ -3293,7 +3337,7 @@ impl RhoApp {
     /// so the app's shortcuts work and what is typed reaches nothing,
     /// unless a dialog is open.
     fn focus_pane_view(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if window.has_active_dialog(cx) {
+        if window.has_active_dialog(cx) || self.keep_in_side(window, cx) {
             return;
         }
         if self.limits.is_some() {
@@ -3608,10 +3652,8 @@ impl RhoApp {
     /// Opens session `id` as its row in the sidebar does, or says why not.
     fn go_to_session(&self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) {
-            let note =
-                Notification::error("It isn't in the session list: it may have been deleted.")
-                    .title("Couldn't open the session");
-            window.push_notification(note, cx);
+            let why = "It isn't in the session list: it may have been deleted.";
+            failure::tell("Couldn't open the session", why, window, cx);
         }
     }
 
@@ -3917,14 +3959,28 @@ impl RhoApp {
             (_, Some(onboarding)) => untitled(onboarding),
             (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
             (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
-            (Pane::Empty, _) => untitled(Self::render_no_session(cx).into_any_element()),
+            (Pane::Empty, _) => {
+                // The shut sidebar has no room to say it.
+                let shut = Room::of(window) == Room::Page && !self.is_covered(cx);
+                let trouble = shut.then(|| self.sidebar.read(cx).render_trouble_here(cx));
+                untitled(Self::render_no_session(trouble.flatten(), cx).into_any_element())
+            }
         }
     }
 
-    fn render_no_session(cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// The empty page, saying what is wrong with this machine's connection
+    /// if given.
+    fn render_no_session(
+        trouble: Option<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
         Empty::new()
             .h_full()
             .child(crate::brand::landscape(cx))
+            // As wide as the page at most, so a long reason wraps.
+            .children(
+                trouble.map(|trouble| div().w_full().max_w(rems(24.)).text_left().child(trouble)),
+            )
             .child(
                 EmptyContent::new().child(
                     Button::new("empty-new-session")
@@ -4152,11 +4208,59 @@ impl RhoApp {
                     this.terminal_shortcut(*shortcut, window, cx);
                 }),
             )
+            // Here, as GPUI tells only the focused element and those around it.
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                this.panel
+                    .update(cx, |panel, cx| panel.follow_modifiers(cx));
+            }))
+    }
+}
+
+impl RhoApp {
+    /// Has `line`, the row the page and its sides sit in, follow the drags
+    /// of the sides' edges.
+    fn follow_edges(line: Div, cx: &Context<'_, Self>) -> Div {
+        line
+            // A drag of the right panel's edge, wherever the pointer
+            // goes; the panel's width is its distance from the right.
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<ResizeRightPanel>, window, cx| {
+                    let rem = f32::from(window.rem_size());
+                    let bounds = event.bounds;
+                    let width = f32::from(bounds.right() - event.event.position.x) / rem;
+                    let row = f32::from(bounds.size.width) / rem;
+                    let sidebar = this.sidebar.read(cx).width(cx).0;
+                    PanelLayout::resize(width, row, sidebar, cx);
+                },
+            ))
+            .on_drop(|_: &ResizeRightPanel, _, cx| PanelLayout::save_width(cx))
+            // A drag of the open sidebar's edge: its width is the
+            // pointer's distance from the left, leaving the pane its
+            // room beside the right panel.
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ResizeSidebar>, window, cx| {
+                    let rem = f32::from(window.rem_size());
+                    let bounds = event.bounds;
+                    let width = f32::from(event.event.position.x - bounds.left()) / rem;
+                    let row = f32::from(bounds.size.width) / rem;
+                    let space = this.sidebar_room(row, cx);
+                    this.sidebar
+                        .update(cx, |sidebar, _| sidebar.resize(width, space));
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, _: &ResizeSidebar, _, cx| {
+                this.sidebar.read(cx).save_width();
+            }))
     }
 }
 
 impl Render for RhoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let fits = Room::of(window);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
+        PanelLayout::set_room(fits, cx);
         let root = self
             .action_root(cx)
             .relative()
@@ -4170,6 +4274,13 @@ impl Render for RhoApp {
         let root = self.cancel_restore_on_input(root, cx);
 
         if let Some(onboarding) = self.render_window_onboarding(window, cx) {
+            // It shows no side, nor the pane.
+            if self.is_covered(cx) {
+                self.uncover(window, cx);
+                if !window.has_active_dialog(cx) {
+                    window.focus(&self.focus_handle, cx);
+                }
+            }
             return root.child(onboarding).into_any_element();
         }
         let root = root
@@ -4192,6 +4303,7 @@ impl Render for RhoApp {
             })
             .when(self.has_prompt(cx), |root| {
                 root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
+                    this.uncover(window, cx);
                     this.focus_pane(window, cx);
                 }))
             });
@@ -4199,9 +4311,11 @@ impl Render for RhoApp {
         let rem = f32::from(window.rem_size());
         let row = f32::from(window.viewport_size().width) / rem;
         self.fit_sides(row, window, cx);
+        let root = self.shut_on_escape(root, cx);
         let main = match &self.limits {
             Some(limits) => {
-                self.render_limits(limits, row - self.sidebar.read(cx).width(cx).0, window, cx)
+                let beside = self.sidebar_beside(fits, cx);
+                self.render_limits(limits, row - beside.0, window, cx)
             }
             None => self.render_main(pane_style(), window, cx),
         };
@@ -4211,6 +4325,10 @@ impl Render for RhoApp {
             let sidebar = self.sidebar.read(cx);
             (sidebar.widths(cx), sidebar.openness())
         };
+        let open = match fits {
+            Room::Page => window_fit::over_width(over::SIDEBAR_MOST, window),
+            Room::Sides => open,
+        };
         let shown = openness.sample(heading, (rail, open), window, cx);
         // The panel fits beside the sidebar as it is drawn, so the two move
         // together and leave the pane its room.
@@ -4219,55 +4337,31 @@ impl Render for RhoApp {
         let sidebar = self.sidebar.clone().into();
         let sidebar = motion::column(sidebar, (rail, open), shown, Anchor::Start, edge);
         let (openness, heading) = PanelLayout::openness(cx);
-        let width = PanelLayout::width(row, sidebar_drawn.0, cx);
+        let width = match fits {
+            Room::Page => window_fit::over_width(over::PANEL_MOST, window),
+            Room::Sides => PanelLayout::width(row, sidebar_drawn.0, cx),
+        };
         let shown = openness.sample(heading, (rems(0.), width), window, cx);
         let panel = (self.limits.is_none() && shown.is_drawn()).then(|| {
             let edge = cx.theme().border;
             let panel = self.panel.clone().into();
             motion::column(panel, (rems(0.), width), shown, Anchor::End, edge)
         });
-        root.child(
-            h_flex()
-                .size_full()
-                .items_stretch()
-                // A drag of the right panel's edge, wherever the pointer
-                // goes; the panel's width is its distance from the right.
-                .on_drag_move(cx.listener(
-                    |this, event: &DragMoveEvent<ResizeRightPanel>, window, cx| {
-                        let rem = f32::from(window.rem_size());
-                        let bounds = event.bounds;
-                        let width = f32::from(bounds.right() - event.event.position.x) / rem;
-                        let row = f32::from(bounds.size.width) / rem;
-                        let sidebar = this.sidebar.read(cx).width(cx).0;
-                        PanelLayout::resize(width, row, sidebar, cx);
-                    },
-                ))
-                .on_drop(|_: &ResizeRightPanel, _, cx| PanelLayout::save_width(cx))
-                // A drag of the open sidebar's edge: its width is the
-                // pointer's distance from the left, leaving the pane its
-                // room beside the right panel.
-                .on_drag_move(cx.listener(
-                    |this, event: &DragMoveEvent<ResizeSidebar>, window, cx| {
-                        let rem = f32::from(window.rem_size());
-                        let bounds = event.bounds;
-                        let width = f32::from(event.event.position.x - bounds.left()) / rem;
-                        let row = f32::from(bounds.size.width) / rem;
-                        let space = this.sidebar_room(row, cx);
-                        this.sidebar
-                            .update(cx, |sidebar, _| sidebar.resize(width, space));
-                        cx.notify();
-                    },
-                ))
-                .on_drop(cx.listener(|this, _: &ResizeSidebar, _, cx| {
-                    this.sidebar.read(cx).save_width();
-                }))
+        let line = h_flex().size_full().items_stretch();
+        let line = match fits {
+            Room::Page => line
+                .child(div().flex_shrink_0().w(rail))
+                .child(main)
+                .children(self.render_over(sidebar, panel, cx)),
+            Room::Sides => Self::follow_edges(line, cx)
                 .child(sidebar)
                 .child(main)
                 .children(panel),
-        )
-        .children(window_chrome::drag_areas(cx))
-        .children(window_chrome::caption_buttons(window, cx))
-        .into_any_element()
+        };
+        root.child(line)
+            .children(window_chrome::drag_areas(cx))
+            .children(window_chrome::caption_buttons(window, cx))
+            .into_any_element()
     }
 }
 

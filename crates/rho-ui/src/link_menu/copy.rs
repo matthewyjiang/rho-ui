@@ -33,6 +33,7 @@ use gpui_kit::{
 use rho_ui_core::{Host, HostError};
 
 use crate::desktop::{self, Handed};
+use crate::failure;
 use crate::path_links::PathLinks;
 
 /// How long a copy goes before it shows how far along it is: a shorter one
@@ -167,10 +168,7 @@ pub(crate) fn open_copy(
             end_copy(&key, window, cx);
             match copied {
                 Ok(Copied::File) => desktop::hand(Handed::File(target), cx),
-                Ok(Copied::Gone) => window.push_notification(
-                    Notification::error(format!("{name} no longer exists.")),
-                    cx,
-                ),
+                Ok(Copied::Gone) => fail(&name, "It no longer exists.", window, cx),
                 Err(why) => fail(&name, why, window, cx),
             }
         });
@@ -245,8 +243,7 @@ fn remove_copies(folder: &Path) -> std::io::Result<()> {
 
 /// Says why `name` couldn't be copied.
 fn fail(name: &str, why: impl fmt::Display, window: &mut Window, cx: &mut App) {
-    let notice = Notification::error(why.to_string()).title(format!("Couldn't copy {name}"));
-    window.push_notification(notice, cx);
+    failure::tell(format!("Couldn't copy {name}"), why.to_string(), window, cx);
 }
 
 /// Forgets the copy keyed `key`, and its notice.

@@ -2,15 +2,13 @@
 title: Keyboard shortcuts
 ---
 
-On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the menu bar lists them, with <kbd>Cmd</kbd>+<kbd>H</kbd> to hide and <kbd>Cmd</kbd>+<kbd>M</kbd> to minimize. Tooltips show the shortcut for your platform.
+On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the menu bar lists them, with <kbd>Cmd</kbd>+<kbd>H</kbd> to hide and <kbd>Cmd</kbd>+<kbd>M</kbd> to minimize. A browser [keeps some](./browser#keyboard).
 
 ## App
 
-On desktop, type part of a command or panel tool in the palette, then use the arrows and <kbd>Enter</kbd>. <kbd>Escape</kbd> clears the search, then closes the palette.
-
 | Key | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette, on desktop. <kbd>Escape</kbd> clears its search, then closes it |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name. The arrows and <kbd>Enter</kbd> open one; <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key opens its menu |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt |
 | <kbd>Alt</kbd>+<kbd>Left</kbd>, or <kbd>Cmd</kbd>+<kbd>[</kbd> on macOS | Back from a child session |
@@ -70,5 +68,7 @@ The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ct
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Split down |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>W</kbd> | Close the pane |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+arrow | <kbd>Cmd</kbd>+<kbd>Alt</kbd>+arrow | Move to the pane that way |
+| <kbd>Shift</kbd>+<kbd>Page Up</kbd> / <kbd>Page Down</kbd> | The same | Scroll, except in a full-screen program |
+| <kbd>Ctrl</kbd>+click | <kbd>Cmd</kbd>+click | Open a web link |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | <kbd>Cmd</kbd>+<kbd>C</kbd> | Copy |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | <kbd>Cmd</kbd>+<kbd>V</kbd> | Paste |

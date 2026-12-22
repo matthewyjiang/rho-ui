@@ -110,7 +110,9 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
     });
     for child in ["sub-1", AGENTS_SESSION] {
         let status = card_of(&mut ui, child, "-status").expect("its card");
-        assert_eq!(ui.label(status).as_deref(), Some("Working"), "{child}");
+        ui.wait_until("its card to say it works", |window, _, _| {
+            label_of(window, status.clone()).as_deref() == Some("Working")
+        });
     }
     let link = linked_pr(
         "github.com",

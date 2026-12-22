@@ -10,6 +10,7 @@
 //! every install ended, after a countdown the user can stop.
 
 mod dialog;
+mod update_rho;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -25,17 +26,20 @@ use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
+use rho_ui_core::OfferState;
 use web_time::Instant;
 
 use crate::design::{space, IconLine, TOOL};
 use crate::{
-    app_update::{AppUpdate, OfferState},
+    app_update::AppUpdate,
     design::{OnIconLine as _, Pill as _},
     machines::{MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
 
 pub(crate) use dialog::{open, tasks};
+use update_rho::Remedy;
+pub(crate) use update_rho::{AppUpdates, UpdateRho};
 
 /// How long rho-ui counts down before it restarts into its own update, so
 /// the restart never comes as a surprise: the length the user chose on the
@@ -491,7 +495,7 @@ impl Updates {
                     RowState::Restarting
                 }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,
-                (_, Some(MachineStatus::Failed(_))) => {
+                (_, Some(MachineStatus::Offline(_) | MachineStatus::Failed(_))) => {
                     unreachable.push(Row {
                         item: Item::Rho(id.clone()),
                         from,
@@ -515,6 +519,47 @@ impl Updates {
         rows
     }
 
+    /// What updates Rho on `machine`: the dialog where its row offers an
+    /// update or follows one, its daemon where that updates Rho but can't
+    /// tell whether a newer one is out, else a command there.
+    fn remedy(&self, machine: &MachineId, cx: &App) -> Remedy {
+        let rows = self.rows(cx).into_iter();
+        let mut of_machine = rows.filter(|row| row.item == Item::Rho(machine.clone()));
+        match of_machine.next().map(|row| row.state) {
+            Some(
+                RowState::Available
+                | RowState::Installing
+                | RowState::Restarting
+                | RowState::Installed
+                | RowState::Waits { .. }
+                | RowState::Failed { .. }
+                | RowState::NotBack { .. }
+                | RowState::Older {
+                    fix: OlderFix::Update | OlderFix::Restart,
+                },
+            ) => Remedy::Dialog,
+            Some(RowState::Done | RowState::Newer) => Remedy::Nothing,
+            Some(
+                RowState::InTerminal { .. }
+                | RowState::Older {
+                    fix: OlderFix::ByHand,
+                }
+                | RowState::Unreachable,
+            )
+            | None => {
+                let installs = self.installs.read(cx);
+                let newest = installs.newest(machine);
+                let has_newest = newest.is_some() && newest == installs.installed(machine);
+                match installs.offer(machine, cx) {
+                    Some(Offer::InTerminal { command, .. }) => Remedy::ByHand(command),
+                    _ if has_newest || installs.checking(machine) => Remedy::Nothing,
+                    _ if installs.offers_daemon_update(machine, cx) => Remedy::Daemon,
+                    _ => Remedy::ByHand("rho update".into()),
+                }
+            }
+        }
+    }
+
     /// rho-ui's own row, while a newer rho-ui is out.
     fn app_row(&self, cx: &App) -> Option<Row> {
         let offer = self.app_update.read(cx).offer()?;
@@ -522,12 +567,14 @@ impl Updates {
             OfferState::Available => RowState::Available,
             OfferState::Installing => RowState::Installing,
             OfferState::Installed => RowState::Installed,
-            OfferState::Failed { why } => RowState::Failed { why: why.clone() },
+            OfferState::Failed { why } => RowState::Failed {
+                why: why.clone().into(),
+            },
         };
         Some(Row {
             item: Item::App,
             from: Some(env!("CARGO_PKG_VERSION").into()),
-            to: Some(offer.latest.clone()),
+            to: Some(offer.latest.clone().into()),
             state,
         })
     }
@@ -564,7 +611,7 @@ impl Updates {
             .filter(|id| installs.newest(id).and_then(below).is_some())
             .collect();
         Some(Together {
-            app: offer.latest.clone(),
+            app: offer.latest.clone().into(),
             needs,
             rho,
             short,
@@ -723,6 +770,13 @@ impl Updates {
             self.left_out.insert(item.clone());
         }
         cx.notify();
+    }
+
+    /// Puts `item` back in the next run, if it was left out.
+    fn include(&mut self, item: &Item, cx: &mut Context<'_, Self>) {
+        if self.left_out.remove(item) {
+            cx.notify();
+        }
     }
 
     /// Shows or hides what `item`'s failure said.

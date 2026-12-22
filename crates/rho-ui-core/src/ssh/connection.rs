@@ -310,13 +310,7 @@ impl Connection {
                     CONNECT_TIMEOUT.as_secs()
                 ))
             })??;
-        auth::sign_in(&mut handle, host, resolved, &identities)
-            .await
-            .map_err(|error| match error {
-                // The link failed under the sign-in.
-                DaemonError::Unreachable(why) if handle.is_closed() => DaemonError::Offline(why),
-                other => other,
-            })?;
+        auth::sign_in(&mut handle, host, resolved, &identities).await?;
         Ok(Self {
             host: host.to_owned(),
             handle,
@@ -456,7 +450,7 @@ impl Connection {
 
 /// Whether `error` is the link failing, which connecting again may get
 /// past, rather than the host refusing.
-fn is_link_failure(error: &russh::Error) -> bool {
+pub(super) fn is_link_failure(error: &russh::Error) -> bool {
     matches!(
         error,
         russh::Error::IO(_)

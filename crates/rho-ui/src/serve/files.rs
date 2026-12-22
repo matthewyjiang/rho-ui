@@ -1,6 +1,6 @@
 //! The page's files: the web build (`index.html` at `/`, its JS and wasm,
-//! and fonts), and at `/assets/` GPUI Kit's icons, which the page fetches
-//! as it draws each, from this binary's own.
+//! and fonts), and at `/assets/` the app's icons, from this binary's own,
+//! which a page of an earlier version fetches as it draws each.
 //!
 //! The browser keeps them, but asks about each on every load and reload
 //! (`Cache-Control: no-cache`) by its tag, a hash of its bytes: one that
@@ -111,7 +111,7 @@ const GUARDS: [(&str, &str); 3] = [
     ("x-content-type-options", "nosniff"),
 ];
 
-/// Serves `web`'s files, `index.html` for `/`, and Kit's icons at
+/// Serves `web`'s files, `index.html` for `/`, and the icons at
 /// `/assets/`. A path with a `..`, or any segment that names no plain file
 /// name, gets 404, so nothing outside the web build is served.
 pub(crate) fn serve(web: Web) -> MethodRouter {
@@ -133,7 +133,7 @@ async fn file(web: &Web, path: &str, headers: &HeaderMap) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let found = match relative.strip_prefix("assets/") {
-        Some(asset) => Assets::new("")
+        Some(asset) => Assets
             .load(asset)
             .ok()
             .flatten()

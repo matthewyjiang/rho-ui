@@ -10,9 +10,55 @@
 //! stays collapsed, and what they open in a window too narrow for it stays
 //! open until the window narrows again, or until the window would keep it
 //! open anyway, as when they close the other side.
+//!
+//! In a narrow window ([`Room::Page`]), a phone's, none of this applies: both
+//! sides are shut, and one the user opens lies over the page. That is kept
+//! apart from what they chose in a wider window, and never saved.
 
-use crate::motion::Pace;
+use gpui_kit::{px, rems, Pixels, Rems, Window};
+
+use crate::motion::{Pace, Toward};
 use crate::right_panel::MIN_PANE_REMS;
+
+/// The narrowest the desktop's window goes, unless a tiling desktop makes it
+/// narrower; a browser's goes to a phone's.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a window's size is the platform's, in pixels"
+)]
+pub(crate) const DESKTOP_LEAST: Pixels = px(720.);
+
+/// What a side over the page leaves of it, to press to shut the side.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a finger's width doesn't follow the UI scale"
+)]
+const BESIDE: Pixels = px(48.);
+
+/// What a window has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// The page, and the sides beside it as far as they fit.
+    Sides,
+    /// The page alone: a narrow window's, where a side lies over it.
+    Page,
+}
+
+impl Room {
+    pub(crate) fn of(window: &Window) -> Self {
+        if window.viewport_size().width < DESKTOP_LEAST {
+            Self::Page
+        } else {
+            Self::Sides
+        }
+    }
+}
+
+/// How wide a side lies over the page: all but [`BESIDE`], up to `most` rems.
+pub(crate) fn over_width(most: f32, window: &Window) -> Rems {
+    let room = window.viewport_size().width - BESIDE;
+    rems((room / window.rem_size()).min(most))
+}
 
 /// What the user chose of a side, as the window sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,11 +170,51 @@ pub(crate) struct Squeeze {
     held: bool,
     /// How the side's last opening or shutting plays.
     pace: Pace,
+    /// In a narrow window, whether the side lies open over the page.
+    over: Option<Toward>,
 }
 
 impl Squeeze {
-    pub(crate) fn push(self) -> Push {
-        self.push
+    /// Whether the side, which the user `left` open or shut, shows.
+    pub(crate) fn shows(self, left: Toward) -> bool {
+        let toward = match (self.over, self.push) {
+            (Some(over), _) => over,
+            (None, Push::Kept) => left,
+            (None, Push::Pushed) => Toward::Shut,
+        };
+        toward == Toward::Open
+    }
+
+    pub(crate) fn is_narrow(self) -> bool {
+        self.over.is_some()
+    }
+
+    /// Whether the side lies open over the page.
+    pub(crate) fn is_over(self) -> bool {
+        self.over == Some(Toward::Open)
+    }
+
+    /// The window has `room`: one that became narrow shuts the side, and one
+    /// wide again puts it back as the user left it. Returns whether either
+    /// happened.
+    pub(crate) fn set_room(&mut self, room: Room) -> bool {
+        let changed = self.is_narrow() != (room == Room::Page);
+        if changed {
+            self.over = (room == Room::Page).then_some(Toward::Shut);
+            self.held = false;
+            self.pace = Pace::Jumps;
+        }
+        changed
+    }
+
+    /// Opens or shuts the side over the page, in a narrow window; returns
+    /// false in a wider one, where it is the user's choice to save.
+    pub(crate) fn turn_over(&mut self, toward: Toward) -> bool {
+        if self.is_narrow() {
+            self.over = Some(toward);
+            self.pace = Pace::Moves;
+        }
+        self.is_narrow()
     }
 
     /// How the side's last opening or shutting plays: a move the user made,
@@ -168,7 +254,7 @@ impl Squeeze {
         *self = Self {
             push: Push::Kept,
             held: true,
-            pace: Pace::Moves,
+            ..Self::default()
         };
     }
 

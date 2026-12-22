@@ -49,6 +49,7 @@ use gpui_kit::component::{
     list::ListItem,
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
     ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -65,6 +66,8 @@ use crate::design::ghost_on_secondary;
 use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
+    machines::MachineId,
+    updates::UpdateRho,
     usage::UsageRing,
 };
 
@@ -1119,6 +1122,8 @@ pub(crate) struct Composer {
     usage: Option<UsageRing>,
     /// Why the last send left the message here, while that holds.
     refused: Option<&'static str>,
+    /// See [`Self::on_machine`].
+    machine: Option<MachineId>,
     on_send: Handler,
     on_stop: Handler,
 }
@@ -1138,6 +1143,7 @@ impl Composer {
             status: None,
             usage: None,
             refused: None,
+            machine: None,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
         }
@@ -1163,6 +1169,13 @@ impl Composer {
 
     pub(crate) fn usage(mut self, usage: Option<UsageRing>) -> Self {
         self.usage = usage;
+        self
+    }
+
+    /// The machine its message goes to, whose Rho may need an update to
+    /// take it.
+    pub(crate) fn on_machine(mut self, machine: &MachineId) -> Self {
+        self.machine = Some(machine.clone());
         self
     }
 
@@ -1322,7 +1335,14 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let delivery = (composer.delivery.clone()).or_else(|| composer.update_warning());
+        let outdated = match composer.delivery {
+            Some(_) => None,
+            None => composer.update_warning(),
+        };
+        let update = (self.machine.as_ref())
+            .filter(|_| outdated.is_some())
+            .map(|machine| UpdateRho::new("composer", machine));
+        let delivery = composer.delivery.clone().or(outdated);
         if let (None, Some(why)) = (&delivery, self.refused) {
             let why = alert(why.into());
             return Some(div().id("composer-refusal").test_support().child(why));
@@ -1331,7 +1351,8 @@ impl Composer {
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(
-            div()
+            v_flex()
+                .gap(space::PART)
                 .id("composer-refusal")
                 .test_support()
                 .child(alert(why).on_close(move |_, _, cx| {
@@ -1343,7 +1364,8 @@ impl Composer {
                         }
                         cx.notify();
                     });
-                })),
+                }))
+                .children(update.map(|update| h_flex().justify_end().child(update))),
         )
     }
 
@@ -1366,6 +1388,18 @@ impl Composer {
                 if !action.shift && !action.secondary {
                     offer_key(&enter, MenuKey::Enter, window, cx);
                 }
+            })
+            .map(|text_box| {
+                #[cfg(target_family = "wasm")]
+                let text_box = text_box.on_action({
+                    let state = self.state.clone();
+                    move |pasted: &crate::web::Pasted, _, cx| {
+                        if !off {
+                            state.update(cx, |state, cx| state.paste(&pasted.0, cx));
+                        }
+                    }
+                });
+                text_box
             })
             .on_action(move |_: &Backspace, _, cx| {
                 if !backspace.update(cx, ComposerState::remove_last) {

@@ -471,10 +471,8 @@ pub(super) fn message(
                 .child(title.into()),
         )
         .children(detail.map(|detail| {
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .justify_center()
+            div()
+                .w_full()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(detail)

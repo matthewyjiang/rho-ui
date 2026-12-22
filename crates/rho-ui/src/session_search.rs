@@ -5,7 +5,8 @@
 //! that match ([`crate::session_view::SessionView::find_at`]).
 //!
 //! Each machine answers apart, so a slow one holds back only its own rows;
-//! one that can't search says why under the list.
+//! one that can't search says why under the list, and so does one that
+//! wasn't connected as the palette opened, which it leaves out.
 
 use std::{ops::Range, path::PathBuf, time::Duration};
 
@@ -27,7 +28,7 @@ use rho_ui_core::{Daemon, ExcerptRole, Kind, Location, SearchHit, SearchPage};
 use crate::{
     machines::{MachineId, MachineTag, Machines, Place, SessionKey},
     session_list::UNTITLED,
-    time,
+    time, words,
     workspaces::Workspaces,
 };
 
@@ -87,6 +88,8 @@ struct Machine {
 pub(crate) struct SessionSearch {
     state: Entity<CommandState>,
     machines: Vec<Machine>,
+    /// The machines that weren't connected as the palette opened.
+    skipped: Vec<MachineId>,
     labels: Entity<Machines>,
     workspaces: Entity<Workspaces>,
     /// The query the results are for.
@@ -120,6 +123,13 @@ pub(crate) fn open(
     if window.has_active_dialog(cx) {
         return None;
     }
+    let skipped = labels
+        .read(cx)
+        .iter()
+        .map(|machine| &machine.id)
+        .filter(|id| !machines.iter().any(|(searched, _)| searched == *id))
+        .cloned()
+        .collect();
     let machines = machines
         .into_iter()
         .map(|(id, daemon)| Machine {
@@ -131,6 +141,7 @@ pub(crate) fn open(
     let view = cx.new(|cx| SessionSearch {
         state: cx.new(|cx| CommandState::new(window, cx)),
         machines,
+        skipped,
         labels,
         _workspaces: cx.observe(&workspaces, |_, _, cx| cx.notify()),
         workspaces,
@@ -296,6 +307,27 @@ impl SessionSearch {
             query: self.query.clone(),
             at: hit.excerpts.first().and_then(|excerpt| excerpt.at.clone()),
         });
+    }
+
+    /// Names the machines left out, once a query is typed; `None` when
+    /// every machine was searched, or none was, which the list says.
+    fn skipped_note(&self, cx: &App) -> Option<SharedString> {
+        if self.query.is_empty() || self.skipped.is_empty() || self.machines.is_empty() {
+            return None;
+        }
+        let labels = self.labels.read(cx);
+        let names: Vec<SharedString> = self.skipped.iter().map(|id| labels.label(id)).collect();
+        let (were, they) = match names.len() {
+            1 => ("wasn't", "it wasn't"),
+            _ => ("weren't", "they weren't"),
+        };
+        Some(
+            format!(
+                "{} {were} connected, so {they} searched",
+                words::listed(&names)
+            )
+            .into(),
+        )
     }
 
     /// One line under the list for each machine that couldn't search, is
@@ -487,6 +519,8 @@ impl Render for SessionSearch {
         }
         let items: Vec<CommandItem> = (0..self.rows.len()).map(|row| self.item(row, cx)).collect();
         let notes = self.notes(cx);
+        let skipped = self.skipped_note(cx);
+        let none_connected = self.machines.is_empty();
         let typed = !self.query.is_empty();
         let query = self.query.clone();
         // Weak: Kit's state keeps these callbacks, and this view keeps it.
@@ -498,16 +532,26 @@ impl Render for SessionSearch {
             .max_h(gpui_kit::rems(28.))
             .items(items)
             .empty(move |_, _, cx| {
-                if !typed {
-                    return div();
-                }
-                div()
+                let line = div()
                     .p_4()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("No sessions matching “{query}”"))
+                    .text_color(cx.theme().muted_foreground);
+                if none_connected {
+                    let why = "No machine was connected, so nothing was searched";
+                    line.child(
+                        div()
+                            .id("search-none-connected")
+                            .test_support()
+                            .aria_label(why)
+                            .child(why),
+                    )
+                } else if typed {
+                    line.child(format!("No sessions matching “{query}”"))
+                } else {
+                    div()
+                }
             })
-            .when(!notes.is_empty(), |command| {
+            .when(!notes.is_empty() || skipped.is_some(), |command| {
                 command.footer(move |_, _, cx| {
                     let theme = cx.theme();
                     v_flex()
@@ -521,6 +565,14 @@ impl Render for SessionSearch {
                                 SearchNote::Info(text) => (theme.muted_foreground, text),
                             };
                             div().text_color(color).child(text.clone())
+                        }))
+                        .children(skipped.clone().map(|skipped| {
+                            div()
+                                .id("search-skipped")
+                                .test_support()
+                                .aria_label(skipped.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(skipped)
                         }))
                 })
             })

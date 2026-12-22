@@ -46,6 +46,7 @@ use rho_protocol::{
 use tokio::sync::oneshot;
 
 use super::{
+    runtime_options::{mode_label, mode_labels, mode_refusal},
     runtimes::{agent_modes, model_runtime},
     FakeDaemon, FakeSession, Turn, COMPACTED,
 };
@@ -268,20 +269,13 @@ impl FakeSession {
         {
             return None;
         }
-        let name =
-            |mode: WireMode| PermissionMode::from_wire(mode).map_or("?", PermissionMode::label);
-        let takes: Vec<&str> = available.iter().map(|&mode| name(mode)).collect();
         let runtime_name = Runtime::from_wire(runtime).map_or("it", Runtime::name);
         let message = format!(
             "could not switch to {runtime_name}: it can't run {} or any stricter mode; it takes {}",
-            name(mode),
-            takes.join(", ")
+            mode_label(mode),
+            mode_labels(&available, ", ")
         );
-        let data = rho_protocol::PermissionModeUnsupported::new(runtime, mode, available);
-        Some(
-            RpcError::new(ErrorCode::PermissionModeUnsupported, message)
-                .with_data(serde_json::to_value(data).expect("a mode refusal is JSON")),
-        )
+        Some(mode_refusal(runtime, mode, available, message))
     }
 
     /// Completes handoff `compaction`, of `handoff`: the handoff again with

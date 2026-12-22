@@ -36,7 +36,10 @@ use super::{
     message, message_with_action, RefreshAt,
 };
 use crate::design::{space, IconLine};
-use crate::{design::OnIconLine as _, folders::NoHost, machines::Place, workspaces::Workspaces};
+use crate::{
+    design::OnIconLine as _, folders::NoHost, live_diff::LiveDiff, machines::Place,
+    workspaces::Workspaces,
+};
 
 /// The most of the patch the surface parses and shows, in bytes; past it,
 /// the whole files that fit, and the summary says where it stopped.
@@ -295,12 +298,13 @@ impl DiffSurface {
                     .min_h_0()
                     // Runs before the headers inside are placed.
                     .on_prepaint(move |_, _, _| *forget.borrow_mut() = None)
-                    .child(
+                    .child(LiveDiff::new(
+                        &self.state,
                         Diff::new(&self.state)
                             .soft_wrap(true)
                             .render_header(move |file, _, cx| file_header(file, &headers, cx))
                             .size_full(),
-                    ),
+                    )),
             )
             .into_any_element()
     }
