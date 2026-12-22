@@ -101,6 +101,9 @@ pub struct StateSnapshot {
     /// The page's number, to come back with. A server from before that
     /// gives none, and answers no write.
     pub page: Option<u64>,
+    /// As in [`StateNews::HookTrust`].
+    #[serde(default)]
+    pub trust_offs: u64,
 }
 
 /// A custom theme file: a `.json` file in the `themes` folder beside the
@@ -155,6 +158,10 @@ pub enum StateWrite {
         /// it again undoes nothing changed since.
         #[serde(default)]
         number: u64,
+        /// The `trust_offs` the page last heard when it made the change. If
+        /// the server's differs, it turns no trust on.
+        #[serde(default)]
+        trust_offs: u64,
     },
 }
 
@@ -173,12 +180,16 @@ pub enum StateNews {
         text: String,
     },
     /// Which machines' Rho trusts projects' hooks by the settings file, on
-    /// each look at it while any does, once when none does any more, and
-    /// after each write of the settings. A page that hears
-    /// nothing for a while trusts none, as someone may have turned it off.
+    /// each look at it while any does, once when some no longer does, and
+    /// after each write of the settings. A page that hears nothing for a
+    /// while trusts none, as someone may have turned it off.
     HookTrust {
         /// The file's lines that say so
         /// ([`super::settings::trust_lines`]).
         lines: String,
+        /// How often anyone but the page turned some of it off, as far as
+        /// the server saw.
+        #[serde(default)]
+        trust_offs: u64,
     },
 }

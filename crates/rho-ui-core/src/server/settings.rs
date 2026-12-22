@@ -106,8 +106,8 @@ fn machines<'a>(lines: &HashMap<&'a str, &'a str>) -> HashSet<&'a str> {
 }
 
 /// `was` as if it had what `now` turned on of the guarded setting, so that
-/// [`with_changes`] doesn't: for a change that didn't save at once, as a
-/// person may have turned it off elsewhere by the time it does.
+/// [`with_changes`] doesn't: for a change that comes late, as a person may
+/// have turned it off elsewhere since.
 pub fn without_late_trust(was: &str, now: &str) -> String {
     let old = by_key(was);
     let late = now
@@ -146,6 +146,13 @@ pub fn trust_lines(text: &str) -> String {
         .collect()
 }
 
+/// Whether `now` lacks some of the guarded setting that `before` has.
+pub fn turns_trust_off(before: &str, now: &str) -> bool {
+    let (before, now) = (by_key(before), by_key(now));
+    let mut given = before.iter().filter(|(key, _)| key.ends_with(TRUST));
+    given.any(|(key, line)| now.get(key) != Some(line))
+}
+
 /// `text` without the guarded setting, where a page or its server is from
 /// before 0.27 and `text` is written over the whole file, whatever was
 /// turned off there meanwhile.
@@ -156,7 +163,7 @@ pub fn without_trust(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{with_changes, without_late_trust};
+    use super::{turns_trust_off, with_changes, without_late_trust};
 
     /// As an app that knows every setting writes them, with one machine.
     const LOADED: &str =
@@ -266,6 +273,14 @@ mod tests {
             with_changes(&trusted, &trusted, &trusted.replace("//a", "//c")),
             trusted.replace("//a", "//c")
         );
+    }
+
+    /// Of lines with one key only the last counts, as everywhere.
+    #[test]
+    fn trust_is_turned_off_only_by_the_line_that_counts() {
+        let twice = "local.trust_project_hooks = false\nlocal.trust_project_hooks = true\n";
+        assert!(!turns_trust_off(twice, twice));
+        assert!(turns_trust_off(twice, "ui_scale = 100\n"));
     }
 
     #[test]
