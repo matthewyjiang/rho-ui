@@ -36,7 +36,7 @@ For [guest links](https://matthewyjiang.github.io/rho-ui/guide/guest-links), ins
 
 ## Development
 
-Build and run it from a checkout with Rust and Zig at the versions `mise.toml` pins (`mise install`), and on Linux the system packages in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):
+Build and run it from a checkout with Rust and Zig at the versions `mise.toml` pins (`mise install`), and the build tools and system packages for your OS in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):
 
 ```bash
 cargo run -p rho-ui -- [DIR] [--rho PROGRAM]
