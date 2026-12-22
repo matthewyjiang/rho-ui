@@ -161,7 +161,7 @@ impl SessionView {
         }
         self.error = None;
         let key = PromptKey::generate();
-        self.outgoing = Some(Outgoing::Waiting { prompt, key });
+        self.outgoing = Some(Outgoing::waiting(prompt, key, cx));
         cx.emit(SessionEvent::FollowAgain);
         self.after_change(window, cx);
     }

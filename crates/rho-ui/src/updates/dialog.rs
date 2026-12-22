@@ -532,9 +532,9 @@ impl UpdatesDialog {
         move |_, _, cx| machines::ask(&machines, action.clone(), cx)
     }
 
-    /// Retry: connects to `machine` again.
+    /// Reconnect: connects to `machine` again.
     fn retry(&self, machine: &MachineId, id: &str) -> Button {
-        row_button("connect", id, "Retry")
+        row_button("connect", id, "Reconnect")
             .outline()
             .icon(Lucide::RotateCw)
             .on_click(self.on_daemon(DaemonAction::Connect(machine.clone())))

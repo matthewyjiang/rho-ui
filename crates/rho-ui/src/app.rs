@@ -101,7 +101,7 @@ use crate::{
         PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface, TerminalShortcut,
         MIN_PANE_REMS,
     },
-    session_list::DraftRow,
+    session_list::{DraftRow, LiveSession},
     session_search::{self, OpenHit},
     session_view::{Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
@@ -3210,6 +3210,24 @@ impl RhoApp {
         self.select_saved(id, cwd, (title, kind), Selection::Explicit, window, cx);
     }
 
+    /// Opens the saved session `view` shows again, after it failed to open.
+    fn open_again(
+        &mut self,
+        view: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let LiveSession {
+            id,
+            cwd,
+            title,
+            kind,
+            ..
+        } = view.read(cx).live();
+        let kind = kind.unwrap_or(Kind::Session);
+        self.open_session(id, cwd, title.map(SharedString::from), kind, window, cx);
+    }
+
     fn select_saved(
         &mut self,
         id: SessionKey,
@@ -3223,6 +3241,13 @@ impl RhoApp {
             // A click on a session that couldn't be opened tries again, with
             // what was typed in its closed composer.
             Some(open) if open.restored_from.is_none() && open.view.read(cx).failed_to_attach() => {
+                // Without a connection it keeps what was typed.
+                if self.ready(&id.machine).is_none() {
+                    let view = open.view.clone();
+                    self.show(Pane::Session(view), window, cx);
+                    self.not_connected(&id.machine, "Couldn't open the session", window, cx);
+                    return;
+                }
                 let typed = open
                     .view
                     .update(cx, |view, cx| view.take_message(window, cx));
@@ -3521,6 +3546,7 @@ impl RhoApp {
                     let id = view.read(cx).key();
                     this.reattach(&id, window, cx);
                 }
+                SessionEvent::OpenAgain => this.open_again(view, window, cx),
                 // And so the panel shows this session's tabs.
                 SessionEvent::Panel(request) => this.show_panel(request, window, cx),
                 SessionEvent::SideChat(prompt) => {

@@ -376,10 +376,17 @@ impl SessionView {
         });
     }
 
-    pub(super) fn render_upload(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
-        let upload = self.upload()?;
-        let Phase::Preparing { progress, .. } = &upload.phase else {
-            return None;
+    /// The message `upload` sends, and how far it is; `None` once it is
+    /// back in the composer, its delivery unconfirmed.
+    pub(super) fn uploading<'a>(
+        &self,
+        upload: &'a Upload,
+        cx: &App,
+    ) -> Option<(&'a Prompt, SharedString)> {
+        let progress = match &upload.phase {
+            Phase::Preparing { progress, .. } => progress,
+            Phase::Sending { .. } => return Some((&upload.original, "Sending…".into())),
+            Phase::Unconfirmed(_) => return None,
         };
         let count = paths(&upload.original).count();
         let name = paths(&upload.original).nth(usize::try_from(progress.file).ok()?)?;
@@ -389,30 +396,13 @@ impl SessionView {
         } else {
             String::new()
         };
-        let text = format!("{position}Uploading {name} to {target}…");
-        Some(
-            h_flex()
-                .id("upload")
-                .test_support()
-                .aria_label(format!("{text} {} bytes", progress.acknowledged))
-                .gap(space::SIBLING)
-                .px_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().xsmall())
-                .child(div().flex_1().min_w_0().truncate().child(text))
-                .child(
-                    Button::new("cancel-upload")
-                        .ghost()
-                        .with_size(TOOL)
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.preparing() {
-                                this.finish_upload(Err(RemoteSendError::Cancelled), window, cx);
-                            }
-                        })),
-                )
-                .into_any_element(),
-        )
+        let why = format!("{position}Uploading {name} to {target}…");
+        Some((&upload.original, why.into()))
+    }
+
+    /// Stops an upload that is still being prepared; its message goes back
+    /// in the composer.
+    pub(super) fn cancel_upload(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.finish_upload(Err(RemoteSendError::Cancelled), window, cx);
     }
 }

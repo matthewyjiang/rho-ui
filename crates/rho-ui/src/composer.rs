@@ -445,6 +445,16 @@ impl ComposerState {
         cx.notify();
     }
 
+    /// Whether the composer says its send was refused for `why`.
+    pub(crate) fn refuses_with(&self, why: &str) -> bool {
+        self.refusal.as_deref() == Some(why)
+    }
+
+    pub(crate) fn drop_refusal(&mut self, cx: &mut Context<'_, Self>) {
+        self.refusal = None;
+        cx.notify();
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
         self.delivery =
@@ -957,6 +967,9 @@ pub(crate) enum ComposerMode {
     /// The session's history is still loading: the box takes typing, and
     /// Send is off, saying why, until it is all in.
     Loading,
+    /// No connection follows the session, nor will by itself: the box takes
+    /// typing, and Send is off, for the reason it holds.
+    Unconnected(&'static str),
     /// The session takes no more turns, for the reason it holds, as one
     /// whose runtime lost its conversation or that couldn't be opened: the
     /// box and Send are disabled, and Send says why.
@@ -973,7 +986,7 @@ impl ComposerMode {
     fn send_refusal(self) -> Option<&'static str> {
         match self {
             ComposerMode::Loading => Some("Loading session…"),
-            ComposerMode::Closed(why) => Some(why),
+            ComposerMode::Unconnected(why) | ComposerMode::Closed(why) => Some(why),
             _ => None,
         }
     }

@@ -2080,10 +2080,10 @@ impl SidebarView {
             .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))
     }
 
-    /// Retry, which connects to `machine` again.
+    /// Reconnect, which connects to `machine` again.
     fn retry_button(&self, machine: &MachineId) -> Button {
         let action = DaemonAction::Connect(machine.clone());
-        self.daemon_button(machine, "retry", "Retry", Lucide::RotateCw, action)
+        self.daemon_button(machine, "retry", "Reconnect", Lucide::RotateCw, action)
     }
 
     /// "mac is asleep since 01:12", with Retry: in place of the error of a

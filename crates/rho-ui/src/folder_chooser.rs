@@ -1038,7 +1038,7 @@ impl FolderChooser {
         let (verb, icon) = if matches!(status, Some(MachineStatus::Stopped)) {
             ("Start", Lucide::Play)
         } else {
-            ("Retry", Lucide::RotateCw)
+            ("Reconnect", Lucide::RotateCw)
         };
         let entity = self.machines.clone();
         let action = DaemonAction::Connect(self.machine.clone());

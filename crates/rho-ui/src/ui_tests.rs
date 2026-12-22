@@ -161,6 +161,7 @@ mod tool_steps;
 mod turn_endings;
 mod updates;
 mod uploads;
+mod waiting;
 mod worked_for;
 mod worktree_project;
 
