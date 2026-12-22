@@ -169,6 +169,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod turn_endings;
+mod unsent;
 mod updates;
 mod uploads;
 mod waiting;

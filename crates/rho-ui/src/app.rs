@@ -75,6 +75,7 @@ mod restore;
 mod server_notice;
 mod side_chat;
 mod unsaved;
+mod unsent;
 
 use attention::Attention;
 
@@ -85,7 +86,7 @@ use crate::{
     cloning,
     composer::ComposerState,
     configured::Configured,
-    draft::{DraftEvent, DraftSettings, DraftView, OpenFailed},
+    draft::{DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
     failure,
     forge::Forges,
     kinetic::Kinetic,
@@ -112,6 +113,7 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view,
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    unsent::DraftId,
     updates::{AppUpdates, Updates},
     window_chrome,
     window_fit::{self, Push, Room},
@@ -481,6 +483,8 @@ enum Pane {
 /// A new session before its first message, with the subscriptions that
 /// answer its requests and keep its sidebar row in step.
 struct OpenDraft {
+    /// Names it across runs.
+    id: DraftId,
     view: Entity<DraftView>,
     standing: Standing,
     _subscriptions: [Subscription; 2],
@@ -518,12 +522,15 @@ struct OpenSession {
     /// A restored conversation stays on the same daemon even after the
     /// user joins: a lost prompt acknowledgement can lead to a retry.
     restored_from: Option<rho_ui_core::DaemonId>,
+    /// The draft it started from, which its first message is kept as until
+    /// the daemon takes it: a session without one isn't saved.
+    draft: Option<(DraftId, SavedDraft)>,
     view: Entity<SessionView>,
     /// The detach of a session the app let go (see
     /// [`RhoApp::sync_following`]). Following it again waits for it, so the
     /// daemon can't take the attach first and then end it.
     let_go: Option<Task<()>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 struct FollowAttempt {
@@ -600,6 +607,8 @@ pub(crate) struct RhoApp {
     /// left last at the end, and those whose discard can be undone. An
     /// empty draft goes once it is left.
     drafts: Vec<OpenDraft>,
+    /// What is typed in the drafts and sessions, kept across runs.
+    unsent: unsent::Saving,
     pane: Pane,
     limits: Option<limits::Limits>,
     /// A Restart or Stop waits for the daemon's status before it asks;
@@ -730,6 +739,7 @@ impl RhoApp {
             row: None,
             sessions: Vec::new(),
             drafts: Vec::new(),
+            unsent: unsent::Saving::default(),
             pane: Pane::Empty,
             limits: None,
             asking: false,
@@ -749,11 +759,18 @@ impl RhoApp {
         };
         Self::answer_notifications(window, cx);
         app.sync_machines(window, cx);
+        app.resume(window, cx);
+        app
+    }
+
+    /// Takes up what earlier runs left: the unsent messages, and the
+    /// session last on screen.
+    fn resume(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.keep_unsent(window, cx);
         #[cfg(not(target_family = "wasm"))]
         {
-            app.restore = restore::Pending::load(&app, window, cx);
+            self.restore = restore::Pending::load(self, window, cx);
         }
-        app
     }
 
     /// Connects to a machine whose rho was installed or updated.
@@ -831,6 +848,7 @@ impl RhoApp {
             });
             self.forget_sessions(&gone.machine, window, cx);
             self.drop_drafts(&gone.machine, window, cx);
+            self.forget_unsent_on(&gone.machine);
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.remove_machine(&gone.machine, cx));
             settings_view::Places::forget(&gone.machine, cx);
@@ -1356,6 +1374,8 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.save_unsent(cx);
+        let untaken = self.untaken_on(machine, cx);
         #[cfg(not(target_family = "wasm"))]
         self.retire_restored(machine, None, window, cx);
         let shown = match &self.pane {
@@ -1366,28 +1386,51 @@ impl RhoApp {
             self.replace_pane(Pane::Empty, window, cx);
         }
         #[cfg(not(target_family = "wasm"))]
-        {
-            let affected: Vec<_> = self
-                .sessions
-                .iter()
-                .filter(|open| &open.id.machine == machine)
-                .map(|open| open.view.clone())
-                .collect();
-            // Interrupt forks first: an unsent opening question goes back
-            // to its parent, which must still be there to receive it.
-            self.set_link(machine, &Link::Lost, window, cx);
-            for view in affected {
-                if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
-                    self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
-                }
-            }
-        }
+        let moved = self.move_uploads(machine, window, cx);
+        #[cfg(target_family = "wasm")]
+        let moved: Vec<SessionKey> = Vec::new();
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
+        // Once dropped: a save while a session is open keeps its message.
+        for id in &moved {
+            self.forget_unsent(id);
+        }
+        for (_, kept) in untaken.into_iter().filter(|(id, _)| !moved.contains(id)) {
+            self.list_kept(kept, window, cx);
+        }
+        self.sync_drafts(cx);
         if let Some(connection) = self.connection_mut(machine) {
             connection.jobs = None;
         }
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.clear_live(machine, cx));
+    }
+
+    /// Moves each message with files here, unsent in a session on
+    /// `machine`, to a draft on this one. Returns the sessions it left.
+    #[cfg(not(target_family = "wasm"))]
+    fn move_uploads(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<SessionKey> {
+        let affected: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|open| &open.id.machine == machine)
+            .map(|open| open.view.clone())
+            .collect();
+        // Interrupt forks first: an unsent opening question goes back
+        // to its parent, which must still be there to receive it.
+        self.set_link(machine, &Link::Lost, window, cx);
+        let mut moved = Vec::new();
+        for view in affected {
+            if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
+                moved.push(view.read(cx).key());
+                self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
+            }
+        }
+        moved
     }
 
     /// The session `id`, if it was opened in this run.
@@ -1992,6 +2035,7 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.forget_session(id, window, cx);
+        self.forget_unsent(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
         self.refresh_sessions(&id.machine, cx);
@@ -2030,6 +2074,7 @@ impl RhoApp {
                 let read = this.next_sessions_read(&id);
                 let error = match result {
                     Ok(listing) => {
+                        this.listed_for_unsent(&id, &listing, cx);
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.set_saved(&id, listing, cx));
                         None
@@ -2350,6 +2395,7 @@ impl RhoApp {
             cx.observe(&view, |this, _, cx| this.sync_drafts(cx)),
         ];
         self.drafts.push(OpenDraft {
+            id: DraftId::generate(),
             view: view.clone(),
             standing: Standing::New,
             _subscriptions: subscriptions,
@@ -2380,6 +2426,8 @@ impl RhoApp {
         });
         self.leave_draft(&view, cx);
         self.sync_drafts(cx);
+        // Before its old owner's copy goes.
+        self.save_unsent(cx);
         view
     }
 
@@ -2414,7 +2462,8 @@ impl RhoApp {
 
     /// Lists the drafts left with a message in the sidebar, the one left
     /// last on top.
-    fn sync_drafts(&self, cx: &mut Context<'_, Self>) {
+    fn sync_drafts(&mut self, cx: &mut Context<'_, Self>) {
+        self.note_unsent(cx);
         let shown = match &self.pane {
             Pane::Draft(view) => Some(view.entity_id()),
             Pane::Empty | Pane::Session(_) => None,
@@ -2640,13 +2689,17 @@ impl RhoApp {
     /// attach always have somewhere to go. While its machine connects, the
     /// draft waits, and [`Self::connected`] opens it. While rho's settings
     /// are read there, it waits too where an agent is remembered: they say
-    /// whether the session starts on it.
+    /// whether the session starts on it. A draft asleep needs none until it
+    /// is shown ([`DraftView::wake`]).
     fn open_draft_session(
         &mut self,
         draft: &Entity<DraftView>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if draft.read(cx).asleep() {
+            return;
+        }
         let (cwd, request) = draft.read(cx).request();
         let machine = cwd.machine.clone();
         let Some((daemon, epoch)) = self.ready(&machine) else {
@@ -2682,9 +2735,19 @@ impl RhoApp {
         }
         draft.update(cx, |draft, cx| draft.settle_runtime(window, cx));
         let opening = self.opening(draft.read(cx), /*first*/ None, cx);
+        let restored = draft.read(cx).restored_settings();
         let draft = draft.downgrade();
         cx.spawn_in(window, async move |this, cx| {
-            let setup = opening.open(&daemon, &cwd.path).await;
+            let opened = match opening.open(&daemon, &cwd.path).await {
+                Ok((setup, dir)) => {
+                    let mut session = Session::from_setup(setup);
+                    if let Some(settings) = restored {
+                        settings.give(&daemon, &mut session).await;
+                    }
+                    Ok((session, dir))
+                }
+                Err(error) => Err(error),
+            };
             let opened = this.update_in(cx, |this, window, cx| {
                 // A draft dropped meanwhile, or moved to another project,
                 // leaves the session unfollowed, and the daemon discards one
@@ -2692,10 +2755,9 @@ impl RhoApp {
                 let draft = draft.upgrade().filter(|draft| {
                     this.is_current(&machine, epoch) && draft.read(cx).awaits(request)
                 })?;
-                match setup {
-                    Ok((setup, dir)) => {
+                match opened {
+                    Ok((session, dir)) => {
                         this.opened_in(&opening, &machine, &dir, cx);
-                        let session = Session::from_setup(setup);
                         let id = SessionKey::new(machine.clone(), session.id().clone());
                         let daemon = daemon.clone();
                         draft.update(cx, |draft, cx| draft.open(daemon, session, dir, window, cx));
@@ -2757,6 +2819,7 @@ impl RhoApp {
                     self.sidebar
                         .update(cx, |sidebar, cx| sidebar.remove(id, cx));
                     let recovered = self.recover_upload(prompt, Pick::Folder(cwd), window, cx);
+                    self.forget_unsent(id);
                     if shown {
                         self.replace_pane(Pane::Draft(recovered), window, cx);
                     }
@@ -2927,7 +2990,12 @@ impl RhoApp {
         if !draft.read(cx).in_no_project(cx) {
             self.last_project = Some(draft.read(cx).cwd().clone());
         }
+        let started = self.drafts.iter().find(|open| open.view == *draft);
+        let started = started.map(|open| (open.id.clone(), draft.read(cx).saved(cx)));
         let view = self.open_new_session(daemon, cwd, session, prompt, window, cx);
+        if let Some(open) = self.sessions.iter_mut().find(|open| open.view == view) {
+            open.draft = started;
+        }
         self.drafts.retain(|open| open.view != *draft);
         if shown {
             self.replace_pane(Pane::Session(view), window, cx);
@@ -3208,6 +3276,12 @@ impl RhoApp {
     /// A launch or removal updates the destination of Back without navigating.
     fn replace_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.set_pane(pane, cx);
+        if let Pane::Draft(view) = &self.pane {
+            let view = view.clone();
+            if view.update(cx, |draft, cx| draft.wake(window, cx)) {
+                self.open_draft_session(&view, window, cx);
+            }
+        }
         self.sync_following(window, cx);
         if self.limits.is_none() {
             self.focus_pane(window, cx);
@@ -3507,6 +3581,7 @@ impl RhoApp {
             .with_pull_requests(prs, cx)
             .with_session_list(sidebar, cx)
         });
+        let fresh = carried.is_none();
         let origin = if selection == Selection::Restore {
             daemon.info().identity().map(|identity| identity.id.clone())
         } else {
@@ -3522,6 +3597,9 @@ impl RhoApp {
             epoch,
             token: Rc::clone(&open.follow),
         };
+        if fresh {
+            self.put_back_unsent(&id, &view, window, cx);
+        }
         self.show(Pane::Session(view), window, cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -3646,6 +3724,7 @@ impl RhoApp {
                 .with_session_list(sidebar, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
+        self.put_back_unsent(&id, &view, window, cx);
         self.show(Pane::Session(view), window, cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -3763,6 +3842,9 @@ impl RhoApp {
                 SessionEvent::ModelChanged | SessionEvent::CaughtUp => {}
             },
         );
+        // Whatever changes in it: a message waiting to go leaves the
+        // composer, and may come back.
+        let typed = cx.observe(&view, |this, _, cx| this.note_unsent(cx));
         if view.read(cx).is_listed() && view.read(cx).visible_root(cx).is_some() {
             let live = view.read(cx).live();
             self.sidebar
@@ -3774,9 +3856,10 @@ impl RhoApp {
             #[cfg(not(target_family = "wasm"))]
             deletion: Rc::new(()),
             restored_from: None,
+            draft: None,
             view,
             let_go: None,
-            _subscription: subscription,
+            _subscriptions: [subscription, typed],
         })
     }
 

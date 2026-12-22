@@ -29,6 +29,7 @@
 //! user fills in, is written out as text.
 
 mod mcp;
+mod unsent;
 
 pub(crate) use mcp::McpLink;
 
@@ -81,6 +82,37 @@ use crate::{
 /// multi-paragraph prompt without pushing the transcript off a laptop screen.
 const MAX_ROWS: usize = 8;
 
+/// What is known of a message that was sent and came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    /// It may have run before its connection was lost.
+    MaybeSent,
+    /// Its receipt was lost.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a browser uploads nothing")
+    )]
+    Uncertain,
+    /// It arrived after it came back and was edited.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a browser uploads nothing")
+    )]
+    Confirmed,
+}
+
+impl Delivery {
+    fn warning(self) -> &'static str {
+        match self {
+            Self::MaybeSent => {
+                "This may have been sent. Check the conversation before sending it again."
+            }
+            Self::Uncertain => "Delivery uncertain; check the conversation before sending again.",
+            Self::Confirmed => "Delivery confirmed. Check the draft before sending again.",
+        }
+    }
+}
+
 /// What the user is writing: the text, and what is attached to it. Its
 /// owner subscribes to [`Self::input`] for Enter, and observes this entity,
 /// which notifies when the attachments change.
@@ -96,7 +128,7 @@ pub(crate) struct ComposerState {
     /// each, until it is dismissed, or the next attachment or send.
     refusal: Option<SharedString>,
     /// Only dismissal or an explicit new send clears a lost receipt.
-    delivery: Option<SharedString>,
+    delivery: Option<Delivery>,
     unsupported: bool,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
@@ -482,10 +514,15 @@ impl ComposerState {
         cx.notify();
     }
 
+    /// Warns that the message just put back may have run.
+    pub(crate) fn warn_maybe_sent(&mut self, cx: &mut Context<'_, Self>) {
+        self.delivery = Some(Delivery::MaybeSent);
+        cx.notify();
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
-        self.delivery =
-            Some("Delivery uncertain; check the conversation before sending again.".into());
+        self.delivery = Some(Delivery::Uncertain);
         cx.notify();
     }
 
@@ -525,8 +562,7 @@ impl ComposerState {
             self.delivery = None;
         } else {
             (self.attachments).retain(|item| !returned.given.ids.contains(&item.id));
-            self.delivery =
-                Some("Delivery confirmed. Check the draft before sending again.".into());
+            self.delivery = Some(Delivery::Confirmed);
         }
         cx.notify();
     }
@@ -692,7 +728,11 @@ impl ComposerState {
 
     #[cfg(test)]
     pub(crate) fn refusal(&self) -> Option<String> {
-        self.refusal.as_ref().map(ToString::to_string)
+        let warning = self.delivery.map(Delivery::warning);
+        let shown: Vec<&str> = (warning.into_iter())
+            .chain(self.refusal.as_deref())
+            .collect();
+        (!shown.is_empty()).then(|| shown.join("\n"))
     }
 
     /// Whether an MCP resource is still being read to attach.
@@ -1353,19 +1393,25 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let outdated = match composer.delivery {
+        let warning = composer.delivery.map(|known| known.warning().into());
+        let outdated = match warning {
             Some(_) => None,
             None => composer.update_warning(),
         };
         let update = (self.machine.as_ref())
             .filter(|_| outdated.is_some())
             .map(|machine| UpdateRho::new("composer", machine));
-        let delivery = composer.delivery.clone().or(outdated);
+        let delivery: Option<SharedString> = warning.or(outdated);
         if let (None, Some(why)) = (&delivery, self.refused) {
             let why = alert(why.into());
             return Some(div().id("composer-refusal").test_support().child(why));
         }
-        let why = delivery.or_else(|| composer.refusal.clone())?;
+        // Closing it leaves a refusal beside a warning up.
+        let refusal = (self.refused.map(SharedString::from)).or_else(|| composer.refusal.clone());
+        let why = match (delivery, refusal) {
+            (Some(warning), Some(refusal)) => format!("{warning}\n{refusal}").into(),
+            (warning, refusal) => warning.or(refusal)?,
+        };
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(
