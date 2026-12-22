@@ -3,19 +3,17 @@
 //! items, whose selection fades from one to the next, and whether a row of
 //! them fits.
 //!
-//! Each group is Base's `RadioGroup` of Base `Radio`s (gpui-base 0.12.0):
+//! Each group is Base's `RadioGroup` of Base `Radio`s (gpui-base 1.1.0):
 //! the group is one Tab stop, the arrow keys move the choice and Space
 //! picks the focused one, and each item has its own name to assistive
 //! technology. Base draws nothing, so each item is drawn as Kit's outline
 //! `Toggle` of the same size is, and the items are joined as Kit's
-//! segmented `ToggleGroup` joins its toggles: gpui-component 0.12.0's
-//! `button/toggle.rs`, its size table (`Toggle::render`, lines 185-190),
-//! its outline (196-219) and its joins
-//! (`ToggleGroup::render`, 356-397). Selected and hovered fills match the
+//! segmented `ToggleGroup` joins its toggles: gpui-component 1.1.0's
+//! `button/toggle.rs`, its size table and outline (`Toggle::render`) and
+//! its joins (`ToggleGroup::render`). Selected and hovered fills match the
 //! sidebar, and every label keeps the color of the text around the group.
-//! Kit's styled `Radio` is a dot and a
-//! label, and its `ToggleGroup` takes no keyboard (its test
-//! `legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback`).
+//! Kit's styled `Radio` is a dot and a label, and its `ToggleGroup` makes
+//! every item a Tab stop, with no arrow keys.
 
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::component::{ActiveTheme as _, Size};
@@ -144,7 +142,7 @@ pub(crate) fn item<T: PartialEq>(
     match pick {
         Some(pick) => radio.on_change(move |_, event, window, cx| pick(event, window, cx)),
         // Kept from whatever holds the keyboard around it, as a disabled
-        // Base `Toggle` keeps its press (gpui-base 0.12.0's `toggle.rs`).
+        // Base `Toggle` keeps its press (gpui-base 1.1.0's `toggle.rs`).
         None => radio.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
     }
 }
@@ -160,7 +158,7 @@ struct Look {
 
 /// `radio` drawn as Kit's outline toggle of [`CHROME`] size, as `look`
 /// asks, or `shown` lit partway while its selection fades. Keyboard focus draws the theme's ring inside
-/// it, as Kit's tabs do (gpui-component 0.12.0's `tab/tab.rs`,
+/// it, as Kit's tabs do (gpui-component 1.1.0's `tab/tab.rs`,
 /// `Tab::render`): inside, the next item doesn't cover it, and it takes
 /// the corners the group's joins leave.
 fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {

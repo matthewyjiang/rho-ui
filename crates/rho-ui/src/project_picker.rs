@@ -124,7 +124,7 @@ const SEARCH_BORDER: Pixels = px(1.);
 /// them.
 pub(crate) const ROW_REMS: f32 = 3.22;
 /// How long Kit's search field keeps its spinner after a search ends: its
-/// 100 ms against flicker (gpui-component 0.12.0 `list.rs`, `search`), and
+/// 100 ms against flicker (gpui-component 1.1.0 `list.rs`, `search`), and
 /// three 60 Hz frames more, as that timer starts a moment after this one.
 const SPINNER_LINGER: Duration = Duration::from_millis(150);
 /// How faint a row is that can't be picked as it is: a project on a
@@ -1624,11 +1624,11 @@ impl ListDelegate for ProjectList {
     /// subfolders found for the last query that still match stay, so the
     /// list doesn't jump at each key.
     ///
-    /// Kit picks the first row when a search starts only if the last frame
-    /// drew any, so a search that follows an empty one, as typing a new
-    /// folder's path does, selects it here once its rows are known; Enter
-    /// then takes it. Kit selects rows whether or not the search has the
-    /// keyboard, so without it the selection is cleared here.
+    /// Kit picks the first row when a search starts, if there is one then.
+    /// A search whose rows come later, as typing a new folder's path does,
+    /// selects it here once they are known; Enter then takes it. Kit selects
+    /// rows whether or not the search has the keyboard, so without it the
+    /// selection is cleared here.
     fn perform_search(
         &mut self,
         query: &str,

@@ -323,9 +323,10 @@ impl SurfacePanel {
                 };
                 (control, text.problem)
             }
-            // Kit's date picker and time field take no accessibility
-            // label yet. A date or time takes a few characters: its
-            // control keeps its own width instead of the field's.
+            // Kit's time field takes no accessibility label; its date
+            // picker does, but isn't given one yet. A date or time takes a
+            // few characters: its control keeps its own width instead of
+            // the field's.
             FieldControl::Moment(moment) => {
                 let picker = match &moment.picker {
                     MomentPicker::Date(state) | MomentPicker::DateTime(state) => {
@@ -380,8 +381,9 @@ impl SurfacePanel {
                 emit(&panel, SurfaceEvent::Write { binding, value }, cx);
             }
         };
-        // Kit's radio group and toggle group take no accessibility label
-        // of their own yet; each option is named by what it says.
+        // Each option is named by what it says. Kit's radio group takes no
+        // accessibility label; its toggle group does, but isn't given one
+        // yet.
         let picker = match choices.style {
             ChoiceStyle::Chips | ChoiceStyle::OneChip => {
                 let group = ToggleGroup::new(self.id(Part::Control(target)))

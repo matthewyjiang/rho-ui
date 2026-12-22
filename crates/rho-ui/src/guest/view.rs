@@ -23,7 +23,6 @@ pub(super) fn init(cx: &mut App) {
     gpui_kit::init(cx);
     crate::web_keys::init(cx);
     crate::keys::leave_paste_to_browser(cx);
-    crate::web_keys::write_as_mac(cx);
     crate::themes::install(cx);
     crate::settings::Settings::default().apply(cx);
 }

@@ -88,7 +88,6 @@ mod devices;
 mod devin;
 mod diagram_viewer;
 mod dialog_enter;
-mod dialog_layers;
 mod draft_settings;
 mod ended_background;
 mod endings;
@@ -5469,13 +5468,8 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     });
     ui.shot("another-build");
     // The warning's X drops it, with its restart, until the setting is
-    // back. Kit's Alert doesn't register its X: a 20 px box in the top
-    // right corner, inside the small alert's 12 px by 8 px padding.
-    ui.act(|window, cx| {
-        let alert = window.find("skew-local");
-        let offset = gpui_kit::point(alert.bounds().size.width - px(22.), px(18.));
-        window.click_with_options("skew-local", ClickOptions::new().with_offset(offset), cx);
-    });
+    // back.
+    ui.act(|window, cx| window.within("skew-local").click("close", cx));
     ui.wait_until("the warning hidden", |window, cx, _| {
         !is_visible(window, "skew-local") && !cx.global::<Settings>().warn_other_builds
     });

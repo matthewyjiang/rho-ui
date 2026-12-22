@@ -341,7 +341,7 @@ fn own_band(
             .checked(on)
             .disabled(fast_off)
             // Kit's toggle doesn't dim when disabled (gpui-component
-            // 0.12.0's `button/toggle.rs`).
+            // 1.1.0's `button/toggle.rs`).
             .when(fast_off, |toggle| toggle.opacity(DISABLED_OPACITY))
             .on_click(move |on: &bool, window, cx| {
                 let _ = settings.update(cx, |this, cx| {

@@ -14,7 +14,7 @@ const READABLE: f32 = 4.5;
 const STANDS_OUT: f32 = 1.1;
 
 /// The opacity Kit draws a sidebar's section headings at
-/// (gpui-component 0.13.0's `sidebar/group.rs`).
+/// (gpui-component 1.1.0's `sidebar/group.rs`).
 const HEADING: f32 = 0.7;
 
 /// The tint of its own color behind a session card that asks
@@ -22,11 +22,11 @@ const HEADING: f32 = 0.7;
 const ASKS_TINT: f32 = 0.08;
 
 /// The tint of its own color behind a lit Delete in a menu (gpui-component
-/// 0.13.0's `menu/menu_item.rs`).
+/// 1.1.0's `menu/menu_item.rs`).
 const MENU_TINT: f32 = 0.12;
 
 /// The opacity of the border color that fills a hovered outline button
-/// (gpui-component 0.13.0's `button/button.rs`, `outline_background`).
+/// (gpui-component 1.1.0's `button/button.rs`, `outline_background`).
 const OUTLINE_HOVER: f32 = 0.5;
 
 /// The least find's current match differs from the others in a borrowed
@@ -149,7 +149,7 @@ fn delete_buttons(theme: &Theme) -> Vec<Ground> {
 }
 
 /// What outlined Remove and Unlink buttons are drawn on, at rest and
-/// hovered (gpui-component 0.13.0's `button/button.rs`,
+/// hovered (gpui-component 1.1.0's `button/button.rs`,
 /// `outline_background`).
 fn outlined_delete_buttons(theme: &Theme) -> Vec<Ground> {
     let page = theme.background;

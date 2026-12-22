@@ -1,9 +1,9 @@
-//! GPUI Kit's keys and their labels, for a Mac's or an iPad's browser. Kit
-//! 1.1 picks its text fields' keys and its Copy when it is compiled, so its
-//! web build has Linux's wherever it runs.
+//! GPUI Kit's keys, for a Mac's or an iPad's browser. Kit 1.1 picks its text
+//! fields' keys and its Copy when it is compiled, so its web build has
+//! Linux's wherever it runs.
 //!
 //! Delete this module, and its calls, once Kit picks them by
-//! `App::platform_info`. Kit 1.1 writes a shortcut by it already.
+//! `App::platform_info`.
 
 use gpui_kit::base::input::{
     AddCursorAbove, AddCursorBelow, Backspace, Copy, Cut, Delete, DeleteToBeginningOfLine,
@@ -13,7 +13,7 @@ use gpui_kit::base::input::{
     SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart, SelectToStartOfLine,
     ShowCharacterPalette, ToggleCodeActions, Undo,
 };
-use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate, KeybindingKeystroke, Modifiers};
+use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate, Modifiers};
 
 use crate::keys::{in_page, mac_keys};
 
@@ -58,35 +58,6 @@ fn take_mac_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// Has Kit write each shortcut as on a Mac, such as `⇧⌘F` for what Kit 0.13
-/// wrote as `Shift+Win+F`: Kit shows an action's last binding, and writes a key
-/// it doesn't know as it is, so each binding gets a second one, whose key is
-/// the shortcut's name. No keyboard has such a key. Every binding gets one,
-/// `NoAction` too, so a shortcut hidden or overridden somewhere stays so.
-/// Call it after the last `bind_keys`.
-pub(crate) fn write_as_mac(cx: &mut App) {
-    if !(in_page(cx) && mac_keys(cx)) {
-        return;
-    }
-    let mut bindings = Vec::new();
-    for binding in bound(cx) {
-        let name = match binding.keystrokes() {
-            [key] if key.modifiers().modified() => Some(mac_name(key)),
-            _ => None,
-        };
-        // `->` names the text a key types, which is no more typed; without
-        // it, GPUI makes the key lowercase. A space would end the key, so
-        // Page Up and Page Down keep what Kit writes.
-        let named = name
-            .filter(|name| !name.contains(' '))
-            .map(|name| rebound(&binding, &format!("{name}->{name}"), cx));
-        bindings.push(binding);
-        bindings.extend(named);
-    }
-    cx.clear_key_bindings();
-    cx.bind_keys(bindings);
-}
-
 /// The keymap's bindings, in order.
 fn bound(cx: &App) -> Vec<KeyBinding> {
     cx.key_bindings().borrow().bindings().cloned().collect()
@@ -97,37 +68,6 @@ fn rebound(binding: &KeyBinding, keys: &str, cx: &App) -> KeyBinding {
     let action = binding.action().boxed_clone();
     KeyBinding::load(keys, action, binding.predicate(), false, None, cx)
         .expect("a key's name parses")
-}
-
-/// How Kit writes `key`, held with a modifier, on macOS (`Kbd::format`).
-fn mac_name(key: &KeybindingKeystroke) -> String {
-    let held = key.modifiers();
-    let mut name: String = [
-        (held.control, '⌃'),
-        (held.alt, '⌥'),
-        (held.shift, '⇧'),
-        (held.platform, '⌘'),
-    ]
-    .into_iter()
-    .filter_map(|(held, symbol)| held.then_some(symbol))
-    .collect();
-    match key.key() {
-        "backspace" | "delete" => name.push('⌫'),
-        "escape" => name.push('⎋'),
-        "enter" => name.push('⏎'),
-        "left" => name.push('←'),
-        "right" => name.push('→'),
-        "up" => name.push('↑'),
-        "down" => name.push('↓'),
-        "pageup" => name.push_str("Page Up"),
-        "pagedown" => name.push_str("Page Down"),
-        key => {
-            let mut chars = key.chars();
-            name.extend(chars.next().into_iter().flat_map(char::to_uppercase));
-            name.extend(chars);
-        }
-    }
-    name
 }
 
 /// What Kit binds in its text fields on macOS to keys held with more than
@@ -188,12 +128,12 @@ fn input_keys() -> Vec<KeyBinding> {
 /// Kit is right on macOS itself, so there it is what this module must match.
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use gpui_kit::{component::kbd::Kbd, Keystroke, TestAppContext, TestDispatcher};
+    use gpui_kit::{TestAppContext, TestDispatcher};
 
     use super::*;
 
-    /// Kit changing a key on macOS, or how it writes one, fails here rather
-    /// than leaving a Mac's browser behind the desktop app.
+    /// Kit changing a key on macOS fails here rather than leaving a Mac's
+    /// browser behind the desktop app.
     #[test]
     fn a_macs_browser_gets_kits_macos_keys() {
         let text_system = crate::ui_tests::text_system();
@@ -213,16 +153,6 @@ mod tests {
                 same.map(|at| ours.remove(at));
             }
             assert!(ours.is_empty(), "Kit doesn't bind these on macOS: {ours:?}");
-            for key in kits.iter().flat_map(KeyBinding::keystrokes) {
-                if key.modifiers().modified() {
-                    let pressed = Keystroke {
-                        modifiers: *key.modifiers(),
-                        key: key.key().to_owned(),
-                        key_char: None,
-                    };
-                    assert_eq!(mac_name(key), Kbd::format(&pressed));
-                }
-            }
         });
     }
 }

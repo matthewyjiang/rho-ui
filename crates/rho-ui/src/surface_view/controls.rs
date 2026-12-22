@@ -151,7 +151,7 @@ impl SurfacePanel {
     }
 
     /// Makes or updates the control of `slider`. A slider whose range
-    /// changed gets a new control: Kit sets a range only as it makes one.
+    /// changed gets a new control.
     pub(super) fn sync_slider(
         &mut self,
         slider: &Slider,

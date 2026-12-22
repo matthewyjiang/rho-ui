@@ -260,8 +260,7 @@ impl<K> ModelPicker<K> {
         }
         // Selecting the value again also clears a search the new list
         // made stale. A value not listed, as an unset setting, keeps it,
-        // since Kit 0.12.0 clears the query only through
-        // `set_selected_value`.
+        // since of Kit's setters only `set_selected_value` clears the query.
         if relisted || self.state.read(cx).selected_value() != wanted {
             self.state.update(cx, |state, cx| match wanted {
                 Some(value) => state.set_selected_value(value, window, cx),

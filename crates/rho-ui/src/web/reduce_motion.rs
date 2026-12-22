@@ -1,6 +1,6 @@
 //! Stops the page's animations while the browser asks for reduced motion,
 //! as its system's setting has it. GPUI Kit reads that setting on the
-//! desktop alone (`gpui-base` 0.13.0's `reduce_motion.rs`, and 1.1.0's);
+//! desktop alone (`gpui-base` 1.1.0's `reduce_motion.rs`);
 //! delete this once it asks the browser too.
 
 use gpui_kit::App;

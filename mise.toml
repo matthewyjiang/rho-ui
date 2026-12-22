@@ -1,5 +1,5 @@
 [tools]
-# The version Cargo.toml's rust-version needs: GPUI Kit 0.12 builds on 1.100.
+# The version Cargo.toml's rust-version needs: GPUI Kit 1.1 builds on 1.100.
 # wasm32-unknown-unknown builds rho-ui for the browser (`cargo xtask web`).
 rust = { version = "1.100.1", components = "clippy,rustfmt", targets = "wasm32-unknown-unknown" }
 # libghostty-vt has no prebuilt library for Linux: its build script builds
