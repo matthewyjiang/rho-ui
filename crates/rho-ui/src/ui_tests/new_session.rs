@@ -741,10 +741,11 @@ fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
         Some(daemon),
         Projects::of([foreign.into(), good.clone()]),
     );
+    // The window lists the projects, which has them read.
+    ui.click("new-session");
     ui.wait_until("the good project's icon", |_, cx, app| {
         app.project_icon(&Place::local(good.clone()), cx).is_some()
     });
-    ui.click("new-session");
     let mark = format!("project-local:{foreign}-unread");
     ui.wait_until("the warning", |window, _, _| {
         is_visible(window, mark.clone())
