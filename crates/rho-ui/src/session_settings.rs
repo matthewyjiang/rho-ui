@@ -83,6 +83,7 @@ use crate::auths::{Auths, Read};
 use crate::composer::FooterFit;
 use crate::confirm::{Confirmation, Stakes};
 use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
+use crate::keys;
 use crate::logos;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
@@ -990,15 +991,18 @@ impl SessionSettings {
     }
 
     /// Hands the search the keyboard as a control of the open panel that
-    /// had it leaves the screen, as a button of the list does scrolled out.
+    /// had it leaves the screen, as a button of the list does scrolled out;
+    /// or the panel, after a tap in a page ([`keys::field_or_view`]).
     /// The app's own listener, there before this one and so run before it,
     /// gave it to the session's view, where Escape stops the turn.
     fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let in_panel = window
             .focus_lost_restore_target(cx)
             .is_some_and(|left| self.panel_focus.contains(&left, window));
-        if in_panel {
-            self.focus_search(window, cx);
+        if let Some(picker) = self.models.as_ref().filter(|_| in_panel) {
+            let search = picker.list.focus_handle(cx);
+            let to = keys::field_or_view(search, &self.panel_focus, window, cx);
+            window.focus(&to, cx);
             // GPUI draws nothing for focus moved as focus is lost, and the
             // search takes text only once drawn with it.
             window.defer(cx, |window, _| window.refresh());
