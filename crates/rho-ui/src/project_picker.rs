@@ -503,7 +503,11 @@ impl ProjectPicker {
                 .and_then(|ix| list.delegate().rows.get(ix.row).cloned());
             change(list.delegate_mut(), cx);
             if let Some(before) = before {
-                let row = list.delegate().rows.iter().position(|row| *row == before);
+                let rows = &list.delegate().rows;
+                // A clone that landed is a project now, still the first row.
+                let landed = matches!(before, Row::Clone(_)) && !rows.is_empty();
+                let row =
+                    (rows.iter().position(|row| *row == before)).or_else(|| landed.then_some(0));
                 list.set_selected_index(row.map(|row| IndexPath::default().row(row)), window, cx);
             }
             cx.notify();

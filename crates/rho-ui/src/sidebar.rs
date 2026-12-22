@@ -749,6 +749,7 @@ impl SidebarView {
     /// Drops everything of `machine`, gone from the settings.
     pub(crate) fn remove_machine(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         self.list.remove_machine(machine);
+        (self.renames).retain(|renaming| renaming.id.machine != *machine);
         self.prune_filter(|filter| filter.forget_machine(machine));
         self.rebuild(cx);
     }

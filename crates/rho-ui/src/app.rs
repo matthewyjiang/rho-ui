@@ -3104,17 +3104,9 @@ impl RhoApp {
                     failure::tell("Couldn't rename the session", error.to_string(), window, cx);
                     // An open session's own title comes back over the new
                     // one, which the saved list alone wouldn't replace.
-                    // One let go follows its daemon's jobs, with no live row.
-                    let live = this
-                        .opened(&id)
-                        .filter(|open| open.let_go.is_none())
-                        .map(|open| open.view.read(cx))
-                        .filter(|view| {
-                            view.is_listed() && !view.snapshot() && view.visible_root(cx).is_some()
-                        })
-                        .map(SessionView::live);
+                    let live = this.opened(&id).map(|open| open.view.read(cx).live());
                     this.sidebar.update(cx, |sidebar, cx| {
-                        if let Some(live) = live {
+                        if let Some(live) = live.filter(|_| sidebar.list().is_live(&id)) {
                             sidebar.set_live(live, cx);
                         }
                         sidebar.rename_failed(&id, title, window, cx);

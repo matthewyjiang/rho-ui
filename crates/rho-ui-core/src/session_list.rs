@@ -1134,6 +1134,12 @@ impl SessionList {
         }
     }
 
+    /// Whether an open session's view, not the daemon's jobs, says what
+    /// session `id` does.
+    pub fn is_live(&self, id: &SessionKey) -> bool {
+        self.live.iter().any(|open| open.live.id == *id)
+    }
+
     /// Shows `title` for session `id` until the daemon's list or the open
     /// session says otherwise, as it will once it has the rename.
     pub fn rename(&mut self, id: &SessionKey, title: Arc<str>) {
