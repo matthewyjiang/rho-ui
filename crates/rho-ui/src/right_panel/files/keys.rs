@@ -99,7 +99,10 @@ impl FilesSurface {
             RowKey::Previous => self.go_to(at.map_or(0, |ix| ix.saturating_sub(1)), cx),
             RowKey::Next => self.go_to(at.map_or(0, |ix| ix + 1), cx),
             RowKey::Open => self.open_highlighted(window, cx),
-            RowKey::Menu => self.cursor.open_menu(window, cx),
+            RowKey::Menu => {
+                self.reveal_highlight(cx);
+                self.cursor.open_menu(window, cx);
+            }
             // The panel knows where to.
             RowKey::Leave => cx.propagate(),
         }
@@ -109,13 +112,18 @@ impl FilesSurface {
     /// the mouse, the row isn't drawn to hear it: this press brings it back,
     /// the next acts.
     fn have_tree(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.reveal_highlight(cx);
+        self.cursor.act(action, window, cx);
+    }
+
+    /// Scrolls the highlighted row into view.
+    fn reveal_highlight(&self, cx: &mut Context<'_, Self>) {
         if let Some(ix) = self.cursor.index() {
             self.tree.update(cx, |tree, cx| {
                 tree.scroll_to_item(ix, ScrollStrategy::Nearest);
                 cx.notify();
             });
         }
-        self.cursor.act(action, window, cx);
     }
 
     /// Opens the highlighted file, or has the tree open or shut the folder.

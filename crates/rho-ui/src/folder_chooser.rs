@@ -1099,7 +1099,14 @@ impl Render for FolderChooser {
             .scrollbar_visible(listed);
         v_flex()
             .key_context(CONTEXT)
-            .on_action(cx.listener(|this, _: &Open, window, cx| this.open_selected(window, cx)))
+            .on_action(cx.listener(|this, _: &Open, window, cx| {
+                if this.path.focus_handle(cx).is_focused(window) {
+                    this.open_selected(window, cx);
+                } else {
+                    // A button with the keyboard takes its own Enter.
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Choose, window, cx| this.choose(window, cx)))
             .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
             .on_action(cx.listener(|this, _: &SelectPrev, window, cx| this.step(-1, window, cx)))

@@ -57,6 +57,7 @@ mod history;
 mod leaving;
 mod older;
 mod outputs;
+mod paging;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use leaving::LeftAt;
@@ -82,7 +83,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{InputEvent, Search, TextareaState},
+    input::{InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
     menu::PopupMenu,
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
@@ -138,6 +139,7 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
+    scroll_keys::ScrollKey,
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -3339,24 +3341,29 @@ impl SessionView {
         )
     }
 
-    fn render_transcript(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// What shows in place of a transcript with no rows yet.
+    fn render_placeholder(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let placeholder = Empty::new();
+        match &self.loading {
+            Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
+                EmptyHeader::new()
+                    .media(EmptyMedia::new().child(Spinner::new()))
+                    .description(EmptyDescription::new().child("Loading session…")),
+            ),
+            Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
+            Loading::Ready => placeholder,
+        }
+        .into_any_element()
+    }
+
+    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         // A replaying session may have entries already, but no rows yet.
         if self
             .loading
             .drawn(&self.session)
             .is_none_or(<[Entry]>::is_empty)
         {
-            let placeholder = Empty::new();
-            return match &self.loading {
-                Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
-                    EmptyHeader::new()
-                        .media(EmptyMedia::new().child(Spinner::new()))
-                        .description(EmptyDescription::new().child("Loading session…")),
-                ),
-                Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
-                Loading::Ready => placeholder,
-            }
-            .into_any_element();
+            return self.render_placeholder(cx);
         }
 
         let view = cx.entity().downgrade();
@@ -3377,6 +3384,39 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
+        self.transcript.redraws();
+        let scroller = MessageScroller::new(
+            SharedString::from(format!("transcript-{}", self.session.id())),
+            self.transcript.scroller().clone(),
+            move |ix, window, cx| match view.upgrade() {
+                Some(view) => {
+                    if ix < view.read(cx).transcript.lead() {
+                        let view = view.downgrade();
+                        window.defer(cx, move |window, cx| {
+                            let _ = view.update(cx, |this, cx| this.older_drawn(window, cx));
+                        });
+                    }
+                    let this = view.read(cx);
+                    let row = this.transcript.render_item(
+                        ix,
+                        this.loading.drawn(&this.session).unwrap_or_default(),
+                        &this.surfaces,
+                        &handlers,
+                        &content,
+                        cx,
+                    );
+                    this.transcript.note_item(row, ix).into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+        )
+        .with_list_style(StyleRefinement::default().px_4())
+        // Kit pads every row but the last by 32px. The transcript
+        // spaces its own rows, so a folded row can take no space.
+        .with_row_style(StyleRefinement::default().pb_0())
+        .with_bottom_fade(cx.theme().background)
+        .with_jump_button_style(design::floating_button(cx))
+        .size_full();
         div()
             .flex_1()
             .min_h_0()
@@ -3392,41 +3432,36 @@ impl SessionView {
                 // makes no scroll event, and leaves the button.
                 .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
+            .on_scroll(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
+            // The scrollbar and the jump button scroll too.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())
             .child(
-                MessageScroller::new(
-                    SharedString::from(format!("transcript-{}", self.session.id())),
-                    self.transcript.scroller().clone(),
-                    move |ix, window, cx| match view.upgrade() {
-                        Some(view) => {
-                            if ix < view.read(cx).transcript.lead() {
-                                let view = view.downgrade();
-                                window.defer(cx, move |window, cx| {
-                                    let _ =
-                                        view.update(cx, |this, cx| this.older_drawn(window, cx));
-                                });
-                            }
-                            let this = view.read(cx);
-                            this.transcript.render_item(
-                                ix,
-                                this.loading.drawn(&this.session).unwrap_or_default(),
-                                &this.surfaces,
-                                &handlers,
-                                &content,
-                                cx,
-                            )
-                        }
-                        None => div().into_any_element(),
-                    },
-                )
-                .with_list_style(StyleRefinement::default().px_4())
-                // Kit pads every row but the last by 32px. The transcript
-                // spaces its own rows, so a folded row can take no space.
-                .with_row_style(StyleRefinement::default().pb_0())
-                .with_bottom_fade(cx.theme().background)
-                .with_jump_button_style(design::floating_button(cx))
-                .size_full(),
+                self.transcript.list(
+                    div()
+                        .id("transcript")
+                        .test_support()
+                        .aria_label("Transcript")
+                        .size_full()
+                        .child(
+                            // A press that nothing in it takes brings the
+                            // keyboard to the view, not to the list, which
+                            // leaves it where it was.
+                            div()
+                                .size_full()
+                                .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                    if !window.default_prevented() {
+                                        window.focus(&this.focus_handle, cx);
+                                    }
+                                }))
+                                .child(scroller),
+                        ),
+                    Self::row_key,
+                    self.loading.drawn(&self.session).unwrap_or_default(),
+                    window,
+                    cx,
+                ),
             )
             .into_any_element()
     }
@@ -3794,15 +3829,7 @@ impl SessionView {
         let act: ActionHandler = {
             let view = view.clone();
             Rc::new(move |action, window, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.transcript.act(
-                        action,
-                        this.loading.drawn(&this.session).unwrap_or_default(),
-                        cx,
-                    );
-                    this.fetch_outputs(window, cx);
-                    cx.notify();
-                });
+                let _ = view.update(cx, |this, cx| this.act(action, window, cx));
             })
         };
         let open: rail::OpenHandler = {
@@ -4232,6 +4259,8 @@ impl SessionView {
 
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.follow_keyboard(drawn, window, cx);
         v_flex()
             .id("session-view")
             .test_support()
@@ -4265,6 +4294,15 @@ impl Render for SessionView {
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
                 this.open_find(window, cx);
             }))
+            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
+                this.scroll_key(*key, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
+                this.page_from_composer(ScrollKey::PageUp, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
+                this.page_from_composer(ScrollKey::PageDown, window, cx);
+            }))
             // Kit's text fields, such as the composer, take the same keys
             // for their own search, which they pass up when they have none.
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(window, cx)))
@@ -4277,7 +4315,7 @@ impl Render for SessionView {
                 let progress = self.find_progress();
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
-            .child(self.render_transcript(cx))
+            .child(self.render_transcript(window, cx))
             .child(self.render_footer(cx))
             .on_prepaint({
                 let view = cx.entity().downgrade();

@@ -6,7 +6,10 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    h_flex, scroll::ScrollableElement as _, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -76,24 +79,27 @@ impl RenderOnce for PlanList {
             .text_sm()
             .text_color(muted)
             .child(
-                h_flex()
-                    .id("plan-toggle")
-                    .test_support()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(foreground))
-                    .on_click(move |_, window, cx| on_toggle(window, cx))
-                    .child(Icon::new(Lucide::ListChecks).xsmall())
-                    .child(heading)
-                    .child(
-                        Icon::new(if open {
-                            Lucide::ChevronDown
-                        } else {
-                            Lucide::ChevronRight
-                        })
-                        .xsmall()
-                        .opacity(0.7),
-                    ),
+                h_flex().child(
+                    Button::new("plan-toggle")
+                        .ghost()
+                        .small()
+                        // Its icon over the steps', past its padding.
+                        .ml_neg_2()
+                        .text_color(muted)
+                        .icon(Lucide::ListChecks)
+                        .label(heading)
+                        .child(
+                            Icon::new(if open {
+                                Lucide::ChevronDown
+                            } else {
+                                Lucide::ChevronRight
+                            })
+                            .xsmall()
+                            .opacity(0.7),
+                        )
+                        .aria_expanded(open)
+                        .on_click(move |_, window, cx| on_toggle(window, cx)),
+                ),
             )
             // Folded steps aren't built at all.
             .child(Folding::new("plan-fold", self.disclosure, move |_, _| {

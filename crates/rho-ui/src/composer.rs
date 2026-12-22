@@ -713,6 +713,11 @@ impl ComposerState {
             && self.input.read(cx).value().is_empty()
     }
 
+    /// Whether the text box has more lines than it shows.
+    pub(crate) fn text_scrolls(&self, cx: &App) -> bool {
+        self.input.read(cx).display_map().wrap_row_count() > MAX_ROWS
+    }
+
     /// Whether there is a message to send: more than whitespace, a quote,
     /// or an attachment.
     pub(crate) fn has_message(&self, cx: &App) -> bool {
