@@ -272,7 +272,7 @@ fn a_project_on_a_machine_rho_ui_cant_reach_cant_be_picked() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "window");
-    ui.click("project-gone:/srv/far");
+    ui.act(|window, cx| window.click("project-gone:/srv/far", cx));
     ui.settle();
     ui.act(|window, cx| window.input("far", cx));
     ui.wait_until("far, selected", |_, cx, app| {
@@ -474,7 +474,7 @@ fn a_project_on_a_machine_asleep_cant_be_picked() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "window");
-    ui.click("project-mac:/m/far");
+    ui.act(|window, cx| window.click("project-mac:/m/far", cx));
     ui.settle();
     ui.act(|window, _| {
         assert!(is_visible(window, "project-picker"), "it picked nothing");
@@ -514,10 +514,8 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     // Enter clones; before it lands, the draft leaves for No project.
     ui.fake().hold(Answers::Clones);
-    ui.act(|window, cx| {
-        window.press("enter", cx);
-        window.press("escape", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.act(|window, cx| window.click("draft-no-project", cx));
     ui.wait_until("the draft in no project", |_, cx, app| {
@@ -661,7 +659,7 @@ fn space_checks_several_projects_for_one_session() {
     });
     ui.click(b_check);
     // The workstation's project can't join a session on this machine.
-    ui.click("project-workstation:/srv/app");
+    ui.act(|window, cx| window.click("project-workstation:/srv/app", cx));
     ui.settle();
     ui.act(|window, _| {
         assert_eq!(checked(window, b_row), Some(true));

@@ -100,7 +100,7 @@ pub(super) fn open(
         cancel: cx.focus_handle(),
     });
     let cancel = shown.cancel.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
         let content = Rc::clone(&shown);
         dialog
             .entrance(DialogEntrance::Fade)

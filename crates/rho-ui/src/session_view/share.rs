@@ -9,7 +9,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::{Input, InputState},
-    v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
@@ -200,7 +200,7 @@ impl SessionView {
         });
         content.update(cx, |form, cx| form.request(Request::Status, cx));
         let focus = content.read(cx).focus.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
             let content = content.clone();
             let closing = content.clone();
             dialog
