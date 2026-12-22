@@ -470,6 +470,8 @@ fn a_bridge_shares_only_the_pack_there() {
         fake_daemon::{FakeDaemon, Script},
         DaemonTarget,
     };
+    const TOKEN: &str =
+        "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 
     let fake = FakeDaemon::start(Script {
         guest: Some(Err("no pack")),
@@ -477,8 +479,8 @@ fn a_bridge_shares_only_the_pack_there() {
     });
     let (_folder, home) = rho_home();
     fake.set_rho_home(&home);
-    let bridge = FakeBridge::start(fake.socket(), "token");
-    let token = "token".parse().expect("a token");
+    let bridge = FakeBridge::start(fake.socket(), TOKEN);
+    let token = TOKEN.parse().expect("a token");
     let target = BridgeTarget::with_token(bridge.address(), token);
     smol::block_on(async {
         let (daemon, _events) = Daemon::connect(DaemonTarget::Bridge(target))
