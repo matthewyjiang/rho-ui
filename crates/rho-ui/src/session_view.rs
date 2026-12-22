@@ -56,6 +56,7 @@ mod header_menu;
 mod history;
 mod older;
 mod outputs;
+mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
@@ -240,6 +241,13 @@ pub(crate) struct Follow {
     pub(crate) observe: bool,
 }
 
+/// A turn the user asked to stop.
+enum StoppingTurn {
+    /// The one a sent prompt starts, before the daemon said its ID.
+    Unnamed,
+    Named(TurnId),
+}
+
 /// A prompt on its way to the daemon.
 enum Outgoing {
     #[cfg(not(target_family = "wasm"))]
@@ -399,6 +407,9 @@ pub(crate) struct SessionView {
     /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
     pace: Pace,
+    /// What the user asked to stop, until another turn runs or the daemon
+    /// couldn't stop it.
+    stopping_turn: Option<StoppingTurn>,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -578,6 +589,7 @@ impl SessionView {
             link: Link::Following,
             attachments: 0,
             pace: Pace::CaughtUp,
+            stopping_turn: None,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1320,6 +1332,15 @@ impl SessionView {
         self.outgoing.is_some() || self.session.state().is_busy()
     }
 
+    /// Whether the user stopped the running turn, which has yet to end.
+    fn is_stopping(&self) -> bool {
+        match &self.stopping_turn {
+            None => false,
+            Some(StoppingTurn::Unnamed) => self.session.running_turn().is_none(),
+            Some(StoppingTurn::Named(turn)) => self.session.running_turn() == Some(turn),
+        }
+    }
+
     /// What the composer offers: `send` takes nothing unless it is Send or
     /// Stop.
     fn composer_mode(&self) -> ComposerMode {
@@ -1349,6 +1370,7 @@ impl SessionView {
             {
                 ComposerMode::Uploading
             }
+            Loading::Ready if self.is_stopping() => ComposerMode::Stopping,
             Loading::Ready if self.is_busy() => ComposerMode::Stop,
             Loading::Ready => ComposerMode::Send,
         }
@@ -1997,7 +2019,7 @@ impl SessionView {
         if self.outgoing.is_some()
             || !matches!(
                 self.composer_mode(),
-                ComposerMode::Send | ComposerMode::Stop
+                ComposerMode::Send | ComposerMode::Stop | ComposerMode::Stopping
             )
             || !self.composer.read(cx).can_send(cx)
         {
@@ -2128,6 +2150,11 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 if !matches!(&this.outgoing, Some(Outgoing::Sent(sent)) if Rc::ptr_eq(sent, &prompt)) { return; }
                 this.outgoing = None;
+                // A stop that came before the turn may not have reached it,
+                // so Stop works again while the turn runs.
+                if matches!(this.stopping_turn, Some(StoppingTurn::Unnamed)) {
+                    this.stopping_turn = None;
+                }
                 let prompt = Rc::unwrap_or_clone(prompt);
                 match result {
                     Ok(turn) => {
@@ -2154,6 +2181,7 @@ impl SessionView {
                         // A turn another client began meanwhile is not
                         // what failed.
                         if this.session.state().is_busy() {
+                            this.session.prompt_returned();
                             this.error = Some(format!("Couldn't send the message: {error}"));
                         } else {
                             this.session.fail(error.to_string());
@@ -2404,12 +2432,21 @@ impl SessionView {
             self.give_back_waiting(window, cx);
             return;
         }
+        if self.is_stopping() {
+            return;
+        }
         // The turn withdraws its open requests as it ends.
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
+        self.stopping_turn = Some(match self.session.running_turn() {
+            Some(turn) => StoppingTurn::Named(turn.clone()),
+            None => StoppingTurn::Unnamed,
+        });
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = daemon.cancel(&id).await {
                 let _ = this.update(cx, |this, cx| {
+                    this.stopping_turn = None;
                     this.error = Some(format!("Couldn't stop the turn: {error}"));
                     cx.notify();
                 });
@@ -3107,10 +3144,6 @@ impl SessionView {
         let upload = self.render_upload(cx);
         #[cfg(target_family = "wasm")]
         let upload = None::<AnyElement>;
-        let failure = match self.session.state() {
-            RunState::Failed(message) => Some(message.clone()),
-            _ => None,
-        };
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
@@ -3122,15 +3155,7 @@ impl SessionView {
             // Each alert is wrapped so UI tests can find it: Kit's Alert
             // does not register its ID with them.
             .children(self.render_link(cx))
-            .when_some(failure, |this, message| {
-                this.child(
-                    div().id("turn-error").test_support().child(
-                        Alert::error("turn-error-alert", SharedString::from(message))
-                            .title("The turn failed")
-                            .small(),
-                    ),
-                )
-            });
+            .children(self.render_failure(cx));
         let wrap = |content: gpui_kit::Div| {
             v_flex()
                 .min_h_0()

@@ -171,7 +171,8 @@ pub struct AttachedFile {
 enum FileBody {
     Inline(Arc<str>),
     Link,
-    /// Only for display: the daemon's spelling differs from this OS's.
+    /// Where the daemon's machine has it, as the daemon echoes a file sent
+    /// before, in that OS's spelling.
     Remote(Arc<str>),
     #[cfg(not(target_family = "wasm"))]
     Selected(Arc<crate::selection::Source>),
@@ -258,6 +259,12 @@ impl AttachedFile {
             .unwrap_or(&self.uri)
     }
 
+    /// Whether a daemon on another machine needs its bytes uploaded: it goes
+    /// as a link, and that machine doesn't have it from a send before.
+    pub fn needs_upload(&self) -> bool {
+        self.text().is_none() && !matches!(self.body, FileBody::Remote(_))
+    }
+
     /// Its text when it goes whole; `None` when it goes as a link.
     pub fn text(&self) -> Option<&str> {
         match &self.body {
@@ -267,16 +274,11 @@ impl AttachedFile {
     }
 
     fn from_link(uri: &str, note: Option<&str>) -> Self {
-        let mut file = Self {
+        let path = note.and_then(|note| uploaded_path(uri, note));
+        Self {
             uri: uri.to_owned(),
-            body: FileBody::Link,
-        };
-        if let Some(path) = note.and_then(|note| uploaded_path(uri, note)) {
-            if file.link_note() != link_note(path) {
-                file.body = FileBody::Remote(path.into());
-            }
+            body: path.map_or(FileBody::Link, |path| FileBody::Remote(path.into())),
         }
-        file
     }
 
     /// The file a resource fence the daemon made holds: `body` under `uri`.
@@ -565,8 +567,15 @@ mod tests {
             fenced(notes.uri(), "# Notes"),
             fenced(report.uri(), &note),
         ];
-        assert_eq!(Prompt::from_wire(&echo), prompt);
-        assert_eq!(Prompt::from_wire(&wire), prompt);
+        let echoed = Prompt::from_wire(&echo);
+        assert_eq!(echoed.to_wire(), wire);
+        assert_eq!(Prompt::from_wire(&wire), echoed);
+        let needs_upload = |prompt: &Prompt| -> Vec<bool> {
+            (prompt.attachments().iter())
+                .map(|sent| matches!(sent, Attachment::File(file) if file.needs_upload()))
+                .collect()
+        };
+        assert_eq!(needs_upload(&echoed), [false; 3], "the daemon has it");
     }
 
     /// A link echoed by a daemon on the other OS is still a link, not inline text.

@@ -31,8 +31,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    presentation, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, ToolBody, ToolCall,
-    ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
+    presentation, CutShort, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, ToolBody,
+    ToolCall, ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
 };
 
 use crate::design::space;
@@ -876,10 +876,12 @@ pub(crate) enum Header {
     /// daemon's times ([`rho_ui_core::Timeline::worked`]), which a replay
     /// gives to the second, so it reads in whole seconds, live or replayed.
     /// A daemon that times no events gives none in a replay: the line
-    /// then reads "Worked", as it still folds the turn's working. `fold`
-    /// is whether its working shows, if it has any to fold.
+    /// then reads "Worked", as it still folds the turn's working. A turn
+    /// that was `cut` short reads "Stopped after 4s" or "Failed after 4s".
+    /// `fold` is whether its working shows, if it has any to fold.
     Worked {
         took: Option<Duration>,
+        cut: Option<CutShort>,
         fold: Option<Disclosure>,
     },
 }
@@ -927,22 +929,32 @@ pub(crate) fn turn_header(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let (label, fold) = match header {
+    let (label, color, fold) = match header {
         Header::Working { running, delay } => {
             let running = format!("Working for {}", presentation::running(running));
             let label = match delay {
                 Some(delay) => format!("{running} · {}", delay_text(delay)),
                 None => running,
             };
-            (label, None)
+            (label, None, None)
         }
-        Header::Worked {
-            took: Some(took),
-            fold,
-        } => (format!("Worked for {}", presentation::running(took)), fold),
-        Header::Worked { took: None, fold } => ("Worked".to_owned(), fold),
+        Header::Worked { took, cut, fold } => {
+            let (ended, linked, color) = match cut {
+                None => ("Worked", "for", None),
+                Some(CutShort::Stopped) => ("Stopped", "after", None),
+                Some(CutShort::Failed) => ("Failed", "after", Some(cx.theme().danger)),
+            };
+            let label = match took {
+                Some(took) => format!("{ended} {linked} {}", presentation::running(took)),
+                None => ended.to_owned(),
+            };
+            (label, color, fold)
+        }
     };
-    line(None, label.clone().into_any_element(), None, fold, cx)
+    let text = div()
+        .when_some(color, gpui_kit::Styled::text_color)
+        .child(label.clone());
+    line(None, text.into_any_element(), None, fold, cx)
         .id(SharedString::from(format!("worked-{turn}")))
         .test_support()
         .aria_label(label)

@@ -21,13 +21,14 @@
 //! replays the whole conversation, which replaces what the session showed.
 
 mod children;
+mod ending;
 mod handoff;
 mod history;
 mod output;
 mod switch;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -63,6 +64,7 @@ use crate::{
 };
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
+pub use ending::{CutShort, Recovery};
 pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
@@ -177,6 +179,7 @@ struct Mark {
     opening: TurnOpening,
     plan: Vec<PlanItem>,
     answered: Option<TurnId>,
+    start: ending::Start,
 }
 
 impl Mark {
@@ -189,6 +192,7 @@ impl Mark {
             opening: TurnOpening::Opened,
             plan: Vec::new(),
             answered: None,
+            start: ending::Start::Unseen,
         }
     }
 }
@@ -534,6 +538,8 @@ pub struct UserMessage {
     steer: bool,
     arrived: Option<DateTime<Utc>>,
     origin: Option<Origin>,
+    /// How its turn was cut short, if it was.
+    cut: Option<ending::Cut>,
 }
 
 /// Who wrote a user message the person did not, as the daemon says. A
@@ -1011,10 +1017,13 @@ impl Entry {
         }
     }
 
-    /// Every time the entry keeps of when the daemon sent it.
+    /// Every time of when the daemon sent the entry.
     fn stamps(&self) -> Stamps {
         match self {
-            Self::User(message) => Stamps::first(message.arrived),
+            Self::User(message) => Stamps {
+                first: message.arrived,
+                last: None,
+            },
             Self::Agent(message) | Self::Thought(message) => Stamps {
                 first: message.arrived,
                 last: message.updated,
@@ -1024,7 +1033,10 @@ impl Entry {
                 first: None,
                 last: tool.updated,
             },
-            Self::Wake(wake) => Stamps::first(wake.began),
+            Self::Wake(wake) => Stamps {
+                first: wake.began,
+                last: None,
+            },
             Self::Compaction(_) | Self::Handoff(_) | Self::Surface(_) | Self::Child(_) => {
                 Stamps::default()
             }
@@ -1055,7 +1067,10 @@ struct Stamps {
 
 impl Stamps {
     fn first(first: Option<DateTime<Utc>>) -> Self {
-        Self { first, last: None }
+        Self {
+            first,
+            ..Self::default()
+        }
     }
 
     /// The same entry's stamps, as this client saw it and as a replay has
@@ -1194,6 +1209,9 @@ pub struct Session {
     /// attach's idle state clears that before its catch-up's turn end.
     reply: StreamedReply,
     state: RunState,
+    /// What the session saw of how the turn under way opened, or the next.
+    start: ending::Start,
+    last_turn: ending::LastTurn,
     usage: Option<Usage>,
     options: Option<SessionOptions>,
     /// The agent the session runs as, by id, as the daemon last said.
@@ -1341,6 +1359,8 @@ impl Session {
             turn: LiveTurn::default(),
             reply: StreamedReply::default(),
             state: RunState::Idle,
+            start: ending::Start::Unseen,
+            last_turn: ending::LastTurn::Unknown,
             usage: None,
             options: None,
             agent: None,
@@ -1531,6 +1551,7 @@ impl Session {
             opening: self.opening.clone(),
             plan: self.plan.clone(),
             answered: self.answered.clone(),
+            start: self.start.clone(),
         }
     }
 
@@ -1547,6 +1568,7 @@ impl Session {
             opening,
             plan,
             answered,
+            start,
         } = mark;
         let shown = std::mem::take(&mut self.entries);
         self.entries = shown[..kept.min(shown.len())].to_vec();
@@ -1558,6 +1580,12 @@ impl Session {
         self.opening = opening;
         self.plan = plan;
         self.answered = answered;
+        self.start = start;
+        if kept == 0 {
+            // Until the replay ends a turn: the conversation may have moved
+            // to before the one that failed.
+            self.last_turn = ending::LastTurn::Nothing;
+        }
         self.inputs.clear();
         // A view draws placements only once caught up: those the entries
         // kept show are still to draw, as the replay won't place them.
@@ -1583,11 +1611,17 @@ impl Session {
     /// to the millisecond, is kept, but for when the entry last changed,
     /// the later of the two. The first that differs keeps its twin's time
     /// too if it is the same message, such as a reply that went on
-    /// streaming. Call it once the replay caught up.
+    /// streaming. What else a replay leaves out, whether a message was a
+    /// steer and how a turn was cut short, each user message keeps wherever
+    /// the replay has it. Call it once the replay caught up.
     pub fn keep_arrivals(&mut self, shown: &[Entry]) -> usize {
+        self.keep_unreplayed(shown);
         for (at, (entry, was)) in self.entries.iter_mut().zip(shown).enumerate() {
             let replayed = entry.stamps();
             entry.set_stamps(was.stamps());
+            if let (Entry::Wake(wake), Entry::Wake(was)) = (&mut *entry, was) {
+                wake.cut = was.cut.or(wake.cut);
+            }
             let same = entry == was;
             if same || entry.is_same_message(was) {
                 entry.set_stamps(was.stamps().merge(replayed));
@@ -1599,6 +1633,26 @@ impl Session {
             }
         }
         shown.len().min(self.entries.len())
+    }
+
+    /// Gives each user message what its twin in `shown` had that a replay
+    /// doesn't say, by its ID: the replay may start later, or read older
+    /// history that `shown` had loaded.
+    fn keep_unreplayed(&mut self, shown: &[Entry]) {
+        let known: HashMap<&str, &UserMessage> = (shown.iter())
+            .filter_map(|entry| match entry {
+                Entry::User(was) if was.steer || was.cut.is_some() => Some((&*was.id, was)),
+                _ => None,
+            })
+            .collect();
+        for entry in &mut self.entries {
+            if let Entry::User(message) = entry {
+                if let Some(was) = known.get(&*message.id) {
+                    message.steer |= was.steer;
+                    message.cut = was.cut.or(message.cut);
+                }
+            }
+        }
     }
 
     /// Replaces the settings after [`crate::Daemon::set_option`].
@@ -1622,6 +1676,7 @@ impl Session {
     /// client has under way.
     pub fn fail(&mut self, error: String) {
         self.state = RunState::Failed(error);
+        self.prompt_returned();
     }
 
     /// Turn to bind a prepared steer to, when the daemon has identified it.
@@ -2094,6 +2149,10 @@ impl Session {
         }
         if caught_up {
             self.settle_remembered();
+            // At rest, whatever comes next opens a turn of its own.
+            if !self.state.is_busy() {
+                self.start = ending::Start::Unopened;
+            }
         }
         changed
     }
@@ -2212,6 +2271,7 @@ impl Session {
                     steer: is_steer,
                     arrived,
                     origin,
+                    cut: None,
                 }))
             }
             SessionEvent::AgentMessageChunk { .. } if self.turn.compacts => None,
@@ -2255,9 +2315,7 @@ impl Session {
                 None
             }
             SessionEvent::TurnEnded { turn, outcome } => {
-                let shown = self.answer(&turn, missing, arrival.live());
-                self.end_turn(outcome);
-                shown
+                self.end_turn(&turn, outcome, missing, arrival.live())
             }
             event @ (SessionEvent::Plan { .. }
             | SessionEvent::OptionsChanged { .. }
@@ -2523,12 +2581,14 @@ impl Session {
     /// wake that opens it, if the turn was unopened and the daemon began
     /// it.
     fn open(&mut self, opening: Opening, at: Option<DateTime<Utc>>) -> Option<Wake> {
+        self.start.open(opening, self.running_turn.as_ref());
         let was = std::mem::replace(&mut self.opening, TurnOpening::Opened);
         let opened = matches!(was, TurnOpening::Opened);
         let wake = match was {
             TurnOpening::Unopened { returned, since } if opening != Opening::Prompt => Some(Wake {
                 returned,
                 began: since.or(at),
+                cut: None,
             }),
             _ => None,
         };
@@ -2626,6 +2686,13 @@ impl Session {
         }
         let was_busy = self.state.is_busy();
         self.settle(state);
+        // The attach may have said already that the turn runs. A replay's
+        // saved conversation carries no states, so one starts a turn.
+        let unseen = matches!(self.start, ending::Start::Unseen);
+        let runs = matches!(state, JobState::Running | JobState::Queued);
+        if self.state.is_busy() != was_busy || (unseen && runs) {
+            self.start = ending::Start::Unopened;
+        }
         if self.state.is_busy() != was_busy {
             if was_busy {
                 self.ended_opening();
@@ -2679,9 +2746,44 @@ impl Session {
         woke.unwrap_or(shown)
     }
 
-    fn end_turn(&mut self, outcome: TurnOutcome) {
+    /// Marks the entry that opened `turn`, which just ended, at `at`, if it
+    /// was cut short, and returns its index.
+    fn cut_turn(
+        &mut self,
+        turn: &rho_protocol::TurnId,
+        at: Option<DateTime<Utc>>,
+    ) -> Option<usize> {
+        let why = match self.state {
+            RunState::Cancelled => Some(CutShort::Stopped),
+            RunState::Failed(_) | RunState::NotRestored(_) => Some(CutShort::Failed),
+            RunState::Idle | RunState::Running | RunState::NeedsAction => None,
+        };
+        let cut = why.map(|why| ending::Cut { why, at });
+        self.close_turn(&TurnId::from_wire(turn), cut)
+    }
+
+    /// Turn `turn` ended with `outcome`, `at` if this client saw it, its
+    /// answer saying `missing` that its chunks didn't. Returns the first
+    /// entry that changed.
+    fn end_turn(
+        &mut self,
+        turn: &rho_protocol::TurnId,
+        outcome: TurnOutcome,
+        missing: Option<MissingReply>,
+        at: Option<DateTime<Utc>>,
+    ) -> Option<usize> {
+        let again = self.answered.as_ref() == Some(&TurnId::from_wire(turn));
+        let shown = self.answer(turn, missing, at);
+        self.settle_outcome(outcome);
+        // Ended again, it is marked already.
+        let cut = (!again).then(|| self.cut_turn(turn, at)).flatten();
+        shown.or(cut)
+    }
+
+    /// Settles the session at rest, as a turn that ended with `outcome`
+    /// leaves it.
+    fn settle_outcome(&mut self, outcome: TurnOutcome) {
         self.turn = LiveTurn::default();
-        self.ended_opening();
         self.state = match outcome {
             TurnOutcome::Answered { stop, .. } => match stop {
                 AnswerStop::Refusal => RunState::Failed("the model refused".to_owned()),
@@ -2702,6 +2804,7 @@ impl Session {
             },
             _ => RunState::Idle,
         };
+        self.ended_opening();
         // The daemon drops a steer its turn never read.
         self.drop_steers();
     }
@@ -2732,6 +2835,7 @@ impl Session {
         if let Some(at) = found {
             if let Entry::User(was) = &self.entries[at] {
                 message.arrived = was.arrived.or(message.arrived);
+                message.cut = was.cut;
             }
             self.entries[at] = Entry::User(message);
             at

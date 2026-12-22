@@ -323,6 +323,16 @@ impl SessionView {
         let Some(Outgoing::Upload(upload)) = self.outgoing.take() else {
             return;
         };
+        // Its turn failed before it began, unless none ever ran.
+        if let (Phase::Sending { previous }, Err(RemoteSendError::Refused)) =
+            (&upload.phase, &result)
+        {
+            let ran =
+                self.session.state().is_busy() || previous.as_ref() != self.session.ended_turn();
+            if upload.action == UploadAction::Prompt && ran {
+                self.session.prompt_returned();
+            }
+        }
         if let Some(returned) = upload.restored {
             self.composer.update(cx, |composer, cx| match &result {
                 Ok(_) => composer.confirmed(&returned, window, cx),
@@ -346,7 +356,9 @@ impl SessionView {
                 self.session.steer_sent(id, upload.original);
                 self.give_back_dropped_steers(window, cx);
             }
-            Err(error) => self.return_upload(upload.original, &error, window, cx),
+            Err(error) => {
+                self.return_upload(upload.original, &error, window, cx);
+            }
         }
         self.after_change(window, cx);
     }

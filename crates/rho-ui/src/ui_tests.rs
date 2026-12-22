@@ -158,6 +158,7 @@ mod sync;
 mod themes;
 mod title_bar;
 mod tool_steps;
+mod turn_endings;
 mod updates;
 mod uploads;
 mod worked_for;

@@ -952,6 +952,8 @@ pub(crate) enum ComposerMode {
     Uploading,
     /// A turn is running: Stop replaces Send, and Enter steers the turn.
     Stop,
+    /// The user stopped the turn, which has yet to end: Stop spins.
+    Stopping,
     /// The session's history is still loading: the box takes typing, and
     /// Send is off, saying why, until it is all in.
     Loading,
@@ -1069,15 +1071,18 @@ impl Composer {
 
     /// Send, or Stop while a turn runs, which ends the footer.
     fn render_action(&self, cx: &App) -> Button {
-        if self.mode == ComposerMode::Stop {
+        if matches!(self.mode, ComposerMode::Stop | ComposerMode::Stopping) {
             let on_stop = Rc::clone(&self.on_stop);
+            let stopping = self.mode == ComposerMode::Stopping;
+            let label = if stopping { "Stopping…" } else { "Stop" };
             Button::new("composer-stop")
                 .danger()
                 .with_size(CHROME)
                 .icon(IconName::Square)
                 .rounded(ButtonRounded::Large)
-                .accessibility_label("Stop")
-                .tooltip("Stop (Esc)")
+                .accessibility_label(label)
+                .tooltip(if stopping { label } else { "Stop (Esc)" })
+                .loading(stopping)
                 .on_click(move |_, window, cx| on_stop(window, cx))
         } else {
             let on_send = Rc::clone(&self.on_send);
@@ -1532,7 +1537,7 @@ pub(crate) fn paths(prompt: &Prompt) -> impl Iterator<Item = &str> {
 
 fn path_name(attachment: &Attachment) -> Option<&str> {
     match attachment {
-        Attachment::File(file) if file.text().is_none() => Some(file.name()),
+        Attachment::File(file) if file.needs_upload() => Some(file.name()),
         _ => None,
     }
 }
@@ -1541,7 +1546,8 @@ fn update_required(target: &str, file: &str) -> String {
     format!("Update Rho on {target} or remove {file} to send this message.")
 }
 
-/// Whether `attachment` goes as its path, for the agent to read itself.
+/// Whether `attachment` goes as its path here, for the agent to read
+/// itself.
 pub(crate) fn by_path(attachment: &Attachment) -> bool {
     path_name(attachment).is_some()
 }

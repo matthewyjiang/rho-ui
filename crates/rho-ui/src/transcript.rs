@@ -3,8 +3,10 @@
 //! rail by [`crate::rail`], the cards rho sends between replies, with the
 //! user messages the person didn't write. Under each prompt, a header says
 //! "Working for 38s" while the turn runs; when it finishes, the same line
-//! says "Worked for" and the turn's working folds behind it. This owns what the user opened and folded, the turns'
-//! lengths, and the user messages' attachments, ready to draw.
+//! says "Worked for", or "Stopped after" or "Failed after" for a turn cut
+//! short, and the turn's working folds behind it. This owns what the user
+//! opened and folded, the turns' lengths, and the user messages'
+//! attachments, ready to draw.
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
 //! in the rail's faint small style: a reply in its top right corner, in
@@ -1495,8 +1497,9 @@ impl Transcript {
     }
 
     /// `turn`'s header, under its opening row. It counts up while the turn
-    /// runs, then folds the turn's working; a turn with no working has no
-    /// header once it finishes, so the running one's folds away.
+    /// runs, then folds the turn's working. A turn with no working has no
+    /// header once it finishes, so the running one's folds away, unless it
+    /// was cut short, which the header says.
     fn render_header(
         &self,
         turn: usize,
@@ -1506,6 +1509,7 @@ impl Transcript {
     ) -> AnyElement {
         let finished = self.clock.is_finished(turn);
         let has_working = self.timeline.working(turn).is_some();
+        let cut = self.timeline.cut_short(turn, entries);
         let header = match self.clock.running_since() {
             Some(since) if !finished => Header::Working {
                 running: since.elapsed(),
@@ -1513,6 +1517,7 @@ impl Transcript {
             },
             _ => Header::Worked {
                 took: self.timeline.worked(turn, entries),
+                cut,
                 fold: has_working.then_some(self.worked[turn]),
             },
         };
@@ -1526,7 +1531,7 @@ impl Transcript {
                 cx,
             ))
             .into_any_element();
-        if finished && has_working {
+        if finished && (has_working || cut.is_some()) {
             // Held still: a finished turn's history may replay its working
             // after its prompt, which shouldn't animate in.
             return line;
