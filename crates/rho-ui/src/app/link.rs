@@ -5,7 +5,7 @@
 //! connection that gets through takes over ([`RhoApp::take_over`]). A
 //! bridge starts its daemon for any connection, a redial's too, so a
 //! bridge machine whose daemon crashed comes back with a fresh one rather
-//! than waiting for Retry. A stalled link stays meanwhile, and lets the
+//! than waiting for Reconnect. A stalled link stays meanwhile, and lets the
 //! fresh one go if it speaks first; a message sent while it is down waits,
 //! and goes once a connection follows its session again.
 
@@ -22,7 +22,7 @@ impl RhoApp {
     /// gets through, as [`Redial`] says, unless the connection numbered now
     /// ends first. A try that stops the redial leaves a stalled link to
     /// recover by itself, unless it says to cut it ([`Redial::Cut`]); a
-    /// dropped link is gone, so the machine says why, with Retry.
+    /// dropped link is gone, so the machine says why, with Reconnect.
     fn redial(
         &mut self,
         machine: &MachineId,

@@ -11,7 +11,7 @@
 //! folder shown to be read; one that can't be offers Go up.
 //!
 //! While its machine isn't connected, the chooser says why in place
-//! of its folders, with Retry, and adds nothing; once it connects again,
+//! of its folders, with Reconnect, and adds nothing; once it connects again,
 //! it reads the folder shown again, keeping what was typed and the
 //! selected folder if it is still there.
 //!
@@ -1034,12 +1034,7 @@ impl FolderChooser {
         let why = self.away_note(cx).unwrap_or_default();
         let status = self.machines.read(cx).status(&self.machine);
         let connecting = matches!(status, None | Some(MachineStatus::Connecting));
-        // As the sidebar asks for a connection.
-        let (verb, icon) = if matches!(status, Some(MachineStatus::Stopped)) {
-            ("Start", Lucide::Play)
-        } else {
-            ("Reconnect", Lucide::RotateCw)
-        };
+        let (verb, icon) = self.machines.read(cx).connect_label(&self.machine);
         let entity = self.machines.clone();
         let action = DaemonAction::Connect(self.machine.clone());
         let label = self.machines.read(cx).label(&self.machine);

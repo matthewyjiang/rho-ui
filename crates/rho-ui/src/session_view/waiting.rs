@@ -15,15 +15,31 @@ use gpui_kit::{
 use rho_ui_core::Prompt;
 
 use super::{message_summary, subagent::Writer, Link, Outgoing, SessionView, TICK};
-use crate::{
-    composer::ComposerState,
-    design::{space, TOOL},
-};
+use crate::design::{space, TOOL};
 
-/// Why a send is refused while another message waits.
-const ONE_WAITS: &str = "Only one message can wait. Send this one after it goes.";
-/// Why a send that can't wait for the connection is refused without one.
-const NEEDS_CONNECTION: &str = "This can't be sent while reconnecting. Send it once reconnected.";
+/// What a message waits for that may have gone before its connection was
+/// lost: it goes again under its key, and the daemon says whether it had it.
+const CONFIRMS: &str = "Confirms once reconnected";
+
+/// Why a send left its message in the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SendRefusal {
+    /// Another message waits to go.
+    OneWaits,
+    /// It can't wait for the connection, and there is none now.
+    NeedsConnection,
+}
+
+impl SendRefusal {
+    fn text(self) -> &'static str {
+        match self {
+            Self::OneWaits => "Only one message can wait. Send this one after it goes.",
+            Self::NeedsConnection => {
+                "This can't be sent while reconnecting. Send it once reconnected."
+            }
+        }
+    }
+}
 
 /// A message that left the composer and hasn't gone.
 pub(super) struct Waiting<'a> {
@@ -38,11 +54,13 @@ impl SessionView {
     /// The message that waits to go, if one does. One that was just sent
     /// waits only for the daemon's answer, unless the connection it went on
     /// is down: then it may go again.
-    fn waiting(&self, cx: &App) -> Option<Waiting<'_>> {
+    pub(super) fn waiting(&self, cx: &App) -> Option<Waiting<'_>> {
         let connecting = matches!(self.link, Link::Reconnecting | Link::Waiting(_));
         let (prompt, why, withdrawable) = match self.outgoing.as_ref()? {
-            Outgoing::Waiting { prompt, .. } => {
-                let why = if connecting {
+            Outgoing::Waiting(message) => {
+                let why = if connecting && message.unanswered {
+                    CONFIRMS
+                } else if connecting {
                     "Sends once reconnected"
                 } else if self.settings.read(cx).changing() {
                     "Sends after the settings change"
@@ -52,11 +70,9 @@ impl SessionView {
                 // A follow-up whose attach is on its way goes with it.
                 let withdrawable =
                     self.holds() || self.writer == (Writer::Joining { requested: false });
-                (prompt, why.into(), withdrawable)
+                (&message.prompt, why.into(), withdrawable)
             }
-            Outgoing::Sent(prompt) if connecting && !self.session.state().is_busy() => {
-                (&**prompt, "Sends once reconnected".into(), false)
-            }
+            Outgoing::Sent(prompt) if connecting => (&**prompt, CONFIRMS.into(), false),
             Outgoing::Sent(_) => return None,
             #[cfg(not(target_family = "wasm"))]
             Outgoing::Fork(prompt) => (&**prompt, "Sends once the side chat opens".into(), false),
@@ -82,8 +98,8 @@ impl SessionView {
             why,
             withdrawable,
         } = self.waiting(cx)?;
-        if let Some(Outgoing::Waiting { since, .. }) = &self.outgoing {
-            let waited = (cx.background_executor().now()).saturating_duration_since(*since);
+        if let Some(Outgoing::Waiting(message)) = &self.outgoing {
+            let waited = (cx.background_executor().now()).saturating_duration_since(message.since);
             if self.link == Link::Following && self.settings.read(cx).changing() && waited < TICK {
                 return None;
             }
@@ -119,45 +135,26 @@ impl SessionView {
             self.cancel_upload(window, cx);
             return;
         }
-        if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
+        if matches!(self.outgoing, Some(Outgoing::Waiting(_))) {
             self.stop(window, cx);
         }
     }
 
-    /// Whether the composer's message must stay there because another
-    /// waits to go; the composer then says so.
-    pub(super) fn refused_behind_waiting(&self, cx: &mut Context<'_, Self>) -> bool {
-        let refused = self.waiting(cx).is_some();
-        if refused {
-            self.refuse_send(ONE_WAITS, cx);
-        }
-        refused
+    /// Keeps the composer's message there, for `why`.
+    pub(super) fn refuse_send(&mut self, why: SendRefusal, cx: &mut Context<'_, Self>) {
+        self.refused = Some(why);
+        cx.notify();
     }
 
-    /// Says why the composer's message, which can't wait for a connection,
-    /// stays there, if it is that one that it lacks.
-    pub(super) fn refuse_unconnected(&self, cx: &mut Context<'_, Self>) {
-        if self.link != Link::Following {
-            self.refuse_send(NEEDS_CONNECTION, cx);
-        }
-    }
-
-    fn refuse_send(&self, why: &str, cx: &mut Context<'_, Self>) {
-        self.composer
-            .update(cx, |composer, cx| composer.refuse(why.to_owned(), cx));
-    }
-
-    /// Drops what the composer says of a refused send once it is no longer
-    /// so.
-    pub(super) fn drop_stale_refusals(&self, cx: &mut Context<'_, Self>) {
-        let stale = [
-            (ONE_WAITS, self.waiting(cx).is_none()),
-            (NEEDS_CONNECTION, self.link == Link::Following),
-        ];
-        for (why, _) in stale.into_iter().filter(|(_, stale)| *stale) {
-            if self.composer.read(cx).refuses_with(why) {
-                self.composer.update(cx, ComposerState::drop_refusal);
+    /// Why the composer's message can't go, if that still holds.
+    pub(super) fn send_refusal(&self, cx: &App) -> Option<&'static str> {
+        let why = self.refused?;
+        let holds = match why {
+            SendRefusal::OneWaits => self.waiting(cx).is_some(),
+            SendRefusal::NeedsConnection => {
+                matches!(self.link, Link::Reconnecting | Link::Waiting(_))
             }
-        }
+        };
+        (holds && self.composer.read(cx).can_send(cx)).then(|| why.text())
     }
 }

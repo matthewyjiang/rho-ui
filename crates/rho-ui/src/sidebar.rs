@@ -20,7 +20,7 @@
 //! Hovering a row shows its details in a card. The filter beside the
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
-//! which machines aren't connected, with what would fix it (Retry, a
+//! which machines aren't connected, with what would fix it (Reconnect, a
 //! restart of a daemon of another build, Start for one that stopped), why
 //! any remote machine's repositories couldn't be read, and in one entry,
 //! how rho-ui's and every Rho's updates are doing ([`crate::updates`]),
@@ -1982,7 +1982,7 @@ impl SidebarView {
         restart_runs: Option<&str>,
         muted: Hsla,
     ) -> Option<AnyElement> {
-        let retry = || self.retry_button(machine);
+        let reconnect = || self.reconnect_button(machine);
         let restart = || {
             let action = DaemonAction::Restart(machine.clone());
             self.daemon_button(
@@ -2026,13 +2026,13 @@ impl SidebarView {
                 "unreachable",
                 format!("Can't reach {label}"),
                 why.clone(),
-                vec![retry()],
+                vec![reconnect()],
             ),
             MachineStatus::Refused(why) => error(
                 "unreachable",
                 format!("Can't reach {label}"),
                 why.to_string().into(),
-                vec![retry()],
+                vec![reconnect()],
             ),
             MachineStatus::Stopped => h_flex()
                 .px(PANE_INSET)
@@ -2081,12 +2081,12 @@ impl SidebarView {
     }
 
     /// Reconnect, which connects to `machine` again.
-    fn retry_button(&self, machine: &MachineId) -> Button {
+    fn reconnect_button(&self, machine: &MachineId) -> Button {
         let action = DaemonAction::Connect(machine.clone());
         self.daemon_button(machine, "retry", "Reconnect", Lucide::RotateCw, action)
     }
 
-    /// "mac is asleep since 01:12", with Retry: in place of the error of a
+    /// "mac is asleep since 01:12", with Reconnect: in place of the error of a
     /// machine rho-ui can't reach that a machine linked with it says went
     /// to sleep at `at` ([`Presence::Asleep`]). Not an error: the machine
     /// is where it should be, and wakes.
@@ -2099,8 +2099,8 @@ impl SidebarView {
     ) -> AnyElement {
         let text = format!("{label} is asleep since {}", time::day_of(at));
         let id = format!("machine-asleep-{machine}");
-        let retry = self.retry_button(machine);
-        quiet_line(id, Lucide::Moon, text, Some(retry), muted)
+        let reconnect = self.reconnect_button(machine);
+        quiet_line(id, Lucide::Moon, text, Some(reconnect), muted)
     }
 
     /// How `machine`'s connection is doing, `status`, in the footer, when

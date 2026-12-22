@@ -5,7 +5,7 @@
 //! - [`ConnectionFailure::of`] reads a [`DaemonError`] from connecting,
 //!   with what only the app knows ([`Circumstances`]), as what the user is
 //!   told and offered: restart an older daemon, update the app, fix the
-//!   bridge's settings, or Retry.
+//!   bridge's settings, or reconnect.
 //! - [`DaemonError::redial`] says what a redial does after a try fails:
 //!   try again, every [`REDIAL_WAIT`], while the network is what fails;
 //!   stop otherwise; and when the bridge refused the app, cut a stalled

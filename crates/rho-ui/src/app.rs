@@ -18,10 +18,10 @@
 //! for the user. An earlier daemon says nothing, so rho-ui expects a
 //! restart only when a followed session heard of one, an upgrade waits,
 //! or rho-ui is updating rho there (see [`RhoApp::expect_restart`]), and
-//! otherwise waits for the user's Retry.
+//! otherwise waits for the user's Reconnect.
 //!
 //! An ssh link that stalls or drops by itself is dialed again, with no
-//! Retry (see [`link`]).
+//! Reconnect (see [`link`]).
 //!
 //! The view stays, too, while the session is off screen with nothing under
 //! way and the app stops following it, so the daemon can unload it; showing
@@ -328,9 +328,9 @@ enum AfterClose {
     },
     /// The ssh link dropped: dial again ([`RhoApp::link_dropped`]).
     Redial,
-    /// The daemon exited without a word: [`EXITED`], with Retry.
+    /// The daemon exited without a word: [`EXITED`], with Reconnect.
     Exited,
-    /// The connection closed, with Retry, or Start if it stopped.
+    /// The connection closed, with Reconnect, or Start if it stopped.
     Closed,
 }
 
@@ -1106,7 +1106,7 @@ impl RhoApp {
 
     /// `machine`'s daemon couldn't be reached, because of `error`, didn't
     /// come back from a restart in time, or stopped. Its open sessions say
-    /// so, and wait for the user's Retry or Start.
+    /// so, and wait for the user's Reconnect or Start.
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -3225,7 +3225,10 @@ impl RhoApp {
             ..
         } = view.read(cx).live();
         let kind = kind.unwrap_or(Kind::Session);
-        self.open_session(id, cwd, title.map(SharedString::from), kind, window, cx);
+        let title = title.map(SharedString::from);
+        self.open_from_screen(&id, window, cx, |this, window, cx| {
+            this.open_session(id.clone(), cwd, title, kind, window, cx);
+        });
     }
 
     fn select_saved(

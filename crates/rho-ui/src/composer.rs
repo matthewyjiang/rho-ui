@@ -445,16 +445,6 @@ impl ComposerState {
         cx.notify();
     }
 
-    /// Whether the composer says its send was refused for `why`.
-    pub(crate) fn refuses_with(&self, why: &str) -> bool {
-        self.refusal.as_deref() == Some(why)
-    }
-
-    pub(crate) fn drop_refusal(&mut self, cx: &mut Context<'_, Self>) {
-        self.refusal = None;
-        cx.notify();
-    }
-
     #[cfg(not(target_family = "wasm"))]
     fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
         self.delivery =
@@ -1036,6 +1026,8 @@ pub(crate) struct Composer {
     status: Option<AnyElement>,
     /// Context use and cost, before the trailing settings.
     usage: Option<UsageRing>,
+    /// Why the last send left the message here, while that holds.
+    refused: Option<&'static str>,
     on_send: Handler,
     on_stop: Handler,
 }
@@ -1054,6 +1046,7 @@ impl Composer {
             trailing: None,
             status: None,
             usage: None,
+            refused: None,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
         }
@@ -1079,6 +1072,11 @@ impl Composer {
 
     pub(crate) fn usage(mut self, usage: Option<UsageRing>) -> Self {
         self.usage = usage;
+        self
+    }
+
+    pub(crate) fn refused(mut self, why: Option<&'static str>) -> Self {
+        self.refused = why;
         self
     }
 
@@ -1229,31 +1227,35 @@ impl Composer {
     }
 
     /// Why the last attachment or send was refused, with a button to
-    /// dismiss it.
+    /// dismiss it, unless it goes by itself.
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
+        let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
         let why = composer
             .delivery
             .clone()
             .or_else(|| composer.update_warning())
-            .or_else(|| composer.refusal.clone())?;
+            .or_else(|| composer.refusal.clone());
+        let Some(why) = why else {
+            let why = alert(self.refused?.into());
+            return Some(div().id("composer-refusal").test_support().child(why));
+        };
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(
-            div().id("composer-refusal").test_support().child(
-                Alert::warning("composer-refusal-alert", why)
-                    .small()
-                    .on_close(move |_, _, cx| {
-                        state.update(cx, |state, cx| {
-                            if state.delivery.take().is_none()
-                                && !std::mem::take(&mut state.unsupported)
-                            {
-                                state.refusal = None;
-                            }
-                            cx.notify();
-                        });
-                    }),
-            ),
+            div()
+                .id("composer-refusal")
+                .test_support()
+                .child(alert(why).on_close(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        if state.delivery.take().is_none()
+                            && !std::mem::take(&mut state.unsupported)
+                        {
+                            state.refusal = None;
+                        }
+                        cx.notify();
+                    });
+                })),
         )
     }
 

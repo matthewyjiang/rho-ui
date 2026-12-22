@@ -294,7 +294,7 @@ impl SessionView {
         if self.preparing() {
             self.finish_upload(Err(RemoteSendError::Interrupted), window, cx);
         }
-        if matches!(&self.outgoing,Some(Outgoing::Waiting{prompt,..}) if self.needs_upload(prompt))
+        if matches!(&self.outgoing,Some(Outgoing::Waiting(message)) if self.needs_upload(&message.prompt))
         {
             self.give_back_waiting(window, cx);
         }
@@ -383,6 +383,9 @@ impl SessionView {
         upload: &'a Upload,
         cx: &App,
     ) -> Option<(&'a Prompt, SharedString)> {
+        if upload.restored.is_some() {
+            return None;
+        }
         let progress = match &upload.phase {
             Phase::Preparing { progress, .. } => progress,
             Phase::Sending { .. } => return Some((&upload.original, "Sending…".into())),

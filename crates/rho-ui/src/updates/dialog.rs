@@ -421,7 +421,7 @@ impl UpdatesDialog {
                     SharedString::from(format!("update-newer-{id}")),
                     "Requires a newer rho-ui.",
                 );
-                Need::new(alert, vec![self.retry(machine, &id)])
+                Need::new(alert, vec![self.reconnect(machine, &id)])
             }
             (RowState::Available, Some(machine)) if phase == Phase::Choosing => {
                 self.left_behind(row, machine, together?, cx)?
@@ -533,7 +533,7 @@ impl UpdatesDialog {
     }
 
     /// Reconnect: connects to `machine` again.
-    fn retry(&self, machine: &MachineId, id: &str) -> Button {
+    fn reconnect(&self, machine: &MachineId, id: &str) -> Button {
         row_button("connect", id, "Reconnect")
             .outline()
             .icon(Lucide::RotateCw)
@@ -639,22 +639,22 @@ impl UpdatesDialog {
         );
         Need {
             said,
-            ..Need::new(alert, vec![toggle, self.retry(machine, &id)])
+            ..Need::new(alert, vec![toggle, self.reconnect(machine, &id)])
         }
     }
 
-    /// `machine`'s daemon is older than rho-ui: Retry, and what else
+    /// `machine`'s daemon is older than rho-ui: Reconnect, and what else
     /// would `fix` it.
     fn older(&self, row: &Row, machine: &MachineId, fix: OlderFix) -> Need {
         let id = key(&row.item);
-        let retry = self.retry(machine, &id);
+        let reconnect = self.reconnect(machine, &id);
         let (text, buttons) = match fix {
             OlderFix::Update => {
                 let update = row_button("one", &id, "Update")
                     .outline()
                     .icon(Lucide::ArrowDown)
                     .on_click(self.on_item(&row.item, Updates::update_one));
-                ("Requires an update to connect.", vec![retry, update])
+                ("Requires an update to connect.", vec![reconnect, update])
             }
             OlderFix::Restart => {
                 let restart = row_button("restart-older", &id, "Restart…")
@@ -662,9 +662,9 @@ impl UpdatesDialog {
                     .icon(Lucide::RotateCw)
                     .on_click(self.on_daemon(DaemonAction::Restart(machine.clone())));
                 let text = "A newer Rho is installed there: restart it to connect.";
-                (text, vec![retry, restart])
+                (text, vec![reconnect, restart])
             }
-            OlderFix::ByHand => ("Update Rho there to connect.", vec![retry]),
+            OlderFix::ByHand => ("Update Rho there to connect.", vec![reconnect]),
         };
         let alert = Alert::new(SharedString::from(format!("update-older-{id}")), text);
         Need::new(alert, buttons)

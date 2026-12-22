@@ -84,6 +84,38 @@ fn a_lost_connection_turns_send_off_and_offers_reconnect() {
     });
     assert_eq!(ui.composer_text(), "are you there?");
     assert_eq!(ui.fake().prompts("old"), 0);
+
+    // A daemon the user stopped is started, as in the sidebar.
+    ui.fake().stop();
+    ui.wait_until("the stop", |window, _, _| {
+        is_visible(window, "start-daemon-local")
+    });
+    ui.wait_for_label("link-reconnect", "Start");
+}
+
+/// A message whose answer was lost with its connection may have run: taken
+/// back, it warns of that rather than reading as unsent.
+#[cfg(unix)]
+#[test]
+fn a_message_that_may_have_run_says_so_when_taken_back() {
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-unanswered", Script::default());
+    remote.hold(Answers::Prompts);
+    ui.send("deploy it");
+    ui.wait_until("the prompt with the daemon", |_, _, _| {
+        remote.waiting(Answers::Prompts) == 1
+    });
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("it waiting", |window, _, _| {
+        is_visible(window, "take-back-waiting")
+    });
+    shots(&mut ui, "unanswered");
+    ui.click("take-back-waiting");
+    assert_eq!(ui.composer_text(), "deploy it");
+    ui.wait_until("the warning", |window, _, _| {
+        is_visible(window, "composer-refusal")
+    });
 }
 
 /// A message sent behind a settings change the daemon is slow to answer
