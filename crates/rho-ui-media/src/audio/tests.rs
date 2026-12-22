@@ -45,7 +45,10 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
                 return;
             }
             Poll::Ready(Err(error)) => panic!("fixture decode failed: {error}"),
-            Poll::Pending => wake.recv_timeout(WAIT).expect("no decoder completion wake"),
+            Poll::Pending => wake
+                .recv_timeout(WAIT)
+                .map_err(|_| crate::progress())
+                .expect("no decoder completion wake"),
         }
     };
     let capture = Arc::new(Mutex::new(Vec::new()));

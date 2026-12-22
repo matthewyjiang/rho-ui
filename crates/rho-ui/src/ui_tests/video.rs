@@ -47,9 +47,7 @@ fn video_in_a_reply() {
     ui.shot("ready");
     std::fs::write(folder.join("bars.mp4"), BARS).unwrap();
     ui.click("video-play");
-    ui.wait_until("playback", |w, _, _| {
-        is_visible(w, "video-frame") || is_visible(w, "video-error")
-    });
+    wait_playback(&mut ui);
     if unavailable(&mut ui) {
         return;
     }
@@ -74,12 +72,41 @@ fn video_in_a_reply() {
 }
 
 static MEDIA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Waits for the picture or an error. A timeout names the decode step that
+/// was running: a spinner looks the same whichever call is slow or stuck.
+fn wait_playback(ui: &mut Harness) {
+    ui.poll(
+        WAIT,
+        "playback",
+        |ui| {
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, w, _| {
+                    is_visible(w, "video-frame") || is_visible(w, "video-error")
+                })
+                .unwrap()
+        },
+        |ui| {
+            let decoder = rho_ui_media::progress();
+            format!("decoder: {decoder}; {}", ui.labels_seen())
+        },
+    );
+}
+
 fn unavailable(ui: &mut Harness) -> bool {
     let mut failed = false;
     ui.act(|w, _| failed = is_visible(w, "video-error"));
     if failed {
         ui.shot("unavailable");
-        ui.act(|w, _| assert!(is_visible(w, "video-unavailable")));
+        let decoder = rho_ui_media::progress();
+        let seen = ui.labels_seen();
+        ui.act(|w, _| {
+            assert!(
+                is_visible(w, "video-unavailable"),
+                "decoder: {decoder}; {seen}"
+            );
+        });
         std::io::Write::write_all(
             &mut std::io::stderr(),
             b"video: no system decoder; fallback verified\n",
@@ -199,11 +226,10 @@ fn video_on_a_bridge() {
     ui.wait_until("remote video", |w, _, _| is_visible(w, "video-play"));
     assert_eq!(bridge.asked("rho/fs/read"), 0);
     ui.click("video-play");
-    ui.wait_until("playback", |w, _, _| {
-        is_visible(w, "video-frame") || is_visible(w, "video-error")
-    });
+    wait_playback(&mut ui);
+    let no_decoder = unavailable(&mut ui);
     assert_eq!(bridge.asked("rho/fs/read"), 1);
-    if !unavailable(&mut ui) {
+    if !no_decoder {
         pause_or_end(&mut ui);
         ui.click("video-track");
         wait_control(&mut ui, "video-resume");
@@ -225,11 +251,10 @@ fn video_on_a_bridge() {
     });
     assert_eq!(bridge.asked("rho/fs/read"), 1);
     ui.click("video-play");
-    ui.wait_until("new read on the replacement connection", |w, _, _| {
-        bridge.asked("rho/fs/read") == 2
-            && (is_visible(w, "video-frame") || is_visible(w, "video-error"))
-    });
-    if !unavailable(&mut ui) {
+    wait_playback(&mut ui);
+    let no_decoder = unavailable(&mut ui);
+    assert_eq!(bridge.asked("rho/fs/read"), 2);
+    if !no_decoder {
         ui.shot("reconnected");
     }
     ui.click("video-close");
