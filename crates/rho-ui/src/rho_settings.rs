@@ -42,6 +42,8 @@ struct MachineSettings {
     id: MachineId,
     daemon: Daemon,
     loaded: Loaded,
+    /// Whether its models are being listed again, as the user asked.
+    relisting: bool,
     /// Changes made while a write was in flight, sent together once it
     /// returns.
     queued: Vec<Write>,
@@ -274,6 +276,7 @@ impl RhoSettings {
             id: machine.clone(),
             daemon,
             loaded: Loaded::Reading,
+            relisting: false,
             queued: Vec::new(),
             in_flight: Vec::new(),
             stale: false,
@@ -302,12 +305,18 @@ impl RhoSettings {
         cx.notify();
     }
 
-    /// Reads `machine`'s settings again as the user asks, showing that they
-    /// are being read: the daemon says nothing more of models it couldn't
-    /// list until it is asked again.
-    pub(crate) fn read_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    /// Whether `machine`'s models are being listed again
+    /// ([`Self::list_models_again`]).
+    pub(crate) fn is_relisting(&self, machine: &MachineId) -> bool {
+        self.entry(machine).is_some_and(|entry| entry.relisting)
+    }
+
+    /// Lists `machine`'s models again as the user asks, by reading its
+    /// settings, which stay as they are meanwhile: the daemon says nothing
+    /// more of models it couldn't list until it is asked again.
+    pub(crate) fn list_models_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         if let Some(entry) = self.entry_mut(machine) {
-            entry.loaded = Loaded::Reading;
+            entry.relisting = true;
             self.read(machine, cx);
             cx.notify();
         }
@@ -331,6 +340,7 @@ impl RhoSettings {
                     return;
                 };
                 entry.stale = false;
+                entry.relisting = false;
                 entry.loaded = match read {
                     Ok(mut settings) => {
                         // Still on their way, so still shown.

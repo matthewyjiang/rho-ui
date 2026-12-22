@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rho_ui_core::fake_daemon::{Answers, Antigravity, ClaudeCode, DevinOptions};
+use rho_ui_core::fake_daemon::{Answers, Antigravity, ClaudeCode, DevinOptions, FakeInstall};
 use rho_ui_core::Runtime;
 
 use super::onboarding::{enter_key, next, onboarding, sign_in_with_key, unset, wait_for_models};
@@ -159,6 +159,53 @@ fn an_agent_the_mode_rules_out_cannot_be_picked() {
     ui.act(|window, cx| window.click("onboarding-agent-antigravity", cx));
     next(&mut ui);
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::Antigravity);
+}
+
+/// While a model list that failed is read again, the mode new sessions open
+/// in still rules agents out, one there and one to install alike.
+#[test]
+fn the_mode_rules_agents_out_while_models_are_read_again() {
+    let daemon = FakeDaemon::start(with_agents());
+    daemon.lose_claude_code(FakeInstall::Works);
+    daemon.fail_model_lists(usize::MAX);
+    let mut ui = Harness::open(
+        "setup-agents-reading",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    sign_in_with_key(&mut ui, "sk-fake");
+    ui.wait_until("the list failed", |window, _, _| {
+        is_usable(window, "onboarding-retry")
+    });
+    ui.fake().hold(Answers::ConfigReads);
+    ui.click("onboarding-retry");
+    ui.wait_for_daemon("the models asked for again", |fake| {
+        fake.waiting(Answers::ConfigReads) == 1
+    });
+    ui.wait_until("them being read", |window, _, _| {
+        !is_visible(window, "onboarding-problem")
+    });
+    // The key, then the providers.
+    ui.click("onboarding-back");
+    ui.wait_until("the key", |window, _, _| {
+        is_visible(window, "onboarding-key")
+    });
+    ui.click("onboarding-back");
+    for agent in ["claude-code", "antigravity"] {
+        let row = format!("onboarding-agent-{agent}");
+        wait_for_row(&mut ui, &row, Row::Unpicked);
+        ui.act(|window, cx| window.click(SharedString::from(row.clone()), cx));
+        ui.act(|window, _| {
+            assert!(!is_usable(
+                window,
+                SharedString::from(format!("{row}-radio"))
+            ));
+        });
+        // The provider signed in to stays the one picked.
+        wait_for_row(&mut ui, "onboarding-provider-0", Row::Picked);
+    }
 }
 
 /// A remote machine offers its own agents, not this one's, and the draft
