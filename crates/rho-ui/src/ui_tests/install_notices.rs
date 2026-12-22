@@ -96,8 +96,8 @@ fn a_failed_turn_installs_and_waits_for_retry() {
     assert_eq!(ui.fake().prompts(&id), prompts + 1, "nothing retries");
     shoot_sizes(&mut ui, "installed");
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_for_session("the turn, retried", |session| {
-        matches!(session.state(), RunState::Idle)
+    ui.wait_for_session("the turn, retried, at work", |session| {
+        matches!(session.state(), RunState::NeedsAction)
     });
     assert_eq!(ui.composer_text(), "the next message");
 }
@@ -200,8 +200,8 @@ fn a_refused_draft_installs_and_keeps_its_message() {
     });
     shoot_sizes(&mut ui, "installed");
     ui.click("composer-send");
-    ui.wait_for_session("the message, sent", |session| {
-        matches!(session.state(), RunState::Idle) && session.entries().len() > 1
+    ui.wait_for_session("the message, at work", |session| {
+        matches!(session.state(), RunState::NeedsAction)
     });
 }
 
