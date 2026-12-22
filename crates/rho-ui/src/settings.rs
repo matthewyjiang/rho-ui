@@ -12,7 +12,7 @@ use std::io;
 use std::{fmt::Write as _, path::PathBuf};
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{px, App, Global, SharedString, WindowAppearance};
+use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
 use rho_ui_core::server::{
@@ -208,8 +208,18 @@ impl SmoothScroll {
             .find(|choice| choice.name() == name)
     }
 
+    /// Whether there is anything to choose: a page scrolls as its browser
+    /// and system do, whatever the desktop app on the server's machine,
+    /// which shares the setting, chose.
+    pub(crate) fn applies(cx: &App) -> bool {
+        cx.platform_info().target != PlatformTarget::Web
+    }
+
     /// Whether scrolling glides now.
     pub(crate) fn glides(self, cx: &App) -> bool {
+        if !Self::applies(cx) {
+            return false;
+        }
         match self {
             SmoothScroll::System => !cx.reduce_motion(),
             SmoothScroll::On => true,
