@@ -99,7 +99,14 @@ fn unavailable(ui: &mut Harness) -> bool {
     ui.act(|w, _| failed = is_visible(w, "video-error"));
     if failed {
         ui.shot("unavailable");
-        ui.act(|w, _| assert!(is_visible(w, "video-unavailable")));
+        let decoder = rho_ui_media::progress();
+        let seen = ui.labels_seen();
+        ui.act(|w, _| {
+            assert!(
+                is_visible(w, "video-unavailable"),
+                "decoder: {decoder}; {seen}"
+            );
+        });
         std::io::Write::write_all(
             &mut std::io::stderr(),
             b"video: no system decoder; fallback verified\n",
@@ -220,13 +227,9 @@ fn video_on_a_bridge() {
     assert_eq!(bridge.asked("rho/fs/read"), 0);
     ui.click("video-play");
     wait_playback(&mut ui);
-    assert_eq!(
-        bridge.asked("rho/fs/read"),
-        1,
-        "decoder: {}",
-        rho_ui_media::progress()
-    );
-    if !unavailable(&mut ui) {
+    let no_decoder = unavailable(&mut ui);
+    assert_eq!(bridge.asked("rho/fs/read"), 1);
+    if !no_decoder {
         pause_or_end(&mut ui);
         ui.click("video-track");
         wait_control(&mut ui, "video-resume");
@@ -249,8 +252,9 @@ fn video_on_a_bridge() {
     assert_eq!(bridge.asked("rho/fs/read"), 1);
     ui.click("video-play");
     wait_playback(&mut ui);
+    let no_decoder = unavailable(&mut ui);
     assert_eq!(bridge.asked("rho/fs/read"), 2);
-    if !unavailable(&mut ui) {
+    if !no_decoder {
         ui.shot("reconnected");
     }
     ui.click("video-close");

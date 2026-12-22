@@ -194,6 +194,10 @@ fn status(result: i32) -> Result<(), Error> {
 #[test]
 fn independent_aac_soundtrack() {
     use std::io::Write as _;
+    // The progress record has one writer at a time.
+    let _slot = crate::TEST_SLOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cancel = AtomicBool::new(false);
     let movie = Movie::parse(include_bytes!("../tests/bars.mp4"), &cancel).unwrap();
     let mut pcm = vec![0; movie.audio.len() * 1024];

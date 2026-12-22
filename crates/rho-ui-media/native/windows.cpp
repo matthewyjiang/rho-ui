@@ -130,7 +130,9 @@ struct Decoder {
             TRY(type->SetBlob(MF_MT_USER_DATA, user, DWORD(12 + config.len)));
         }
         if (track.stopped()) return E_ABORT;
+        track.enter("SetInputType");
         TRY(transform->SetInputType(0, type.Get(), 0));
+        track.enter("output type");
         return output_type();
     }
 
@@ -152,6 +154,7 @@ struct Decoder {
                     MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) != 48000) continue;
             }
             if (track.stopped()) return E_ABORT;
+            track.enter("SetOutputType");
             TRY(transform->SetOutputType(0, type.Get(), 0));
             if (video()) {
                 ComPtr<IMFMediaType> current;
