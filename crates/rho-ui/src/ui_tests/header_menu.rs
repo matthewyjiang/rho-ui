@@ -89,13 +89,7 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            [
-                "History",
-                "Hooks",
-                "Add directories",
-                #[cfg(unix)]
-                "Share session…"
-            ]
+            ["History", "Hooks", "Add directories", "Share session…"]
         );
     });
     ui.shot("menu");
@@ -181,13 +175,7 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            [
-                "History",
-                "Hooks",
-                "2 projects",
-                #[cfg(unix)]
-                "Share session…"
-            ]
+            ["History", "Hooks", "2 projects", "Share session…"]
         );
     });
     ui.shot("menu");
@@ -213,7 +201,6 @@ fn the_header_menu_offers_background_work_while_it_runs() {
                 "History",
                 "Hooks",
                 "Add directories",
-                #[cfg(unix)]
                 "Share session…"
             ]
         );

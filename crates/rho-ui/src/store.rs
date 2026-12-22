@@ -61,6 +61,12 @@ const SCHEMA: &str = "
 /// into [`SCHEMA`] at the next bump, as `CREATE TABLE IF NOT EXISTS` never
 /// changes a table that is there.
 const ADDED: &str = "
+    CREATE TABLE IF NOT EXISTS guest_origins (
+        machine TEXT PRIMARY KEY,
+        daemon TEXT NOT NULL,
+        origin TEXT NOT NULL
+    ) STRICT, WITHOUT ROWID;
+
     -- Where each card of the Machines graph was put, by node: its centre,
     -- in thousandths of a rem; see crate::settings_view::machines::places.
     CREATE TABLE IF NOT EXISTS graph_positions (

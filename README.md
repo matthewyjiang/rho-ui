@@ -32,6 +32,8 @@ The script installs the [latest release](https://github.com/matthewyjiang/rho-ui
 
 The [user guide](https://matthewyjiang.github.io/rho-ui/) has [Getting started](https://matthewyjiang.github.io/rho-ui/guide/getting-started), and covers [sessions](https://matthewyjiang.github.io/rho-ui/guide/sessions), [guest links](https://matthewyjiang.github.io/rho-ui/guide/guest-links), [remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines), [running it in a browser](https://matthewyjiang.github.io/rho-ui/guide/browser) and the [keyboard shortcuts](https://matthewyjiang.github.io/rho-ui/guide/keys).
 
+For [guest links](https://matthewyjiang.github.io/rho-ui/guide/guest-links), install the guest pack and run the HTTPS proxy on the machine running the session, not the viewing desktop. Quitting Rho UI doesn’t revoke a link.
+
 ## Development
 
 Build and run it from a checkout with Rust and Zig at the versions `mise.toml` pins (`mise install`), and on Linux the system packages in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):

@@ -278,6 +278,66 @@ pub(super) fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(H
     reason = "the trait's methods return futures; a read of the state has nothing to await"
 )]
 impl HostService for Fake {
+    async fn guest_status(
+        &self,
+        _: Caller,
+        _: rho_protocol::GuestStatusParams,
+    ) -> Result<rho_protocol::GuestStatusResponse, RpcError> {
+        self.lock()
+            .guest
+            .clone()
+            .ok_or_else(|| failed("Guest hosting not advertised"))
+    }
+
+    async fn guest_create(
+        &self,
+        _: Caller,
+        params: rho_protocol::GuestCreateParams,
+    ) -> Result<rho_protocol::GuestCreateResponse, RpcError> {
+        let mut state = self.lock();
+        let status = state
+            .guest
+            .as_mut()
+            .ok_or_else(|| failed("Guest hosting not advertised"))?;
+        if status.active.is_some() || status.pack_error.is_some() {
+            return Err(failed("Cannot start sharing"));
+        }
+        let url = format!("{}/guest#test", params.origin);
+        let grant = rho_protocol::GuestGrant::new(
+            "first".into(),
+            params.session,
+            params.origin,
+            params.access,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                + 3600,
+        );
+        status.active = Some(grant.clone());
+        Ok(rho_protocol::GuestCreateResponse::new(grant, url))
+    }
+
+    async fn guest_revoke(
+        &self,
+        _: Caller,
+        params: rho_protocol::GuestRevokeParams,
+    ) -> Result<rho_protocol::GuestRevokeResponse, RpcError> {
+        let mut state = self.lock();
+        let status = state
+            .guest
+            .as_mut()
+            .ok_or_else(|| failed("Guest hosting not advertised"))?;
+        if status
+            .active
+            .as_ref()
+            .is_some_and(|grant| grant.id == params.id)
+        {
+            status.active = None;
+        }
+        Ok(rho_protocol::GuestRevokeResponse::default())
+    }
+
     async fn export_session(
         &self,
         _: Caller,
@@ -542,4 +602,25 @@ impl FsService for Fake {
         std::fs::remove_dir(path(&params.path)).map_err(|error| failed(error.to_string()))?;
         Ok(FsRemoveEmptyFolderResponse::default())
     }
+}
+
+impl super::FakeDaemon {
+    /// The current grant, without its link.
+    pub fn guest_grant(&self) -> Option<rho_protocol::GuestGrant> {
+        self.service.lock().guest.as_ref()?.active.clone()
+    }
+
+    /// Another owner replaced the grant while the dialog was open.
+    pub fn replace_guest(&self) {
+        let mut state = self.service.lock();
+        let Some(grant) = state.guest.as_mut().and_then(|s| s.active.as_mut()) else {
+            return;
+        };
+        grant.id.push_str("-replacement");
+        grant.session = rho_protocol::SessionId::new("another");
+    }
+}
+
+pub(super) fn guest_status(pack: Result<(), &str>) -> rho_protocol::GuestStatusResponse {
+    rho_protocol::GuestStatusResponse::new(None, pack.err().map(str::to_owned))
 }
