@@ -159,7 +159,7 @@ fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<Shar
             format!("This session's checkout is on no branch, at {commit}.")
         }
         BranchLookup::NoForge if daemon.chooses_forges() => {
-            "This repository has no origin remote on github.com or a host in [forges] of rho's \
+            "This repository has no origin remote on github.com or a host in [forges] of Rho's \
              config.toml."
                 .to_owned()
         }
@@ -180,7 +180,7 @@ fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<Shar
             format!("No non-fork pull request found among the {count} newest for {from}.")
         }
         // A lookup a newer rho sends.
-        _ => "This rho-ui doesn't know what rho found. Update rho-ui.".to_owned(),
+        _ => "Rho UI doesn't know what Rho found. Update Rho UI.".to_owned(),
     };
     Some(text.into())
 }
@@ -192,8 +192,8 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
     let on = on(machine);
     match trouble {
         PullRequestTrouble::NotInstalled => format!(
-            "gh isn't installed where rho runs on {on}: install it on rho's PATH there, or \
-                 correct its path if [forges] in rho's config.toml sets one."
+            "gh isn't installed where Rho runs on {on}: install it on Rho's PATH there, or \
+                 correct its path if [forges] in Rho's config.toml sets one."
         )
         .into(),
         PullRequestTrouble::SignedOut { host } => {
@@ -204,7 +204,7 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
             let login = forge::login_command(host);
             format!(
                 "Nothing on {on} serves {host}. If it is GitHub Enterprise, run `{login}` there. \
-                 Otherwise, or to use a GH_ENTERPRISE_TOKEN, add it to [forges] in rho's \
+                 Otherwise, or to use a GH_ENTERPRISE_TOKEN, add it to [forges] in Rho's \
                  config.toml."
             )
             .into()
@@ -233,6 +233,6 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
             message.clone().into()
         }
         // A trouble a newer rho sends.
-        _ => "rho reported a problem this rho-ui doesn't know. Update rho-ui.".into(),
+        _ => "Rho reported a problem Rho UI doesn't know. Update Rho UI.".into(),
     }
 }

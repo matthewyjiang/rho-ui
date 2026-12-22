@@ -198,7 +198,8 @@ fn vouched_row(
             )))
             .outline()
             .small()
-            .label("Revoke")
+            .label("Revoke…")
+            .accessibility_label(format!("Revoke {}", device.name))
             .on_click(move |_, window, cx| confirm_unpair(&unpair, &view, window, cx)),
         )
         .into_any_element()

@@ -476,9 +476,9 @@ fn compacted(report: &SessionCompactionReport, cx: &App) -> Option<AnyElement> {
 
 fn prompt_source(source: PromptSourceKind) -> &'static str {
     match source {
-        PromptSourceKind::Base => "rho's instructions",
-        PromptSourceKind::ModelAppend => "Model prompt, after rho's",
-        PromptSourceKind::ModelReplace => "Model prompt, in place of rho's",
+        PromptSourceKind::Base => "Rho's instructions",
+        PromptSourceKind::ModelAppend => "Model prompt, after Rho's",
+        PromptSourceKind::ModelReplace => "Model prompt, in place of Rho's",
         PromptSourceKind::InstructionFile => "Instruction file",
         PromptSourceKind::Skills => "Skills",
         PromptSourceKind::Host => "Host instructions",
@@ -492,7 +492,7 @@ fn message_kind(kind: ContextMessageKind) -> &'static str {
         ContextMessageKind::Assistant => "Replies",
         ContextMessageKind::User => "Prompts",
         ContextMessageKind::CompactionSummary => "Compaction summary",
-        ContextMessageKind::SystemNotice => "rho's notices",
+        ContextMessageKind::SystemNotice => "Rho's notices",
         ContextMessageKind::Unclassified => "Unclassified",
         _ => "Other",
     }
@@ -568,7 +568,7 @@ mod tests {
                 (
                     Source::SystemPrompt,
                     3_000,
-                    vec![part("Skills", 2_000), part("rho's instructions", 1_000)]
+                    vec![part("Skills", 2_000), part("Rho's instructions", 1_000)]
                 ),
             ]
         );

@@ -119,7 +119,7 @@ fn via_row(via: &MachineId, label: &SharedString, cx: &App) -> AnyElement {
     };
     join_row(
         SharedString::from(format!("join-row-{via}")),
-        (icon, label.clone(), Some("Paired with this app".into())),
+        (icon, label.clone(), Some("Paired with Rho UI".into())),
         status,
         None,
         cx,
@@ -135,7 +135,7 @@ struct Status {
 
 /// What a person can do for a machine not added.
 enum Help {
-    /// Try again, as after its code expired or its bridge couldn't be
+    /// Retry, as after its code expired or its bridge couldn't be
     /// reached.
     Retry,
     /// Pair with it directly, by its own pairing string.
@@ -171,7 +171,7 @@ fn machine_row(
             Button::new(SharedString::from(format!("join-retry-{daemon}")))
                 .outline()
                 .small()
-                .label("Try again")
+                .label("Retry")
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
                         let Some(through) = this.machines.links.daemon(&via, cx) else {
@@ -231,7 +231,7 @@ fn said(
             None,
         ),
         JoinStep::Added => (
-            Some(format!("{label} vouched for this app · {name} made its own key").into()),
+            Some(format!("{label} vouched for Rho UI · {name} made its own key").into()),
             status(Lucide::CircleCheck, "Added".to_owned(), theme.success),
             None,
         ),

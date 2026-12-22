@@ -54,8 +54,8 @@ impl Web {
         {
             let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/web"));
             Self::dir(dir).map_err(|_| {
-                "this rho-ui has no web build: run `cargo xtask web` in its checkout, or build \
-                 one with it in, with `cargo xtask dist`"
+                "this Rho UI was built without its web page: run `cargo xtask web` in its \
+                 checkout, or make a build that includes it with `cargo xtask dist`"
                     .to_owned()
             })
         }

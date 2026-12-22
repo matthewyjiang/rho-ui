@@ -452,7 +452,7 @@ impl Prompt {
 
     /// Adds `later` after this: its text on a new line, its attachments
     /// after these.
-    pub(crate) fn append(&mut self, later: Self) {
+    pub fn append(&mut self, later: Self) {
         if self.text.is_empty() {
             self.text = later.text;
         } else if !later.text.is_empty() {

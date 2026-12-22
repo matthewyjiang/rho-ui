@@ -136,7 +136,7 @@ fn park_pointer(ui: &mut Harness) {
 }
 
 /// Starts a session whose agent opens a page, with the panel shown, and
-/// waits for the page's first frame.
+/// waits for the page's first frame and the turn's end.
 fn browse(name: &'static str) -> (Harness, SessionKey) {
     let mut ui = Harness::start(name, Script::default());
     new_session_with(&mut ui, "list files");
@@ -154,6 +154,9 @@ fn browse(name: &'static str) -> (Harness, SessionKey) {
     ui.send("browse");
     ui.wait_until("the tab's first frame", |window, cx, app| {
         is_visible(window, "browser-frame") && app.browser_frame(cx).is_some()
+    });
+    ui.wait_for_session("its turn to end", |session| {
+        session.state() == &RunState::Idle
     });
     let key = active_key(&mut ui);
     (ui, key)

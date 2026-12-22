@@ -65,6 +65,18 @@ impl<K: Eq + Hash + 'static> InView<K> {
         true
     }
 
+    /// Scrolls `distance` down, or up if it is negative. Says whether it
+    /// had anywhere to go.
+    pub(crate) fn scroll_by(&self, distance: Pixels) -> bool {
+        let mut offset = self.scroll.offset();
+        let most = -self.scroll.max_offset().y;
+        let to = (offset.y - distance).clamp(most, Pixels::ZERO);
+        let moves = to != offset.y;
+        offset.y = to;
+        self.scroll.set_offset(offset);
+        moves
+    }
+
     pub(crate) fn scroll_to_top(&self) {
         self.scroll.set_offset(point(Pixels::ZERO, Pixels::ZERO));
     }

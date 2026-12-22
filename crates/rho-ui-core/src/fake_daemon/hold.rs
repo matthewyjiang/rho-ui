@@ -9,13 +9,15 @@
 //! and ends the answers waiting with `DaemonStopping`, as rho's daemon
 //! ends what waits when it stops, so their connections can close.
 
+use std::collections::HashMap;
+
 use rho_protocol::{ErrorCode, RpcError};
 
 use super::FakeDaemon;
 use crate::hold::{Hold, Wait, Wake};
 
 /// The answers a test can hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Answers {
     /// `rho/auth/list`, read as it is asked but answered once released, as
     /// an answer comes late over a stalled link.
@@ -91,6 +93,9 @@ pub enum Answers {
     /// `rho/session/prompt`, taken once released, as by a daemon slow to
     /// get to it: no turn starts meanwhile.
     Prompts,
+    /// `rho/session/prompt`, taken at once and answered once released, as
+    /// over a slow link: its turn shows before the answer comes.
+    PromptAnswers,
     /// `rho/session/cancel`, carried out once released, as by a daemon slow
     /// to stop a turn's work.
     Cancels,
@@ -144,68 +149,19 @@ pub enum Answers {
     ModelLists,
 }
 
-/// One [`Hold`] for each kind of [`Answers`].
-#[derive(Debug)]
-pub(super) struct Holds([Hold; 40]);
-
-// Not derived: arrays have a default only up to 32 long.
-impl Default for Holds {
-    fn default() -> Self {
-        Self(std::array::from_fn(|_| Hold::default()))
-    }
-}
+/// One [`Hold`] for each kind of [`Answers`], made as it is first asked for.
+#[derive(Debug, Default)]
+pub(super) struct Holds(HashMap<Answers, Hold>);
 
 impl Holds {
-    pub(super) fn of(&self, answers: Answers) -> &Hold {
-        let index = match answers {
-            Answers::McpCatalog => 0,
-            Answers::McpReads => 1,
-            Answers::Reports => 2,
-            Answers::PluginInstalls => 3,
-            Answers::SessionLists => 4,
-            Answers::ModelRefreshes => 5,
-            Answers::Attaches => 6,
-            Answers::McpProbes => 7,
-            Answers::AuthLists => 8,
-            Answers::BrowserStarts => 9,
-            Answers::BrowserViewports => 10,
-            Answers::HistoryPages => 11,
-            Answers::ToolOutputs => 12,
-            Answers::Configures => 13,
-            Answers::Updates => 14,
-            Answers::BrowserActions => 15,
-            Answers::BrowserTabAnswers => 16,
-            Answers::FileStreams => 17,
-            Answers::GrantChanges => 18,
-            Answers::MeshLists => 19,
-            Answers::Prompts => 20,
-            Answers::Uploads => 23,
-            Answers::CommandReads => 24,
-            Answers::Forks => 25,
-            Answers::Receipts => 26,
-            Answers::Limits => 27,
-            Answers::Usage => 28,
-            Answers::PullRequestShows => 29,
-            Answers::Cancels => 30,
-            Answers::NewSessions => 31,
-            Answers::Statuses => 33,
-            Answers::RuntimeLists => 34,
-            Answers::RuntimeInstalls => 35,
-            Answers::SessionChanges => 39,
-            Answers::ModelLists => 38,
-            Answers::Clones => 21,
-            Answers::McpLogins => 22,
-            Answers::ConfigReads => 32,
-            Answers::ForgeLists => 36,
-            Answers::GlobalFileWrites => 37,
-        };
-        &self.0[index]
+    pub(super) fn of(&mut self, answers: Answers) -> &Hold {
+        self.0.entry(answers).or_default()
     }
 
     /// Lifts every hold and ends what waits, as the daemon restarts or
     /// stops.
     pub(super) fn end(&self) {
-        self.0.iter().for_each(Hold::end);
+        self.0.values().for_each(Hold::end);
     }
 }
 
@@ -251,7 +207,7 @@ mod tests {
     /// until a release.
     #[test]
     fn a_restart_ends_what_waits_and_what_comes_after() {
-        let holds = Holds::default();
+        let mut holds = Holds::default();
         holds.of(Answers::Reports).hold();
         let waiting = holds.of(Answers::Reports).arrive();
         holds.end();

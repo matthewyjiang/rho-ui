@@ -78,10 +78,10 @@ pub enum HostError {
     #[error(transparent)]
     Daemon(#[from] DaemonError),
     /// A path that isn't UTF-8, which no host call can name.
-    #[error("{} isn't UTF-8, so rho can't look at it", .0.display())]
+    #[error("{} isn't UTF-8, so Rho can't look at it", .0.display())]
     Unnamable(PathBuf),
     /// An answer this rho-ui can't read, as a newer daemon's.
-    #[error("The daemon answered in a way this rho-ui doesn't know; update rho-ui.")]
+    #[error("Rho answered in a way Rho UI doesn't know; update Rho UI.")]
     Unknown,
 }
 
@@ -194,7 +194,7 @@ pub(crate) async fn machine_info(
         .await
         .map_err(|_| {
             DaemonError::Unreachable(format!(
-                "the Rho daemon didn't say which machine it runs on within {} s",
+                "Rho didn't say which machine it runs on within {} s",
                 limit.as_secs()
             ))
         })?
@@ -746,10 +746,9 @@ mod tests {
             bridge.swallow(HOST_INFO);
             let host = daemon.host().expect("a daemon that serves host calls");
             match host.info_within(Duration::from_secs(1)).await {
-                Err(super::HostError::Daemon(DaemonError::Unreachable(why))) => assert_eq!(
-                    why,
-                    "the Rho daemon didn't say which machine it runs on within 1 s"
-                ),
+                Err(super::HostError::Daemon(DaemonError::Unreachable(why))) => {
+                    assert_eq!(why, "Rho didn't say which machine it runs on within 1 s");
+                }
                 other => panic!("a daemon that doesn't answer, not {other:?}"),
             }
         });

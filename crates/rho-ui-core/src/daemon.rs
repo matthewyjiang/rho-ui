@@ -7,7 +7,9 @@
 //! let mut session = Session::from_setup(daemon.new_session(&cwd, &[], Checkout::Local, OpenWith::on(Runtime::Rho)).await?);
 //! session.attached(daemon.attach(session.id(), None).await?);
 //! let key = PromptKey::generate();
-//! session.turn_began(&daemon.prompt(session.id(), &"hello".into(), &key).await?);
+//! let sent_after = session.ended_turn().cloned();
+//! let turn = daemon.prompt(session.id(), &"hello".into(), &key).await?;
+//! session.turn_began(&turn, sent_after.as_ref());
 //! while let Some(event) = events.recv().await { /* route by session id */ }
 //! ```
 //!
@@ -295,7 +297,7 @@ pub enum DaemonError {
     #[error("{0}")]
     ModeUnsupported(ModeUnsupported),
     /// The connection is gone.
-    #[error("the Rho daemon closed the connection")]
+    #[error("Rho closed the connection")]
     Closed,
     /// The daemon refused the handshake: it speaks another protocol
     /// version. Which side must change, and with
@@ -361,7 +363,7 @@ fn message_error(error: ClientError) -> DaemonError {
     match error {
         ClientError::Frame(FrameError::LineTooLong { limit, observed }) => {
             DaemonError::Refused(format!(
-                "it is {} encoded, over the {} the daemon reads in one message; \
+                "it is {} encoded, over the {} Rho reads in one message; \
                  send fewer or smaller attachments",
                 mebibytes(observed),
                 mebibytes(limit)
@@ -1245,7 +1247,7 @@ pub(crate) async fn handshake(
     exec::spawn_io(io);
     match exec::within(deadline, handshake).await {
         Err(_) => Err(DaemonError::Unreachable(format!(
-            "the Rho daemon {where_} didn't answer the handshake within {} s",
+            "Rho {where_} didn't answer the handshake within {} s",
             deadline.as_secs()
         ))),
         Ok(Ok(connected)) => Ok(connected),
@@ -1254,7 +1256,7 @@ pub(crate) async fn handshake(
             Err(error.into())
         }
         Ok(Err(error)) => Err(DaemonError::Unreachable(format!(
-            "couldn't reach the Rho daemon {where_}: {error}"
+            "couldn't reach Rho {where_}: {error}"
         ))),
     }
 }
@@ -1288,7 +1290,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
                 .await
                 .map_err(|error| {
                     DaemonError::Unreachable(format!(
-                        "could not connect to the Rho daemon at {}: {error}",
+                        "could not connect to Rho at {}: {error}",
                         socket.display()
                     ))
                 })?;
@@ -2033,8 +2035,10 @@ impl Daemon {
     /// Sends a prompt, named `key`. Returns once its turn began; pass the
     /// turn to [`crate::Session::turn_began`]. The turn itself streams as
     /// events. Sending it again with the same key, on this connection or a
-    /// later one, answers with the same turn and starts no other, until
-    /// another turn starts on the session.
+    /// later one, answers with the same turn, though others may have run
+    /// since, and starts no other. A daemon without
+    /// [`DaemonFeature::PromptRetries`] forgets the key once another turn
+    /// starts on the session.
     ///
     /// # Errors
     ///
@@ -2445,7 +2449,7 @@ impl Daemon {
     pub async fn agent_settings(&self) -> Result<AgentSettings, DaemonError> {
         let schema = self
             .client
-            .request::<methods::ConfigSchemaMethod>(&ConfigSchemaParams {})
+            .request::<methods::ConfigSchemaAnswered>(&ConfigSchemaParams {})
             .await?;
         let params = ConfigGetParams {
             namespace: ConfigNamespace::Agent,

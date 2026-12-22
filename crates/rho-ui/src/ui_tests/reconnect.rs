@@ -192,6 +192,48 @@ fn a_stalled_link_nothing_redials_offers_reconnect() {
     assert_eq!(ui.composer_text(), "");
 }
 
+/// A message's own turn and one the daemon began after it both end while
+/// the link is down. Sent again, the message is answered with its old
+/// turn, which must not show as running: nothing would ever end it, and
+/// the next message would wait for that.
+#[test]
+fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
+    let remote = FakeDaemon::start(Script::default());
+    // It then remembers every prompt's key, not the last turn's alone.
+    remote.enable_uploads();
+    let (_dir, remote, sshd, mut ui) = open_old_on("reconnect-ended", remote);
+    remote.hold(Answers::PromptAnswers);
+    ui.send("report");
+    ui.wait_until("the prompt taken", |_, _, _| {
+        remote.waiting(Answers::PromptAnswers) == 1
+    });
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the message waiting", |window, _, _| {
+        is_visible(window, "take-back-waiting")
+    });
+    remote.release(Answers::PromptAnswers);
+    remote.deliver(&SessionId::from("old"), "News.");
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "the message confirmed",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            ui.label("waiting").is_none() && ui.label("link-notice").is_none()
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(remote.prompts("old"), 1, "it ran once");
+    assert_eq!(ui.session().state(), &RunState::Idle);
+    ui.send("list files");
+    ui.wait_until("the next message's turn", |_, _, _| {
+        remote.prompts("old") == 2
+    });
+    assert_eq!(remote.steers("old"), []);
+}
+
 /// The sidebar follows a remote machine's jobs on the connection that took
 /// over from a stalled one: a turn that ends after the take-over leaves
 /// its row, where a feed left on the stalled connection would keep it

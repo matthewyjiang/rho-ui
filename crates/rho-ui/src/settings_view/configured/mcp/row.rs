@@ -227,11 +227,11 @@ fn fix_button(edit: Edit, waits_for: WaitsFor, identity: &str) -> Button {
         WaitsFor::Key => Button::new(id("add-key"))
             .icon(Lucide::KeyRound)
             .accessibility_label(format!("Add a key for {identity}"))
-            .tooltip("Add key"),
+            .tooltip("Add key…"),
         WaitsFor::SignIn => Button::new(id("sign-in"))
             .icon(Lucide::LogIn)
             .accessibility_label(format!("Sign in to {identity}"))
-            .tooltip("Sign in"),
+            .tooltip("Sign in…"),
     };
     let identity = identity.to_owned();
     button

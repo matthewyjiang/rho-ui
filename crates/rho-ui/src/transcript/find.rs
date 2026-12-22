@@ -425,7 +425,7 @@ pub(crate) struct Found {
 /// when it scrolls to one: the height of the fade Kit draws over the bottom
 /// (gpui-component 1.1.0's `message_scroller.rs`), which also clears the
 /// jump button.
-const CLEAR: Rems = Rems(3.);
+pub(super) const CLEAR: Rems = Rems(3.);
 
 /// `row`, one of the transcript's, which asks for [`CLEAR`] around a line in
 /// it that is to be scrolled into view. Kit's texts ask for the line alone,
@@ -956,6 +956,7 @@ impl Transcript {
         let Some(row) = self.timeline.row_of(at.entry) else {
             return;
         };
+        self.let_scroll();
         let mut opened = row..row + 1;
         if let Some(turn) = self.timeline.turn_of(row) {
             let folds =

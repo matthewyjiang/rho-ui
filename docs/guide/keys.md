@@ -36,6 +36,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | Key | Action |
 | --- | --- |
 | <kbd>Tab</kbd> | Move from a new approval or plan to its answers. Until then, <kbd>Space</kbd> and <kbd>Enter</kbd> do nothing |
+| <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll a long command or plan until you <kbd>Tab</kbd> to the answers |
 | <kbd>Escape</kbd> | Go to the composer, keeping the answers you've entered. Press it again to stop the turn. In a request for a secret, decline it |
 
 ## Project window
@@ -51,28 +52,16 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the selected text |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select all of the message you clicked in (a long reply is selected in parts) |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> move to the next and previous match, <kbd>Escape</kbd> closes. With no session open, it goes to the sidebar's search |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search every saved conversation |
+| <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Scroll it, from the composer too, unless the text there scrolls |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> move to the next and previous match, <kbd>Escape</kbd> closes. With no session open, it goes to **Filter sessions** |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search conversations |
 
 In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom; <kbd>Escape</kbd> closes it.
 
 ## Lists
 
-Sidebar, Agents and Files: one <kbd>Tab</kbd> stop each. Arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves.
+The sidebar, Agents, Files, and what folds in the transcript are one <kbd>Tab</kbd> stop each. Arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves.
 
 ## Terminal
 
-The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>, for the shell rather than the app. Off macOS, the terminal and embedded browser also keep <kbd>Alt</kbd>+<kbd>Left</kbd> and the three palette and focus shortcuts above.
-
-| Linux and Windows | macOS | Action |
-| --- | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | <kbd>Cmd</kbd>+<kbd>T</kbd> | New terminal tab |
-| <kbd>Ctrl</kbd>+<kbd>Page Down</kbd> / <kbd>Page Up</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>]</kbd> / <kbd>[</kbd> | Next / previous tab |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | <kbd>Cmd</kbd>+<kbd>D</kbd> | Split right |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Split down |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>W</kbd> | Close the pane |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+arrow | <kbd>Cmd</kbd>+<kbd>Alt</kbd>+arrow | Move to the pane that way |
-| <kbd>Shift</kbd>+<kbd>Page Up</kbd> / <kbd>Page Down</kbd> | The same | Scroll, except in a full-screen program |
-| <kbd>Ctrl</kbd>+click | <kbd>Cmd</kbd>+click | Open a web link |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | <kbd>Cmd</kbd>+<kbd>C</kbd> | Copy |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | <kbd>Cmd</kbd>+<kbd>V</kbd> | Paste |
+The terminal has [its own](./terminal-keys).

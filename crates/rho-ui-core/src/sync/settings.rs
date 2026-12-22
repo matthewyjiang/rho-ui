@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Action, Change, Copy, GroupKind, Planned, RevertRow, Row, RowKey, Side};
 use crate::agent_settings::{
-    selection_name, unit_label, Applies, ModelRuntime, ModelSelection, SettingChange, SettingKey,
-    SettingKind, SettingSpec, SettingValue,
+    no_cap, selection_name, unit_label, Applies, ModelRuntime, ModelSelection, SettingChange,
+    SettingKey, SettingKind, SettingSpec, SettingValue,
 };
 use crate::{Daemon, DaemonError};
 
@@ -87,7 +87,7 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
     let fits = if tspec.read_only {
         Err(format!("Change it in Providers on {}", target.label))
     } else {
-        fits(from, tspec, &target.label)
+        fits(from, tspec, target)
     };
     let copy = match fits {
         Ok(()) => Copy::Write(Change::Setting {
@@ -105,13 +105,14 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
 }
 
 /// Whether the target's rho takes `value` for `spec`, or why not.
-fn fits(value: Option<&SettingValue>, spec: &SettingSpec, target: &str) -> Result<(), String> {
+fn fits(value: Option<&SettingValue>, spec: &SettingSpec, target: &Side) -> Result<(), String> {
+    let label = &target.label;
     let Some(value) = value else {
         // Only a reset leaves a setting unset, and a reset gives the
         // target's default.
         return match spec.default {
             None => Ok(()),
-            Some(_) => Err(format!("Rho on {target} can't leave this unset")),
+            Some(_) => Err(format!("Rho on {label} can't leave this unset")),
         };
     };
     let takes = match (&spec.kind, value) {
@@ -124,6 +125,9 @@ fn fits(value: Option<&SettingValue>, spec: &SettingSpec, target: &str) -> Resul
         (SettingKind::Integer { min, max, .. }, SettingValue::Integer(number)) => {
             number >= min && max.is_none_or(|max| *number <= max)
         }
+        (SettingKind::Integer { .. }, value) if *value == no_cap() => {
+            target.settings.takes_no_cap(&spec.key)
+        }
         (SettingKind::Model { runtimes }, SettingValue::Model(model)) => {
             runtimes.contains(&match model {
                 ModelSelection::Rho { .. } => ModelRuntime::Rho,
@@ -134,7 +138,7 @@ fn fits(value: Option<&SettingValue>, spec: &SettingSpec, target: &str) -> Resul
     };
     takes
         .then_some(())
-        .ok_or_else(|| format!("Rho on {target} doesn't take this value"))
+        .ok_or_else(|| format!("Rho on {label} doesn't take this value"))
 }
 
 /// `value` for people, as `spec`'s control shows it.
@@ -155,6 +159,7 @@ fn shown(value: Option<&SettingValue>, spec: &SettingSpec) -> String {
             }
         }
         (SettingValue::Integer(number), _) => number.to_string(),
+        (value, SettingKind::Integer { .. }) if *value == no_cap() => "No cap".to_owned(),
         (SettingValue::Text(text), _) => text.clone(),
         (SettingValue::Model(model), _) => selection_name(model),
     }

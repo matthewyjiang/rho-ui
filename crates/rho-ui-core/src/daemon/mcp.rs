@@ -196,7 +196,7 @@ fn resource_attachment(uri: &str, contents: &[SessionMcpResourceContent]) -> Res
     if cut {
         text.truncate(text.floor_char_boundary(MAX_RESOURCE_TEXT_BYTES));
         let kib = MAX_RESOURCE_TEXT_BYTES >> 10;
-        text = format!("{text}\n\n[rho-ui sent the first {kib} KiB of this resource]");
+        text = format!("{text}\n\n[Rho UI sent the first {kib} KiB of this resource]");
     }
     ResourceAttachment {
         attachment: Attachment::File(AttachedFile::resource(uri.to_owned(), text)),
@@ -219,7 +219,7 @@ fn body_text(body: &SessionMcpResourceContent) -> String {
             }
         }
         // `Unknown`, or a kind a newer daemon sends.
-        _ => "[a kind of resource rho-ui can't show]".to_owned(),
+        _ => "[a kind of resource Rho UI can't show]".to_owned(),
     }
 }
 
@@ -291,6 +291,6 @@ mod tests {
         assert!(cut);
         let (kept, note) = text.split_once("\n\n").expect("a note after the text");
         assert_eq!(kept.len(), MAX_RESOURCE_TEXT_BYTES, "a whole number of é");
-        assert_eq!(note, "[rho-ui sent the first 200 KiB of this resource]");
+        assert_eq!(note, "[Rho UI sent the first 200 KiB of this resource]");
     }
 }

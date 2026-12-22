@@ -1,5 +1,5 @@
 //! Revoking a device on every machine at once (rho 3.19): a device row's
-//! Revoke ▾ offers Revoke on this machine and Revoke everywhere…, the row
+//! Revoke ▾ offers Revoke on (machine)… and Revoke everywhere…, the row
 //! says where else its client is paired, and the revokes linked machines
 //! have yet to make stay on the machine that sent them, until each makes
 //! it or, unlinked first, a person dismisses it.
@@ -126,9 +126,9 @@ pub(super) fn origin(
     (!said.is_empty()).then(|| words::leading(&said.join(" · ")))
 }
 
-/// The row's Revoke ▾: Revoke on the machine, which asks as Unpair did,
-/// and Revoke everywhere…, which asks first too. Where `everywhere` can't,
-/// Revoke alone, on the machine.
+/// The row's Revoke ▾: Revoke on the machine… and Revoke everywhere…,
+/// which each ask first. Where `everywhere` can't, Revoke… alone, on the
+/// machine.
 pub(super) fn revoke_button(
     unpair: Unpair,
     everywhere: Option<Everywhere>,
@@ -136,12 +136,16 @@ pub(super) fn revoke_button(
     cx: &App,
 ) -> AnyElement {
     let (machine, name) = (&unpair.machine, &unpair.device.device.name);
-    let here = format!("Revoke on {}", unpair.machine_label);
+    let here = format!("Revoke on {}…", unpair.machine_label);
     let view = view.clone();
     let button = Button::new(SharedString::from(format!("revoke-{machine}={name}")))
         .outline()
         .small()
-        .label("Revoke")
+        .label(if everywhere.is_some() {
+            "Revoke"
+        } else {
+            "Revoke…"
+        })
         .accessibility_label(format!(
             "Revoke {name} from {}",
             list::spoken_label(machine, cx)

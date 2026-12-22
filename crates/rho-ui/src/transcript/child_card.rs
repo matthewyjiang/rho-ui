@@ -350,7 +350,7 @@ impl Transcript {
 
     /// Whether `row` takes no room: it folded away with its finished
     /// turn's working.
-    fn is_folded_away(&self, row: usize, entries: &[Entry]) -> bool {
+    pub(super) fn is_folded_away(&self, row: usize, entries: &[Entry]) -> bool {
         self.timeline.turn_of(row).is_some_and(|turn| {
             self.clock.is_finished(turn)
                 && self

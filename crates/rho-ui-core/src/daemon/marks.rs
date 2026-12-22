@@ -98,7 +98,7 @@ impl Daemon {
         {
             Ok(_) => Ok(()),
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Err(
-                DaemonError::Refused("its machine's rho is from before session marks".to_owned()),
+                DaemonError::Refused("its machine's Rho is from before session marks".to_owned()),
             ),
             Err(error) => Err(error.into()),
         }

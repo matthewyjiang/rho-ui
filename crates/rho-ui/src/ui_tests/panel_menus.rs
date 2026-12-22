@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::MouseButton;
+use gpui_kit::{px, MouseButton};
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script},
     platform,
@@ -68,7 +68,8 @@ fn slashed(path: &Path) -> String {
 }
 
 /// A file in the tree offers what a link to it does, by a right click or
-/// Shift+F10; a folder offers nothing.
+/// Shift+F10; a folder offers nothing. Shift+F10 brings back a
+/// highlighted file scrolled out of view, and opens its menu there.
 #[test]
 fn a_file_in_the_tree_has_its_links_menu() {
     let (_dir, repo, mut ui) = open("files-menu");
@@ -100,6 +101,37 @@ fn a_file_in_the_tree_has_its_links_menu() {
         window.press("down", cx);
     });
     ui.act(|window, cx| window.press("shift-f10", cx));
+    click_menu_item(&mut ui, "Copy relative path");
+    assert_eq!(copied(&mut ui).as_deref(), Some("notes.txt"));
+
+    for ix in 0..60 {
+        std::fs::write(repo.join(format!("app/z{ix}.txt")), "").unwrap();
+    }
+    ui.click("files-refresh");
+    ui.wait_until("the new files", |window, _, _| {
+        is_visible(window, "files-entry-z0.txt")
+    });
+    let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.)));
+    ui.act(|window, cx| window.scroll("files-tree", down, cx));
+    ui.wait_until("notes.txt scrolled away", |window, _, _| {
+        !is_visible(window, "files-entry-notes.txt")
+    });
+    ui.act(|window, cx| window.press("shift-f10", cx));
+    // The frame that draws the row, and the one after.
+    for _ in 0..2 {
+        ui.act(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+    }
+    ui.wait_until("its menu, at its row", |window, _, _| {
+        is_visible(window, "files-entry-notes.txt")
+            && !window.find_all_by_role(gpui_kit::Role::MenuItem).is_empty()
+    });
+    ui.act(|window, _| {
+        let row = window.find("files-entry-notes.txt").bounds();
+        let item = window.find_all_by_role(gpui_kit::Role::MenuItem)[0].bounds();
+        assert!(item.top() >= row.top() && item.top() < row.bottom() + px(24.));
+    });
     click_menu_item(&mut ui, "Copy relative path");
     assert_eq!(copied(&mut ui).as_deref(), Some("notes.txt"));
 }

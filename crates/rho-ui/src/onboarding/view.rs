@@ -225,21 +225,22 @@ impl Ui {
     }
 
     /// `primary`, unless the machine's daemon doesn't answer though rho is
-    /// there: then why, and Try again, which connects again.
+    /// there: then why, and what connects it again.
     fn or_unreachable(&self, primary: Button, cx: &App) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
         let Some((why, action)) = onboarding.unreachable(&self.machine, cx) else {
             return primary.into_any_element();
         };
         let machines = onboarding.machines.clone();
+        let (connect, _) = machines.read(cx).connect_label(&self.machine);
         v_flex()
             .items_center()
             .gap(rems(1.25))
             .child(problem(why, cx))
             .when_some(action, |this, action| {
                 let label = match action {
-                    DaemonAction::Restart(_) => "Restart Rho",
-                    _ => "Try again",
+                    DaemonAction::Restart(_) => "Restart Rho…",
+                    _ => connect,
                 };
                 this.child(
                     Button::new("onboarding-retry")
@@ -310,7 +311,7 @@ impl Ui {
                             .small(),
                         ),
                 )
-                .child(self.primary("Try again", cx)),
+                .child(self.primary("Retry", cx)),
         };
         step.into_any_element()
     }
@@ -343,7 +344,7 @@ impl Ui {
         // With no provider listed, what stands in for them.
         let (choices, notice, retry) = match onboarding.providers(&self.machine, cx) {
             Listing::Ready(choices) if choices.is_empty() => {
-                let none = "This rho has no provider to sign in to.".into();
+                let none = "Rho has no provider to sign in to.".into();
                 (choices, Some(pending(Some(none), cx)), None)
             }
             Listing::Ready(choices) => (choices, None, None),
@@ -425,13 +426,11 @@ impl Ui {
         };
         let name = agent.runtime.name();
         match &agent.presence {
-            Presence::Missing { attempt, .. } => match attempt {
-                None => self.primary(format!("Install {name}"), cx),
-                Some(Attempt::Running) => {
-                    busy_button(self.primary(format!("Installing {name}…"), cx))
-                }
-                Some(Attempt::Failed(_)) => self.primary("Try installing again", cx),
-            },
+            Presence::Missing { attempt, .. } => {
+                let running = matches!(attempt, Some(Attempt::Running));
+                self.primary(Attempt::says(attempt.as_ref(), name), cx)
+                    .when(running, busy_button)
+            }
             Presence::Found | Presence::Unusable(_) => {
                 self.primary(format!("Continue with {name}"), cx)
             }
@@ -441,7 +440,7 @@ impl Ui {
     /// Reads the providers again, after a list that failed.
     fn read_providers_again(&self, cx: &App) -> Button {
         let (auths, machine) = (self.onboarding.read(cx).auths.clone(), self.machine.clone());
-        try_again().on_click(move |_, _, cx| {
+        retry_list().on_click(move |_, _, cx| {
             auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
         })
     }
@@ -629,7 +628,7 @@ impl Ui {
             Listing::Ready(models) => models,
             Listing::Reading => return unlisted(title, pending(None, cx), None),
             Listing::Failed(why) => {
-                let retry = try_again().on_click(self.on(Event::Continue));
+                let retry = retry_list().on_click(self.on(Event::Continue));
                 return unlisted(title, pending(Some(why), cx), Some(retry));
             }
         };
@@ -712,8 +711,8 @@ impl Ui {
 }
 
 /// Asks again for a list that failed.
-fn try_again() -> Button {
-    Button::new("onboarding-retry").label("Try again")
+fn retry_list() -> Button {
+    Button::new("onboarding-retry").label("Retry")
 }
 
 /// A step with nothing to list: the [`pending`] `notice` why, and `retry`

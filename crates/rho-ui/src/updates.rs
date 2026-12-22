@@ -187,7 +187,7 @@ impl Entry {
     /// What it says.
     pub(crate) fn text(&self) -> String {
         match self {
-            Self::Restarting { seconds } => format!("Restarting rho-ui in {seconds} s"),
+            Self::Restarting { seconds } => format!("Restarting Rho UI in {seconds} s"),
             Self::Held(Hold::Upload) => "Restarts after an upload".to_owned(),
             Self::Held(Hold::Message) => "Restarts after a message goes".to_owned(),
             Self::Held(Hold::SideChat) => "Restarts after a side chat".to_owned(),
@@ -199,7 +199,7 @@ impl Entry {
                 ..
             } => format!("{count} machines need you"),
             Self::NeedYou { count, .. } => format!("{count} updates need you"),
-            Self::RestartToFinish => "Restart rho-ui to finish".to_owned(),
+            Self::RestartToFinish => "Restart Rho UI to finish".to_owned(),
             Self::Available { .. } => "Updates available".to_owned(),
             Self::Waiting {
                 count: 1,
@@ -762,20 +762,20 @@ impl Updates {
         &self.app_update
     }
 
-    /// `item`'s name in a row: "rho-ui", or "Rho on {machine}".
+    /// `item`'s name in a row: "Rho UI", or "Rho on {machine}".
     pub(crate) fn name(&self, item: &Item, cx: &App) -> SharedString {
         match item {
-            Item::App => "rho-ui".into(),
+            Item::App => "Rho UI".into(),
             Item::Rho(machine) => {
                 format!("Rho on {}", self.machines.read(cx).label(machine)).into()
             }
         }
     }
 
-    /// `item` in a word: "rho-ui", or the machine's label.
+    /// `item` in a word: "Rho UI", or the machine's label.
     fn short_name(&self, item: &Item, cx: &App) -> SharedString {
         match item {
-            Item::App => "rho-ui".into(),
+            Item::App => "Rho UI".into(),
             Item::Rho(machine) => self.machines.read(cx).label(machine),
         }
     }

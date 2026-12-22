@@ -121,7 +121,7 @@ pub(crate) fn open_copy(
         Err(why) => return fail(&name, why, window, cx),
     };
     let Some(cache) = desktop::cache(cx) else {
-        return fail(&name, "rho-ui has no cache folder.", window, cx);
+        return fail(&name, "Rho UI has no cache folder.", window, cx);
     };
     let folder = copy_folder(&cache, machine.as_str(), &path);
     let key: SharedString = folder.display().to_string().into();

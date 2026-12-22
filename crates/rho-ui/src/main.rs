@@ -26,6 +26,7 @@ mod background;
 mod badge;
 mod brand;
 mod cloning;
+mod code_spans;
 mod composer;
 mod configured;
 mod confirm;
@@ -79,6 +80,7 @@ mod rho_install;
 mod rho_settings;
 mod right_panel;
 mod row_keys;
+mod scroll_keys;
 mod segmented;
 #[cfg(unix)]
 mod serve;
@@ -548,7 +550,7 @@ impl AssetSource for Assets {
 
 #[cfg(not(target_family = "wasm"))]
 const USAGE: &str = "usage: rho-ui [DIR] [--rho PROGRAM]
-       rho-ui serve [--help]   rho-ui in a browser";
+       rho-ui serve [--help]   Rho UI in a browser";
 
 /// Parses `[DIR] [--rho PROGRAM]`. Returns the usage text on bad input.
 #[cfg(not(target_family = "wasm"))]
@@ -590,7 +592,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
             exe.as_deref().and_then(Path::parent),
         ))
     };
-    let daemon = DaemonTarget::rho(&rho).ok_or("can't find the rho home: set RHO_HOME or HOME")?;
+    let daemon = DaemonTarget::rho(&rho).ok_or("can't find Rho's home: set RHO_HOME or HOME")?;
     Ok(LaunchConfig {
         plain,
         tab: None,
@@ -731,6 +733,7 @@ fn init(cx: &mut App, db: &StateDb) {
     folder_chooser::init(cx);
     project_picker::init(cx);
     row_keys::init(cx);
+    scroll_keys::init(cx);
     right_panel::bind_pull_request_keys(cx);
     right_panel::bind_files_keys(cx);
     themes::install(cx);

@@ -4,7 +4,11 @@
 //! of what a command wrote to its standard error.
 
 use gpui_kit::component::alert::AlertVariant;
-use gpui_kit::component::{notification::Notification, v_flex, ActiveTheme as _};
+use gpui_kit::component::{
+    h_flex,
+    notification::{Notification, NotificationType},
+    v_flex, ActiveTheme as _,
+};
 use gpui_kit::{
     div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
 };
@@ -129,7 +133,7 @@ impl Tested {
             ),
             _ => Self::bad(
                 "Not understood",
-                "Rho said something this rho-ui doesn't know. Update rho-ui.",
+                "Rho said something Rho UI doesn't know. Update Rho UI.",
                 None,
             ),
         }
@@ -205,20 +209,20 @@ impl Tested {
             Some(tail) => format!("{}\n{tail}", self.text),
             None => self.text.to_string(),
         };
-        let notification = match self.tone {
-            Tone::Good => Notification::success(text),
-            Tone::Missing => Notification::warning(text),
-            Tone::Bad => Notification::error(text),
+        let tone = match self.tone {
+            Tone::Good => NotificationType::Success,
+            Tone::Missing => NotificationType::Warning,
+            Tone::Bad => NotificationType::Error,
         };
-        let notification = notification
-            .title(title)
-            .id1::<Self>(server.to_owned())
-            .autohide(self.tone == Tone::Good);
         let outdated = self.outdated.clone();
-        failure::closed_by_tap(notification, move |_, _| {
+        failure::closed_by_tap(tone, title, Some(text.into()), move |_, _| {
             let update = UpdateRho::new("mcp-tested", outdated.as_ref()?);
-            Some(div().pt_2().occlude().child(update).into_any_element())
+            // Its own width alone, so a tap beside it closes the notice.
+            let update = div().min_w_0().occlude().child(update);
+            Some(h_flex().pt_2().child(update).into_any_element())
         })
+        .id1::<Self>(server.to_owned())
+        .autohide(self.tone == Tone::Good)
     }
 }
 

@@ -117,7 +117,7 @@ fn from_source(plugin: &Plugin, machine: &str) -> Result<PluginCopy, String> {
         PluginSource::Link { .. } => format!("Linked from a folder on {machine}"),
         PluginSource::Install => format!("Copied from a folder on {machine}"),
         PluginSource::Local => format!("Put in place by hand on {machine}"),
-        _ => "Installed in a way rho-ui doesn't know".to_owned(),
+        _ => "Installed in a way Rho UI doesn't know".to_owned(),
     })
 }
 

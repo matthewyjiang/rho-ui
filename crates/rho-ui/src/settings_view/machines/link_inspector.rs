@@ -70,7 +70,7 @@ pub(super) fn grant_words(grant: &Grant) -> [String; 3] {
     };
     let up_to = grant
         .up_to
-        .map_or("a mode this Rho doesn't know", PermissionMode::label);
+        .map_or("a mode Rho UI doesn't know", PermissionMode::label);
     let folders = match &grant.folders {
         Folders::Any => "Any folder".to_owned(),
         Folders::Only(folders) if folders.is_empty() => "No folder".to_owned(),
@@ -307,7 +307,7 @@ impl SettingsView {
                     .outline()
                     .danger()
                     .icon(Lucide::Unlink)
-                    .label("Unlink")
+                    .label("Unlink…")
                     .accessibility_label(format!("Unlink {} and {}", labels[0], labels[1]))
                     .disabled(link.reached().is_none())
                     .on_click(move |_, window, cx| {

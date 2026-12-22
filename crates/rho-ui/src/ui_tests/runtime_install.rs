@@ -329,7 +329,7 @@ fn a_button_scrolled_out_leaves_the_keyboard_in_its_picker() {
 /// Why an install failed takes rows over the button that tries again: it
 /// stays in view, with the keyboard, in a list too short for both.
 #[test]
-fn a_long_reason_leaves_try_again_in_reach() {
+fn a_long_reason_leaves_retry_in_reach() {
     let mut ui = without_adapter(
         "runtime-install-no-npm",
         FakeInstall::Fails(NO_NPM.to_owned()),
@@ -341,8 +341,8 @@ fn a_long_reason_leaves_try_again_in_reach() {
     ui.act(|window, cx| window.press("down", cx));
     tab_to(&mut ui, INSTALL);
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until("Try again, with the keyboard", |window, _, _| {
-        window.find(INSTALL).label() == Some("Try to install Claude Code again")
+    ui.wait_until("Retry, with the keyboard", |window, _, _| {
+        window.find(INSTALL).label() == Some("Retry installing Claude Code")
             && window.find(INSTALL).focused() == Some(true)
     });
     ui.cx.advance_clock(Duration::from_millis(200));

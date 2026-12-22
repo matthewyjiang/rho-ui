@@ -525,8 +525,9 @@ impl Settings {
                 let sent = writer.write(StateWrite::Settings {
                     was: Some(was),
                     text,
-                    // The writer numbers them.
+                    // The writer fills these in.
                     number: 0,
+                    trust_offs: 0,
                 });
                 if !sent {
                     self.unsaved = Some(NO_SERVER.into());
@@ -890,13 +891,28 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
 /// Says why it isn't saved.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    change(path, |file| with_changes(file, was, now))
+}
+
+/// Writes to the settings file at `path` what `change` makes of its text,
+/// which no other app writes meanwhile. One that can't be read isn't
+/// written over.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn change(
+    path: &std::path::Path,
+    change: impl FnOnce(&str) -> String,
+) -> Result<(), String> {
     let _lock = lock(path);
     let file = match read(path) {
         SettingsFile::Missing => String::new(),
         SettingsFile::Text { text } => text,
         SettingsFile::Unreadable { why } => return Err(why),
     };
-    write_file(path, &with_changes(&file, was, now))
+    write_file(path, &change(&file))
 }
 
 /// Writes `text` over the settings file at `path`, for `rho-ui serve`,

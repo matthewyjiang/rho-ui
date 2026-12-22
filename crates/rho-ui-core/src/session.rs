@@ -1700,10 +1700,13 @@ impl Session {
 
     /// Records that the daemon took a prompt and began `turn`. The turn's
     /// own events arrive on another path, before or after this: if none
-    /// has yet, the session is running from now, and if the turn already
-    /// ended, nothing changes.
-    pub fn turn_began(&mut self, turn: &TurnId) {
-        if self.ended_turn.as_ref() != Some(turn) && !self.state.is_busy() {
+    /// has yet, the session is running from now. Nothing changes if the
+    /// turn already ended. `sent_after` is [`Self::ended_turn`] as it was
+    /// when the prompt was sent: if one ended since, a late answer's turn
+    /// may have ended before it, so the events alone say what runs.
+    pub fn turn_began(&mut self, turn: &TurnId, sent_after: Option<&TurnId>) {
+        let ended = self.ended_turn.as_ref();
+        if ended == sent_after && ended != Some(turn) && !self.state.is_busy() {
             self.running_turn = Some(turn.clone());
             self.state = RunState::Running;
         }
@@ -1936,7 +1939,7 @@ impl Session {
     }
 
     /// The turn that ended last, as far as this session has heard. Take it
-    /// when sending a message, for [`Self::hold`].
+    /// when sending a message, for [`Self::hold`] and [`Self::turn_began`].
     pub fn ended_turn(&self) -> Option<&TurnId> {
         self.ended_turn.as_ref()
     }
@@ -1951,6 +1954,8 @@ impl Session {
     /// turn refused, or that a steer can't carry (attachments, for a daemon
     /// that steers with text alone), or that would overtake one already
     /// held. It goes as a prompt once that turn ends; see [`Self::take_due`].
+    /// One sent before the daemon answered the prompt before it is held too,
+    /// until its sender takes it to send on ([`Self::take_held`]).
     /// `sent_after` is [`Self::ended_turn`] as it was when `prompt` was
     /// sent: the refusing turn is a later one, which may have ended already,
     /// or whose events may not have arrived yet. A second message joins the

@@ -15,7 +15,7 @@ use super::{Daemon, DaemonError};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LimitsError {
     /// The daemon predates limits.
-    #[error("The daemon does not support limits.")]
+    #[error("Rho there does not support limits.")]
     Unsupported,
     /// This connection cannot read limits.
     #[error("Access to limits was denied.")]

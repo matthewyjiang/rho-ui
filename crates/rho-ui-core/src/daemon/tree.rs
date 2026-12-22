@@ -22,12 +22,12 @@ pub enum TreeError {
     Busy,
     /// The daemon has not loaded the session (`SessionNotLoaded`), as for
     /// one no client follows.
-    #[error("the daemon has not loaded the session")]
+    #[error("Rho has not loaded the session")]
     NotLoaded,
     /// The daemon is from before rho 3.9 (`MethodNotFound`): it lists no
     /// tree, previews no rewind, and rewinds nothing as previewed until its
     /// rho is updated.
-    #[error("its machine's rho is too old for a session's history and rewinds")]
+    #[error("its machine's Rho is too old for a session's history and rewinds")]
     Unserved,
     /// The conversation moved on since the preview the rewind was held to
     /// (`ConversationMoved`), so nothing changed. Preview it again.

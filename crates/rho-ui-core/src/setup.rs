@@ -64,19 +64,19 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
             let why = match error {
                 ScriptError::Session(error) => return error,
                 ScriptError::TimedOut(deadline) => format!(
-                    "{host} didn't finish starting rho within {} s: check that a login shell \
+                    "{host} didn't finish starting Rho within {} s: check that a login shell \
                      there starts without waiting for input",
                     deadline.as_secs()
                 ),
                 ScriptError::NoSlot { waited, at_once } => format!(
-                    "couldn't start the Rho daemon: {}",
+                    "couldn't start Rho: {}",
                     link::no_slot(host, waited, at_once)
                 ),
                 ScriptError::Cut => {
-                    format!("the connection to {host} closed while starting rho there")
+                    format!("the connection to {host} closed while starting Rho there")
                 }
                 ScriptError::Refused => {
-                    format!("couldn't start the Rho daemon on {host}: sshd refused to run sh")
+                    format!("couldn't start Rho on {host}: sshd refused to run sh")
                 }
                 ScriptError::Failed(why) => return failed(host, &why),
             };
@@ -113,10 +113,10 @@ case $code in
   *) printf '%s\n' "$said" >&2; exit "$code" ;;
 esac
 "#,
-            "\\`$rho daemon status --json\\` failed; rho-ui reads the daemon's socket from \
-             it, so update rho there",
+            "\\`$rho daemon status --json\\` failed; Rho UI reads Rho's socket from \
+             it, so update Rho there",
         ),
-        Start::Never => ("", "no Rho daemon answers there yet"),
+        Start::Never => ("", "Rho isn't answering there yet"),
     };
     format!(
         r#"rho={rho}
@@ -177,7 +177,7 @@ fn failed(host: &str, why: &str) -> DaemonError {
             DaemonError::Incompatible(mismatch)
         }
         _ => DaemonError::Unreachable(format!(
-            "couldn't start the Rho daemon on {host}: {}",
+            "couldn't start Rho on {host}: {}",
             words.join("\n").trim()
         )),
     }
@@ -201,7 +201,7 @@ fn parse_setup(output: &str) -> Result<Setup, String> {
         return Err("it printed no HOME".to_owned());
     }
     let status: DaemonStatus = serde_json::from_str(status).map_err(|error| {
-        format!("`rho daemon status --json` printed no socket ({error}); update rho there")
+        format!("`rho daemon status --json` printed no socket ({error}); update Rho there")
     })?;
     let (_, env) = login.split_once(&format!("\n{ENV_MARKER}\n")).ok_or(
         "its login shell printed no environment; check that `$SHELL -l -c env` works there",
@@ -366,9 +366,8 @@ exit 0
             let report = serde_json::json!({"outcome": "refused", "mismatch": mismatch});
             (mismatch, format!("{report}\nError: refused there"))
         };
-        let words = DaemonError::Unreachable(
-            "couldn't start the Rho daemon on box: Error: refused there".to_owned(),
-        );
+        let words =
+            DaemonError::Unreachable("couldn't start Rho on box: Error: refused there".to_owned());
         let (fixed, said) = refusal(older, PROTOCOL_VERSION);
         assert_eq!(failed("box", &said), DaemonError::Incompatible(fixed));
         for (case, said) in [

@@ -141,7 +141,9 @@ export const sidebar = [
     label: 'Reference',
     collapsed: true,
     items: [
-      { label: 'Keyboard shortcuts', slug: 'guide/keys' },
+      topic('Keyboard shortcuts', 'guide/keys', [
+        { label: 'Terminal shortcuts', slug: 'guide/terminal-keys' },
+      ]),
       topic('Rho versions', 'guide/versions', [
         { label: 'Older Rho versions', slug: 'guide/versions-older' },
       ]),

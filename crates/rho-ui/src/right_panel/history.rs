@@ -573,7 +573,7 @@ fn title(row: TreeRow<'_>) -> SharedString {
             }
         }
         // A newer rho's.
-        _ => "A step this rho-ui can't show".into(),
+        _ => "A step Rho UI can't show".into(),
     }
 }
 

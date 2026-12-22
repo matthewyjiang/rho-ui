@@ -127,45 +127,53 @@ fn a_narrow_page_says_why_it_has_no_connection() {
     ui.wait_for_daemon("Reconnect to dial", |fake| fake.hellos() > hellos);
 }
 
-/// A failure's notice fits the window, and a finger's tap on it closes it,
-/// as its Close shows only under a mouse; a mouse's click on it doesn't.
+/// A failure's notice fits the window, and a finger's tap anywhere on it
+/// closes it, as its Close shows only under a mouse; a mouse's click on it
+/// doesn't.
 #[test]
 fn a_tap_closes_a_failure_that_fits_a_narrow_window() {
     let mut ui = start("narrow-failure");
     scale_window(&mut ui, 100, (320., 640.));
-    ui.act(|window, cx| {
-        crate::failure::tell("Couldn't open the session", "No answer", window, cx);
-    });
-    ui.settle();
-    ui.shot("notice");
-    let notice = ui.bounds_of("notification");
-    assert_eq!((notice.left(), notice.right()), (px(16.), px(304.)));
     let count = |ui: &mut Harness| {
         let mut count = 0;
         ui.act(|window, cx| count = window.notifications(cx).len());
         count
     };
-    // On its title.
-    let at = notice.origin + point(px(60.), px(24.));
-    ui.act(|window, cx| {
-        window.pointer_move(at, None, cx);
-        window.pointer_down(at, MouseButton::Left, cx);
-        window.pointer_up(at, MouseButton::Left, cx);
-    });
-    ui.settle();
-    assert_eq!(count(&mut ui), 1, "a click leaves it");
-    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+    let edge = px(3.);
+    for part in ["title", "icon", "top left", "bottom right"] {
         ui.act(|window, cx| {
-            let touch = TouchEvent {
-                phase,
-                position: at,
-                ..TouchEvent::default()
-            };
-            window.dispatch_event(touch.to_platform_input(), cx);
+            crate::failure::tell("Couldn't open the session", "No answer", window, cx);
         });
+        ui.settle();
+        ui.shot("notice");
+        let notice = ui.bounds_of("notification");
+        assert_eq!((notice.left(), notice.right()), (px(16.), px(304.)));
+        let at = match part {
+            "title" => notice.origin + point(px(60.), px(24.)),
+            "icon" => notice.origin + point(px(24.), px(24.)),
+            "top left" => notice.origin + point(edge, edge),
+            _ => notice.bottom_right() - point(edge, edge),
+        };
+        ui.act(|window, cx| {
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+        ui.settle();
+        assert_eq!(count(&mut ui), 1, "a click on its {part} leaves it");
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            ui.act(|window, cx| {
+                let touch = TouchEvent {
+                    phase,
+                    position: at,
+                    ..TouchEvent::default()
+                };
+                window.dispatch_event(touch.to_platform_input(), cx);
+            });
+        }
+        ui.settle();
+        assert_eq!(count(&mut ui), 0, "a tap on its {part} closes it");
     }
-    ui.settle();
-    assert_eq!(count(&mut ui), 0);
 }
 
 /// Whether the element is drawn within the dialog's width.

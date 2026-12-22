@@ -9,8 +9,8 @@ use rho_ui_core::Prompt;
 
 impl SessionView {
     /// The message to keep: one that left the composer and waits here to
-    /// go, or for the daemon to say it has it, then one held for the turn
-    /// to end, then the composer's.
+    /// go, or for the daemon to say it has it, then one held behind it or
+    /// for the turn to end, then the composer's.
     pub(crate) fn unsent(&self, cx: &App) -> Option<Message> {
         let answerless = |prompt: &Prompt| Message {
             maybe_sent: true,

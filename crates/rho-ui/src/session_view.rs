@@ -57,6 +57,7 @@ mod history;
 mod leaving;
 mod older;
 mod outputs;
+mod paging;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use leaving::LeftAt;
@@ -82,7 +83,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{InputEvent, Search, TextareaState},
+    input::{InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
     menu::PopupMenu,
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
@@ -138,6 +139,7 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
+    scroll_keys::ScrollKey,
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -289,6 +291,8 @@ struct Unsent {
     key: PromptKey,
     /// When the user sent it.
     since: Instant,
+    /// Whether it was tried before, so its turn may be long over.
+    tried: bool,
     /// Whether a try's answer was lost with its connection, so its turn
     /// may have begun.
     unanswered: bool,
@@ -301,6 +305,7 @@ impl Unsent {
             prompt,
             key: PromptKey::generate(),
             since: cx.background_executor().now(),
+            tried: false,
             unanswered: false,
         }
     }
@@ -313,6 +318,15 @@ pub(crate) enum Initial {
     New,
     Attach,
     Replay,
+}
+
+impl Initial {
+    fn loading(self) -> Loading {
+        match self {
+            Self::New => Loading::Ready,
+            Self::Attach | Self::Replay => Loading::Attaching,
+        }
+    }
 }
 
 /// Whether the session is usable yet.
@@ -490,6 +504,8 @@ pub(crate) struct SessionView {
     processes: Entity<Processes>,
     /// The first prompt was accepted, so the session is saved.
     prompted: bool,
+    /// When the held message was sent, if behind an unanswered prompt.
+    held_since: Option<Instant>,
     /// When the running turn started.
     busy_since: Option<TurnInstant>,
     /// What the view saw of the requests that wait on a person.
@@ -631,11 +647,7 @@ impl SessionView {
             unloaded: false,
             // A resumed session is already saved.
             prompted: !matches!(initial, Initial::New),
-            loading: if matches!(initial, Initial::New) {
-                Loading::Ready
-            } else {
-                Loading::Attaching
-            },
+            loading: initial.loading(),
             transcript,
             composer,
             settings,
@@ -663,6 +675,7 @@ impl SessionView {
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
+            held_since: None,
             busy_since: None,
             waits: Waits::Unseen,
             reported: None,
@@ -1138,7 +1151,9 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<ComposerState>> {
         if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
-            self.give_back(Prompt::clone(prompt), window, cx);
+            let prompt = Prompt::clone(prompt);
+            let prompt = self.with_held(prompt);
+            self.give_back(prompt, window, cx);
             self.warn_maybe_sent(cx);
         }
         for message in std::mem::take(&mut self.in_flight).into_iter().rev() {
@@ -1418,6 +1433,13 @@ impl SessionView {
     /// Whether a turn runs, or a prompt is on its way to start one.
     fn is_busy(&self) -> bool {
         self.outgoing.is_some() || self.turn_runs()
+    }
+
+    /// Whether the daemon has yet to answer the prompt just sent, so the
+    /// next message waits behind it. With the connection down, the next is
+    /// refused instead.
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(_)))
     }
 
     /// Whether the user stopped the running turn, which has yet to end.
@@ -1714,7 +1736,8 @@ impl SessionView {
     /// it.
     fn give_back_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.outgoing.take() {
-            Some(Outgoing::Waiting(message)) => {
+            Some(Outgoing::Waiting(mut message)) => {
+                message.prompt = self.with_held(message.prompt);
                 self.give_back_unsent(message, window, cx);
                 // A stall returns the file but the issued attach still answers
                 // if this link recovers. It no longer has a message to send.
@@ -2128,8 +2151,10 @@ impl SessionView {
     /// Sends the composer's message: as a prompt, or while a turn runs, as
     /// a steer for it. A message that can't steer (see [`Self::can_steer`])
     /// waits for the turn to end, and so does any message after one
-    /// waiting. One that names a command the session's list lacks waits
-    /// for the list to be read again ([`command_refresh`]).
+    /// waiting. One sent before the daemon answered the prompt before it
+    /// waits for that answer, then goes the same way. One that names a
+    /// command the session's list lacks waits for the list to be read again
+    /// ([`command_refresh`]).
     fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.send_message(CommandCheck::Check, window, cx);
     }
@@ -2160,7 +2185,8 @@ impl SessionView {
             return;
         }
         self.refused = None;
-        if self.outgoing.is_some()
+        let behind = self.awaits_answer();
+        if (self.outgoing.is_some() && !behind)
             || !matches!(
                 self.composer_mode(),
                 ComposerMode::Send | ComposerMode::Stop | ComposerMode::Stopping
@@ -2188,6 +2214,10 @@ impl SessionView {
             self.refuse_send(SendRefusal::NeedsConnection, cx);
             return;
         }
+        if side.is_some() && behind {
+            self.refuse_send(SendRefusal::Unanswered, cx);
+            return;
+        }
         if let Some(question) = side {
             if self.needs_upload(&current) && self.settings.read(cx).changing() {
                 self.composer.update(cx, |composer, cx| {
@@ -2206,13 +2236,45 @@ impl SessionView {
             .update(cx, |composer, cx| composer.take(window, cx));
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
-        } else if !self.session.state().is_busy() {
+        } else if behind {
+            if self.session.held().is_none() {
+                self.held_since = Some(cx.background_executor().now());
+            }
+            let after = self.session.ended_turn().cloned();
+            self.session.hold(prompt, after);
+            cx.notify();
+        } else {
+            self.send_next(prompt, window, cx);
+        }
+    }
+
+    /// Sends `prompt` on, with no other on its way: as a prompt, or while a
+    /// turn runs, as a steer for it or once it ends. With the link down it
+    /// goes as a prompt, which waits for the link as a steer can't.
+    fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.link != Link::Following || !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
         } else if self.can_steer(&prompt) {
             self.steer(prompt, window, cx);
         } else {
             // It can't steer; see `can_steer` for why.
             self.hold(prompt, self.sent_now(), window, cx);
+        }
+    }
+
+    /// `prompt`, which didn't go, with the message held behind it: that one
+    /// must not go without it. One held for a turn is older, and comes
+    /// first.
+    fn with_held(&mut self, mut prompt: Prompt) -> Prompt {
+        let Some(mut held) = self.session.take_held() else {
+            return prompt;
+        };
+        if self.held_since.is_some() {
+            prompt.append(held);
+            prompt
+        } else {
+            held.append(prompt);
+            held
         }
     }
 
@@ -2267,6 +2329,7 @@ impl SessionView {
             prompt,
             key,
             since,
+            tried,
             unanswered,
         } = message;
         let prompt = Rc::new(prompt);
@@ -2297,10 +2360,26 @@ impl SessionView {
                 if matches!(this.stopping_turn, Some(StoppingTurn::Unnamed)) {
                     this.stopping_turn = None;
                 }
-                let prompt = Rc::unwrap_or_clone(prompt);
+                // Whether it goes again by itself: not once the user stopped
+                // it, nor if nothing will follow the session by itself.
+                let waits = matches!(result, Err(DaemonError::Stopping(_) | DaemonError::Closed))
+                    && sent.stops == this.stops
+                    && !matches!(this.link, Link::Lost | Link::Refused(_));
+                let mut prompt = Rc::unwrap_or_clone(prompt);
+                if result.is_err() && !waits {
+                    prompt = this.with_held(prompt);
+                }
                 match result {
                     Ok(turn) => {
-                        this.prompt_accepted(&turn, cx);
+                        // Of one tried before, the attach since and the
+                        // events say whether its turn runs.
+                        if !tried {
+                            this.session.turn_began(&turn, sent.after.as_ref());
+                        }
+                        this.mark_saved(cx);
+                        if let Some(next) = this.session.take_held() {
+                            this.send_next(next, window, cx);
+                        }
                     }
                     // The turn under way may be its own: it waits for no
                     // turn, to go again under another key.
@@ -2318,20 +2397,17 @@ impl SessionView {
                             prompt,
                             key,
                             since,
+                            tried: true,
                             unanswered: unanswered || matches!(error, DaemonError::Closed),
                         };
-                        // Unless the user stopped it since, or nothing will
-                        // follow the session by itself.
-                        if sent.stops != this.stops
-                            || matches!(this.link, Link::Lost | Link::Refused(_))
-                        {
-                            this.give_back_unsent(message, window, cx);
-                        } else {
+                        if waits {
                             this.outgoing = Some(Outgoing::Waiting(message));
                             // An attach answered since it went.
                             if this.attachments != attachments {
                                 this.send_waiting(window, cx);
                             }
+                        } else {
+                            this.give_back_unsent(message, window, cx);
                         }
                     }
                     Err(error) => {
@@ -2354,11 +2430,6 @@ impl SessionView {
             });
         })
         .detach();
-    }
-
-    fn prompt_accepted(&mut self, turn: &TurnId, cx: &mut Context<'_, Self>) {
-        self.session.turn_began(turn);
-        self.mark_saved(cx);
     }
 
     fn mark_saved(&mut self, cx: &mut Context<'_, Self>) {
@@ -2490,6 +2561,9 @@ impl SessionView {
         if sent.stops != self.stops {
             self.give_back(prompt, window, cx);
             return;
+        }
+        if self.session.held().is_none() {
+            self.held_since = None;
         }
         self.session.hold(prompt, sent.after);
         self.send_held(window, cx);
@@ -3272,24 +3346,29 @@ impl SessionView {
         )
     }
 
-    fn render_transcript(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// What shows in place of a transcript with no rows yet.
+    fn render_placeholder(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let placeholder = Empty::new();
+        match &self.loading {
+            Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
+                EmptyHeader::new()
+                    .media(EmptyMedia::new().child(Spinner::new()))
+                    .description(EmptyDescription::new().child("Loading session…")),
+            ),
+            Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
+            Loading::Ready => placeholder,
+        }
+        .into_any_element()
+    }
+
+    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         // A replaying session may have entries already, but no rows yet.
         if self
             .loading
             .drawn(&self.session)
             .is_none_or(<[Entry]>::is_empty)
         {
-            let placeholder = Empty::new();
-            return match &self.loading {
-                Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
-                    EmptyHeader::new()
-                        .media(EmptyMedia::new().child(Spinner::new()))
-                        .description(EmptyDescription::new().child("Loading session…")),
-                ),
-                Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
-                Loading::Ready => placeholder,
-            }
-            .into_any_element();
+            return self.render_placeholder(cx);
         }
 
         let view = cx.entity().downgrade();
@@ -3310,6 +3389,39 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
+        self.transcript.redraws();
+        let scroller = MessageScroller::new(
+            SharedString::from(format!("transcript-{}", self.session.id())),
+            self.transcript.scroller().clone(),
+            move |ix, window, cx| match view.upgrade() {
+                Some(view) => {
+                    if ix < view.read(cx).transcript.lead() {
+                        let view = view.downgrade();
+                        window.defer(cx, move |window, cx| {
+                            let _ = view.update(cx, |this, cx| this.older_drawn(window, cx));
+                        });
+                    }
+                    let this = view.read(cx);
+                    let row = this.transcript.render_item(
+                        ix,
+                        this.loading.drawn(&this.session).unwrap_or_default(),
+                        &this.surfaces,
+                        &handlers,
+                        &content,
+                        cx,
+                    );
+                    this.transcript.note_item(row, ix).into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+        )
+        .with_list_style(StyleRefinement::default().px_4())
+        // Kit pads every row but the last by 32px. The transcript
+        // spaces its own rows, so a folded row can take no space.
+        .with_row_style(StyleRefinement::default().pb_0())
+        .with_bottom_fade(cx.theme().background)
+        .with_jump_button_style(design::floating_button(cx))
+        .size_full();
         div()
             .flex_1()
             .min_h_0()
@@ -3325,41 +3437,36 @@ impl SessionView {
                 // makes no scroll event, and leaves the button.
                 .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
+            .on_scroll(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
+            // The scrollbar and the jump button scroll too.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())
             .child(
-                MessageScroller::new(
-                    SharedString::from(format!("transcript-{}", self.session.id())),
-                    self.transcript.scroller().clone(),
-                    move |ix, window, cx| match view.upgrade() {
-                        Some(view) => {
-                            if ix < view.read(cx).transcript.lead() {
-                                let view = view.downgrade();
-                                window.defer(cx, move |window, cx| {
-                                    let _ =
-                                        view.update(cx, |this, cx| this.older_drawn(window, cx));
-                                });
-                            }
-                            let this = view.read(cx);
-                            this.transcript.render_item(
-                                ix,
-                                this.loading.drawn(&this.session).unwrap_or_default(),
-                                &this.surfaces,
-                                &handlers,
-                                &content,
-                                cx,
-                            )
-                        }
-                        None => div().into_any_element(),
-                    },
-                )
-                .with_list_style(StyleRefinement::default().px_4())
-                // Kit pads every row but the last by 32px. The transcript
-                // spaces its own rows, so a folded row can take no space.
-                .with_row_style(StyleRefinement::default().pb_0())
-                .with_bottom_fade(cx.theme().background)
-                .with_jump_button_style(design::floating_button(cx))
-                .size_full(),
+                self.transcript.list(
+                    div()
+                        .id("transcript")
+                        .test_support()
+                        .aria_label("Transcript")
+                        .size_full()
+                        .child(
+                            // A press that nothing in it takes brings the
+                            // keyboard to the view, not to the list, which
+                            // leaves it where it was.
+                            div()
+                                .size_full()
+                                .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                    if !window.default_prevented() {
+                                        window.focus(&this.focus_handle, cx);
+                                    }
+                                }))
+                                .child(scroller),
+                        ),
+                    Self::row_key,
+                    self.loading.drawn(&self.session).unwrap_or_default(),
+                    window,
+                    cx,
+                ),
             )
             .into_any_element()
     }
@@ -3522,8 +3629,8 @@ impl SessionView {
                     }
                 }))
                 .children(self.render_steers(cx))
-                .children(self.render_held(cx))
                 .children(self.render_waiting(cx))
+                .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
                 .child(
                     Composer::new(
@@ -3727,15 +3834,7 @@ impl SessionView {
         let act: ActionHandler = {
             let view = view.clone();
             Rc::new(move |action, window, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.transcript.act(
-                        action,
-                        this.loading.drawn(&this.session).unwrap_or_default(),
-                        cx,
-                    );
-                    this.fetch_outputs(window, cx);
-                    cx.notify();
-                });
+                let _ = view.update(cx, |this, cx| this.act(action, window, cx));
             })
         };
         let open: rail::OpenHandler = {
@@ -3966,21 +4065,43 @@ impl SessionView {
         Some(tag.flex_shrink_0().into_any_element())
     }
 
-    /// The message held for when the turn ends, with a button to take it
-    /// back.
+    /// The message held for when the turn ends, or for the daemon to answer
+    /// the prompt before it, with a button to take it back. The latter shows
+    /// from the first second on: most are answered at once, and the row
+    /// would only flash.
     fn render_held(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let text = message_summary(self.session.held()?);
+        let behind = matches!(
+            self.outgoing,
+            Some(Outgoing::Sent(_) | Outgoing::Waiting(_))
+        );
+        if behind {
+            let now = cx.background_executor().now();
+            if (self.held_since).is_some_and(|since| now.saturating_duration_since(since) < TICK) {
+                return None;
+            }
+        }
+        let after = if behind {
+            "the last message"
+        } else {
+            "this turn"
+        };
         let row = h_flex()
             .id("held")
             .test_support()
-            .aria_label(format!("Sends after this turn: {text}"))
+            .aria_label(format!("Sends after {after}: {text}"))
             .gap(space::SIBLING)
             .px_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(Lucide::Clock).xsmall().flex_shrink_0())
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(div().flex_shrink_0().text_xs().child("After this turn"))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .child(format!("After {after}")),
+            )
             .child(
                 Button::new("take-back-held")
                     .ghost()
@@ -4105,12 +4226,6 @@ impl SessionView {
         &self.session
     }
 
-    /// Whether Enter is ignored until the daemon answers the prompt just
-    /// sent, for UI tests. With the connection down, it is refused instead.
-    pub(crate) fn awaits_answer(&self) -> bool {
-        self.link == Link::Following && matches!(self.outgoing, Some(Outgoing::Sent(_)))
-    }
-
     /// The kind of session the empty composer is worded for, for UI tests.
     #[cfg(test)]
     pub(crate) fn composer_placeholder(&self) -> Kind {
@@ -4149,6 +4264,8 @@ impl SessionView {
 
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.follow_keyboard(drawn, window, cx);
         v_flex()
             .id("session-view")
             .test_support()
@@ -4182,6 +4299,15 @@ impl Render for SessionView {
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
                 this.open_find(window, cx);
             }))
+            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
+                this.scroll_key(*key, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
+                this.page_from_composer(ScrollKey::PageUp, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
+                this.page_from_composer(ScrollKey::PageDown, window, cx);
+            }))
             // Kit's text fields, such as the composer, take the same keys
             // for their own search, which they pass up when they have none.
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(window, cx)))
@@ -4194,7 +4320,7 @@ impl Render for SessionView {
                 let progress = self.find_progress();
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
-            .child(self.render_transcript(cx))
+            .child(self.render_transcript(window, cx))
             .child(self.render_footer(cx))
             .on_prepaint({
                 let view = cx.entity().downgrade();

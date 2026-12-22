@@ -153,7 +153,7 @@ pub(super) fn menu_item(
     view: WeakEntity<SettingsView>,
     label: SharedString,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(format!("Remove {label} from all machines"))
+    PopupMenuItem::new(format!("Remove {label} from all machines…"))
         .on_click(move |_, window, cx| confirm(&removal, &label, &view, window, cx))
 }
 

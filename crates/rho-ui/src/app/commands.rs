@@ -57,7 +57,7 @@ impl RhoApp {
             ("New session", Box::new(NewSession)),
             ("New lead", Box::new(NewLead)),
             ("Filter sessions", Box::new(FilterSessions)),
-            ("Search sessions", Box::new(SearchSessions)),
+            ("Search conversations", Box::new(SearchSessions)),
         ];
         if self.has_back(cx) {
             commands.push(("Back", Box::new(GoBack)));

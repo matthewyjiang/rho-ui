@@ -47,7 +47,7 @@ const DEFAULT_PORT: u16 = 8765;
 
 const USAGE: &str = "usage: rho-ui serve [--port PORT] [--bind ADDRESS] [--web DIR]
 
-Serves rho-ui in a browser at http://ADDRESS:PORT (127.0.0.1:8765 unless
+Serves Rho UI in a browser at http://ADDRESS:PORT (127.0.0.1:8765 unless
 told). Whoever reaches it with the token it prints can run commands as you,
 and it isn't encrypted: on a network others share, they could read the
 token. Keep it on 127.0.0.1, or bind it to a Tailscale address, and reach

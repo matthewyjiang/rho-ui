@@ -51,6 +51,7 @@ impl Transcript {
         let lead = usize::from(older != Older::None);
         let edit = self.items.borrow_mut().set_lead(lead);
         self.splice(edit, cx);
+        self.scroll.items_moved();
         self.older = older;
         if lead > 0 {
             self.scroller
@@ -85,6 +86,8 @@ impl Transcript {
         self.worked
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, new_turns));
         self.clock.prepend(new_turns);
+        self.line_moved(added, front - replaced, new_turns);
+        self.scroll.items_moved();
         self.unfolded = self.unfolded.iter().map(|first| first + added).collect();
         self.placed.get_mut().clear();
         self.excerpts.get_mut().clear();
