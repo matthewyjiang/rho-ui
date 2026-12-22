@@ -6,11 +6,13 @@
 use std::fmt;
 
 use rho_protocol::{CommandAudience, SessionCommand};
+use serde::{Deserialize, Serialize};
 
 use crate::Runtime;
 
 /// Which tool calls a session runs without asking.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PermissionMode {
     /// Run every tool call without asking.
     Bypass,
@@ -83,7 +85,8 @@ impl PermissionMode {
 }
 
 /// How much the model reasons on each turn, ordered lowest first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ReasoningLevel {
     /// No extended reasoning.
     Off,
@@ -186,7 +189,7 @@ impl<T: Copy> Choices<T> {
 }
 
 /// One model a session can run on, named by its provider and model ID.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
     provider: String,
     model: String,
@@ -435,7 +438,7 @@ impl OptionChange {
 /// control (the `sessions` tool's `new`), as the daemon last reported it.
 /// The sessions those start take it on too. The session's own settings
 /// ([`SessionOptions`]) are apart from it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedSessionDefaults {
     mode: StartedMode,
     /// `None` for a runtime a newer daemon knows and this client doesn't.
@@ -549,7 +552,8 @@ impl StartedSessionDefaults {
 }
 
 /// The reasoning level the sessions a session starts open at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StartedReasoning {
     /// Not chosen: they take the config's.
     #[default]
@@ -567,7 +571,8 @@ impl From<Option<ReasoningLevel>> for StartedReasoning {
 }
 
 /// The permission mode the sessions a session starts open in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StartedMode {
     /// Not chosen: they take the config's.
     #[default]

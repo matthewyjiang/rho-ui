@@ -39,11 +39,12 @@ const OLD_LINK: &str = "This page's link is out of date. Open the address that r
 
 /// What a page is told that was opened without a token, as from a bookmark:
 /// the page takes it out of the address bar.
-const NO_KEY: &str = "This address is missing its key. Open the whole address that rho-ui serve \
+pub const NO_KEY: &str =
+    "This address is missing its key. Open the whole address that rho-ui serve \
                       printed when it last started.";
 
 /// Whether `why` is what a page is told whose token the server refused.
-pub(crate) fn refused_token(why: &str) -> bool {
+pub fn refused_token(why: &str) -> bool {
     [OLD_LINK, NO_KEY].contains(&why)
 }
 

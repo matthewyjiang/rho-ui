@@ -169,6 +169,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod turn_endings;
+mod unsent;
 mod updates;
 mod uploads;
 mod waiting;
@@ -7572,6 +7573,11 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
         window.scroll("pull-request-body", down, cx);
     });
     ui.shot("missing");
+
+    // Its address opens as a link in the text does.
+    ui.act(|window, cx| window.within(missing.clone()).click("picture-link", cx));
+    let page = crate::desktop::Handed::Page(format!("{}/gone.png", pictures.address));
+    assert_eq!(ui.handed.borrow().last(), Some(&page));
 }
 
 /// A row marks its session's PR, failing checks and all, for a session

@@ -39,6 +39,8 @@ pub(crate) enum SurfaceEvent {
     Write { binding: Pointer, value: Value },
     /// Pressed the button `target`, which runs `action`.
     Act { target: Target, action: Action },
+    /// Clicked a link in a text.
+    Link(String),
 }
 
 /// An element of a surface panel, for its ID.
