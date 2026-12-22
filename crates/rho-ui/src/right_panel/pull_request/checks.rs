@@ -8,7 +8,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
 use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};
@@ -80,13 +80,19 @@ pub(super) fn check_row(
 ) -> impl IntoElement {
     let theme = cx.theme();
     let (icon, color) = status_look(check.status, cx);
-    let url = check.url.as_deref().and_then(web_url);
+    let url = check
+        .url
+        .as_deref()
+        .and_then(web_url)
+        .map(SharedString::from);
     row(format!("pull-request-check-{ix}"), cx)
         .text_sm()
         .when_some(url, |this, url| {
             this.cursor_pointer()
                 .hover(|style| style.bg(theme.list_hover))
-                .on_click(move |_, _, cx| cx.open_url(&url))
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.links.open(&url, event, window, cx);
+                }))
         })
         .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         .child(

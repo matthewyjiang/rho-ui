@@ -78,6 +78,22 @@
           "Rho UI lost its graphics. What was on this page couldn't be kept. ";
         stopped(why);
       };
+      // GPUI says that it can't draw in a bare paragraph of its own.
+      new MutationObserver((changes) => {
+        for (const { addedNodes } of changes) for (const node of addedNodes) {
+          if (node.localName !== "p" || !node.textContent.startsWith("Failed to initialize browser graphics")) continue;
+          node.remove();
+          dialog.classList.add("blank");
+          const why = document.getElementById("stopped-why");
+          why.firstChild.textContent = "Rho UI can't draw in this browser: it needs WebGL 2 or WebGPU. Turn on graphics " +
+            "(hardware) acceleration in the browser's settings, or update the browser. ";
+          // This page's address has lost its key by now.
+          why.querySelector("span").textContent = location.pathname === "/guest"
+            ? "Or open the original guest link in another browser."
+            : "Or open the whole link that rho-ui serve printed in another browser.";
+          stopped(node.textContent);
+        }
+      }).observe(document.body, { childList: true });
       const trapped = (event, error) => {
         if (!(error instanceof WebAssembly.RuntimeError)) return;
         if (reported) event.preventDefault();

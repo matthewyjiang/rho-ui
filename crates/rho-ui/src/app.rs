@@ -72,6 +72,7 @@ mod opening;
 mod over;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
+mod server_notice;
 mod side_chat;
 mod unsaved;
 
@@ -627,6 +628,13 @@ fn follow_machines(
 ) -> Subscription {
     cx.subscribe_in(machines, window, |_, _, toast: &JoinToast, window, cx| {
         toast.tell(window, cx);
+    })
+    .detach();
+    // The empty pane says how this machine's connection is doing.
+    cx.observe(machines, |app, _, cx| {
+        if matches!(app.pane, Pane::Empty) {
+            cx.notify();
+        }
     })
     .detach();
     cx.subscribe_in(
@@ -3960,27 +3968,23 @@ impl RhoApp {
             (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
             (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
             (Pane::Empty, _) => {
-                // The shut sidebar has no room to say it.
-                let shut = Room::of(window) == Room::Page && !self.is_covered(cx);
-                let trouble = shut.then(|| self.sidebar.read(cx).render_trouble_here(cx));
-                untitled(Self::render_no_session(trouble.flatten(), cx).into_any_element())
+                // A page's reader may take it for an app with no sessions;
+                // elsewhere the sidebar says it, but for a shut one.
+                let says = self.machines.read(cx).in_page() || Room::of(window) == Room::Page;
+                let notice = says.then(|| server_notice::render(&self.machines, cx));
+                untitled(
+                    notice
+                        .flatten()
+                        .unwrap_or_else(|| Self::render_no_session(cx).into_any_element()),
+                )
             }
         }
     }
 
-    /// The empty page, saying what is wrong with this machine's connection
-    /// if given.
-    fn render_no_session(
-        trouble: Option<AnyElement>,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn render_no_session(cx: &mut Context<'_, Self>) -> impl IntoElement {
         Empty::new()
             .h_full()
             .child(crate::brand::landscape(cx))
-            // As wide as the page at most, so a long reason wraps.
-            .children(
-                trouble.map(|trouble| div().w_full().max_w(rems(24.)).text_left().child(trouble)),
-            )
             .child(
                 EmptyContent::new().child(
                     Button::new("empty-new-session")
