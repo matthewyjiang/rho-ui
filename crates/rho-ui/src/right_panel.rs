@@ -2137,9 +2137,10 @@ impl Render for RightPanel {
             .id("right-panel")
             .test_support()
             .track_focus(&self.focus)
-            // A list in a surface hands on the key that leaves it.
+            // A list in a surface hands on the key that leaves it. Over the
+            // page, Escape goes on to shut the panel.
             .on_action(cx.listener(|this, key: &RowKey, window, cx| match key {
-                RowKey::Leave => this.leave(window, cx),
+                RowKey::Leave if !PanelLayout::is_over(cx) => this.leave(window, cx),
                 _ => cx.propagate(),
             }))
             .relative()

@@ -73,7 +73,7 @@ fn a_leads_agents_open_from_the_keyboard() {
 
 /// The tree in Files opens folders and files from the keyboard, goes on
 /// from a row the user clicked, and keeps its row as a turn adds a file
-/// above it, or its place as the file goes.
+/// above it, or its place as the file goes. Escape leaves it.
 #[test]
 fn files_open_from_the_keyboard() {
     let repo = tempfile::tempdir().unwrap();
@@ -158,4 +158,16 @@ fn files_open_from_the_keyboard() {
         Some("files-entry-notes.txt"),
         "the last row, in its place"
     );
+
+    // Over a narrow page, Escape shuts the panel too.
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.toggle_panel_key();
+    tab_to(&mut ui, "files-tree");
+    press(&mut ui, "escape");
+    ui.settle();
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "right-panel"));
+        window.input("hello", cx);
+    });
+    assert_eq!(ui.composer_text(), "hello");
 }
