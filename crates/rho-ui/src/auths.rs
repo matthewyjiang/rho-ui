@@ -19,10 +19,11 @@
 //!
 //! A machine runs one login at a time from here: a provider's, an agent's
 //! own ([`Auths::sign_in_agent`]), or an MCP server's OAuth sign-in
-//! ([`Auths::sign_in_mcp`]), which only a person's request starts. The daemon opens no browser: rho-ui opens the login's
-//! page, if it is a web page, when its prompt arrives (or not, after a
-//! Cancel made before the login answered), and shows the page and any code
-//! until the login ends. An MCP sign-in's browser comes back to a listener
+//! ([`Auths::sign_in_mcp`]), which only a person's request starts. The
+//! daemon opens no browser: rho-ui opens the login's page, if it is a web
+//! page, when its prompt arrives (or not, after a Cancel made before the
+//! login answered, or for an agent's, which has a button for it), and shows
+//! the page and any code until the login ends. An MCP sign-in's browser comes back to a listener
 //! rho-ui runs on this machine, whose redirect it hands the daemon, so a
 //! daemon on another machine signs a server in as one here does.
 
@@ -866,7 +867,13 @@ impl Auths {
             LoginOutcome::Cancelled => Err(Ended::Cancelled),
             _ => Err(Ended::Failed("The sign-in ended.".into())),
         };
+        // Claude Code can empty a sign-in that expired as it starts a new
+        // one, however that ends.
+        let emptied = result.is_err() && ended.of == LoginOf::Agent(Runtime::ClaudeCode);
         emit_ended(machine, ended.of, result, cx);
+        if emptied {
+            self.check_agent(machine, Runtime::ClaudeCode, cx);
+        }
         self.refresh(machine, cx);
         cx.notify();
     }

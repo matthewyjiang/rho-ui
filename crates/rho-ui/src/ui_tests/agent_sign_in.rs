@@ -120,7 +120,9 @@ fn claude_code_signs_in_from_the_setup() {
     shots(&mut ui, "incomplete");
     paste_code(&mut ui, "refused#code");
     ui.wait_until("why it failed", |window, _, _| {
-        is_usable(window, "agent-sign-in-retry") && is_visible(window, "agent-sign-in-command")
+        is_usable(window, "agent-sign-in-retry")
+            && is_usable(window, "agent-sign-in-check")
+            && !is_visible(window, "agent-sign-in-command")
     });
     shots(&mut ui, "refused");
     ui.click("agent-sign-in-retry");
@@ -136,9 +138,10 @@ fn claude_code_signs_in_from_the_setup() {
     assert_eq!(ui.fake().agent_sign_in_asks(Runtime::Antigravity), 0);
 }
 
-/// Continue anyway goes on though a sign-in may have expired. On a remote
-/// machine, one done by hand in its terminal goes on once Check again finds
-/// it, which until then says how it is.
+/// Continue anyway goes on though a sign-in may have expired. One stopped
+/// can have emptied it, so its agent is asked about again. On a remote
+/// machine, a sign-in done by hand in its terminal goes on once Check again
+/// finds it, which until then says how it is.
 #[test]
 fn a_sign_in_that_may_have_expired_goes_on() {
     let daemon = unset_with(RuntimeSignInState::Expired, RuntimeSignInState::SignedIn);
@@ -148,6 +151,13 @@ fn a_sign_in_that_may_have_expired_goes_on() {
         is_usable(window, "onboarding-anyway")
     });
     shots(&mut ui, "expired");
+    next(&mut ui);
+    wait_for_page(&mut ui);
+    let asked = ui.fake().agent_sign_in_asks(Runtime::ClaudeCode);
+    ui.click("onboarding-back");
+    ui.wait_for_daemon("asked again", |fake| {
+        fake.agent_sign_in_asks(Runtime::ClaudeCode) > asked
+    });
     ui.click("onboarding-anyway");
     wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
     close_project_window(&mut ui);

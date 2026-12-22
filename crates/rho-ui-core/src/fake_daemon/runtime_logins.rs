@@ -31,8 +31,9 @@ pub const AGENT_LOGIN_COMMAND: &str =
     "/home/ada/.rho/runtimes/claude-agent-acp/bin/claude-agent-acp --cli auth login --claudeai";
 
 /// Why a turn on an agent signed out fails.
-pub const AGENT_SIGNED_OUT: &str = "Claude Code is signed out on this machine. Sign in, then try \
-    again: run `claude-agent-acp --cli auth login --claudeai` in a terminal there";
+pub const AGENT_SIGNED_OUT: &str = "Claude Code is signed out. To sign in, run \
+    `/home/ada/.rho/runtimes/claude-agent-acp/bin/claude-agent-acp --cli auth login --claudeai` \
+    in a terminal on the machine this agent runs on, then try again.";
 
 /// One agent, on the fake daemon's machine.
 #[derive(Debug)]
@@ -124,9 +125,11 @@ impl FakeAgentLogins {
             relay.finish(LoginOutcome::Succeeded);
         } else if params.code.contains('#') {
             relay.finish(LoginOutcome::Failed {
-                message: "could not sign in to Claude Code: Claude Code did not accept the code, \
-                    or could not check it with its service"
-                    .to_owned(),
+                message: format!(
+                    "could not sign in to Claude Code: Claude Code did not accept the code, or \
+                    could not check it with its service. Try again, or run \
+                    `{AGENT_LOGIN_COMMAND}` in a terminal on the machine it runs on"
+                ),
             });
         } else {
             prompt(

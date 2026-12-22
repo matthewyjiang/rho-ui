@@ -340,7 +340,8 @@ impl AgentSignIn {
             )
     }
 
-    /// The command that signs it in by hand, and whether it did.
+    /// The command that signs it in by hand, unless the failure shown names
+    /// it, and whether it did.
     fn by_hand(&self, command: SharedString, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let asking = matches!(self.check, Check::Asking);
@@ -348,32 +349,35 @@ impl AgentSignIn {
             Check::Said(said) => Some(said),
             Check::Idle | Check::Asking => None,
         };
+        let named = (self.failed.as_ref()).is_some_and(|why| why.contains(command.as_ref()));
         v_flex()
             .gap(space::SIBLING)
             .pt(space::GROUP)
             .border_t_1()
             .border_color(theme.border)
             .text_sm()
-            .child(match daemon_elsewhere(&self.machine) {
-                None => h_flex().child("Or run this in a terminal:"),
-                Some(on) => h_flex()
-                    .flex_wrap()
-                    .child("Or run this in a terminal on\u{a0}")
-                    .child(div().font_medium().child(format!("{on}:"))),
+            .when(!named, |this| {
+                this.child(match daemon_elsewhere(&self.machine) {
+                    None => h_flex().child("Or run this in a terminal:"),
+                    Some(on) => h_flex()
+                        .flex_wrap()
+                        .child("Or run this in a terminal on\u{a0}")
+                        .child(div().font_medium().child(format!("{on}:"))),
+                })
+                .child(
+                    div()
+                        .id("agent-sign-in-command")
+                        .test_support()
+                        .w_full()
+                        .px(space::SIBLING)
+                        .py(space::PART)
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs()
+                        .child(command.clone()),
+                )
             })
-            .child(
-                div()
-                    .id("agent-sign-in-command")
-                    .test_support()
-                    .w_full()
-                    .px(space::SIBLING)
-                    .py(space::PART)
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .child(command.clone()),
-            )
             .child(
                 h_flex()
                     .flex_wrap()
