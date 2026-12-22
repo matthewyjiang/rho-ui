@@ -3,7 +3,9 @@
 //! (`fake_daemon/agents.rs`).
 
 use rho_ui_core::{
-    agent_settings::ModelSelection, fake_daemon::AgentMethods, AgentInfo, ReasoningLevel,
+    agent_settings::ModelSelection,
+    fake_daemon::{AgentMethods, ConversationModel},
+    AgentInfo, ReasoningLevel,
 };
 
 use super::configured::{retype, reveal, scroll_page, wait_gone, End};
@@ -260,6 +262,34 @@ fn new_agent_starts_the_creator_in_the_project() {
     let session = ui.session().id().clone();
     assert_eq!(ui.fake().cwd(session.as_str()), Some(PathBuf::from("/w/a")));
     wait_gone(&mut ui, "settings-view");
+}
+
+/// `/agents create` is rho's own command: where new sessions start on an
+/// agent, as rho has no model, it never goes to that agent, but waits for
+/// the setup in a draft on rho.
+#[test]
+fn new_agent_never_starts_on_a_remembered_agent() {
+    let daemon = FakeDaemon::start(Script {
+        conversation_model: ConversationModel::Unchosen,
+        ..Script::default()
+    });
+    let target = daemon.target();
+    let state = StateDb::in_memory();
+    state.set(Key::SetupAgents, "local\tclaude-code");
+    let machines = Machines {
+        projects: Projects::of(["/w/a"]),
+        ..Machines::default()
+    };
+    let name = "agents-settings-new-refused";
+    let mut ui = Harness::open_on(name, target, Some(daemon), machines, state);
+    open_agents(&mut ui, Some("/w/a"));
+    ui.click("agent-def-new");
+    ui.wait_until("the draft refused", |window, cx, app| {
+        is_visible(window, "draft-open-setup")
+            && app
+                .draft()
+                .is_some_and(|draft| draft.read(cx).composer_prompt(cx).text() == CREATE)
+    });
 }
 
 /// In a git project, the creator runs in the project's checkout, where

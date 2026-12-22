@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rho_ui_core::fake_daemon::{Antigravity, ClaudeCode, DevinOptions};
+use rho_ui_core::fake_daemon::{Answers, Antigravity, ClaudeCode, DevinOptions};
 use rho_ui_core::Runtime;
 
 use super::onboarding::{next, onboarding, unset};
@@ -162,7 +162,8 @@ fn an_agent_the_mode_rules_out_cannot_be_picked() {
 }
 
 /// A remote machine offers its own agents, not this one's, and the draft
-/// that waits there opens on the one chosen. This
+/// that waits there opens on the one chosen, even when rho has yet to
+/// refuse it a session on its own loop. This
 /// machine, whose rho has a model, keeps starting sessions on rho.
 #[test]
 fn a_remote_machine_offers_its_own_agents() {
@@ -174,6 +175,7 @@ fn a_remote_machine_offers_its_own_agents() {
     });
     keep(&remote, &["s1"]);
     open_in(&remote, "bypass");
+    remote.hold(Answers::NewSessions);
     let machines = with_workstation(&remote);
     let mut ui = Harness::open_with("setup-agents-remote", local.target(), Some(local), machines);
     ui.click("session-workstation-s1");
@@ -181,7 +183,14 @@ fn a_remote_machine_offers_its_own_agents() {
     wait_for_row(&mut ui, "onboarding-agent-antigravity", Row::Picked);
     ui.act(|window, _| assert!(!is_visible(window, "onboarding-agent-claude-code")));
     shots(&mut ui, "found");
+    ui.wait_until("the draft's session asked for", |_, _, _| {
+        remote.waiting(Answers::NewSessions) == 1
+    });
     next(&mut ui);
+    ui.wait_until("it asked for again", |_, _, _| {
+        remote.waiting(Answers::NewSessions) == 2
+    });
+    remote.release(Answers::NewSessions);
     let workstation = MachineId::remote("workstation");
     wait_for_draft(&mut ui, &workstation, Runtime::Antigravity);
 

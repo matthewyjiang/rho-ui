@@ -7,9 +7,8 @@ use std::collections::BTreeMap;
 use gpui_kit::{App, BorrowAppContext as _, Global};
 use rho_ui_core::Runtime;
 
-use super::machine::Model;
 use crate::machines::MachineId;
-use crate::rho_settings::RhoSettings;
+use crate::rho_settings::{Model, RhoSettings};
 use crate::session_settings::runtime_id;
 use crate::store::{Key, StateDb};
 

@@ -14,7 +14,16 @@ use rho_ui_core::{
 };
 
 use crate::machines::MachineId;
-use crate::onboarding::machine::Model;
+
+/// Whether the machine's rho has a conversation model, which rho leaves
+/// unchosen until someone picks one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Model {
+    /// Its daemon's settings haven't been read.
+    Unread,
+    Unchosen,
+    Chosen,
+}
 
 /// What is known of one machine's rho settings.
 pub(crate) enum Loaded {

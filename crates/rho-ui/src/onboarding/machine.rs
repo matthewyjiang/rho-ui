@@ -22,6 +22,8 @@ use std::collections::BTreeSet;
 
 use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime};
 
+use crate::rho_settings::Model;
+
 /// Which machine an onboarding sets up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -44,16 +46,6 @@ pub(crate) enum Rho {
     /// Not known while its daemon doesn't answer: a check is under way, or
     /// couldn't tell.
     Unknown,
-}
-
-/// Whether the machine's rho has a conversation model, which rho leaves
-/// unchosen until someone picks one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Model {
-    /// Its daemon's settings haven't been read.
-    Unread,
-    Unchosen,
-    Chosen,
 }
 
 /// What is true of the machine now, which the owner reads off the app each

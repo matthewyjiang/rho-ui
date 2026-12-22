@@ -2025,6 +2025,15 @@ impl RhoApp {
         Some(root)
     }
 
+    /// The project the sidebar's filter keeps to, on a machine still there.
+    fn filtered_project(&self, cx: &App) -> Option<Place> {
+        self.sidebar
+            .read(cx)
+            .filtered_project()
+            .cloned()
+            .filter(|project| self.machines.read(cx).get(&project.machine).is_some())
+    }
+
     /// Shows a draft for a new session and opens the session right away;
     /// see [`DraftView`]. The project window opens over it, its search on
     /// the project the draft is in, so Enter keeps it. Not with the sidebar
@@ -2033,13 +2042,7 @@ impl RhoApp {
     /// in; nor with no project yet to pick, nor while the draft's machine
     /// sets up, whose onboarding shows in the draft's place.
     pub(crate) fn new_session(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let filtered = self
-            .sidebar
-            .read(cx)
-            .filtered_project()
-            .cloned()
-            .filter(|project| self.machines.read(cx).get(&project.machine).is_some());
-        let start = filtered.or_else(|| self.first_project(cx));
+        let start = self.filtered_project(cx).or_else(|| self.first_project(cx));
         let skip_window = start.is_some();
         self.new_draft(Kind::Session, None, start, window, cx);
         if !skip_window {
@@ -2122,7 +2125,9 @@ impl RhoApp {
     }
 
     /// Starts a session in `cwd` whose first message is `text`, as
-    /// Settings → Agents' New agent… does, and shows it.
+    /// Settings → Agents' New agent… does, and shows it. It runs on rho's
+    /// own loop whatever new sessions start on: the message is one of rho's
+    /// commands.
     pub(crate) fn new_session_sending(
         &mut self,
         cwd: Place,
@@ -2130,7 +2135,13 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let view = self.make_draft(Kind::Session, None, Pick::Folder(cwd), window, cx);
+        let view = self.make_draft(
+            Kind::Session,
+            Some(Runtime::Rho),
+            Pick::Folder(cwd),
+            window,
+            cx,
+        );
         view.update(cx, |draft, cx| draft.send_in_checkout(text, window, cx));
     }
 
@@ -2226,7 +2237,7 @@ impl RhoApp {
             _subscriptions: subscriptions,
         });
         if let Some(runtime) = runtime {
-            view.update(cx, |draft, cx| draft.set_runtime(runtime, window, cx));
+            view.update(cx, |draft, cx| draft.pick_runtime(runtime, window, cx));
         }
         view
     }
@@ -3673,7 +3684,10 @@ impl RhoApp {
         if shown {
             return;
         }
-        if self.new_session_start(cx).machine() == machine {
+        // As New session does, unless that starts on another machine.
+        let filtered = self.filtered_project(cx);
+        let there = filtered.map_or_else(|| self.new_session_start(cx), Pick::Folder);
+        if there.machine() == machine {
             self.new_session(window, cx);
         } else {
             let start = Pick::NoProject(machine.clone());

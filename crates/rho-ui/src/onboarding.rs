@@ -36,12 +36,12 @@ use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
 use crate::rho_install::{last_lines, Change, Installs, Offer};
-use crate::rho_settings::{Loaded, RhoSettings};
+use crate::rho_settings::{Loaded, Model, RhoSettings};
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Model,
-    Place, Provider, Rho, Scope,
+    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Place,
+    Provider, Rho, Scope,
 };
 
 /// One machine's journey under way, with what it keeps for its steps.

@@ -77,11 +77,11 @@ use crate::{
     composer::{Composer, ComposerMode, ComposerState},
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
-    onboarding::{self, machine::Model},
+    onboarding,
     project_picker::{Pick, PickerEvent, ProjectPicker, Start},
     project_stack::{self, session_projects},
     projects::Projects,
-    rho_settings::RhoSettings,
+    rho_settings::{Model, RhoSettings},
     session_list::{NEW_LEAD, NEW_SESSION},
     session_settings::{Scope, SessionSettings, SettingsEvent},
     sign_in::SignInSlot,
@@ -201,9 +201,9 @@ pub(crate) struct DraftView {
     runtime: Runtime,
     /// Whether `runtime` was picked for the draft.
     runtime_picked: bool,
-    /// The model picked with `runtime`, which a session on rho's own loop
-    /// opens on, and another is switched to once it opens; `None` keeps the
-    /// runtime's default.
+    /// The model picked with `runtime`, to switch the session to once it
+    /// opens there, unless it opened on it ([`Self::open_with`]); `None`
+    /// keeps the runtime's default.
     picked: Option<ModelRef>,
     /// The runtime of the session that was open before a move to another,
     /// until the session on that one opens: a refused open goes back to it.
@@ -759,8 +759,8 @@ impl DraftView {
     /// session in anyway: rho keeps a mode asked for as the session's own,
     /// which no later change to its config moves. A runtime that can't run
     /// the mode, as Devin runs only in Bypass, refuses the open. On rho's
-    /// own loop, the model just picked, or while the machine's rho has none
-    /// to open a session on, the one the draft's session has or had.
+    /// own loop, while the machine's rho has no model to open a session on,
+    /// the one just picked, or the one the draft's session has or had.
     pub(crate) fn open_with(&self, cx: &App) -> OpenWith {
         let shown = match &self.state {
             SessionState::Open { settings, .. } => Kept::of(settings.read(cx)),
@@ -775,9 +775,11 @@ impl DraftView {
         } else {
             BTreeMap::new()
         };
-        let model = (self.picked.clone())
-            .or_else(|| shown.model.filter(|_| same_runtime && self.lacks_model(cx)))
-            .filter(|_| self.runtime == Runtime::Rho);
+        let model = if self.runtime == Runtime::Rho && self.lacks_model(cx) {
+            (self.picked.clone()).or(shown.model.filter(|_| same_runtime))
+        } else {
+            None
+        };
         OpenWith {
             runtime: self.runtime,
             mode,
@@ -802,14 +804,17 @@ impl DraftView {
         if self.runtime_picked || self.kind == Kind::Lead {
             return;
         }
-        let Some(settings) = &self.rho_settings else {
-            return;
-        };
-        let runtime = onboarding::starts_on(&self.cwd.machine, settings.read(cx), cx);
+        let runtime = self.starts_on(cx);
         if runtime != self.runtime {
             self.set_runtime(runtime, window, cx);
-            self.runtime_picked = false;
         }
+    }
+
+    /// What the draft's machine starts sessions on now.
+    fn starts_on(&self, cx: &App) -> Runtime {
+        self.rho_settings.as_ref().map_or(Runtime::Rho, |settings| {
+            onboarding::starts_on(&self.cwd.machine, settings.read(cx), cx)
+        })
     }
 
     /// Asks the app for a session in the draft's directory.
@@ -905,6 +910,7 @@ impl DraftView {
             return;
         };
         self.set_runtime(runtime, window, cx);
+        self.runtime_picked = runtime != self.starts_on(cx);
         self.picked = None;
         // A message sent meanwhile was for the runtime that refused.
         self.queued = None;
@@ -924,10 +930,12 @@ impl DraftView {
     }
 
     /// The machine is set up now, with a model or an agent: a draft whose
-    /// session failed, as rho refuses one while it has neither, asks for it
-    /// again, on what the machine starts sessions on.
+    /// session failed, as rho refuses one while it has neither, or is still
+    /// to be refused, asks for it again, on what the machine starts
+    /// sessions on. It keeps its mode, which rho may refuse there: a
+    /// stricter one the user set never loosens by itself.
     pub(crate) fn set_up(&mut self, cx: &mut Context<'_, Self>) {
-        if matches!(self.state, SessionState::Failed) {
+        if matches!(self.state, SessionState::Failed | SessionState::Opening) {
             self.runtime_picked = false;
             self.picked = None;
             self.kept.model = None;
@@ -1035,16 +1043,22 @@ impl DraftView {
         cx.notify();
     }
 
-    /// Has the draft's session open on `runtime`, as Start fresh asks of a
-    /// new draft before it opens its session.
-    pub(crate) fn set_runtime(
+    /// Has the draft's session open on `runtime` whatever its machine
+    /// starts sessions on, as Start fresh asks of a new draft before it
+    /// opens its session.
+    pub(crate) fn pick_runtime(
         &mut self,
         runtime: Runtime,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.runtime = runtime;
+        self.set_runtime(runtime, window, cx);
         self.runtime_picked = true;
+    }
+
+    /// Moves the draft to `runtime`, for the session it opens next.
+    fn set_runtime(&mut self, runtime: Runtime, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.runtime = runtime;
         if self.kind == Kind::Session {
             let hint = SharedString::from(self.kind.placeholder_on(runtime.external()));
             let input = self.composer.read(cx).input().clone();
@@ -1069,7 +1083,7 @@ impl DraftView {
         if matches!(self.state, SessionState::Open { .. }) {
             self.fallback = Some(self.runtime);
         }
-        self.set_runtime(runtime, window, cx);
+        self.pick_runtime(runtime, window, cx);
         self.picked = model;
         self.replace_session(cx);
         window.focus(&self.composer.focus_handle(cx), cx);

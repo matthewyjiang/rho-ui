@@ -1316,6 +1316,8 @@ impl Service for Fake {
     }
 
     async fn new_session(&self, params: SessionNewParams) -> Result<SessionNewResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::NewSessions).arrive();
+        hold::released(wait).await?;
         open_session(
             &mut self.lock(),
             params,
@@ -1331,6 +1333,8 @@ impl Service for Fake {
         &self,
         query: SessionNewQuery,
     ) -> Result<SessionNewResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::NewSessions).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         state.asked_runtime = query.runtime;
         let asked = Asked {

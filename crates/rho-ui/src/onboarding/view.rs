@@ -311,25 +311,29 @@ impl Ui {
         } else {
             "Choose an agent or provider"
         };
-        // Why no provider is listed: `Some(None)` while they are read.
-        let (choices, unlisted) = match onboarding.providers(&self.machine, cx) {
+        // With no provider listed, what stands in for them.
+        let (choices, notice, retry) = match onboarding.providers(&self.machine, cx) {
             Listing::Ready(choices) if choices.is_empty() => {
                 let none = "This rho has no provider to sign in to.".into();
-                (choices, Some(Some(none)))
+                (choices, Some(pending(Some(none), cx)), None)
             }
-            Listing::Ready(choices) => (choices, None),
-            Listing::Reading => (Vec::new(), Some(None)),
-            Listing::Failed(why) => (Vec::new(), Some(Some(why))),
+            Listing::Ready(choices) => (choices, None, None),
+            Listing::Reading => (Vec::new(), Some(pending(None, cx)), None),
+            Listing::Failed(why) => {
+                let notice = pending(Some(why), cx);
+                (
+                    Vec::new(),
+                    Some(notice),
+                    Some(self.read_providers_again(cx)),
+                )
+            }
         };
-        let retry = matches!(onboarding.providers(&self.machine, cx), Listing::Failed(_))
-            .then(|| self.read_providers_again(cx));
-        if let (true, Some(why)) = (agents.is_empty(), &unlisted) {
+        if agents.is_empty() && notice.is_some() {
             return v_flex()
                 .gap(rems(1.25))
-                .child(listing_pending(title, why.clone(), cx))
-                .when_some(retry, |this, retry| {
-                    this.child(actions().child(retry.primary()))
-                })
+                .child(heading(title))
+                .children(notice)
+                .children(retry.map(|retry| actions().child(retry.primary())))
                 .into_any_element();
         }
         let proceed = match picked {
@@ -363,7 +367,7 @@ impl Ui {
             &self.machine,
             agents.into_iter().chain(rows),
         )
-        .when_some(unlisted, |this, why| this.child(pending(why, cx)))
+        .children(notice)
         .when(others, |this| {
             this.child(
                 h_flex().child(
