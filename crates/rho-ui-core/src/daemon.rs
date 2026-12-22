@@ -122,6 +122,7 @@ mod reports;
 mod runtime_sign_in;
 mod search;
 mod seen;
+mod skills;
 mod sync_secrets;
 mod tool_output;
 mod tree;

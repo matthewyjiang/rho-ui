@@ -327,6 +327,12 @@ pub use rho_protocol::{RuntimeSignInState, RuntimeSignInStatusResponse};
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
+/// The skills a session would find, as [`Daemon::skills`] lists them and
+/// [`Daemon::skill_file`] reads one, as rho-protocol has them.
+pub use rho_protocol::{
+    SkillAccess, SkillFile, SkillFolder, SkillInfo, SkillOverride, SkillSource, SkillStatus,
+    SkillsFileGetResponse, SkillsListResponse,
+};
 /// What [`Daemon::worktree_folders`] lists and [`Daemon::delete_worktrees`]
 /// takes and answers, as rho-protocol has it.
 pub use rho_protocol::{

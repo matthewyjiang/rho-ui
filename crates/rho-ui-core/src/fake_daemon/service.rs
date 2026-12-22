@@ -2952,6 +2952,37 @@ impl SettingsService for Fake {
         self.lock().global_files.delete_model_prompt(&params)
     }
 
+    async fn list_skills(
+        &self,
+        params: rho_protocol::SkillsListParams,
+    ) -> Result<rho_protocol::SkillsListResponse, RpcError> {
+        self.lock().skills.list(&params)
+    }
+
+    async fn read_skill_file(
+        &self,
+        params: rho_protocol::SkillsFileGetParams,
+    ) -> Result<rho_protocol::SkillsFileGetResponse, RpcError> {
+        self.lock().skills.get(&params)
+    }
+
+    async fn write_skill_file(
+        &self,
+        params: rho_protocol::SkillsFileSetParams,
+    ) -> Result<rho_protocol::SkillsFileSetResponse, RpcError> {
+        self.lock().skills.set(params)
+    }
+
+    async fn delete_skill(
+        &self,
+        params: rho_protocol::SkillsDeleteParams,
+    ) -> Result<rho_protocol::SkillsDeleteResponse, RpcError> {
+        let deleted = self.lock().skills.delete(&params);
+        let wait = self.lock().answer_holds.of(Answers::SkillDeletes).arrive();
+        hold::released(wait).await?;
+        deleted
+    }
+
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::ModelLists).arrive();
         hold::released(wait).await?;

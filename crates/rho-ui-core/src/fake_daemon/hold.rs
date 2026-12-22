@@ -153,6 +153,8 @@ pub enum Answers {
     /// `rho/runtime/login_code`, taken and answered once released, as an
     /// agent is slow to check a code.
     AgentLoginCodes,
+    /// The answers to `rho/skills/delete`, whose skill is already gone.
+    SkillDeletes,
     /// `rho/model/list`, read and answered once released, as when a
     /// provider is slow to answer.
     ModelLists,
