@@ -1,7 +1,10 @@
 """The steps. Each opens the page anew, and fails too if the page panics,
 stops, or puts an error in the console. How to add one: docs/testing.md."""
 
+import io
+
 import pytest
+from PIL import Image
 
 on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
 on_a_phone = pytest.mark.parametrize("computer", ["phone"], indirect=True)
@@ -47,6 +50,20 @@ def test_a_terminal_runs_what_is_typed(page, machine):
     page.press("Enter")
     answer = machine.folder / "answer"
     page.wait("the command", lambda: answer.exists() and answer.read_text() == "42\n")
+
+
+def test_a_gif_cut_short_in_a_reply_shows(page, machine):
+    frames = [Image.new("RGB", (40, 40), color) for color in ("red", "blue")]
+    for frame in frames:
+        frame.paste("white", (0, 0, 20, 20))
+    gif = io.BytesIO()
+    frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:])
+    # The reply to "pictures" shows this file.
+    (machine.folder / "plot.png").write_bytes(gif.getvalue()[:-1])
+    open_session(page)
+    page.type("pictures")
+    page.press("Enter")
+    page.wait_drawn("picture")
 
 
 @on_each_computer

@@ -695,12 +695,11 @@ impl FilesSurface {
                     .size_full()
                     .p_3()
                     .child(
-                        img(preview.image())
+                        img(crate::decoded::source(&preview.image()))
                             .size_full()
                             .object_fit(ObjectFit::Contain)
                             .with_fallback(|| message("Could not decode this image.", None)),
                     )
-                    .child(crate::decoded::counted(&preview.image()))
                     .into_any_element()
             }
             Some(Ok(Read::Markdown(_))) if !open.source => div()
@@ -1260,8 +1259,7 @@ impl Read {
                 let (width, height) = preview.pixels();
                 let frame = u64::from(width) * u64::from(height) * 4;
                 let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1)
-                    .ok_or("Part of this image can’t be decoded.")?;
+                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
                 if frame * frames > budget {
                     return Err(format!(
                         "Image preview needs at least {} bytes decoded. The limit is {} MiB.",

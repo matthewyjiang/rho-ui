@@ -46,11 +46,10 @@ pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
 const PAGE_DECODED: u64 = 256 << 20;
 
 /// Whether `bytes`, an image of `width` × `height` px, passes
-/// [`PAGE_DECODED`]; `None` when a frame doesn't decode. Decodes an
-/// animation's frames up to that, one at a time.
-fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> Option<bool> {
+/// [`PAGE_DECODED`]. Decodes an animation's frames up to that, one at a time.
+fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> bool {
     let most = PAGE_DECODED / (u64::from(width) * u64::from(height) * 4);
-    crate::pictures::frames(bytes, most + 1).map(|frames| frames > most)
+    crate::pictures::frames(bytes, most + 1) > most
 }
 
 /// The narrowest and widest a tile gets, as width over height: a phone's
@@ -99,18 +98,17 @@ impl Preview {
 
     /// The preview of `image`: a tile, or for one with a side over
     /// [`MAX_SIDE`] px, or in a browser, more frames than fit
-    /// [`PAGE_DECODED`], a chip saying it is too large to preview. `None`
-    /// when its header doesn't read as its format.
+    /// [`PAGE_DECODED`], a chip saying it is too large to preview; for a GIF
+    /// none of whose frames decode, a chip saying it can't be. `None` when
+    /// its header doesn't read as its format.
     pub(crate) fn of_image(image: &Image) -> Option<Self> {
         let (width, height) = dimensions(image.format(), image.bytes())?;
         let most = if width.max(height) > MAX_SIDE {
             format!("{MAX_SIDE} px")
-        } else if IN_PAGE {
-            match past_page_memory(image.bytes(), width, height) {
-                Some(true) => format!("{} of frames", mebibytes(PAGE_DECODED)),
-                Some(false) => return Some(Self::Image(ImagePreview::new(image, width, height))),
-                None => return Some(Self::unreadable(Some(image.clone()))),
-            }
+        } else if !decoded::draws(image.bytes()) {
+            return Some(Self::unreadable(Some(image.clone())));
+        } else if IN_PAGE && past_page_memory(image.bytes(), width, height) {
+            format!("{} of frames", mebibytes(PAGE_DECODED))
         } else {
             return Some(Self::Image(ImagePreview::new(image, width, height)));
         };
@@ -295,6 +293,9 @@ impl ImagePreview {
             return Err(format!(
                 "It's {width} × {height} px, and Rho UI shows up to {MAX_SIDE} px a side."
             ));
+        }
+        if !decoded::draws(&bytes) {
+            return Err(format!("Its {} data doesn't decode.", format.name()));
         }
         Ok(Self::drawn(format, bytes, width, height))
     }
@@ -586,6 +587,16 @@ pub(crate) fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     bytes
 }
 
+/// A 4 × 4 GIF of `frames` frames, encoded for real.
+#[cfg(test)]
+pub(crate) fn gif(frames: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut bytes)
+        .encode_frames((0..frames).map(|_| image::Frame::new(image::RgbaImage::new(4, 4))))
+        .expect("encode a GIF");
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,6 +651,23 @@ mod tests {
         assert!(
             matches!(Preview::new(&image), Some(Preview::File { .. })),
             "a chip"
+        );
+    }
+
+    /// A GIF cut short in its first frame says it can't be shown, rather
+    /// than drawing nothing: attached, and as a file.
+    #[test]
+    fn a_gif_without_a_whole_frame_says_so() {
+        let mut bytes = gif(1);
+        bytes.truncate(bytes.len() - 4);
+        let image = Attachment::Image(Image::new(ImageFormat::Gif, bytes.as_slice()));
+        assert!(
+            matches!(Preview::new(&image), Some(Preview::File { .. })),
+            "a chip"
+        );
+        assert_eq!(
+            ImagePreview::from_file(bytes).err().as_deref(),
+            Some("Its GIF data doesn't decode.")
         );
     }
 
