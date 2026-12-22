@@ -1694,6 +1694,26 @@ impl Daemon {
         }
     }
 
+    /// Installs the program `runtime`'s sessions run on the daemon's
+    /// machine, where [`RuntimeInfo::install`] offers it, and waits until
+    /// the install is over, which can take minutes. One under way is
+    /// joined. [`Self::list_runtimes`] then says whether a session can run
+    /// there: the program may still lack something it needs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the install does, saying why in the message's first line,
+    /// then how the installer's output ended. With
+    /// [`DaemonError::Closed`] or [`DaemonError::Stopping`] the connection
+    /// went first: an install the daemon still runs goes on.
+    pub async fn install_runtime(&self, runtime: Runtime) -> Result<(), DaemonError> {
+        let params = rho_protocol::RuntimeInstallParams::new(runtime.to_wire());
+        self.client
+            .request::<methods::RuntimeInstallMethod>(&params)
+            .await?;
+        Ok(())
+    }
+
     /// Opens a new session as [`LEAD_AGENT`] in `cwd`, the lead's own
     /// folder, which must exist, whose tools reach `added_dirs` too: the
     /// projects it may work in, which its first turn knows and its options

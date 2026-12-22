@@ -43,9 +43,9 @@ use rho_protocol::{
         ReasoningOptions, SessionOptions,
     },
     AgentRuntime, ClientEnvironment, ContentBlock, EngineUnsupported, ErrorCode, JobState,
-    RpcError, RuntimeInfo, RuntimeListResponse, RuntimeModels, SessionCapability,
-    SessionCapabilityStatus, SessionChange, SessionEvent, SessionId, TurnError, TurnErrorKind,
-    TurnOutcome,
+    RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
+    RuntimeModels, SessionCapability, SessionCapabilityStatus, SessionChange, SessionEvent,
+    SessionId, TurnError, TurnErrorKind, TurnOutcome,
 };
 
 use super::{DevinOptions, FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
@@ -102,14 +102,47 @@ pub enum ClaudeCode {
 }
 
 impl ClaudeCode {
-    /// The one folder the adapter is in; `None` where every PATH finds it.
-    pub(super) fn adapter(self) -> Option<PathBuf> {
+    /// Where the adapter is.
+    pub(super) fn adapter(self) -> ClaudeAdapter {
         match self {
-            Self::Installed => None,
-            Self::Missing => Some(PathBuf::from("/rho-ui-test/no-adapter")),
+            Self::Installed => ClaudeAdapter::Found,
+            Self::Missing => ClaudeAdapter::In(PathBuf::from("/rho-ui-test/no-adapter")),
         }
     }
 }
+
+/// Where the fake daemon's machine has Claude Code's adapter.
+#[derive(Clone, Debug)]
+pub(super) enum ClaudeAdapter {
+    /// Where every PATH finds it.
+    Found,
+    /// In this folder alone; a daemon that can't install it lists it.
+    In(PathBuf),
+    /// Nowhere, on a daemon that installs it as this says.
+    Missing(FakeInstall),
+    /// Installed, for a client whose PATH has no Node.js to run it.
+    WithoutNode,
+}
+
+/// What comes of the fake daemon's `rho/runtime/install`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeInstall {
+    /// Claude Code runs from then on.
+    Works,
+    /// It fails with this message, the adapter still missing.
+    Fails(String),
+    /// The adapter is installed, but the client's PATH has no Node.js:
+    /// Claude Code is unavailable still ([`CLAUDE_NEEDS_NODE`]).
+    WithoutNode,
+}
+
+/// The command `rho/runtime/list` says installs Claude Code's adapter.
+pub const CLAUDE_INSTALL: &str = "npm install -g @agentclientprotocol/claude-agent-acp";
+
+/// Why `rho/runtime/list` says a client whose PATH has no Node.js can't run
+/// Claude Code, its adapter installed.
+pub const CLAUDE_NEEDS_NODE: &str = "claude code: claude-agent-acp needs Node.js, and `node` was \
+    not found on the PATH the client sent";
 
 /// Why `rho/runtime/list` says a client's PATH can't run Claude Code, in
 /// rho's words.
@@ -309,26 +342,23 @@ fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
 
 /// What `rho/runtime/list` answers: every runtime, rho's first, with
 /// Claude Code unavailable for the reason `claude_missing` gives, if any,
-/// and Devin as `devin` says.
+/// and installed by `claude_install` where the daemon can, and Devin as `devin` says.
 fn runtime_list(
     antigravity: Antigravity,
     devin: DevinOptions,
     claude_missing: Option<&str>,
+    claude_install: Option<&str>,
 ) -> RuntimeListResponse {
-    let claude = match claude_missing {
-        None => {
-            let models = RuntimeModels::Static {
-                models: claude_models(),
-                default: claude_default(),
-            };
-            RuntimeInfo::new(AgentRuntime::ClaudeCli, None, models)
-        }
-        Some(why) => RuntimeInfo::new(
-            AgentRuntime::ClaudeCli,
-            Some(why.to_owned()),
-            RuntimeModels::Unlisted,
-        ),
-    };
+    // rho lists them whether or not the machine runs Claude Code.
+    let claude = RuntimeInfo::new(
+        AgentRuntime::ClaudeCli,
+        claude_missing.map(str::to_owned),
+        RuntimeModels::Static {
+            models: claude_models(),
+            default: claude_default(),
+        },
+    )
+    .with_install(claude_install.map(RuntimeInstall::new));
     let antigravity = match antigravity {
         Antigravity::Missing => RuntimeInfo::new(
             AgentRuntime::Antigravity,
@@ -699,16 +729,44 @@ impl State {
                 "this rho daemon does not serve rho/runtime/list",
             ));
         }
-        let claude_missing = self.claude_missing(environment);
-        Ok(runtime_list(self.antigravity, self.devin, claude_missing))
+        let missing = self.claude_missing(environment);
+        let install =
+            matches!(self.claude_adapter, ClaudeAdapter::Missing(_)).then_some(CLAUDE_INSTALL);
+        Ok(runtime_list(self.antigravity, self.devin, missing, install))
     }
 
     /// Why a client of `environment` can't run Claude Code, if it can't.
     pub(super) fn claude_missing(&self, environment: &ClientEnvironment) -> Option<&'static str> {
-        self.claude_adapter
-            .as_deref()
-            .is_some_and(|folder| !on_path(environment, folder))
-            .then_some(CLAUDE_UNAVAILABLE)
+        match &self.claude_adapter {
+            ClaudeAdapter::Found => None,
+            ClaudeAdapter::In(folder) if on_path(environment, folder) => None,
+            ClaudeAdapter::In(_) | ClaudeAdapter::Missing(_) => Some(CLAUDE_UNAVAILABLE),
+            ClaudeAdapter::WithoutNode => Some(CLAUDE_NEEDS_NODE),
+        }
+    }
+
+    /// Answers `rho/runtime/install`, as [`FakeInstall`] says: only Claude
+    /// Code's adapter installs, and one found already succeeds at once.
+    pub(super) fn install_runtime(
+        &mut self,
+        runtime: AgentRuntime,
+    ) -> Result<RuntimeInstallResponse, RpcError> {
+        if runtime != AgentRuntime::ClaudeCli {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "this daemon can't install that runtime",
+            ));
+        }
+        if let ClaudeAdapter::Missing(install) = &self.claude_adapter {
+            self.claude_adapter = match install {
+                FakeInstall::Works => ClaudeAdapter::Found,
+                FakeInstall::WithoutNode => ClaudeAdapter::WithoutNode,
+                FakeInstall::Fails(why) => {
+                    return Err(RpcError::new(ErrorCode::HostCallFailed, why.clone()))
+                }
+            };
+        }
+        Ok(RuntimeInstallResponse::default())
     }
 
     /// Refuses, typed, what session `id`'s engine can't do. It leaves a
@@ -741,7 +799,7 @@ impl State {
         if runtime == AgentRuntime::Rho {
             return Ok(());
         }
-        let listed = runtime_list(self.antigravity, self.devin, None)
+        let listed = runtime_list(self.antigravity, self.devin, None, None)
             .runtimes
             .into_iter()
             .find(|info| info.runtime == runtime);
@@ -825,9 +883,17 @@ impl FakeDaemon {
     /// Puts Claude Code's adapter in `folder` alone, as mise's shims do:
     /// as rho looks for it, `rho/runtime/list` lists Claude Code from here
     /// on only for a request whose environment's PATH names `folder`, and
-    /// else as [`CLAUDE_UNAVAILABLE`] says, with no models.
+    /// else as [`CLAUDE_UNAVAILABLE`] says, as a daemon that installs no
+    /// adapter does.
     pub fn install_claude_code(&self, folder: &Path) {
-        self.service.lock().claude_adapter = Some(folder.to_path_buf());
+        self.service.lock().claude_adapter = ClaudeAdapter::In(folder.to_path_buf());
+    }
+
+    /// Takes Claude Code's adapter away, on a daemon that installs it: the
+    /// list then offers [`CLAUDE_INSTALL`], and `rho/runtime/install` does
+    /// what `install` says.
+    pub fn lose_claude_code(&self, install: FakeInstall) {
+        self.service.lock().claude_adapter = ClaudeAdapter::Missing(install);
     }
 
     /// How many `rho/runtime/list` requests the daemon got, each refusal
