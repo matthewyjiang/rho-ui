@@ -17,7 +17,6 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
-#[cfg(not(target_family = "wasm"))]
 mod guest_pack;
 mod heartbeat;
 #[cfg(all(feature = "test-support", local))]
@@ -83,7 +82,6 @@ pub use completion::{
 pub use connection::{
     Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
-#[cfg(not(target_family = "wasm"))]
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 #[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
@@ -106,7 +104,6 @@ pub use daemon::{
     SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting,
     LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
-#[cfg(not(target_family = "wasm"))]
 pub use guest_pack::{GuestPackError, GuestPackSource};
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 pub use heartbeat::HeartbeatClock;
@@ -177,8 +174,13 @@ pub use rho_protocol::methods::{
     ContextToolSchemaPart, HookActivityRecord, HookOutcome, PromptSourceKind,
     SessionCompactionReport, SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
 };
+/// What turning a machine's bridge on answers ([`Daemon::listen`]).
+pub use rho_protocol::MeshListenResponse;
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
+/// Who is behind a session's turn, which [`LastTurn::prompted_by`] holds, as
+/// rho-protocol has it.
+pub use rho_protocol::PromptedBy;
 /// When a session's last turn ended and a person last saw it since, which
 /// [`Jobs::seen`] holds, as rho-protocol has it: its `ended_unseen` is the
 /// one rule for Done.

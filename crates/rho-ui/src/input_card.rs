@@ -63,10 +63,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
+    div, relative, rems, AnyElement, App, AppContext as _, Autocapitalize, Bounds, Context, Div,
+    Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
+    TextInputAction, Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions,
@@ -75,6 +76,8 @@ use rho_ui_core::{
 
 use crate::{
     design::{problem_line, space, Pill as _, TOOL},
+    keys,
+    path_links::PathLinks,
     sign_in,
     workspaces::tilde,
     StopTurn,
@@ -139,7 +142,8 @@ enum Body {
     Questions {
         state: Entity<QuestionnaireState>,
         minimized: bool,
-        last_answer: Option<FocusHandle>,
+        /// The answer that last had the keyboard.
+        last_answer: Option<(Control, FocusHandle)>,
         decline: InputChoice,
     },
     Secret {
@@ -189,6 +193,8 @@ pub(crate) struct InputCard {
     body: Body,
     /// The request's [`prose`], parsed once.
     prose: Option<Entity<TextViewState>>,
+    /// Where its links open: as the session's messages' do.
+    links: Entity<PathLinks>,
     /// The folder a command to approve runs in, with home as `~`.
     folder: Option<SharedString>,
     middle: Middle,
@@ -209,11 +215,13 @@ pub(crate) struct InputCard {
 impl EventEmitter<InputCardEvent> for InputCard {}
 
 impl InputCard {
-    /// The card for `request`, on a machine whose home directory is `home`.
+    /// The card for `request`, on a machine whose home directory is `home`,
+    /// in the session with `links`.
     pub(crate) fn new(
         request: InputRequest,
         queue: Queue,
         home: Option<&Path>,
+        links: Entity<PathLinks>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -221,7 +229,7 @@ impl InputCard {
         let body = match request.form() {
             Form::Choices { choices, text } => {
                 let text = text.as_ref().map(|text| {
-                    let state = cx.new(|cx| InputState::new(window, cx).placeholder(text.hint));
+                    let state = cx.new(|cx| own_text(text.hint, window, cx));
                     subscriptions.push(cx.subscribe_in(
                         &state,
                         window,
@@ -256,14 +264,7 @@ impl InputCard {
                         _ => {}
                     },
                 ));
-                for (control, focus) in answer_focus(&state, questions, cx) {
-                    subscriptions.push(cx.on_focus(&focus, window, move |this, window, cx| {
-                        this.remember_answer(window.focused(cx));
-                        if this.middle.reveal(&control) {
-                            cx.notify();
-                        }
-                    }));
-                }
+                subscriptions.extend(follow_answers(&state, questions, window, cx));
                 Body::Questions {
                     state,
                     minimized: false,
@@ -298,15 +299,13 @@ impl InputCard {
             Form::Unsupported => Body::Unsupported,
         };
         let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
-        let folder = request
-            .subject()
-            .and_then(|subject| subject.folder.as_deref())
-            .map(|folder| tilde(folder, home).into());
+        let folder = folder(&request, home);
         let mut card = Self {
             request,
             queue,
             body,
             prose,
+            links,
             folder,
             middle: Middle::default(),
             focus_handle: cx.focus_handle(),
@@ -372,8 +371,13 @@ impl InputCard {
 
     /// Moves the keyboard into the card: to the current question, or its
     /// choice the agent marked, or a secret's box, or else the card itself,
-    /// from which Tab goes to the first answer.
+    /// from which Tab goes to the first answer, and which has it after a tap
+    /// in a page ([`keys::raises_keyboard`]).
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        if keys::raises_keyboard(window, cx) {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
         let state = match &self.body {
             Body::Questions {
                 state,
@@ -536,9 +540,25 @@ impl InputCard {
         }
     }
 
-    fn remember_answer(&mut self, focus: Option<FocusHandle>) {
+    fn remember_answer(&mut self, answer: Option<(Control, FocusHandle)>) {
         if let Body::Questions { last_answer, .. } = &mut self.body {
-            *last_answer = focus;
+            *last_answer = answer;
+        }
+    }
+
+    /// Keeps the answer with the keyboard in view as the middle loses
+    /// height, as when a phone's own keyboard rises over the page.
+    fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
+        let before = std::mem::replace(&mut self.middle.height, height);
+        let Body::Questions {
+            last_answer: Some((control, focus)),
+            ..
+        } = &self.body
+        else {
+            return;
+        };
+        if height < before && focus.is_focused(window) && self.middle.reveal(control) {
+            cx.notify();
         }
     }
 
@@ -554,7 +574,7 @@ impl InputCard {
         *minimized = !*minimized;
         if *minimized {
             window.focus(&self.toggle_focus, cx);
-        } else if let Some(answer) = last_answer {
+        } else if let Some((_, answer)) = last_answer {
             window.focus(answer, cx);
         } else {
             self.focus(window, cx);
@@ -817,7 +837,7 @@ impl InputCard {
                 // As HTML, `Vec<Rule>` would lose its `<Rule>` and a comment
                 // would not show, in a plan the user approves.
                 .markdown_extensions(MarkdownExtensions::default().raw_html(false))
-                .on_link_click(crate::web_link::open)
+                .on_link_click(crate::link_menu::on_url_click(&self.links))
                 .selectable(true),
         );
         Some(
@@ -941,7 +961,11 @@ impl InputCard {
     /// its scroll handle to itself, and [`Middle::reveal`] needs it. The
     /// scrollbar rides on a wrapper: on the scrolled part, it would scroll
     /// away.
-    fn render_middle(&self, parts: Vec<AnyElement>) -> Option<AnyElement> {
+    fn render_middle(
+        &self,
+        parts: Vec<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
         if parts.is_empty() {
             return None;
         }
@@ -954,8 +978,20 @@ impl InputCard {
             .px_3()
             .gap(space::SIBLING)
             .children(parts);
+        let (card, height) = (cx.entity().downgrade(), self.middle.height);
         Some(
             div()
+                .on_prepaint(move |bounds, window, cx| {
+                    if bounds.size.height != height {
+                        // Once the frame is drawn, so where each answer is
+                        // now is known.
+                        window.defer(cx, move |window, cx| {
+                            let _ = card.update(cx, |this, cx| {
+                                this.middle_resized(bounds.size.height, window, cx);
+                            });
+                        });
+                    }
+                })
                 .id("input-card-body")
                 .relative()
                 .flex()
@@ -967,6 +1003,25 @@ impl InputCard {
                 .into_any_element(),
         )
     }
+}
+
+/// The folder `request` is about, from `home`.
+fn folder(request: &InputRequest, home: Option<&Path>) -> Option<SharedString> {
+    let folder = request.subject()?.folder.as_deref()?;
+    Some(tilde(folder, home).into())
+}
+
+/// The box for the user's own words in place of a choice, which Enter sends.
+fn own_text(
+    hint: &'static str,
+    window: &mut Window,
+    cx: &mut Context<'_, InputState>,
+) -> InputState {
+    InputState::new(window, cx)
+        .placeholder(hint)
+        .autocorrect(true)
+        .autocapitalize(Autocapitalize::Sentences)
+        .input_action(TextInputAction::Send)
 }
 
 /// The Markdown the user reads to answer `request`: why the agent asks, or
@@ -1006,6 +1061,8 @@ impl Control {
 #[derive(Default)]
 struct Middle {
     scroll: ScrollHandle,
+    /// Its height in the last frame.
+    height: Pixels,
     /// The bounds of each control in the last frame.
     drawn: Rc<RefCell<HashMap<Control, Bounds<Pixels>>>>,
 }
@@ -1046,6 +1103,27 @@ impl Middle {
         self.scroll.set_offset(offset);
         true
     }
+}
+
+/// Remembers and shows whichever answer to `questions` takes the keyboard.
+fn follow_answers(
+    state: &Entity<QuestionnaireState>,
+    questions: &Questions,
+    window: &mut Window,
+    cx: &mut Context<'_, InputCard>,
+) -> Vec<Subscription> {
+    answer_focus(state, questions, cx)
+        .into_iter()
+        .map(|(control, focus)| {
+            let answer = focus.clone();
+            cx.on_focus(&focus, window, move |this, _, cx| {
+                this.remember_answer(Some((control.clone(), answer.clone())));
+                if this.middle.reveal(&control) {
+                    cx.notify();
+                }
+            })
+        })
+        .collect()
 }
 
 /// Each control that answers `questions`, a choice or a box for the
@@ -1287,7 +1365,7 @@ impl Render for InputCard {
             .capture_key_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .child(pinned(self.render_header(cx).into_any_element()))
-            .children(self.render_middle(parts))
+            .children(self.render_middle(parts, cx))
             .children(self.render_timeout(cx).map(pinned))
             .children(actions.map(pinned))
     }
@@ -1371,7 +1449,9 @@ fn item(question: &Question, window: &mut Window, cx: &mut App) -> Questionnaire
         let picked = picked.and_then(|suggestion| suggestion.own.clone());
         let marked = marked.and_then(|suggestion| suggestion.own.as_deref());
         let state = cx.new(|cx| {
-            let state = InputState::new(window, cx);
+            let state = InputState::new(window, cx)
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences);
             match (picked, marked) {
                 (Some(own), _) => state.placeholder(placeholder).default_value(own),
                 (None, Some(own)) => state.placeholder(format!("Suggested: {own}")),

@@ -64,9 +64,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, px, rems, AnyElement, App, AppContext as _, BorrowAppContext as _,
-    Context, Div, Entity, EventEmitter, Focusable as _, Global, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, Global,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window,
 };
 
 use rho_ui_core::{Checkout, Kind};
@@ -249,6 +250,8 @@ pub(crate) struct ProjectPicker {
     projects: Entity<Projects>,
     /// Whether a session's draft's project window is open.
     window_open: bool,
+    /// The project window's own, which has the keyboard when no field does.
+    window_focus: FocusHandle,
     /// How many times a session's draft has moved, by any way: a clone or
     /// folder that lands after it moved again only joins the list.
     moves: u64,
@@ -347,6 +350,7 @@ impl ProjectPicker {
             list,
             projects: projects.clone(),
             window_open: false,
+            window_focus: cx.focus_handle(),
             moves: 0,
             _subscriptions: subscriptions,
         }
@@ -403,6 +407,16 @@ impl ProjectPicker {
         match &list.mode {
             Mode::Start(start) => start.added.clone(),
             Mode::Lead(_) => list.landing(cx).map_or_default(|landing| landing.here()),
+        }
+    }
+
+    /// The projects the user checked besides a session's own, by index into
+    /// the workspaces: a session's added ones, or a lead's picks as they
+    /// were picked, wherever they land.
+    pub(crate) fn checked_projects(&self, cx: &App) -> Vec<usize> {
+        match &self.list.read(cx).delegate().mode {
+            Mode::Start(start) => start.added.clone(),
+            Mode::Lead(picks) => picks.picked().to_vec(),
         }
     }
 
@@ -1247,7 +1261,9 @@ impl ProjectList {
         self.found
             .retain(|row| !matches!(row, Row::Project(ix) if !known.contains(ix)));
         if let Mode::Lead(picks) = &mut self.mode {
-            picks.keep_known(known);
+            // One in a clone folder not read yet may still be a project.
+            let (projects, workspaces) = (self.projects.read(cx), self.workspaces.read(cx));
+            picks.keep(|ix| known.contains(&ix) || projects.may_list(workspaces.get(ix).place()));
         }
         // A session's added projects stay, as its session still reaches
         // them; only the window's checks follow the list.

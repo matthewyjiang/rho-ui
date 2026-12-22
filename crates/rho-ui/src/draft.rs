@@ -48,6 +48,12 @@
 //! bar names the picks the lead will reach. The first message starts the
 //! lead in a folder of its own, named from the message, the same way,
 //! reaching those projects; a pick its machine lacks stays out.
+//!
+//! A draft with a message comes back in the next run ([`unsent`]).
+
+mod unsent;
+
+pub(crate) use unsent::SavedDraft;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -70,14 +76,17 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Attached, Capability, Checkout, Daemon, DaemonError, Kind, ModelRef, OpenWith, PermissionMode,
-    Prompt, Runtime, Session, SessionOptions, SessionUpdate, StartedSessionDefaults,
+    Prompt, ReasoningLevel, Runtime, Session, SessionOptions, SessionUpdate,
+    StartedSessionDefaults,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
-    composer::{Composer, ComposerMode, ComposerState},
+    composer::{self, Composer, ComposerMode, ComposerState},
     folders::ReadError,
+    keys,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
     onboarding,
@@ -89,6 +98,7 @@ use crate::{
     session_settings::{Asker, NeedsBypass, Scope, SessionSettings, SettingsEvent},
     sign_in::SignInSlot,
     title_bar::TitleBar,
+    unsent::Message,
     workspaces::{WorkspaceRef, Workspaces},
 };
 
@@ -156,6 +166,9 @@ enum SessionState {
         sign_in: Box<SignInSlot>,
         _subscription: Subscription,
     },
+    /// As an earlier run left it, until it is shown
+    /// ([`DraftView::wake`]).
+    Asleep(Box<(SavedDraft, Message)>),
     /// Opening failed; `DraftView::error` says why.
     Failed,
     /// Handed to the app with the first message.
@@ -218,6 +231,9 @@ pub(crate) struct DraftView {
     /// What the session the draft let go for a move was set to, for the
     /// one opened in its place ([`Self::open_with`]).
     kept: Kept,
+    /// The settings an earlier run left, for the draft's first session in
+    /// this one to take whole.
+    restored: Option<Kept>,
     /// The mode the machine's rho opens a session in when none is asked
     /// for, as the last session the draft opened so said; `None` until one
     /// has.
@@ -311,7 +327,7 @@ impl DraftView {
                 &input,
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::PressEnter { shift: false, .. } => this.send(cx),
+                    event if composer::sends(event, cx) => this.send(cx),
                     InputEvent::Change => cx.notify(),
                     _ => {}
                 },
@@ -374,6 +390,7 @@ impl DraftView {
             fallback: None,
             refused: None,
             kept: Kept::default(),
+            restored: None,
             default_mode: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -418,7 +435,7 @@ impl DraftView {
         match event {
             PickerEvent::Picked(start) => self.move_to(start.clone(), window, cx),
             PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
-            PickerEvent::Dismissed => window.focus(&self.composer.focus_handle(cx), cx),
+            PickerEvent::Dismissed => window.focus(&self.focus_target(window, cx), cx),
         }
     }
 
@@ -465,15 +482,16 @@ impl DraftView {
     /// Whether the composer holds a message worth coming back to: more than
     /// whitespace, or an attachment.
     pub(crate) fn has_message(&self, cx: &App) -> bool {
-        self.composer.read(cx).has_message(cx)
+        self.asleep() || self.composer.read(cx).has_message(cx)
     }
 
     /// The first line of the message with any text, for the sidebar's row.
     pub(crate) fn title(&self, cx: &App) -> Option<SharedString> {
-        let input = self.composer.read(cx).input().read(cx);
-        input
-            .value()
-            .lines()
+        let text = match &self.state {
+            SessionState::Asleep(kept) => kept.1.text.clone().into(),
+            _ => self.composer.read(cx).input().read(cx).value(),
+        };
+        text.lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
             .map(|line| SharedString::from(line.to_owned()))
@@ -485,12 +503,15 @@ impl DraftView {
         self.focus_handle.clone()
     }
 
-    /// The open session's settings.
-    pub(crate) fn settings(&self) -> Option<&Entity<SessionSettings>> {
-        match &self.state {
-            SessionState::Open { settings, .. } => Some(settings),
-            _ => None,
-        }
+    /// Where the keyboard goes when the draft is shown or changed: its
+    /// composer, unless that is no place for it ([`keys::field_or_view`]).
+    pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
+        keys::field_or_view(
+            self.composer.focus_handle(cx),
+            &self.focus_handle,
+            window,
+            cx,
+        )
     }
 
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -504,7 +525,10 @@ impl DraftView {
                 self.cwd.machine.clone(),
                 session.id().clone(),
             )),
-            SessionState::Opening | SessionState::Failed | SessionState::Started => None,
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => None,
         }
     }
 
@@ -513,7 +537,10 @@ impl DraftView {
     pub(crate) fn session(&self) -> Option<&Session> {
         match &self.state {
             SessionState::Open { session, .. } => Some(session),
-            SessionState::Opening | SessionState::Failed | SessionState::Started => None,
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => None,
         }
     }
 
@@ -538,12 +565,12 @@ impl DraftView {
     }
 
     /// Opens the project window over the draft, as New session, New lead
-    /// and the title bar's project do. Closing it gives the keyboard to the
-    /// composer, for the message.
+    /// and the title bar's project do. Closing it gives the keyboard to
+    /// [`Self::focus_target`], for the message.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let composer = self.composer.focus_handle(cx);
+        let back = self.focus_target(window, cx);
         self.picker
-            .update(cx, |picker, cx| picker.open_window(&composer, window, cx));
+            .update(cx, |picker, cx| picker.open_window(&back, window, cx));
     }
 
     /// Moves a session's draft to the project at `root`, as the sidebar's
@@ -572,7 +599,7 @@ impl DraftView {
     fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
         if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
             return;
         }
         let cwd = start.pick.cwd();
@@ -595,7 +622,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.sent() {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
             return;
         }
         self.picker.update(cx, |picker, cx| {
@@ -633,12 +660,13 @@ impl DraftView {
             // session was set to stays here.
             self.let_session_go(cx);
             self.kept = Kept::default();
+            self.restored = None;
         }
         self.cwd = cwd;
         self.workspace = workspace;
         self.fallback = None;
         self.replace_session(cx);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// Lets the open session go, unfollowed and unsaved, and asks the app
@@ -656,6 +684,9 @@ impl DraftView {
     /// was set to for the session opened in its place: every way the
     /// draft's session ends but its start goes through here.
     fn let_session_go(&mut self, cx: &mut Context<'_, Self>) {
+        if self.asleep() {
+            return;
+        }
         if let SessionState::Open { settings, .. } = &self.state {
             self.kept = Kept::of(settings.read(cx));
         }
@@ -758,7 +789,10 @@ impl DraftView {
     fn session_auth(&self) -> Option<&str> {
         match &self.state {
             SessionState::Open { session, .. } => session.auth(),
-            SessionState::Opening | SessionState::Failed | SessionState::Started => None,
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => None,
         }
     }
 
@@ -804,9 +838,10 @@ impl DraftView {
     fn shown(&self, cx: &App) -> Kept {
         match &self.state {
             SessionState::Open { settings, .. } => Kept::of(settings.read(cx)),
-            SessionState::Opening | SessionState::Failed | SessionState::Started => {
-                self.kept.clone()
-            }
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => self.kept.clone(),
         }
     }
 
@@ -930,6 +965,7 @@ impl DraftView {
             _subscription: subscription,
         };
         self.fallback = None;
+        self.restored = None;
         self.error = self.refused.take();
         self.resume_send(cx);
         cx.notify();
@@ -968,6 +1004,9 @@ impl DraftView {
     }
 
     fn fail_for(&mut self, trouble: Trouble, cx: &mut Context<'_, Self>) {
+        if self.asleep() {
+            return;
+        }
         self.let_session_go(cx);
         self.state = SessionState::Failed;
         self.queued = None;
@@ -1136,7 +1175,7 @@ impl DraftView {
         self.pick_runtime(runtime, window, cx);
         self.picked = Picked { model, mode };
         self.replace_session(cx);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// The button on the refusal of a runtime that runs in Bypass alone: it
@@ -1237,7 +1276,10 @@ impl DraftView {
                 };
                 pending || settings.read(cx).changing()
             }
-            SessionState::Opening | SessionState::Failed | SessionState::Started => false,
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => false,
         };
         match (
             std::mem::replace(&mut self.state, SessionState::Started),
@@ -1247,7 +1289,13 @@ impl DraftView {
                 self.state = state;
                 self.queued = Some((prompt, destination));
             }
-            (SessionState::Open { session, .. }, true) => {
+            (
+                SessionState::Open {
+                    session, settings, ..
+                },
+                true,
+            ) => {
+                self.kept = Kept::of(settings.read(cx));
                 cx.emit(DraftEvent::Start { session, prompt });
             }
             // The draft's session stays, with its settings, until the
@@ -1275,6 +1323,8 @@ impl DraftView {
                 self.queued = Some((prompt, destination));
                 self.retry(cx);
             }
+            // It wakes as it is shown.
+            (state @ SessionState::Asleep(_), _) => self.state = state,
             (SessionState::Started, _) => {}
         }
         cx.notify();
@@ -1334,7 +1384,8 @@ impl From<String> for Trouble {
 
 /// What was picked with the runtime a draft moved to. The session that
 /// opens there takes it; until then the draft's own settings stand.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct Picked {
     /// The model to switch the session to once it opens, unless it opened
     /// on it ([`DraftView::open_with`]); `None` keeps the runtime's default.
@@ -1343,10 +1394,12 @@ struct Picked {
     mode: Option<PermissionMode>,
 }
 
-/// What a draft's session was set to that a session opened in its place
-/// keeps ([`DraftView::open_with`]).
-#[derive(Clone, Debug, Default)]
-struct Kept {
+/// What a draft's session was set to: what a session opened in its place
+/// keeps ([`DraftView::open_with`]), and what one opened in a later run
+/// does ([`Self::give`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Kept {
     /// What ran it.
     runtime: Runtime,
     /// The mode it showed.
@@ -1355,6 +1408,11 @@ struct Kept {
     runtime_options: BTreeMap<String, String>,
     /// The model it ran on.
     model: Option<ModelRef>,
+    /// The rest only a later run's session takes.
+    reasoning: Option<ReasoningLevel>,
+    fast_mode: Option<bool>,
+    /// What the sessions it starts open with.
+    started: Option<StartedSessionDefaults>,
 }
 
 impl Kept {
@@ -1364,6 +1422,9 @@ impl Kept {
             mode: settings.shown_mode(),
             runtime_options: settings.runtime_values().cloned().unwrap_or_default(),
             model: settings.shown_model().cloned(),
+            reasoning: settings.shown_reasoning(),
+            fast_mode: settings.shown_fast_mode(),
+            started: settings.started_picked().cloned(),
         }
     }
 }
@@ -1444,7 +1505,10 @@ impl Render for DraftView {
                 session,
                 ..
             } => (Some(settings.clone()), sign_in.card(session.auth(), cx)),
-            SessionState::Opening | SessionState::Failed | SessionState::Started => (None, None),
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => (None, None),
         };
         let mut composer = Composer::new(
             &self.composer,

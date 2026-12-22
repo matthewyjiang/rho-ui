@@ -1,10 +1,11 @@
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{test::TestWindowExt as _, ClipboardItem};
 use rho_ui_core::{
     fake_daemon::{MeshMethods, Script},
     GuestAccess,
 };
 
 use super::{is_visible, open_from_menu, Harness};
+use crate::keys::AsPage;
 
 const ORIGIN: &str = "https://guests.example.com";
 
@@ -149,7 +150,7 @@ fn guest_copy_checks_the_current_grant() {
     wait(&mut ui, "share-copy");
     ui.fake().replace_guest();
     ui.cx.update(|cx| {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
     });
     ui.click("share-copy");
     wait(&mut ui, "share-refresh");
@@ -170,6 +171,38 @@ fn guest_copy_checks_the_current_grant() {
     ui.act(|window, _| assert!(!is_visible(window, "share-revoke")));
     assert_eq!(ui.fake().guest_grant(), Some(successor));
     assert_eq!(ui.fake().guest_grant().unwrap().session.as_str(), "another");
+}
+
+/// A browser may refuse a copy that waits for the daemon, and doesn't say so:
+/// a page copies during the click, and keeps the link in reach until the
+/// link ends.
+#[test]
+fn a_page_copies_during_the_click_and_keeps_the_link() {
+    let mut ui = open("guest-page", Some(Ok(())));
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    let copy = |ui: &mut Harness| {
+        ui.act(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            window.click("share-copy", cx);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied, Some(format!("{ORIGIN}/guest#test")));
+        });
+    };
+    wait(&mut ui, "share-create");
+    ui.act(|window, cx| window.input(ORIGIN, cx));
+    ui.click("share-create");
+    wait(&mut ui, "share-copy");
+    ui.act(|window, _| assert!(!is_visible(window, "share-link")));
+    copy(&mut ui);
+    wait(&mut ui, "share-link");
+    ui.shot("link");
+    copy(&mut ui);
+    wait(&mut ui, "share-link");
+
+    ui.fake().replace_guest();
+    copy(&mut ui);
+    wait(&mut ui, "share-refresh");
+    ui.act(|window, _| assert!(!is_visible(window, "share-link")));
 }
 
 /// An old daemon should not offer desktop hosting.

@@ -46,6 +46,7 @@ use self::markdown::{Markdown, MarkdownPreview};
 use super::{
     failed_read,
     follow::{follow, follow_offset, Followed},
+    links::TabLinks,
     message, message_with_action, RefreshAt,
 };
 use crate::design::space;
@@ -150,6 +151,7 @@ pub(super) struct FilesSurface {
     workspaces: Entity<Workspaces>,
     /// The session's folder.
     place: Place,
+    links: TabLinks,
     tree: Entity<TreeState>,
     /// The folders opened in the tree, which a new list keeps open.
     expanded: HashSet<SharedString>,
@@ -175,6 +177,7 @@ impl FilesSurface {
     pub(super) fn new(
         workspaces: Entity<Workspaces>,
         place: Place,
+        links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         cx.on_release(|this: &mut Self, cx| this.release_preview(cx))
@@ -189,6 +192,7 @@ impl FilesSurface {
         let mut this = Self {
             workspaces,
             place,
+            links,
             tree,
             expanded: HashSet::new(),
             status: Status::Loading,
@@ -363,7 +367,8 @@ impl FilesSurface {
                 Some(preview)
             }
             (Ok(Read::Markdown(text)), None) => {
-                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), cx)))
+                let links = self.links.clone();
+                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), links, cx)))
             }
             _ => None,
         };
@@ -541,6 +546,7 @@ impl FilesSurface {
                             .object_fit(ObjectFit::Contain)
                             .with_fallback(|| message("Could not decode this image.", None)),
                     )
+                    .child(crate::decoded::counted(&preview.image()))
                     .into_any_element()
             }
             Some(Ok(Read::Markdown(_))) if !open.source => div()
@@ -573,11 +579,17 @@ impl FilesSurface {
                 if let Some(at) = open.jump.take() {
                     editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
                 }
-                Editor::new(editor)
-                    .readonly(true)
-                    .bordered(false)
-                    .h_full()
-                    .aria_label(open.path.clone())
+                div()
+                    .id("files-text")
+                    .test_support()
+                    .size_full()
+                    .child(
+                        Editor::new(editor)
+                            .readonly(true)
+                            .bordered(false)
+                            .h_full()
+                            .aria_label(open.path.clone()),
+                    )
                     .into_any_element()
             }
         }
@@ -946,7 +958,7 @@ fn limit(path: &str) -> usize {
 impl OpenFile {
     fn release_image(&self, cx: &mut gpui_kit::App) {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
-            image.image().remove_asset(cx);
+            crate::decoded::release(&image.image(), cx);
         }
     }
 }

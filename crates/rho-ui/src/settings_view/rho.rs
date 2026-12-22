@@ -41,13 +41,16 @@ use rho_ui_core::{
 };
 
 use super::model_picker::ModelPickers;
-use super::{machine_picker, reverting, unreachable_item, SettingsView, CONTROL_REMS};
+use super::{
+    machine_picker, narrow::menu_width, reverting, unreachable_item, SettingsView, CONTROL_REMS,
+};
 use crate::{
     brand,
     confirm::{Confirmation, Stakes},
     design::space,
     machines::{MachineId, Machines},
     rho_settings::{Loaded, Problem, RhoSettings, Tried},
+    window_fit::Room,
     words::listed,
 };
 
@@ -562,8 +565,12 @@ impl SettingsView {
             });
             v_flex()
                 .gap(space::PART)
-                // A switch stays at the end, over a wider note.
-                .when(axis == Axis::Horizontal, gpui_kit::Styled::items_end)
+                // A switch stays at the end, over a wider note, or in a narrow
+                // window at the start. Stretched, all its line would press it.
+                .when(axis == Axis::Horizontal, |this| match Room::of(window) {
+                    Room::Sides => this.items_end(),
+                    Room::Page => this.items_start(),
+                })
                 .child(control(options, window, cx))
                 .children(problem)
         })
@@ -630,7 +637,8 @@ impl SettingsView {
                     let input = NumberInput::new(&state)
                         .accessibility_label(label.clone())
                         .with_size(options.size())
-                        .w(rems(CONTROL_REMS));
+                        .w(rems(CONTROL_REMS))
+                        .max_w_full();
                     let input = match unit {
                         Some(unit) => input.suffix(unit),
                         None => input,
@@ -645,21 +653,23 @@ impl SettingsView {
                     let input = Input::new(&state)
                         .aria_label(label.clone())
                         .with_size(options.size())
-                        .w(rems(CONTROL_REMS));
+                        .w(rems(CONTROL_REMS))
+                        .max_w_full();
                     let setting = setting.clone();
                     reverting(&state, move |cx| setting.give_up(cx), input).into_any_element()
                 })
             }
             SettingKind::Model { .. } => {
                 match self.model_picker_for(&spec.key) {
-                    Some(state) => Box::new(move |options, _, _| {
+                    Some(state) => Box::new(move |options, window, _| {
                         Select::new(&state)
                             .id(id.clone())
                             .with_size(options.size())
                             .accessibility_label(label.clone())
                             .placeholder("Not set")
                             .w(rems(CONTROL_REMS))
-                            .menu_width(rems(20.))
+                            .max_w_full()
+                            .menu_width(menu_width(20., window))
                             .into_any_element()
                     }),
                     // A daemon that can't list the models: the model only
@@ -669,6 +679,7 @@ impl SettingsView {
                             .id(id.clone())
                             .test_support()
                             .w(rems(CONTROL_REMS))
+                            .max_w_full()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(model_name(setting.value(cx).as_ref()))

@@ -137,18 +137,56 @@ pub(super) fn mcp_row(
     let now = mcp::value(target, identity);
     match (now, changed(journal, &journaled)) {
         (Ok(now), Ok(state)) => {
+            let mut shown = show(now.as_ref());
+            // The entry says nothing changed, but the journal does.
+            let same_entry = now.as_ref() == after || now.as_ref() == before;
+            if state == RevertState::Changed && now.is_some() && same_entry {
+                shown.push_str(" · other secret values");
+            }
             let state = if now.as_ref() == after {
                 state
             } else {
                 RevertState::Changed
             };
-            let values = [show(before), show(after), show(now.as_ref())];
+            let values = [show(before), show(after), shown];
             row(item, journaled, values, state)
         }
         (Err(why), _) | (_, Err(why)) => {
             RevertRow::blocked(item, [show(before), show(after)], "Unknown".to_owned(), why)
         }
     }
+}
+
+/// Of `items`, the MCP servers a write to `target` under `sync` failed on,
+/// those it may have left half written. A write with stored secrets deletes
+/// the old ones first, and where the target couldn't put them back, only
+/// its journal of `sync` still holds them. All of them if it can't say.
+pub(super) async fn unsettled(target: &Daemon, sync: &SyncId, items: &[Planned]) -> Vec<Planned> {
+    let with_stored =
+        |item: &Planned| matches!(&item.change, Change::Mcp { stored, .. } if !stored.is_empty());
+    if !items.iter().any(with_stored) {
+        return Vec::new();
+    }
+    let changed = match target.sync_status(sync.clone()).await {
+        // One an earlier write of the sync left as the target holds it now
+        // was put back.
+        Ok(Some(status)) => status
+            .items
+            .into_iter()
+            .filter(|status| status.state != SyncItemState::Unchanged)
+            .collect::<Vec<_>>(),
+        // It put everything back, its journal too.
+        Ok(None) => return Vec::new(),
+        Err(_) => return items.to_vec(),
+    };
+    let is_changed = |item: &&Planned| match &item.change {
+        Change::Mcp { identity, .. } => {
+            let server = SyncItem::mcp_server(identity);
+            changed.iter().any(|status| status.item == server)
+        }
+        _ => false,
+    };
+    items.iter().filter(is_changed).cloned().collect()
 }
 
 /// Puts back what the target, the machine `label`, journaled of `sync` for

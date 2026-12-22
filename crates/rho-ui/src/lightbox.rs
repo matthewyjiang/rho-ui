@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::attachments::ImagePreview;
+use crate::decoded;
 use crate::design::{space, TOOL};
 use crate::keys::main_modifier;
 
@@ -68,7 +69,7 @@ pub(crate) fn open(
     }
     let view = cx.new(|cx| Lightbox::new(picture, caption, cx));
     let first = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         // The view takes the keys, once: the dialog's own Escape still
         // reaches the dialog, which holds the view.
         if first.replace(false) {
@@ -303,7 +304,7 @@ impl Lightbox {
             .w(shown.width)
             .h(shown.height)
             .child(
-                img(self.picture.image())
+                img(decoded::source(&self.picture.image()))
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )

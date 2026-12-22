@@ -7,27 +7,35 @@
 //! machine, as `rho-ui serve` shares it. The look applies to GPUI Kit's
 //! theme; the app follows the machines.
 
+use std::fmt::Display;
 #[cfg(not(target_family = "wasm"))]
 use std::io;
-use std::{fmt::Write as _, path::PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
-use rho_ui_core::server::{
-    wire::{SettingsFile, StateWrite},
-    StateWriter,
-};
+#[cfg(not(target_family = "wasm"))]
+use rho_ui_core::server::settings::{with_changes, without_late_trust};
+use rho_ui_core::server::wire::SettingsFile;
+#[cfg(target_family = "wasm")]
+use rho_ui_core::server::{wire::StateWrite, StateWriter, NO_SERVER};
 use rho_ui_core::{BridgeAddress, LocalNetwork};
 
 use crate::{
     attention::Call,
     forge::{CliPaths, ForgeCli},
+    keys::mac_keys,
     machine_icon::MachineIcon,
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
-    store, themes,
+    themes,
 };
+
+/// Why nothing is saved without a config folder.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const NO_FOLDER: &str = "found no config folder (set HOME)";
 
 /// The UI font when none is set: the system's own on macOS and Windows.
 /// Linux has no one system font, and a browser has only the fonts the page
@@ -228,6 +236,44 @@ impl SmoothScroll {
     }
 }
 
+/// Which Enter sends the composer's message ([`crate::composer`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SendKey {
+    /// Enter sends, and Shift+Enter or Alt+Enter starts a line.
+    #[default]
+    Enter,
+    /// Cmd+Enter or Ctrl+Enter, by the computer ([`mac_keys`]), sends, and
+    /// Enter starts a line.
+    ModEnter,
+}
+
+impl SendKey {
+    pub(crate) const CHOICES: [SendKey; 2] = [SendKey::Enter, SendKey::ModEnter];
+
+    /// What the settings file calls it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            SendKey::Enter => "enter",
+            SendKey::ModEnter => "mod_enter",
+        }
+    }
+
+    /// Its keys, as the computer the keyboard is on names them.
+    pub(crate) fn label(self, cx: &App) -> &'static str {
+        match self {
+            SendKey::Enter => "Enter",
+            SendKey::ModEnter if mac_keys(cx) => "⌘Enter",
+            SendKey::ModEnter => "Ctrl+Enter",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::CHOICES
+            .into_iter()
+            .find(|choice| choice.name() == name)
+    }
+}
+
 /// Which sessions send a desktop notification while rho-ui is in the
 /// background ([`crate::attention`]). The window's title counts them all
 /// whatever this says.
@@ -322,6 +368,7 @@ pub(crate) struct Settings {
     pub(crate) dark_theme: SharedString,
     pub(crate) ui_scale: UiScale,
     pub(crate) smooth_scroll: SmoothScroll,
+    pub(crate) send_key: SendKey,
     pub(crate) notifications: Notifications,
     pub(crate) ui_font: SharedString,
     pub(crate) code_font: SharedString,
@@ -342,6 +389,9 @@ pub(crate) struct Settings {
     pub(crate) machines: Vec<RemoteMachine>,
     /// Where [`Self::save`] writes.
     saved: Saved,
+    /// [`Self::to_text`] as last loaded or saved: what changed since is all
+    /// that a save writes, as other apps share the file.
+    written: String,
     /// Why changes last only until rho-ui closes, as "couldn't read …",
     /// while they do: the settings file can't be read, or the last write
     /// of it failed. The app says so.
@@ -356,16 +406,10 @@ enum Saved {
     #[default]
     Nowhere,
     /// The settings file.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a browser has no files")
-    )]
+    #[cfg(not(target_family = "wasm"))]
     File(PathBuf),
     /// In a browser, the settings file on the server's machine.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only a browser shares them")
-    )]
+    #[cfg(target_family = "wasm")]
     Server(StateWriter),
 }
 
@@ -379,6 +423,7 @@ impl Default for Settings {
             streaming: Streaming::default(),
             temporary_streaming: None,
             smooth_scroll: SmoothScroll::default(),
+            send_key: SendKey::default(),
             notifications: Notifications::default(),
             ui_font: DEFAULT_UI_FONT.into(),
             code_font: DEFAULT_CODE_FONT.into(),
@@ -389,6 +434,7 @@ impl Default for Settings {
             local_cli: CliPaths::default(),
             machines: Vec::new(),
             saved: Saved::Nowhere,
+            written: String::new(),
             unsaved: None,
         }
     }
@@ -421,10 +467,7 @@ impl Settings {
     /// Reads the settings file; see [`Self::load_from`].
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn load() -> Self {
-        Self::file().map_or_else(
-            || Self::unreadable("found no config folder (set HOME)"),
-            Self::load_from,
-        )
+        Self::file().map_or_else(|| Self::unreadable(NO_FOLDER), Self::load_from)
     }
 
     /// Reads the settings file at `path`. A missing file, or a value it
@@ -433,16 +476,21 @@ impl Settings {
     /// only until the app quits.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn load_from(path: PathBuf) -> Self {
-        match read(&path) {
-            SettingsFile::Missing => Self {
-                saved: Saved::File(path),
-                ..Self::default()
-            },
-            SettingsFile::Text { text } => Self {
-                saved: Saved::File(path),
-                ..parse(&text)
-            },
-            SettingsFile::Unreadable { why } => Self::unreadable(why),
+        let file = read(&path);
+        Self::from_file(file, Saved::File(path))
+    }
+
+    /// The settings `file` holds, to save to `saved`.
+    fn from_file(file: SettingsFile, saved: Saved) -> Self {
+        let loaded = match file {
+            SettingsFile::Missing => Self::default(),
+            SettingsFile::Text { text } => parse(&text),
+            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        };
+        Self {
+            saved,
+            written: loaded.to_text(),
+            ..loaded
         }
     }
 
@@ -455,19 +503,36 @@ impl Settings {
         }
     }
 
-    /// Writes the settings file. A write that fails leaves why in
-    /// [`Self::unsaved`], until one lands.
+    /// Writes what changed to the settings file. A write that fails leaves
+    /// why in [`Self::unsaved`], until one lands, which brings its changes
+    /// along.
     fn save(&mut self) {
+        let text = self.to_text();
         match &self.saved {
             Saved::Nowhere => {}
+            #[cfg(not(target_family = "wasm"))]
             Saved::File(path) => {
-                self.unsaved = store::write_atomic(path, &self.to_text())
-                    .err()
-                    .map(|error| format!("couldn't write {}: {error}", path.display()).into());
+                let written = write_changes(path, &self.written, &text);
+                self.unsaved = written.err().map(Into::into);
+                self.written = if self.unsaved.is_none() {
+                    text
+                } else {
+                    without_late_trust(&self.written, &text)
+                };
             }
-            Saved::Server(writer) => writer.write(StateWrite::Settings {
-                text: self.to_text(),
-            }),
+            #[cfg(target_family = "wasm")]
+            Saved::Server(writer) => {
+                let was = std::mem::replace(&mut self.written, text.clone());
+                let sent = writer.write(StateWrite::Settings {
+                    was: Some(was),
+                    text,
+                    // The writer numbers them.
+                    number: 0,
+                });
+                if !sent {
+                    self.unsaved = Some(NO_SERVER.into());
+                }
+            }
         }
     }
 
@@ -476,15 +541,27 @@ impl Settings {
     /// defaults, as [`Self::load`] does.
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
-        let loaded = match file {
-            SettingsFile::Missing => Self::default(),
-            SettingsFile::Text { text } => parse(&text),
-            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        Self::from_file(file, Saved::Server(writer))
+    }
+
+    /// Whether the page changed a setting after the `heard` changes that
+    /// news of the settings knows of ([`StateWriter::wrote_since`]).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn wrote_since(&self, heard: u64) -> bool {
+        matches!(&self.saved, Saved::Server(writer) if writer.wrote_since(heard))
+    }
+
+    /// Shows the settings file's `text`, which another app changed.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn take_over(text: String, cx: &mut App) {
+        let current = cx.global::<Self>();
+        let new = Self {
+            temporary_streaming: current.temporary_streaming,
+            unsaved: current.unsaved.clone(),
+            ..Self::from_file(SettingsFile::Text { text }, current.saved.clone())
         };
-        writer.loaded(loaded.to_text());
-        Self {
-            saved: Saved::Server(writer),
-            ..loaded
+        if new.written != current.written {
+            new.apply(cx);
         }
     }
 
@@ -569,55 +646,49 @@ impl Settings {
     /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
     /// `local.icon` and `machine.<id>.icon` once one is chosen.
     fn to_text(&self) -> String {
-        let mut text = format!(
-            "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\noutput_streaming = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
-            self.appearance.name(),
-            self.light_theme,
-            self.dark_theme,
-            self.ui_scale.percent(),
-            self.smooth_scroll.name(),
-            self.streaming.name(),
-            self.notifications.name(),
-            self.ui_font,
-            self.code_font,
-            self.warn_other_builds,
-            self.local_label,
-            self.local_clone_folder,
-        );
-        // Writing to a String can't fail.
+        let mut text = String::new();
+        let mut line = |key: &str, value: &dyn Display| write_line(&mut text, key, value);
+        line("appearance", &self.appearance.name());
+        line("light_theme", &self.light_theme);
+        line("dark_theme", &self.dark_theme);
+        line("ui_scale", &self.ui_scale.percent());
+        line("smooth_scroll", &self.smooth_scroll.name());
+        line("send_key", &self.send_key.name());
+        line("output_streaming", &self.streaming.name());
+        line("notifications", &self.notifications.name());
+        line("ui_font", &self.ui_font);
+        line("code_font", &self.code_font);
+        line("warn_other_builds", &self.warn_other_builds);
+        line("local.label", &self.local_label);
+        line("local.clone_folder", &self.local_clone_folder);
         if let Some(icon) = self.local_icon {
-            let _ = writeln!(text, "local.icon = {}", icon.name());
+            line("local.icon", &icon.name());
         }
         for (cli, path) in self.local_cli.iter() {
-            let _ = writeln!(text, "local.{} = {path}", cli.program());
+            line(&format!("local.{}", cli.program()), &path);
         }
         for machine in &self.machines {
-            let id = &machine.id;
-            let (label, folder) = (&machine.label, &machine.clone_folder);
-            // Writing to a String can't fail.
-            let _ = writeln!(text, "machine.{id}.label = {label}");
-            let _ = match &machine.reach {
+            let mut line = |field: &str, value: &dyn Display| {
+                line(&format!("machine.{}.{field}", machine.id), value);
+            };
+            line("label", &machine.label);
+            match &machine.reach {
                 Reach::Ssh { host, rho } => {
-                    write!(
-                        text,
-                        "machine.{id}.ssh = {host}\nmachine.{id}.rho = {rho}\n"
-                    )
+                    line("ssh", host);
+                    line("rho", rho);
                 }
                 Reach::Bridge { address, trusted } => {
                     let trusted: Vec<String> = trusted.iter().map(ToString::to_string).collect();
-                    write!(
-                        text,
-                        "machine.{id}.bridge = {address}\nmachine.{id}.trusted = {}\n",
-                        trusted.join("; ")
-                    )
+                    line("bridge", address);
+                    line("trusted", &trusted.join("; "));
                 }
-            };
-            let _ = writeln!(text, "machine.{id}.clone_folder = {folder}");
+            }
+            line("clone_folder", &machine.clone_folder);
             if let Some(icon) = machine.icon {
-                let _ = writeln!(text, "machine.{id}.icon = {}", icon.name());
+                line("icon", &icon.name());
             }
             for (cli, path) in machine.cli.iter() {
-                let _ = writeln!(text, "machine.{id}.{} = {path}", cli.program());
+                line(cli.program(), &path);
             }
         }
         text
@@ -716,6 +787,54 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
     }
 }
 
+/// Writes to the settings file at `path` what an app changed in its own
+/// settings, from `was` to `now`. One that can't be read isn't written
+/// over.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    let _lock = lock(path);
+    let file = match read(path) {
+        SettingsFile::Missing => String::new(),
+        SettingsFile::Text { text } => text,
+        SettingsFile::Unreadable { why } => return Err(why),
+    };
+    write_file(path, &with_changes(&file, was, now))
+}
+
+/// Writes `text` over the settings file at `path`, for `rho-ui serve`,
+/// which is Unix only.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(unix)]
+pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let _lock = lock(path);
+    write_file(path, text)
+}
+
+/// Keeps other apps from writing the settings file at `path` until the lock
+/// is dropped, so none writes over what it didn't read. Where the system
+/// can't lock, there is none. Another file has it, as each write replaces
+/// the settings file.
+#[cfg(not(target_family = "wasm"))]
+fn lock(path: &std::path::Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(path.parent()?);
+    let lock = std::fs::File::create(path.with_extension("lock")).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_file(path: &std::path::Path, text: &str) -> Result<(), String> {
+    crate::store::write_atomic(path, text)
+        .map_err(|error| format!("couldn't write {}: {error}", path.display()))
+}
+
 /// Reads `key = value` lines. Unknown keys and bad values are skipped. A
 /// remote machine is listed where its first line is, and one whose bridge
 /// address can't be read is skipped.
@@ -749,6 +868,11 @@ fn parse(text: &str) -> Settings {
             "smooth_scroll" => {
                 if let Some(smooth_scroll) = SmoothScroll::from_name(value) {
                     settings.smooth_scroll = smooth_scroll;
+                }
+            }
+            "send_key" => {
+                if let Some(send_key) = SendKey::from_name(value) {
+                    settings.send_key = send_key;
                 }
             }
             "notifications" => {
@@ -832,6 +956,16 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
     true
 }
 
+/// Adds the line that sets `key` to `value`, without control characters: a
+/// machine's name or a folder can come from another machine, and a line
+/// break in it would start a setting of its own.
+fn write_line(text: &mut String, key: &str, value: &dyn Display) {
+    let value = value.to_string();
+    let shown = value.chars().filter(|c| !c.is_control());
+    text.extend(key.chars().chain(" = ".chars()).chain(shown));
+    text.push('\n');
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::{PlatformInfo, TestAppContext};
@@ -878,11 +1012,30 @@ mod tests {
         assert_eq!(parse(&settings.to_text()).streaming(), Streaming::Live);
     }
 
+    /// A renamed machine's Rho answers the name it kept.
+    #[test]
+    fn a_machines_name_sets_nothing_else() {
+        let mut machine = RemoteMachine::new("box");
+        machine.label = "box\nlocal.label = other\nui_scale = 125".to_owned();
+        let settings = Settings {
+            machines: vec![machine],
+            ..Settings::default()
+        };
+        let read = parse(&settings.to_text());
+        assert_eq!(read.local_label, LOCAL);
+        assert_eq!(read.ui_scale, UiScale::default());
+        assert_eq!(
+            read.machines[0].label,
+            "boxlocal.label = otherui_scale = 125"
+        );
+    }
+
     #[test]
     fn machines_survive_a_save_in_the_order_added() {
         let mut settings = Settings {
             light_theme: "Ayu Light".into(),
             smooth_scroll: SmoothScroll::On,
+            send_key: SendKey::ModEnter,
             notifications: Notifications::NeedsYou,
             warn_other_builds: false,
             local_label: "laptop".into(),
@@ -924,6 +1077,7 @@ mod tests {
         assert_eq!(read.machines, settings.machines);
         assert_eq!(read.light_theme, "Ayu Light");
         assert_eq!(read.smooth_scroll, SmoothScroll::On);
+        assert_eq!(read.send_key, SendKey::ModEnter);
         assert_eq!(read.notifications, Notifications::NeedsYou);
         assert!(!read.warn_other_builds);
         assert_eq!(read.local_label, "laptop");

@@ -8,7 +8,9 @@
 //! Settings dialog, so closing the dialog never cuts a sync short.
 //!
 //! Before a sync writes, the target's old values of what it changes are
-//! kept in [`SyncSnapshots`], one per target, for the last sync only.
+//! kept in [`SyncSnapshots`], one per target, for the last sync only. A
+//! target there is a [`Computer`], not the machine that reaches it, whose
+//! address the user can change.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,17 +18,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::DateTime;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use rho_ui_core::{
-    sync::{self, Diff, Failure, GroupKind, Pass, Plan, RevertReview, RowKey, Snapshot, Written},
+    sync::{
+        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, RevertReview, RowKey, Snapshot,
+        Written,
+    },
     AgentSettingsChanged, Daemon, SyncId,
 };
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    machines::{MachineId, Machines},
+    machines::{MachineId, Machines, Reach},
     rho_settings::RhoSettings,
+    settings::Settings,
     store::StateDb,
     time,
 };
+
+/// The computer a machine reaches, which a sync wrote to: its daemon's ID,
+/// the same at any address, or the address for a daemon that names none (rho
+/// before 3.16).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Computer(String);
+
+impl Computer {
+    /// The one `machine` reaches through `daemon`.
+    fn of(machine: &MachineId, daemon: &Daemon, cx: &App) -> Self {
+        if let Some(identity) = daemon.info().identity() {
+            return Self(identity.id.to_string());
+        }
+        let remote = cx.global::<Settings>().machine(machine.as_str());
+        Self(match remote.map(|remote| &remote.reach) {
+            Some(Reach::Ssh { host, .. }) => format!("ssh {host}"),
+            Some(Reach::Bridge { address, .. }) => format!("bridge {address}"),
+            None => machine.to_string(),
+        })
+    }
+}
 
 /// What the two machines' comparison stands at.
 pub(crate) enum Compare {
@@ -90,6 +117,9 @@ pub(crate) enum Ran {
         failed: Vec<Failure>,
         /// The landed rows that apply once the target's rho restarts.
         restart: Vec<String>,
+        /// The stored secrets the landed MCP servers read that didn't come
+        /// with them.
+        left: Vec<LeftSecrets>,
         /// The target changed since it was read, so the run stopped there:
         /// what landed before stays, and nothing after it was written.
         stale: bool,
@@ -119,6 +149,7 @@ impl Outcome {
             landed,
             failed,
             restart,
+            left,
             ..
         } = &mut self.ran
         else {
@@ -127,6 +158,7 @@ impl Outcome {
         self.owns |= written.wrote();
         *landed += written.whole().count();
         restart.extend(restarts(&written));
+        left.extend(left_secrets(&written));
         let Some(at) = failed.iter().position(|f| f.item.key() == key) else {
             return;
         };
@@ -150,11 +182,22 @@ fn restarts(written: &Written) -> Vec<String> {
         .collect()
 }
 
+/// The stored secrets that didn't come with the rows of `written` that
+/// landed whole.
+fn left_secrets(written: &Written) -> Vec<LeftSecrets> {
+    written
+        .whole()
+        .filter_map(|item| item.left_secrets().cloned())
+        .collect()
+}
+
 /// A revert waiting on the user: the target changed some rows since the
 /// sync.
 pub(crate) struct Revert {
     /// The machine the review read, which the revert writes to.
     target: MachineId,
+    /// When the sync it reverts ran, in Unix seconds.
+    pub(crate) at: i64,
     pub(crate) review: RevertReview,
     /// The changed rows the user checked to revert anyway.
     pub(crate) anyway: BTreeSet<RowKey>,
@@ -174,6 +217,10 @@ pub(crate) struct SettingsSync {
     rho_settings: Entity<RhoSettings>,
     from: MachineId,
     to: Option<MachineId>,
+    /// The computers `from` and `to` reached when last read: the comparison,
+    /// the outcome and the revert are of those two alone.
+    source: Option<Computer>,
+    target: Option<Computer>,
     compare: Compare,
     outcome: Option<Outcome>,
     revert: Option<Revert>,
@@ -194,10 +241,12 @@ enum Checks {
     /// outcome.
     AfterRun,
     /// After a run stopped as stale: the user's checks of the rows still
-    /// listed, `checked` of those it `listed`; a new row starts as it
-    /// would.
+    /// listed, `checked` of those it `listed`, `started` checked; a new row
+    /// starts as it would, and so does one that no longer starts checked,
+    /// as when it would now send a secret somewhere else.
     Kept {
         listed: BTreeSet<RowKey>,
+        started: BTreeSet<RowKey>,
         checked: BTreeSet<RowKey>,
     },
 }
@@ -209,11 +258,12 @@ enum Job {
 }
 
 /// A run under way: what it is to the target's snapshot, to which
-/// machine and its daemon, the row it retries, the snapshot from before
-/// it, and the sync it writes under.
+/// machine, computer and daemon, the row it retries, the snapshot from
+/// before it, and the sync it writes under.
 struct Run {
     pass: Pass,
     target: MachineId,
+    computer: Computer,
     daemon: Daemon,
     retried: Option<RowKey>,
     kept: Option<Snapshot>,
@@ -261,6 +311,8 @@ impl SettingsSync {
             rho_settings,
             from: MachineId::local(),
             to: None,
+            source: None,
+            target: None,
             compare: Compare::Idle,
             outcome: None,
             revert: None,
@@ -324,8 +376,44 @@ impl SettingsSync {
 
     /// When the target's last sync ran, while Revert can still put it back.
     pub(crate) fn revertible(&self, cx: &App) -> Option<i64> {
-        let to = self.to.as_ref()?;
-        SyncSnapshots::get(to, cx).map(|snapshot| snapshot.at)
+        self.saved(cx).map(|snapshot| snapshot.at)
+    }
+
+    /// The last sync to the computer the target reaches now; `None` while
+    /// it reaches none.
+    fn saved(&self, cx: &App) -> Option<Snapshot> {
+        SyncSnapshots::get(&self.reached(self.to.as_ref()?, cx)?, cx)
+    }
+
+    /// The computer `machine` reaches now, while it is connected.
+    fn reached(&self, machine: &MachineId, cx: &App) -> Option<Computer> {
+        Some(Computer::of(machine, &self.daemon(machine, cx)?, cx))
+    }
+
+    /// Takes in which computers the two machines reach now; whether either
+    /// is another than was last read, as after its address changed. One out
+    /// of reach is taken for the last.
+    fn follow_computers(&mut self, cx: &App) -> bool {
+        let source = self.reached(&self.from, cx);
+        let target = self.to.as_ref().and_then(|to| self.reached(to, cx));
+        let mut moved = false;
+        for (read, now) in [(&mut self.source, source), (&mut self.target, target)] {
+            if now.is_some() && now != *read {
+                *read = now;
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    /// Reads the two afresh if either reaches another computer than was
+    /// last read; whether it does.
+    fn read_if_moved(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let moved = self.busy.is_none() && self.follow_computers(cx);
+        if moved {
+            self.read(Checks::Fresh, cx);
+        }
+        moved
     }
 
     /// The revert waiting on the user, while the target it read is picked.
@@ -336,15 +424,22 @@ impl SettingsSync {
     }
 
     /// Marks the machines busy with `busy`, writing to `target`, and gives
-    /// its daemon; `None` while something else writes, or when `target` is
-    /// unreachable, which the page then says. Every write starts here.
+    /// its computer and daemon; `None` while something else writes, or when
+    /// `target` is unreachable, which the page then says, or either machine
+    /// reaches another computer, which the page then reads. Every write
+    /// starts here.
     fn begin(
         &mut self,
         busy: Busy,
         target: &MachineId,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Daemon> {
-        if self.busy.is_some() {
+    ) -> Option<(Computer, Daemon)> {
+        if self.busy.is_some() || self.read_if_moved(cx) {
+            return None;
+        }
+        // Its machine was removed as a revert read it.
+        if self.to.as_ref() != Some(target) {
+            self.read(Checks::Fresh, cx);
             return None;
         }
         let Some(daemon) = self.daemon(target, cx) else {
@@ -352,13 +447,15 @@ impl SettingsSync {
             cx.notify();
             return None;
         };
+        let computer = Computer::of(target, &daemon, cx);
         self.busy = Some(busy);
         cx.notify();
-        Some(daemon)
+        Some((computer, daemon))
     }
 
     /// Opens on the first other machine when none is picked, and reads the
-    /// two. A sync the page shows stays as it is.
+    /// two. A sync the page shows stays as it is, while both machines reach
+    /// the computers it was between.
     pub(crate) fn open(&mut self, cx: &mut Context<'_, Self>) {
         let machines = self.machines.read(cx);
         let gone = |id: &MachineId| machines.get(id).is_none();
@@ -376,6 +473,8 @@ impl SettingsSync {
             self.read(Checks::Fresh, cx);
         } else if matches!(self.compare, Compare::Idle | Compare::Failed(_)) {
             self.read(Checks::Fresh, cx);
+        } else {
+            self.read_if_moved(cx);
         }
     }
 
@@ -432,11 +531,17 @@ impl SettingsSync {
     }
 
     /// Reads what the two machines hold and compares them. Nothing starts
-    /// while a run writes: the read after it shows what it left.
-    fn read(&mut self, checks: Checks, cx: &mut Context<'_, Self>) {
+    /// while a run writes: the read after it shows what it left. Whatever
+    /// `checks` asks, the comparison is fresh for another computer.
+    fn read(&mut self, mut checks: Checks, cx: &mut Context<'_, Self>) {
         if self.busy.is_some() {
             return;
         }
+        if self.follow_computers(cx) {
+            checks = Checks::Fresh;
+        }
+        // One under way may be of other computers.
+        self.read_task = Task::ready(());
         if checks == Checks::Fresh {
             self.outcome = None;
             self.revert = None;
@@ -458,17 +563,8 @@ impl SettingsSync {
         cx.notify();
         let pair = (self.from.clone(), to);
         self.read_task = cx.spawn(async move |this, cx| {
-            let (from, to) = futures::join!(
-                sync::read(source_label, &source),
-                sync::read(target_label, &target)
-            );
-            let compared = match (from, to) {
-                (Ok(from), Ok(to)) => {
-                    let secrets = sync::compare(&source, &from, &target, &to).await;
-                    Ok(sync::diff(&from, &to, &secrets))
-                }
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
+            let from = (source_label.as_str(), &source);
+            let compared = sync::differences(from, (&target_label, &target)).await;
             let _ = this.update(cx, |this, cx| {
                 // The user picked another pair since.
                 if (this.from.clone(), this.to.clone()) != (pair.0, Some(pair.1)) {
@@ -479,12 +575,18 @@ impl SettingsSync {
                         let checked = match checks {
                             Checks::Fresh => diff.initially_checked(),
                             Checks::AfterRun => BTreeSet::new(),
-                            Checks::Kept { listed, checked } => {
+                            Checks::Kept {
+                                listed,
+                                started,
+                                checked,
+                            } => {
                                 let fresh = diff.initially_checked();
                                 diff.rows()
                                     .map(|row| &row.key)
                                     .filter(|key| {
-                                        if listed.contains(*key) {
+                                        let withdrawn =
+                                            started.contains(*key) && !fresh.contains(*key);
+                                        if listed.contains(*key) && !withdrawn {
                                             checked.contains(*key)
                                         } else {
                                             fresh.contains(*key)
@@ -548,8 +650,8 @@ impl SettingsSync {
         let Some(to) = self.to.clone().filter(|_| !plan.is_empty()) else {
             return;
         };
-        let pass = match SyncSnapshots::get(&to, cx) {
-            Some(kept) if kept.stopped => Pass::More,
+        let pass = match self.saved(cx) {
+            Some(kept) if kept.is_unfinished() => Pass::More,
             _ => Pass::Sync,
         };
         self.run(pass, to, Job::Plan(plan), cx);
@@ -580,14 +682,14 @@ impl SettingsSync {
             }
             RunKind::Revert => None,
         };
-        let Some(daemon) = self.begin(busy, &target, cx) else {
+        let Some((computer, daemon)) = self.begin(busy, &target, cx) else {
             return;
         };
-        let kept = SyncSnapshots::get(&target, cx);
+        let kept = SyncSnapshots::get(&computer, cx);
         let sync = Snapshot::writes_under(kept.as_ref(), pass).unwrap_or_else(new_sync);
         if let Job::Plan(plan) = &job {
             let before = Snapshot::before(kept.clone(), pass, plan, &sync, time::now_unix());
-            SyncSnapshots::set(&target, before, cx);
+            SyncSnapshots::set(&computer, before, cx);
         }
         self.revert = None;
         let total = match &job {
@@ -598,6 +700,7 @@ impl SettingsSync {
         let run = Run {
             pass,
             target,
+            computer,
             daemon: daemon.clone(),
             retried,
             kept,
@@ -631,6 +734,7 @@ impl SettingsSync {
         match &self.compare {
             Compare::Ready { diff, checked } => Checks::Kept {
                 listed: diff.rows().map(|row| row.key.clone()).collect(),
+                started: diff.initially_checked(),
                 checked: checked.clone(),
             },
             Compare::Idle | Compare::Reading | Compare::Failed(_) => Checks::Fresh,
@@ -643,6 +747,7 @@ impl SettingsSync {
         let Run {
             pass,
             target,
+            computer,
             daemon,
             retried,
             kept,
@@ -672,17 +777,18 @@ impl SettingsSync {
                 landed: written.whole().count(),
                 total,
                 restart: restarts(&written),
+                left: left_secrets(&written),
                 stale: written.stale,
                 failed: written.failed,
             };
             self.outcome = Some(Outcome {
                 kind,
-                target: target.clone(),
+                target,
                 ran,
                 owns,
             });
         }
-        SyncSnapshots::set(&target, snapshot, cx);
+        SyncSnapshots::set(&computer, snapshot, cx);
         cx.notify();
     }
 
@@ -717,10 +823,10 @@ impl SettingsSync {
         let Some(to) = self.to.clone() else {
             return;
         };
-        let Some(snapshot) = SyncSnapshots::get(&to, cx) else {
+        let Some(snapshot) = self.saved(cx) else {
             return;
         };
-        let Some(daemon) = self.begin(Busy::Reverting, &to, cx) else {
+        let Some((_, daemon)) = self.begin(Busy::Reverting, &to, cx) else {
             return;
         };
         let label = self.label(&to, cx);
@@ -729,6 +835,9 @@ impl SettingsSync {
             let journal = sync::journal(&daemon, &label, &snapshot).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                if this.read_if_moved(cx) {
+                    return;
+                }
                 match target {
                     Ok(target) => {
                         let review = sync::review_revert(&snapshot, &target, &journal);
@@ -738,6 +847,7 @@ impl SettingsSync {
                         } else {
                             this.revert = Some(Revert {
                                 target: to,
+                                at: snapshot.at,
                                 review,
                                 anyway: BTreeSet::new(),
                             });
@@ -788,13 +898,14 @@ pub(crate) fn clock(at: i64) -> String {
     DateTime::from_timestamp(at, 0).map_or_else(String::new, time::clock)
 }
 
-/// The last sync to each target, until it is reverted or is past
+/// The last sync to each [`Computer`], until it is reverted or is past
 /// [`Snapshot::KEEP_FOR`]: kept here, and as [`Snapshot`] JSON in the
-/// `sync_snapshots` table. A global, as [`crate::main`]'s `init` loads it
-/// with the other things rho-ui remembers.
+/// `sync_snapshots` table, whose `machine` is the computer. One stays while
+/// no machine reaches its computer, for when one does again. A global, as
+/// [`crate::main`]'s `init` loads it with the other things rho-ui remembers.
 pub(crate) struct SyncSnapshots {
     db: StateDb,
-    kept: BTreeMap<String, Snapshot>,
+    kept: BTreeMap<Computer, Snapshot>,
 }
 
 impl Global for SyncSnapshots {}
@@ -810,7 +921,7 @@ impl SyncSnapshots {
         for (machine, json) in rows {
             match serde_json::from_str::<Snapshot>(&json) {
                 Ok(snapshot) if !snapshot.is_expired(now) => {
-                    kept.insert(machine, snapshot);
+                    kept.insert(Computer(machine), snapshot);
                 }
                 _ => db.execute("DELETE FROM sync_snapshots WHERE machine = ?1", [machine]),
             }
@@ -821,31 +932,32 @@ impl SyncSnapshots {
         }
     }
 
-    /// The last sync to `machine`, unless it is past its time.
-    fn get(machine: &MachineId, cx: &App) -> Option<Snapshot> {
-        let snapshot = cx.try_global::<Self>()?.kept.get(machine.as_str())?;
+    /// The last sync to `computer`, unless it is past its time.
+    fn get(computer: &Computer, cx: &App) -> Option<Snapshot> {
+        let snapshot = cx.try_global::<Self>()?.kept.get(computer)?;
         (!snapshot.is_expired(time::now_unix())).then(|| snapshot.clone())
     }
 
-    /// Keeps `snapshot` as the last sync to `machine`, or none.
-    fn set(machine: &MachineId, snapshot: Option<Snapshot>, cx: &mut App) {
+    /// Keeps `snapshot` as the last sync to `computer`, or none.
+    fn set(computer: &Computer, snapshot: Option<Snapshot>, cx: &mut App) {
         if !cx.has_global::<Self>() {
             return;
         }
         let this = cx.global_mut::<Self>();
-        let machine = machine.as_str().to_owned();
         if let Some(snapshot) = snapshot {
             if let Ok(json) = serde_json::to_string(&snapshot) {
                 this.db.execute(
                     "INSERT OR REPLACE INTO sync_snapshots (machine, snapshot) VALUES (?1, ?2)",
-                    (&machine, json),
+                    (&computer.0, json),
                 );
             }
-            this.kept.insert(machine, snapshot);
+            this.kept.insert(computer.clone(), snapshot);
         } else {
-            this.db
-                .execute("DELETE FROM sync_snapshots WHERE machine = ?1", [&machine]);
-            this.kept.remove(&machine);
+            this.db.execute(
+                "DELETE FROM sync_snapshots WHERE machine = ?1",
+                [&computer.0],
+            );
+            this.kept.remove(computer);
         }
     }
 }

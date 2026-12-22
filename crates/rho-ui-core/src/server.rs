@@ -8,17 +8,19 @@
 //! runs as `sh -s` there.
 
 mod heartbeat;
+pub mod settings;
 mod state;
 mod stream;
 pub mod wire;
 mod ws;
 
-use std::{sync::Arc, time::Duration};
+use std::{pin::pin, sync::Arc, time::Duration};
 
+use futures::future::{pending, select, Either};
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 use tokio::sync::watch;
 
-pub use self::state::{SharedState, StateDone, StateWriter};
+pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER};
 pub(crate) use self::stream::WsStream;
 use self::ws::{Frame, Unopened};
 use crate::{
@@ -37,11 +39,12 @@ const OLD_LINK: &str = "This page's link is out of date. Open the address that r
 
 /// What a page is told that was opened without a token, as from a bookmark:
 /// the page takes it out of the address bar.
-const NO_KEY: &str = "This address is missing its key. Open the whole address that rho-ui serve \
+pub const NO_KEY: &str =
+    "This address is missing its key. Open the whole address that rho-ui serve \
                       printed when it last started.";
 
 /// Whether `why` is what a page is told whose token the server refused.
-pub(crate) fn refused_token(why: &str) -> bool {
+pub fn refused_token(why: &str) -> bool {
     [OLD_LINK, NO_KEY].contains(&why)
 }
 
@@ -170,6 +173,11 @@ impl ServerLink {
     /// Runs `input` with `sh -s` there, within `deadline` if any, and
     /// returns what it printed. Dropping the future closes the WebSocket,
     /// and the server kills the script.
+    ///
+    /// The script's WebSocket is its own: a lost network can leave it dead,
+    /// yet open, while the daemon's recovers. So without a deadline it ends
+    /// once the daemon connection this link came from stalls. A link that
+    /// came from none waits on ([`ServerTarget::link`]).
     pub(crate) async fn script(
         &self,
         input: Vec<u8>,
@@ -228,12 +236,28 @@ impl ServerLink {
             }
             Err(gone())
         };
+        let stalls = self.stalls();
+        let lost = async move {
+            let Some(mut stalls) = stalls else {
+                return pending().await;
+            };
+            // Any change: a stall may end before this is polled.
+            if stalls.borrow().is_none() {
+                let _ = stalls.changed().await;
+            }
+        };
         let ran = async move {
             match deadline {
                 Some(deadline) => Box::pin(within(deadline, ran))
                     .await
                     .unwrap_or(Err(ScriptError::TimedOut(deadline))),
-                None => ran.await,
+                None => match select(pin!(ran), pin!(lost)).await {
+                    Either::Left((ran, _)) => ran,
+                    Either::Right(_) => {
+                        let why = "the connection to rho-ui serve was lost".to_owned();
+                        Err(ScriptError::Session(DaemonError::Offline(why)))
+                    }
+                },
             }
         };
         Box::pin(on_io(ran)).await.map_err(ScriptError::Session)?

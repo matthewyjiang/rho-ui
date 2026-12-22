@@ -90,6 +90,12 @@ impl Machines {
         self.mesh.get(machine)?.vouch_accepted
     }
 
+    /// Where others reach `machine`'s bridge, as set up there, whether or
+    /// not it runs now; `None` without one, or unread.
+    pub(crate) fn bridge_url(&self, machine: &MachineId) -> Option<&str> {
+        self.mesh.get(machine)?.url.as_deref()
+    }
+
     /// The machines `machine` removed everywhere that some machines linked
     /// with it have yet to unlink, as its daemon last listed them.
     pub(crate) fn removals(&self, machine: &MachineId) -> &[PendingRemoval] {

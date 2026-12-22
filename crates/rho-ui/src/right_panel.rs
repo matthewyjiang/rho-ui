@@ -47,6 +47,7 @@ mod files;
 mod follow;
 mod history;
 mod hooks;
+mod links;
 mod pull_request;
 mod report_read;
 mod tab_mark;
@@ -80,7 +81,7 @@ use gpui_kit::{
 use rho_ui_core::{BrowserState, Capability, Daemon, Kind, PullRequestId, SessionId};
 
 use self::agents::AgentsSurface;
-use self::brief::{BriefLinks, BriefSurface};
+use self::brief::BriefSurface;
 #[cfg(test)]
 pub(crate) use self::browser::BrowserSurface;
 #[cfg(not(test))]
@@ -93,6 +94,7 @@ use self::history::HistorySurface;
 #[cfg(test)]
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
+use self::links::TabLinks;
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
@@ -733,7 +735,7 @@ impl RightPanel {
             // The composer is under the panel.
             window.focus(&self.focus, cx);
         } else if let Some(view) = view.upgrade() {
-            window.focus(&view.read(cx).focus_target(cx), cx);
+            window.focus(&view.read(cx).focus_target(window, cx), cx);
         }
     }
 
@@ -748,7 +750,7 @@ impl RightPanel {
         match self.tab(key) {
             Some(Tab::Terminal { .. }) => self.focus_terminal(key, window, cx),
             Some(Tab::SideChat { view, .. }) => {
-                window.focus(&view.read(cx).focus_target(cx), cx);
+                window.focus(&view.read(cx).focus_target(window, cx), cx);
                 true
             }
             _ => false,
@@ -883,7 +885,7 @@ impl RightPanel {
         };
         if kind == Kind::Lead && set.tab(TabKey::of(Surface::Brief)).is_none() {
             let (workspaces, place) = (self.workspaces.clone(), set.place.clone());
-            let links = BriefLinks::new(cx.weak_entity(), self.prs.clone(), session.clone());
+            let links = TabLinks::new(cx.weak_entity(), session.clone());
             let brief = Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)));
             set.active = set.active.or(Some(brief.key()));
             set.push(brief);
@@ -1215,11 +1217,16 @@ impl RightPanel {
         match key.surface {
             Surface::Background => Tab::Background,
             Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, cx))),
-            Surface::Files => Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, cx))),
+            Surface::Files => {
+                let links = TabLinks::new(cx.weak_entity(), session.clone());
+                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, cx)))
+            }
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
+                let links = TabLinks::new(cx.weak_entity(), session.clone());
+                let sidebar = self.sidebar.clone();
                 let view = cx.new(|cx| {
-                    PullRequestSurface::new(prs, workspaces, self.sidebar.clone(), session, cx)
+                    PullRequestSurface::new(prs, workspaces, sidebar, session, links, cx)
                 });
                 Tab::PullRequest {
                     // Its label, the PR's number, comes once the PR is found.
@@ -1287,7 +1294,7 @@ impl RightPanel {
                 self.agents_tab(session, kind.unwrap_or(Kind::Session), cx)
             }
             Surface::Brief => {
-                let links = BriefLinks::new(cx.weak_entity(), self.prs.clone(), session.clone());
+                let links = TabLinks::new(cx.weak_entity(), session.clone());
                 Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)))
             }
         }
@@ -1316,7 +1323,7 @@ impl RightPanel {
             return;
         };
         let key = set.next_key(Surface::SideChat);
-        let composer = view.read(cx).focus_target(cx);
+        let composer = view.read(cx).focus_target(window, cx);
         set.push(Tab::SideChat {
             number: key.number,
             view,

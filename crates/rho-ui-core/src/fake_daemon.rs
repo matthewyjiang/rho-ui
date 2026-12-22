@@ -517,6 +517,7 @@ pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RH
 use runtimes::ClaudeAdapter;
 pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
+pub use secrets::StoredSecretCopies;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 pub use started::StartedRuntimes;
@@ -783,6 +784,9 @@ pub struct Script {
     pub configured: ConfiguredMethods,
     /// Which MCP servers its `config.toml` starts with.
     pub mcp_config: McpConfigSeed,
+    /// Whether an MCP server's stored secrets copy with it, or the daemon
+    /// is from before that.
+    pub stored_secret_copies: StoredSecretCopies,
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
     /// them.
     pub old_cards: bool,
@@ -1162,6 +1166,29 @@ impl FakeDaemon {
         Some((value, secrets))
     }
 
+    /// Stores `value` as the secret MCP server `server` reads as `name`, or
+    /// deletes it when `None`, as `rho mcp secret` does.
+    pub fn store_secret(&self, server: &str, name: &str, value: Option<&str>) {
+        self.service
+            .lock()
+            .secrets
+            .store(server, name, value.map(str::to_owned));
+    }
+
+    /// Refuses the next `rho/sync/export` that names a stored secret as
+    /// stale, as an edit to another server as it was asked does.
+    pub fn stale_next_stored_export(&self) {
+        self.service.lock().secrets.stale_export = true;
+    }
+
+    /// Makes the next `rho/mcp/config/set` with stored secrets fail half
+    /// way, as a credential store that stops working does: the secrets it
+    /// replaces are gone but from the sync journal, and the servers are as
+    /// they were.
+    pub fn strand_next_mcp_set(&self) {
+        self.service.lock().secrets.strand_set = true;
+    }
+
     /// The value of variable `name` in the environment the latest
     /// `rho/session/new` carried, which rho makes the session's whole
     /// process environment.
@@ -1191,7 +1218,7 @@ impl FakeDaemon {
     pub fn asked_secret(&self, server: &str, name: &str) -> Option<String> {
         let state = self.service.lock();
         let slot = (server.to_owned(), name.to_owned());
-        state.asked_secrets.get(&slot).cloned()
+        state.secrets.stored.get(&slot).cloned()
     }
 
     /// The last value the person gave session `id` as `name`, in answer to
@@ -2216,6 +2243,12 @@ impl FakeDaemon {
         });
     }
 
+    /// Takes saved session `id`'s folder away, as with its drive: rho
+    /// leaves the session out of its lists, and keeps it.
+    pub fn take_folder(&self, id: &str) {
+        self.service.lock().unlisted.insert(id.to_owned());
+    }
+
     /// Stops listing subagent `id`'s run in the job list, as rho does some
     /// time after the run ended.
     ///
@@ -2693,6 +2726,9 @@ struct FakeSession {
     /// its job says: stamped as rho's are ([`Self::publish_as`],
     /// `rho/session/seen`).
     seen: rho_protocol::SessionSeen,
+    /// Who is behind its turn, as its job says; `None` until
+    /// [`FakeDaemon::set_prompted_by`] says, as a daemon before rho 3.28.
+    prompted_by: Option<rho_protocol::PromptedBy>,
     /// Where its turn waits for a slot while queued, as the job list says.
     queue: Option<QueuePlace>,
     /// The worktree of its own the job list says it works in.
@@ -2823,6 +2859,7 @@ impl FakeSession {
             held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
+            prompted_by: None,
             queue: None,
             worktree: None,
             turn: None,
@@ -4098,8 +4135,8 @@ struct State {
         tokio::sync::oneshot::Receiver<()>,
     )>,
     sessions: BTreeMap<String, FakeSession>,
-    /// The subagent sessions whose runs the job list no longer lists, as
-    /// rho drops a run some time after it ended.
+    /// The sessions rho keeps and leaves out of its lists: a subagent's,
+    /// some time after its run ended, and one whose folder isn't there now.
     unlisted: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
@@ -4143,9 +4180,6 @@ struct State {
     repos: Vec<git::Checkout>,
     /// How many requests clients held.
     session_holds: usize,
-    /// The MCP servers' stored secrets, from secret asks and
-    /// `rho/mcp/secret/set`, by server and name.
-    asked_secrets: BTreeMap<(String, String), String>,
     /// The MCP servers `rho/mcp/probe` tested, in order.
     probes: Vec<Probed>,
     /// The upgrade `rho/daemon/status` reports.
@@ -4391,7 +4425,6 @@ impl State {
             session_worktrees: Vec::new(),
             repos: Vec::new(),
             session_holds: 0,
-            asked_secrets: configured::seeded_secrets(script.mcp_config),
             probes: Vec::new(),
             upgrade: None,
             in_progress: 0,
@@ -4418,7 +4451,7 @@ impl State {
             failed_job_reads: script.failed_job_reads,
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
-            secrets: FakeSecrets::new(script.mcp_config),
+            secrets: FakeSecrets::new(script.mcp_config, script.stored_secret_copies),
             models: watch::Sender::new(Arc::new(match script.conversation_model {
                 ConversationModel::Chosen => model_list(&MODELS),
                 ConversationModel::Unchosen => model_list(&[]),

@@ -3,7 +3,9 @@
 //! everything it remembers between runs, in one SQLite database,
 //! [`StateDb`].
 
-use std::{fmt::Write as _, io, path::Path, rc::Rc};
+use std::{fmt::Write as _, rc::Rc};
+#[cfg(not(target_family = "wasm"))]
+use std::{io, path::Path};
 
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
@@ -11,6 +13,7 @@ use rusqlite::{Connection, Params, Row, TransactionBehavior};
 
 /// Writes `text` to a temporary file next to `path` and renames it over
 /// `path`, so a crash never leaves half a file.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -46,8 +49,9 @@ const SCHEMA: &str = "
         path BLOB NOT NULL,
         PRIMARY KEY (machine, path)
     ) STRICT, WITHOUT ROWID;
-    -- The last settings sync to each machine, as JSON, kept so Revert can
-    -- put back what it overwrote; see crate::settings_sync.
+    -- The last settings sync to each computer, which `machine` names, as
+    -- JSON, kept so Revert can put back what it overwrote; see
+    -- crate::settings_sync.
     CREATE TABLE sync_snapshots (
         machine TEXT PRIMARY KEY,
         snapshot TEXT NOT NULL
@@ -74,6 +78,30 @@ const ADDED: &str = "
         x INTEGER NOT NULL,
         y INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID;
+
+    -- Each message typed and not sent, in the order last changed (rowid):
+    -- a draft's, with where it starts and its settings as JSON, or a
+    -- session's, with the daemon that has the session, if it names itself;
+    -- see crate::unsent.
+    CREATE TABLE IF NOT EXISTS unsent (
+        owner TEXT NOT NULL UNIQUE,
+        machine TEXT NOT NULL,
+        session TEXT,
+        daemon TEXT,
+        draft TEXT,
+        text TEXT NOT NULL,
+        maybe_sent INTEGER NOT NULL
+    ) STRICT;
+    -- What is attached to each, in order: an image's or a text's bytes, or
+    -- only a file's path.
+    CREATE TABLE IF NOT EXISTS unsent_attachments (
+        owner TEXT NOT NULL,
+        place INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        data BLOB NOT NULL,
+        UNIQUE (owner, place)
+    ) STRICT;
 ";
 
 /// How the file is kept, set on every connection. Sizes measured with rows
@@ -91,11 +119,16 @@ const ADDED: &str = "
 /// - `wal_autocheckpoint`: the WAL peaks at 108 KiB, 100 one-page writes,
 ///   where SQLite's default of 1,000 lets it reach about 1 MiB. The
 ///   checkpoint every 100 writes takes about 10 ms.
+/// - `secure_delete`: what is deleted is zeroed in the file, so a message
+///   sent or discarded doesn't stay in it. Measured in a debug build, text
+///   writes cost the same as without it (about 10 µs), and deleting a 2 MB
+///   image takes 8 ms rather than 0.6 ms.
 const PRAGMAS: &str = "
     PRAGMA page_size = 1024;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA wal_autocheckpoint = 100;
+    PRAGMA secure_delete = ON;
 ";
 
 /// A value in the `kv` table. One enum, so no two modules share a key.
@@ -256,6 +289,8 @@ impl StateDb {
             let _ = std::fs::create_dir_all(dir);
         }
         let mut connection = Connection::open(path)?;
+        #[cfg(unix)]
+        keep_private(path);
         set_up(&mut connection)?;
         Ok(connection)
     }
@@ -301,6 +336,13 @@ impl StateDb {
         reason = "rho-ui has no log; stderr reaches the terminal or the journal"
     )]
     pub(crate) fn execute(&self, sql: &str, params: impl Params) {
+        if let Err(error) = self.try_execute(sql, params) {
+            eprintln!("rho-ui: couldn't save state: {error}");
+        }
+    }
+
+    /// Runs one write, for [`Self::together`].
+    pub(crate) fn try_execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<()> {
         let written = self
             .connection
             .prepare_cached(sql)
@@ -311,12 +353,28 @@ impl StateDb {
                 // which this would round to 15 digits (see the test
                 // `no_column_holds_a_real_which_a_shared_copy_would_round`).
                 Ok(statement.expanded_sql())
-            });
-        match (written, &self.forward) {
-            (Ok(Some(sql)), Some(forward)) => forward(sql),
-            (Ok(_), _) => {}
-            (Err(error), _) => eprintln!("rho-ui: couldn't save state: {error}"),
+            })?;
+        if let (Some(sql), Some(forward)) = (written, &self.forward) {
+            forward(sql);
         }
+        Ok(())
+    }
+
+    /// Runs the writes `write` makes with [`Self::try_execute`] as one: a
+    /// crash, or one that fails, keeps none. Says whether they were kept.
+    #[expect(
+        clippy::print_stderr,
+        reason = "rho-ui has no log; stderr reaches the terminal or the journal"
+    )]
+    pub(crate) fn together(&self, write: impl FnOnce(&Self) -> rusqlite::Result<()>) -> bool {
+        let written = self.connection.unchecked_transaction().and_then(|all| {
+            write(self)?;
+            all.commit()
+        });
+        if let Err(error) = &written {
+            eprintln!("rho-ui: couldn't save state: {error}");
+        }
+        written.is_ok()
     }
 
     /// Every row `sql` returns, made by `row`. Empty, and said on stderr,
@@ -331,18 +389,22 @@ impl StateDb {
         params: impl Params,
         row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Vec<T> {
-        let rows = self
-            .connection
-            .prepare_cached(sql)
-            .and_then(|mut statement| {
-                statement
-                    .query_map(params, row)?
-                    .collect::<rusqlite::Result<Vec<T>>>()
-            });
-        rows.unwrap_or_else(|error| {
+        self.try_query(sql, params, row).unwrap_or_else(|error| {
             eprintln!("rho-ui: couldn't read state: {error}");
             Vec::new()
         })
+    }
+
+    /// [`Self::query`] for an owner to whom no rows and a failure differ.
+    pub(crate) fn try_query<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<Vec<T>> {
+        let mut statement = self.connection.prepare_cached(sql)?;
+        let rows = statement.query_map(params, row)?;
+        rows.collect()
     }
 
     /// The value at `key`, if it was ever set.
@@ -363,6 +425,30 @@ impl StateDb {
     /// Forgets the value at `key`.
     pub(crate) fn remove(&self, key: Key) {
         self.execute("DELETE FROM kv WHERE key = ?1", [key.name()]);
+    }
+}
+
+/// Lets only the user read the database at `path`, which holds messages not
+/// sent yet. SQLite makes the files beside it with its mode; those another
+/// rho-ui has open are there already.
+#[cfg(unix)]
+#[expect(
+    clippy::print_stderr,
+    reason = "rho-ui has no log; stderr reaches the terminal or the journal"
+)]
+fn keep_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for beside in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(beside);
+        let private = std::fs::Permissions::from_mode(0o600);
+        match std::fs::set_permissions(&file, private) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("rho-ui: couldn't make {} private: {error}", file.display());
+            }
+            Ok(()) | Err(_) => {}
+        }
     }
 }
 
@@ -400,14 +486,19 @@ fn set_up(connection: &mut Connection) -> rusqlite::Result<()> {
 /// [`StateDb::from_image`] to load: what `rho-ui serve` sends a browser.
 /// The image says rollback journal, not WAL, as one in memory can't use
 /// a WAL: bytes 18 and 19 of the header are the write and read versions,
-/// 1 for rollback and 2 for WAL.
+/// 1 for rollback and 2 for WAL. It leaves out what the desktop app's user
+/// hasn't sent: a browser shows none of it, and its images can come to
+/// megabytes.
 #[cfg(any(unix, test))]
 pub(crate) fn image(connection: &mut Connection) -> rusqlite::Result<Vec<u8>> {
     let mut image = connection.serialize(rusqlite::MAIN_DB)?.to_vec();
     if let Some(versions) = image.get_mut(18..20) {
         versions.copy_from_slice(&[1, 1]);
     }
-    Ok(image)
+    let mut copy = Connection::open_in_memory()?;
+    copy.deserialize_read_exact(rusqlite::MAIN_DB, image.as_slice(), image.len(), false)?;
+    copy.execute_batch("DELETE FROM unsent; DELETE FROM unsent_attachments; VACUUM;")?;
+    Ok(copy.serialize(rusqlite::MAIN_DB)?.to_vec())
 }
 
 #[cfg(test)]
@@ -451,6 +542,25 @@ mod tests {
             |row| row.get::<_, String>(0),
         );
         assert!(old.is_empty(), "the old tables are gone");
+    }
+
+    /// Messages not sent yet are for the user alone to read, in a database
+    /// an older rho-ui made too, and in the WAL beside it.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_reads_the_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("state.sqlite3");
+        std::fs::write(&path, "").expect("an older database");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("one others can read");
+        let _open = StateDb::connect(&path).expect("the database opens");
+        for name in ["state.sqlite3", "state.sqlite3-wal"] {
+            let file = std::fs::metadata(dir.path().join(name)).expect(name);
+            assert_eq!(file.permissions().mode() & 0o777, 0o600, "{name}");
+        }
     }
 
     /// A database from the released rho-ui, schema version 15, keeps every
@@ -519,6 +629,15 @@ mod tests {
         server
             .execute_batch("INSERT INTO kv (key, value) VALUES ('sidebar-layout', 'collapsed')")
             .expect("a row in the WAL");
+        // Which stays with the desktop app: see `image`.
+        server
+            .execute_batch(
+                "INSERT INTO unsent (owner, machine, text, maybe_sent) \
+                 VALUES ('draft/1', 'local', 'typed', 0); \
+                 INSERT INTO unsent_attachments (owner, place, kind, name, data) \
+                 VALUES ('draft/1', 0, 'text', 'file:///a', x'00')",
+            )
+            .expect("an unsent message");
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let copy = StateDb::from_image(&image(&mut server).expect("an image"), {
             let sent = Rc::clone(&sent);
@@ -526,6 +645,12 @@ mod tests {
         })
         .expect("the copy loads");
         assert_eq!(copy.get(Key::SidebarLayout).as_deref(), Some("collapsed"));
+        for unsent in ["unsent", "unsent_attachments"] {
+            let rows = copy.query(&format!("SELECT owner FROM {unsent}"), [], |row| {
+                row.get::<_, String>(0)
+            });
+            assert_eq!(rows, Vec::<String>::new(), "{unsent}");
+        }
 
         copy.set(Key::SidebarLayout, "it's\nopen");
         copy.execute(

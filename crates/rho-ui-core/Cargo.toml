@@ -39,6 +39,12 @@ ssh = ["dep:gethostname", "dep:ring", "dep:russh"]
 # With `keychain`, `Keychain::memory`: a keychain in memory.
 test-support = ["local", "dep:image", "dep:portable-pty", "dep:tempfile", "tokio/time"]
 
+# The daemon behind the browser test's page.
+[[example]]
+name = "browser-test-daemon"
+path = "../../tests/browser/daemon.rs"
+required-features = ["test-support"]
+
 [dependencies]
 # rho versions: whether a rho-ui release is newer than this one and the Rho
 # it needs (`release.rs`), and whether a daemon serves a report read-only

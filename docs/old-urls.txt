@@ -166,3 +166,5 @@
 /rho-ui/guide/every-linked-machine.html
 /rho-ui/guide/claude-code-adapter
 /rho-ui/guide/claude-code-adapter.html
+/rho-ui/guide/browser-remote
+/rho-ui/guide/browser-remote.html

@@ -1,13 +1,13 @@
 //! Puts the fake's sessions in the states a lead's tree shows, lead →
 //! orchestrator → workers, without driving a turn for each:
-//! [`FakeDaemon::pose`], [`FakeDaemon::finish`] and
-//! [`FakeDaemon::set_agent`].
+//! [`FakeDaemon::pose`], [`FakeDaemon::finish`],
+//! [`FakeDaemon::set_prompted_by`] and [`FakeDaemon::set_agent`].
 
 use std::path::PathBuf;
 
 use rho_protocol::{
     ApprovalAsk, ApprovalSource, Ask, InputAsker, InputRequest, InputRequestId, JobState,
-    Operation, QuestionAsk, SessionEvent, SessionId,
+    Operation, PromptedBy, QuestionAsk, SessionEvent, SessionId,
 };
 
 use super::FakeDaemon;
@@ -36,6 +36,18 @@ impl FakeDaemon {
         let mut state = self.service.lock();
         let session = state.sessions.get_mut(id).expect("a session of the test's");
         agent.clone_into(&mut session.agent);
+    }
+
+    /// Says `by` is behind session `id`'s turn, the one under way or the
+    /// next.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn set_prompted_by(&self, id: &str, by: PromptedBy) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        session.prompted_by = Some(by);
     }
 
     /// Puts session `id` in `pose`, in a turn of its own.

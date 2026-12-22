@@ -12,7 +12,7 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. A message from another session, or one Rho wrote, shows apart from yours. |
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
 | 3.15 | **Settings → Agents**. |
-| 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. |
+| 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. Turning a machine's bridge on from **Pair device…**, on Windows from 3.19. |
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
 | 3.18 | [Devin](./runtimes). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list), and a machine's MCP server and clients under **Settings → Machines**. |
 | 3.19 | [Commands added mid-session](./commands). [Signing an MCP server in](./mcp-sign-in) with OAuth. [Adding every linked machine](./adding-linked-machines). [Every linked machine at once](./every-linked-machine): linking a new machine with all of them, vouched devices, and revoking or removing on all of them. Devin's [platform](./runtimes), and Rho choosing Devin's repository. A new session on Devin or Antigravity opening in the mode set in it, not only in Rho's. |
@@ -23,6 +23,6 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.25 | [Conversation exports](./sessions#conversation-exports) on desktop. |
 | 3.26 | Plan-weighted estimates for [CLIProxyAPI subscription limits](./limits) on desktop. |
 | 3.27 | [Guest links](./guest-links) hosted by the session machine. |
-| 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system, whose path means nothing on this machine, no longer keeps the machine's other projects from showing their names, branches and icons. |
+| 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system, whose path means nothing on this machine, no longer keeps the machine's other projects from showing their names, branches and icons. [Syncing settings](./machines#syncing-settings) copies an MCP server's stored secrets with it. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |
 
 Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

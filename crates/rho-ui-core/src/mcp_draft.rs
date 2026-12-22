@@ -422,7 +422,7 @@ pub(crate) fn stored_names(value: &Value) -> Vec<String> {
 
 /// Whether `name` is ASCII letters, digits, `-` and `_`, as an identity
 /// and a stored secret's name must be.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()

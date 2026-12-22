@@ -262,7 +262,8 @@ fn program_item(program: &ProgramInput, machine: &MachineId) -> SettingItem {
                 .id(id.clone())
                 .aria_label(format!("{name} program"))
                 .with_size(options.size())
-                .w(rems(CONTROL_REMS));
+                .w(rems(CONTROL_REMS))
+                .max_w_full();
             let machine = machine.clone();
             let saved = move |cx: &mut App| {
                 let path = cx.global::<Settings>().cli_path(&machine, cli);

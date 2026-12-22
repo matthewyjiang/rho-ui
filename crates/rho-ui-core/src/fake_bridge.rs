@@ -151,6 +151,18 @@ impl FakeBridge {
         bridge
     }
 
+    /// As [`Self::set_up`], but the daemon has no bridge until
+    /// `rho/mesh/listen` turns this one on.
+    ///
+    /// # Panics
+    ///
+    /// If it can't listen on 127.0.0.1.
+    pub fn set_up_by_listen(daemon: &FakeDaemon, token: &str) -> Self {
+        let bridge = Self::start(daemon.socket(), token);
+        daemon.keep_bridge(bridge.address().to_string(), Arc::clone(&bridge.tokens));
+        bridge
+    }
+
     /// Has it act as a bridge before rho 3.12 does: it serves no `/pair`
     /// (404), and the daemon behind it answers hellos without its machine,
     /// which the hello's `host_info` asks for, as the bridge drops that from

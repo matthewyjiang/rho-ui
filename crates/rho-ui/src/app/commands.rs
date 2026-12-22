@@ -80,7 +80,7 @@ impl RhoApp {
         let root = self.focus_handle.clone();
         let state = cx.new(|cx| CommandState::new(window, cx));
         let first = Cell::new(true);
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 state.update(cx, |state, cx| state.focus(window, cx));
             }

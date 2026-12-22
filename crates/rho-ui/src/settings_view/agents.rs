@@ -372,13 +372,16 @@ impl Rows<'_> {
         let id = SharedString::from(format!("agent-def-skipped/{ix}"));
         let label = format!("{title}: Skipped");
         let controls = move |_: &RenderOptions, _: &mut Window, cx: &mut App| {
-            h_flex().w(rems(CONTROL_REMS)).child(status_mark(
-                id.clone(),
-                label.clone(),
-                Mark::Bad,
-                "Skipped",
-                cx,
-            ))
+            h_flex()
+                .w(rems(CONTROL_REMS))
+                .max_w_full()
+                .child(status_mark(
+                    id.clone(),
+                    label.clone(),
+                    Mark::Bad,
+                    "Skipped",
+                    cx,
+                ))
         };
         DetailedRow::new(
             format!("agent-def-skipped/{ix}/details"),
