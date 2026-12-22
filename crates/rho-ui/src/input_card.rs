@@ -17,8 +17,7 @@
 //!
 //! Between its header and its answers, which stay put, the card's middle
 //! (a command to run, why the agent asks, a plan, the question that shows)
-//! scrolls once the
-//! card reaches the height the session view gives it
+//! scrolls once the card reaches the height the session view gives it
 //! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
 //! into view.
 //!
