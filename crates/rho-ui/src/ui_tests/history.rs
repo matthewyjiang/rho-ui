@@ -7,7 +7,8 @@ use gpui_kit::{
     component::message_scroller::MessageScrollerState,
     px,
     test::{TestEventExt as _, TestWindowExt as _},
-    ClipboardEntry, ExternalPaths, ListOffset, SharedString,
+    ClipboardEntry, ExternalPaths, InputEvent as _, ListOffset, SharedString, TouchEvent,
+    TouchPhase,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
@@ -85,6 +86,21 @@ fn id(kind: &str, ix: usize) -> SharedString {
     SharedString::from(format!("{kind}-{ix}"))
 }
 
+/// Taps the middle of element `id` with a finger.
+fn tap(ui: &mut Harness, id: &SharedString) {
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        ui.act(|window, cx| {
+            let position = window.find(id.clone()).bounds().center();
+            let touch = TouchEvent {
+                phase,
+                position,
+                ..TouchEvent::default()
+            };
+            window.dispatch_event(touch.to_platform_input(), cx);
+        });
+    }
+}
+
 /// Moves the pointer onto element `id`, as before a click on what it
 /// shows on hover.
 fn hover(ui: &mut Harness, id: SharedString) {
@@ -156,6 +172,39 @@ fn a_messages_actions_show_for_the_keyboard() {
     ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Rewind shows"));
     ui.act(|window, cx| window.press("tab", cx));
     ui.act(|window, _| assert!(!is_visible(window, moves), "both hide"));
+}
+
+/// A finger can't hover, so Edit is hidden until its message is tapped:
+/// a tap where it will be shows it rather than editing, one on it then
+/// edits, and one elsewhere hides it again.
+#[test]
+fn a_finger_sees_a_messages_actions_before_they_act() {
+    let rows = vec![
+        tree_start("start"),
+        tree_turn("u0", "start", None),
+        tree_turn("u1", "u0", None),
+    ];
+    let (mut ui, Entries { u0, reply, .. }) = open_with_tree("moves-by-touch", rows, "u1");
+    let edit = id("edit", u0);
+    let moves = SharedString::from(format!("user-{u0}-moves"));
+    ui.act(|window, _| assert!(!is_visible(window, moves.clone())));
+
+    tap(&mut ui, &edit);
+    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "the tap shows Edit"));
+    ui.shot("tapped");
+
+    tap(&mut ui, &id("reply", reply));
+    ui.act(|window, _| assert!(!is_visible(window, moves.clone()), "hidden again"));
+
+    // Nor does a tap act on what a mouse has since hidden.
+    tap(&mut ui, &id("user", u0));
+    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "the message shows it"));
+    hover(&mut ui, id("reply", reply));
+    ui.act(|window, _| assert!(!is_visible(window, moves.clone()), "the mouse is elsewhere"));
+    tap(&mut ui, &edit);
+    ui.act(|window, _| assert!(is_visible(window, moves), "it shows first"));
+    tap(&mut ui, &edit);
+    wait_for_changes(&mut ui, &[select("start")]);
 }
 
 /// Continue from a reply selects that reply's turn, and Undo goes back to

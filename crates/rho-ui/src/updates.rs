@@ -26,11 +26,12 @@ use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
+use rho_ui_core::OfferState;
 use web_time::Instant;
 
 use crate::design::{space, IconLine, TOOL};
 use crate::{
-    app_update::{AppUpdate, OfferState},
+    app_update::AppUpdate,
     design::{OnIconLine as _, Pill as _},
     machines::{MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
@@ -566,12 +567,14 @@ impl Updates {
             OfferState::Available => RowState::Available,
             OfferState::Installing => RowState::Installing,
             OfferState::Installed => RowState::Installed,
-            OfferState::Failed { why } => RowState::Failed { why: why.clone() },
+            OfferState::Failed { why } => RowState::Failed {
+                why: why.clone().into(),
+            },
         };
         Some(Row {
             item: Item::App,
             from: Some(env!("CARGO_PKG_VERSION").into()),
-            to: Some(offer.latest.clone()),
+            to: Some(offer.latest.clone().into()),
             state,
         })
     }
@@ -608,7 +611,7 @@ impl Updates {
             .filter(|id| installs.newest(id).and_then(below).is_some())
             .collect();
         Some(Together {
-            app: offer.latest.clone(),
+            app: offer.latest.clone().into(),
             needs,
             rho,
             short,
