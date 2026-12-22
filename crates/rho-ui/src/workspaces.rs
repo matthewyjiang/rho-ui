@@ -22,7 +22,7 @@ use rho_ui_core::{platform, Daemon, Host, Shells};
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, HOST_RHO, SHELL_RHO},
+    folders::{NoHost, FORGES_RHO, HOST_RHO, SHELL_RHO},
     machines::{MachineId, Place},
     project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Repo},
@@ -237,10 +237,12 @@ pub(crate) fn reads_here(machine: &MachineId) -> bool {
 struct Hosted {
     epoch: u64,
     machine: MachineId,
-    /// For its files, folders, git and forge.
+    /// For its files, folders, git and pictures.
     host: Result<Host, NoHost>,
     /// For its terminals, which a rho that serves the rest may not run.
     shells: Result<Shells, NoHost>,
+    /// For its forges, which a rho that serves the rest may not choose.
+    forges: Result<Host, NoHost>,
 }
 
 /// Every workspace seen so far. Only ever appended to, so callers hold
@@ -328,6 +330,18 @@ impl Workspaces {
             .map_or(Err(NoHost::Unconnected), |hosted| hosted.shells.clone())
     }
 
+    /// How to list `machine`'s forges and act on a pull request through
+    /// them: through its daemon, while it is connected and chooses them.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be: its daemon isn't connected, or its rho is from
+    /// before it chose the forge itself.
+    pub(crate) fn forges(&self, machine: &MachineId) -> Result<Host, NoHost> {
+        self.hosted(machine)
+            .map_or(Err(NoHost::Unconnected), |hosted| hosted.forges.clone())
+    }
+
     /// Why `machine` can't run another terminal now: it runs as many as
     /// rho-ui allows ([`Shells::refusal`]). `None` while it can, or while it
     /// runs none at all, as the terminal's pane says itself.
@@ -361,11 +375,14 @@ impl Workspaces {
             version: version.clone(),
             needs,
         };
+        let chooses_forges = daemon.info().chooses_forges();
+        let forges = daemon.host().filter(|_| chooses_forges);
         let hosted = Hosted {
             epoch,
             machine: machine.clone(),
             host: daemon.host().cloned().ok_or_else(|| older(HOST_RHO)),
             shells: daemon.shells().cloned().ok_or_else(|| older(SHELL_RHO)),
+            forges: forges.cloned().ok_or_else(|| older(FORGES_RHO)),
         };
         self.hosts.retain(|known| known.machine != *machine);
         self.hosts.push(hosted);

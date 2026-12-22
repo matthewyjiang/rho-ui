@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{
     LinkedPullRequest, PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary,
@@ -24,7 +24,7 @@ use crate::{
     design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
     pictures::Pictures,
     pr_mark::state_look,
-    pull_requests::{PullRequests, Reading, Seen, Which},
+    pull_requests::{site_name, PullRequests, Reading, Seen, Which},
 };
 
 /// What Unlink says it does to the session's `link`: it ends the agent's
@@ -62,14 +62,15 @@ pub(super) fn toolbar(
     let tools = h_flex()
         .flex_shrink_0()
         .gap(space::PART)
-        .when_some(url, |this, url| {
+        .when_some(pr.zip(url), |this, (pr, url)| {
+            let open = SharedString::from(format!("Open on {}", site_name(&pr.id.host)));
             this.child(
                 Button::new("pull-request-open")
                     .ghost()
                     .with_size(TOOL)
                     .icon(IconName::ExternalLink)
-                    .accessibility_label("Open on GitHub")
-                    .tooltip("Open on GitHub")
+                    .accessibility_label(open.clone())
+                    .tooltip(open)
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
         })
@@ -231,7 +232,8 @@ pub(super) fn identity(
         })
 }
 
-/// "+10 −2 · 3 files · Approved".
+/// "+10 −2 3 files · Approved", without the counts where the forge left
+/// any out: those read 0.
 pub(super) fn size_and_review(
     detail: &PullRequestDetail,
     cx: &Context<'_, PullRequestSurface>,
@@ -245,13 +247,36 @@ pub(super) fn size_and_review(
             Some(("Changes requested", Lucide::CircleX, theme.danger))
         }
         PullRequestReview::Approved => Some(("Approved", Lucide::CircleCheck, theme.success)),
-        // None asked or given, or a review a newer rho sends.
-        _ => None,
+        PullRequestReview::None => None,
+        // The forge couldn't tell, or a review a newer rho sends.
+        _ => Some((
+            "Review unknown",
+            Lucide::CircleQuestionMark,
+            theme.muted_foreground,
+        )),
     };
     let files = match detail.changed_files {
         1 => "1 file".to_owned(),
         count => format!("{count} files"),
     };
+    let counts = (!detail.counts_incomplete).then(|| {
+        h_flex()
+            .id("pull-request-size")
+            .test_support()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(theme.green)
+                    .child(format!("+{}", detail.additions)),
+            )
+            .child(
+                div()
+                    .text_color(theme.red)
+                    .child(format!("−{}", detail.deletions)),
+            )
+            .child(files)
+    });
+    let both = counts.is_some() && review.is_some();
     h_flex()
         .flex_wrap()
         .items_center()
@@ -259,19 +284,10 @@ pub(super) fn size_and_review(
         .gap_y_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .child(
-            div()
-                .text_color(theme.green)
-                .child(format!("+{}", detail.additions)),
-        )
-        .child(
-            div()
-                .text_color(theme.red)
-                .child(format!("−{}", detail.deletions)),
-        )
-        .child(files)
+        .children(counts)
+        .when(both, |this| this.child("·"))
         .when_some(review, |this, (review, icon, color)| {
-            this.child("·").child(
+            this.child(
                 h_flex()
                     .gap(space::PART)
                     .text_color(color)
@@ -291,6 +307,9 @@ pub(super) fn refresh_button(cx: &Context<'_, PullRequestSurface>) -> Button {
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| {
             this.prs.update(cx, PullRequests::refresh);
+            // Before the retry, so it asks with the sign-in now being
+            // checked rather than the last answer.
+            this.sync_pictures(cx);
             this.pictures.update(cx, Pictures::retry);
         }))
 }

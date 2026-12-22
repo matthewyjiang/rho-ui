@@ -356,8 +356,13 @@ fn ci(pr: &PullRequestSummary, cx: &App) -> Option<(&'static str, Lucide, gpui_k
             Some(("CI running", Lucide::CircleDashed, theme.muted_foreground))
         }
         PullRequestRollup::Passing => Some(("CI passed", Lucide::CircleCheck, theme.success)),
-        // No checks, or a value a newer rho sends.
-        _ => None,
+        PullRequestRollup::None => None,
+        // The forge couldn't tell, or a value a newer rho sends.
+        _ => Some((
+            "CI unknown",
+            Lucide::CircleQuestionMark,
+            theme.muted_foreground,
+        )),
     }
 }
 
@@ -367,6 +372,7 @@ fn retry_helps(trouble: &PullRequestTrouble) -> bool {
     matches!(
         trouble,
         PullRequestTrouble::NotInstalled
+            | PullRequestTrouble::NoForge { .. }
             | PullRequestTrouble::SignedOut { .. }
             | PullRequestTrouble::NotFound { .. }
             | PullRequestTrouble::Failed { .. }

@@ -1,12 +1,14 @@
-//! The Source control page: the forge CLIs on the chosen machine, such as
-//! GitHub's `gh`, each with where it was found and its version, the
-//! program to run instead, and the accounts it is signed in to. Opening the page checks the machine's CLIs if nothing
-//! has since it connected; Refresh checks again. Signing in asks questions
-//! in a terminal, so the page offers the command to copy rather than
-//! running it.
+//! The Source control page: the forges the chosen machine's rho reads and
+//! acts on pull requests through, such as GitHub through `gh`, each with
+//! the host it serves, whether its program works, and the accounts it
+//! lists. Opening the page lists them if nothing has since the machine
+//! connected; Refresh lists them again. Signing in asks questions in a
+//! terminal, so the page offers the command to copy rather than running
+//! it, and a forge is added or changed in `[forges]` of the machine's
+//! `config.toml`.
 //!
-//! Every machine has its own CLIs and sign-ins: the page shows those of the
-//! machine picked for all of Settings.
+//! Every machine has its own forges and sign-ins: the page shows those of
+//! the machine picked for all of Settings.
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
@@ -15,342 +17,307 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
-    input::{Input, InputEvent, InputState},
     setting::{SettingField, SettingItem},
-    Disableable as _, IconName, Sizable as _,
+    Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+};
+use rho_ui_core::{
+    ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, HostPath, ListedForge,
 };
 
-use super::{machine_picker, reverting, update, value, SettingsView, Tone, CONTROL_REMS};
+use super::{
+    described, machine_picker, outdated_item, status_field, unreachable_item, value, Mark,
+    SettingsView, Tone,
+};
 use crate::{
-    forge::{Account, AuthState, Check, CliProbe, CliStatus, ForgeCli, Forges, TokenSource},
-    machines::{unreachable_note, MachineId, Machines},
-    settings::Settings,
-    workspaces::{tilde, Workspaces},
+    design::space,
+    forge::{login_command, Forges, Listing},
+    machines::{MachineId, Machines},
+    pull_requests, site_icon,
 };
 
-/// The page's own state: each CLI's Program box for the machine shown.
+/// The page's own state.
 pub(super) struct SourceControlFields {
     forges: Entity<Forges>,
-    workspaces: Entity<Workspaces>,
-    /// In [`ForgeCli::ALL`]'s order.
-    programs: Vec<ProgramInput>,
-    /// The machine whose programs `programs` hold.
-    programs_for: Option<MachineId>,
     _subscriptions: [Subscription; 2],
-}
-
-/// The Program box of one CLI.
-struct ProgramInput {
-    cli: ForgeCli,
-    state: Entity<InputState>,
-    _subscription: Subscription,
 }
 
 impl SourceControlFields {
     pub(super) fn new(
         machines: &Entity<Machines>,
-        workspaces: Entity<Workspaces>,
         forges: Entity<Forges>,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let subscriptions = [
             cx.observe(&forges, |_, _, cx| cx.notify()),
-            // A machine connecting: check its CLIs, if it is the one shown.
+            // A machine connecting: list its forges, if it is the one shown.
             cx.observe(machines, |this, _, cx| {
                 let machine = this.machine(cx);
-                this.source_control.check(&machine, cx);
+                this.source_control.read(&machine, cx);
                 cx.notify();
             }),
         ];
         Self {
             forges,
-            workspaces,
-            programs: Vec::new(),
-            programs_for: None,
             _subscriptions: subscriptions,
         }
     }
 
-    /// Checks `machine`'s CLIs, unless they have been since it connected.
-    pub(super) fn check(&self, machine: &MachineId, cx: &mut App) {
+    /// Lists `machine`'s forges, unless they were since it connected.
+    pub(super) fn read(&self, machine: &MachineId, cx: &mut App) {
         self.forges
-            .update(cx, |forges, cx| forges.ensure_checked(machine, cx));
+            .update(cx, |forges, cx| forges.ensure_listed(machine, cx));
     }
 }
 
 impl SettingsView {
-    /// Gives each CLI a Program box holding what Settings set for `machine`.
-    fn sync_programs(
-        &mut self,
-        machine: &MachineId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let mut programs = Vec::new();
-        for cli in ForgeCli::ALL {
-            let path = cx.global::<Settings>().cli_path(machine, cli).to_owned();
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(format!("Find {} on the machine", cli.program()))
-                    .default_value(path)
-            });
-            let machine = machine.clone();
-            let subscription = cx.subscribe_in(
-                &state,
-                window,
-                move |this, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let path = input.read(cx).value().trim().to_owned();
-                        this.set_program(&machine, cli, path, cx);
-                    }
-                },
-            );
-            programs.push(ProgramInput {
-                cli,
-                state,
-                _subscription: subscription,
-            });
-        }
-        self.source_control.programs = programs;
-        self.source_control.programs_for = Some(machine.clone());
-    }
-
-    /// Sets the program of `cli` on `machine` and checks it again, unless
-    /// that is the program set already.
-    fn set_program(
-        &mut self,
-        machine: &MachineId,
-        cli: ForgeCli,
-        path: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if cx.global::<Settings>().cli_path(machine, cli) == path {
-            return;
-        }
-        update(cx, |settings| settings.set_cli_path(machine, cli, path));
-        self.source_control
-            .forges
-            .update(cx, |forges, cx| forges.recheck(machine, cx));
-    }
-
-    /// The page for the shown machine: the picker, then a group per CLI,
-    /// or what keeps a remote machine's from showing.
-    pub(super) fn source_control_page(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Destination {
+    /// The page for the shown machine: the picker and Refresh, then a
+    /// section per forge, or what keeps them from showing.
+    pub(super) fn source_control_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
-        if self.source_control.programs_for.as_ref() != Some(&machine) {
-            self.sync_programs(&machine, window, cx);
-        }
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let page = Destination::new("Source control", Lucide::GitBranch)
-            .tools(machine_picker(machines, &machine, view));
-        if let Some(why) = unreachable_note(machines, &machine) {
-            return page
-                .group(Section::new().item(SettingItem::new("Status", value(why, Tone::Muted))));
+        let page = Destination::new("Source control", Lucide::GitBranch);
+        let scope = machine_picker(machines, &machine, view);
+        if let Some(status) = unreachable_item(machines, &machine) {
+            return page.tools(scope).group(Section::new().item(status));
         }
-        let groups: Vec<Section> = self
-            .source_control
-            .programs
-            .iter()
-            .flat_map(|program| self.cli_groups(program, &machine, cx))
-            .collect();
-        page.groups(groups)
-    }
-
-    /// The groups of `program`'s CLI: its status with Refresh, its Program
-    /// box; then, once it runs, the accounts it is
-    /// signed in to.
-    fn cli_groups(&self, program: &ProgramInput, machine: &MachineId, cx: &App) -> Vec<Section> {
-        let cli = program.cli;
-        let fields = &self.source_control;
-        let home = fields.workspaces.read(cx).home(machine);
-        let shown = |path: &std::path::Path| tilde(path, home.as_deref());
-        let check = fields.forges.read(cx).check(machine, cli);
-        let program_name = cli.program();
-        let (status, tone, about) = match check {
-            None | Some(Check::Checking) => ("Checking…".to_owned(), Tone::Muted, String::new()),
-            Some(Check::Failed(why)) => ("Couldn't check".to_owned(), Tone::Muted, why.to_string()),
-            Some(Check::Done(CliProbe::Missing)) => (
-                "Not found".to_owned(),
-                Tone::Muted,
-                format!(
-                    "Install it from {}.",
-                    cli.install_url().trim_start_matches("https://")
-                ),
-            ),
-            Some(Check::Done(CliProbe::Broken { path, why, .. })) => (
-                "Doesn't run".to_owned(),
-                Tone::Muted,
-                format!("{} · {why}", shown(path)),
-            ),
-            Some(Check::Done(CliProbe::Found(status))) => (
-                format!("{program_name} {}", status.version),
-                Tone::Plain,
-                shown(&status.path),
-            ),
+        let forges = self.source_control.forges.read(cx);
+        if forges.too_old(&machine, cx) {
+            let on = pull_requests::on(&machine);
+            let text = format!("Update Rho on {on} to see its forges here.");
+            let item = outdated_item("source-control-too-old", text, &machine);
+            return page.tools(scope).group(Section::new().item(item));
+        }
+        let status = |text: String| {
+            Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
-        let checking = matches!(check, None | Some(Check::Checking));
-        let forges = fields.forges.clone();
-        let refreshed = machine.clone();
-        let status_id = SharedString::from(format!("source-control-{program_name}-status"));
-        let refresh_id = SharedString::from(format!("source-control-{program_name}-refresh"));
-        let status_text = SharedString::from(status);
-        let status_item = super::described(
-            SettingItem::new(
-                format!("{program_name} status"),
-                SettingField::render(move |options, _, cx| {
-                    let (forges, machine) = (forges.clone(), refreshed.clone());
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id(status_id.clone())
-                                .test_support()
-                                .aria_label(status_text.clone())
-                                .text_sm()
-                                .text_color(tone.color(cx))
-                                .child(status_text.clone()),
-                        )
-                        .child(
-                            Button::new(refresh_id.clone())
-                                .ghost()
-                                .with_size(options.size())
-                                .icon(IconName::RotateCw)
-                                .accessibility_label(format!("Check {program_name} again"))
-                                .tooltip("Check again")
-                                .loading(checking)
-                                .disabled(checking)
-                                .on_click(move |_, _, cx| {
-                                    forges.update(cx, |forges, cx| forges.recheck(&machine, cx));
-                                }),
-                        )
-                }),
-            ),
-            (!about.is_empty()).then_some(about),
-        );
-
-        let group = Section::named(cli.label())
-            .item(status_item.keywords([cli.forge_name(), "version"]))
-            .item(program_item(program, machine).keywords([cli.forge_name(), "path"]));
-        let Some(Check::Done(CliProbe::Found(status))) = check else {
-            return vec![group];
-        };
-        let accounts = Section::named(format!("{} accounts", cli.forge_name()))
-            .items(account_items(cli, status));
-        vec![group, accounts]
+        let refresh = refresh_button(&self.source_control.forges, &machine);
+        let page = page.tools(move |window, cx| scope(window, cx).child(refresh(cx)));
+        match forges.listing(&machine) {
+            Some(Listing::Listed(forges)) => page.groups(forges.iter().map(forge_section)),
+            Some(Listing::Failed(why)) => page.group(status(format!("Couldn't check: {why}"))),
+            Some(Listing::Older { .. }) | None => page.group(status("Checking…".to_owned())),
+        }
     }
 }
 
-/// A CLI's Program box, applied on Enter or when it loses the keyboard.
-fn program_item(program: &ProgramInput, machine: &MachineId) -> SettingItem {
-    let state = program.state.clone();
-    let (cli, machine) = (program.cli, machine.clone());
-    let name = cli.program();
-    let id = SharedString::from(format!("setting-{name}-program"));
-    SettingItem::new(
-        format!("{name} program"),
-        SettingField::render(move |options, _, _| {
-            let input = Input::new(&state)
-                .id(id.clone())
-                .aria_label(format!("{name} program"))
-                .with_size(options.size())
-                .w(rems(CONTROL_REMS))
-                .max_w_full();
-            let machine = machine.clone();
-            let saved = move |cx: &mut App| {
-                let path = cx.global::<Settings>().cli_path(&machine, cli);
-                SharedString::from(path.to_owned())
+/// Lists `machine`'s forges again; it spins while a list runs.
+fn refresh_button(
+    forges: &Entity<Forges>,
+    machine: &MachineId,
+) -> impl Fn(&App) -> Button + 'static {
+    let (forges, machine) = (forges.clone(), machine.clone());
+    move |cx| {
+        let listing = forges.read(cx).is_listing(&machine);
+        let (forges, machine) = (forges.clone(), machine.clone());
+        // Small, as Kit's own Reset in the page's header is.
+        Button::new("source-control-refresh")
+            .ghost()
+            .small()
+            .icon(IconName::RotateCw)
+            .accessibility_label("Check again")
+            .tooltip("Check again")
+            .loading(listing)
+            .disabled(listing)
+            .on_click(move |_, _, cx| {
+                forges.update(cx, |forges, cx| forges.list_again(&machine, cx));
+            })
+    }
+}
+
+/// `forge`'s section: the host it serves with how its program is, then its
+/// accounts.
+fn forge_section(forge: &ListedForge) -> Section {
+    let icon = site_icon::outline(&forge.host).map_or_else(
+        || Icon::new(Lucide::GitBranch),
+        |svg| Icon::default().data(svg),
+    );
+    let (mark, status, detail) = program_status(forge);
+    let about: Vec<String> = [detail, source_note(forge.source).map(str::to_owned)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let host = SettingItem::new(
+        forge.host.clone(),
+        status_field(
+            format!("source-control-{}", forge.host),
+            status.clone(),
+            mark,
+            status,
+        ),
+    );
+    let host = described(host, (!about.is_empty()).then(|| about.join("\n")));
+    Section::named(forge.label.clone())
+        .icon(icon)
+        .item(host.keywords(["forge", "version", program_name(&forge.kind)]))
+        .items(account_items(forge))
+}
+
+/// Where a forge's program is, once found, or how the config names an
+/// adapter's.
+fn program_path(kind: &ForgeKind) -> Option<&str> {
+    match kind {
+        ForgeKind::Gh { program, .. } => program.as_ref().map(HostPath::as_str),
+        ForgeKind::Adapter { program, .. } => Some(program.as_str()),
+        _ => None,
+    }
+}
+
+/// What a person calls a forge's program.
+fn program_name(kind: &ForgeKind) -> &str {
+    match kind {
+        ForgeKind::Gh { .. } => "gh",
+        ForgeKind::Adapter { program, .. } => file_name(program.as_str()),
+        _ => "",
+    }
+}
+
+/// The last name in `path`, of a machine that may be another system, so
+/// after either separator.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// How `forge`'s program is, as its row says it: the mark and the words,
+/// and what more there is to know.
+fn program_status(forge: &ListedForge) -> (Mark, String, Option<String>) {
+    let missing = |mark, fix: String| (mark, "Not found".to_owned(), Some(fix));
+    match (&forge.state, &forge.kind) {
+        (
+            ForgeState::Ready { version, .. },
+            kind @ (ForgeKind::Gh { .. } | ForgeKind::Adapter { .. }),
+        ) => {
+            let name = program_name(kind);
+            let status = match version {
+                Some(version) => format!("{name} {version}"),
+                None => name.to_owned(),
             };
-            reverting(&state, saved, input)
-        }),
+            (Mark::On, status, program_path(kind).map(str::to_owned))
+        }
+        (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => {
+            missing(Mark::Warn, format!("Check {program} in config.toml."))
+        }
+        (ForgeState::Missing, ForgeKind::Gh { .. }) if forge.source == ForgeSource::Config => {
+            missing(
+                Mark::Warn,
+                "Install gh from cli.github.com, or check its path in config.toml.".to_owned(),
+            )
+        }
+        (ForgeState::Missing, ForgeKind::Gh { .. }) => {
+            missing(Mark::Off, "Install gh from cli.github.com.".to_owned())
+        }
+        (ForgeState::Broken { why, .. }, kind) => {
+            let detail = match program_path(kind) {
+                Some(path) => format!("{path} · {why}"),
+                None => why.clone(),
+            };
+            (Mark::Bad, "Not working".to_owned(), Some(detail))
+        }
+        _ => unknown(),
+    }
+}
+
+/// What is said of a forge a newer rho describes.
+fn unknown() -> (Mark, String, Option<String>) {
+    (
+        Mark::Off,
+        "Unknown".to_owned(),
+        Some("Update rho-ui to see how it is.".to_owned()),
     )
 }
 
-/// An item per account `status` knows, each saying whose it is and how it
-/// is signed in; with none, the command that signs in.
-fn account_items(cli: ForgeCli, status: &CliStatus) -> Vec<SettingItem> {
-    if status.accounts.is_empty() {
-        let command = SharedString::from(cli.login_command(None));
-        let field = SettingField::render(move |_, _, cx| {
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .id("source-control-no-accounts")
-                        .test_support()
-                        .text_sm()
-                        .text_color(Tone::Muted.color(cx))
-                        .child("Not signed in"),
-                )
-                .child(div().text_sm().child(command.clone()))
-                .child(
-                    Clipboard::new("source-control-sign-in")
-                        .value(command.clone())
-                        .tooltip(format!("Copy {command}")),
-                )
-        });
-        return vec![SettingItem::new("Sign in", field).keywords([
-            cli.program(),
-            cli.forge_name(),
-            "account",
-            "login",
-        ])];
+/// Why the machine has the forge, where that changes what a person does.
+fn source_note(source: ForgeSource) -> Option<&'static str> {
+    match source {
+        ForgeSource::Config => Some("Set in config.toml"),
+        ForgeSource::SignedIn => Some(
+            "Reads linked pull requests only. To find each branch's, add it to [forges] in \
+             config.toml.",
+        ),
+        _ => None,
     }
-    status
-        .accounts
-        .iter()
-        .enumerate()
-        .map(|(ix, account)| account_item(cli, ix, account, status))
-        .collect()
 }
 
-/// One account: its host, whose it is, and what `gh` says of it.
-fn account_item(cli: ForgeCli, ix: usize, account: &Account, status: &CliStatus) -> SettingItem {
-    let shared_host = status
-        .accounts
-        .iter()
-        .filter(|other| other.host == account.host)
-        .count()
-        > 1;
-    let who: SharedString = if account.login.is_empty() {
-        "Not signed in".into()
-    } else {
-        format!("@{}", account.login).into()
+fn is_gh(forge: &ListedForge) -> bool {
+    matches!(forge.kind, ForgeKind::Gh { .. })
+}
+
+/// An item per account `forge` lists, each saying whose it is and how it is
+/// signed in. A `gh` that works and lists none gets the command that signs
+/// it in.
+fn account_items(forge: &ListedForge) -> Vec<SettingItem> {
+    if !forge.accounts.is_empty() {
+        let accounts = forge.accounts.iter().enumerate();
+        return accounts
+            .map(|(ix, account)| account_item(forge, ix, account))
+            .collect();
+    }
+    if !is_gh(forge) || !matches!(forge.state, ForgeState::Ready { .. }) {
+        return Vec::new();
+    }
+    let host = &forge.host;
+    let id = SharedString::from(format!("source-control-{host}-no-accounts"));
+    let copy_id = SharedString::from(format!("source-control-{host}-sign-in"));
+    let command = SharedString::from(login_command(host));
+    let field = SettingField::render(move |_, _, cx| {
+        h_flex()
+            .gap(space::SIBLING)
+            .child(
+                div()
+                    .id(id.clone())
+                    .test_support()
+                    .child(Tone::Muted.text("None", cx)),
+            )
+            .child(copy_button(&copy_id, &command))
+    });
+    let mut about = format!("Sign in with `{}`.", login_command(host));
+    if host != "github.com" {
+        about.push_str(" A token from GH_ENTERPRISE_TOKEN works but isn't listed.");
+    }
+    vec![SettingItem::new("Account", field)
+        .description(about)
+        .keywords(["gh", "sign in", "login"])]
+}
+
+/// One account: whose it is, and what its forge says of it.
+fn account_item(forge: &ListedForge, ix: usize, account: &GhAccount) -> SettingItem {
+    let several = forge.accounts.len() > 1;
+    let who: SharedString = match (account.login.as_str(), &account.auth) {
+        ("", GhAuth::Refused { .. }) => "Not signed in".into(),
+        ("", _) => "Unnamed account".into(),
+        (login, _) => format!("@{login}").into(),
     };
-    // A token from a variable outlasts a new sign-in, as the CLI prefers
-    // the variable; it has to change where it is set.
+    // A token from a variable outlasts a new sign-in, as gh prefers the
+    // variable; it has to change where it is set.
     let (tone, sign_in, description) = match (&account.auth, &account.token_source) {
-        (AuthState::Refused(why), Some(TokenSource::Variable(variable))) => (
+        (GhAuth::Refused { why, .. }, Some(GhTokenSource::Variable { name, .. })) => (
             Tone::Muted,
             None,
-            format!("{} · token from {variable}", why.trim_end_matches('.')),
+            format!("{} · token from {name}", why.trim_end_matches('.')),
         ),
-        (AuthState::Refused(why), _) => (
+        (GhAuth::Refused { why, .. }, _) => (
             Tone::Muted,
-            Some(cli.login_command(Some(&account.host))),
-            why.to_string(),
+            // An adapter signs in its own way.
+            is_gh(forge).then(|| login_command(&account.host)),
+            why.clone(),
         ),
-        (AuthState::Unreachable(why), _) => (
+        (GhAuth::Unreachable { why, .. }, _) => (
             Tone::Muted,
             None,
             format!("Couldn't reach {}: {why}", account.host),
         ),
-        (AuthState::SignedIn, source) => {
-            let state = if shared_host && account.active {
+        (GhAuth::SignedIn, source) => {
+            let state = if several && account.active {
                 "Signed in, active"
             } else {
                 "Signed in"
             };
             let protocol = account.git_protocol.as_ref().map(|p| p.to_uppercase());
-            let token = source.as_ref().map(token_phrase);
+            let token = source.as_ref().and_then(token_phrase);
             let line = [Some(state.to_owned()), protocol, token]
                 .into_iter()
                 .flatten()
@@ -362,56 +329,66 @@ fn account_item(cli: ForgeCli, ix: usize, account: &Account, status: &CliStatus)
             };
             (Tone::Plain, None, description)
         }
+        _ => (
+            Tone::Muted,
+            None,
+            "Update rho-ui to see how it is.".to_owned(),
+        ),
     };
-    let field = account_field(cli, ix, who.clone(), tone, sign_in);
-    SettingItem::new(account.host.clone(), field)
+    let field = account_field(&forge.host, ix, who.clone(), tone, sign_in);
+    SettingItem::new("Account", field)
         .description(description)
-        .keywords([who, cli.program().into(), cli.forge_name().into()])
+        .keywords([who, "sign in".into(), "login".into()])
 }
 
 /// Where a token is kept, as the account's details say it.
-fn token_phrase(source: &TokenSource) -> String {
-    match source {
-        TokenSource::Variable(name) => format!("token from {name}"),
-        TokenSource::Keyring => "token in the keyring".to_owned(),
-        TokenSource::File(path) => {
-            let name = std::path::Path::new(path.as_ref()).file_name().map_or_else(
-                || path.to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            format!("token in {name}")
+fn token_phrase(source: &GhTokenSource) -> Option<String> {
+    Some(match source {
+        GhTokenSource::Variable { name, .. } => format!("token from {name}"),
+        GhTokenSource::Keyring => "token in the keyring".to_owned(),
+        GhTokenSource::File { path, .. } => {
+            format!("token in {}", file_name(path.as_str()))
         }
-    }
+        _ => return None,
+    })
 }
 
-/// Whose account `ix` is, as `who`, with a button that copies `sign_in`,
-/// the command that signs it in, when it needs one.
+/// Whose account `ix` on `host` is, as `who`, with a button that copies
+/// `sign_in`, the command that signs it in, when it needs one.
 fn account_field(
-    cli: ForgeCli,
+    host: &str,
     ix: usize,
     who: SharedString,
     tone: Tone,
     sign_in: Option<String>,
 ) -> SettingField<SharedString> {
-    let id = SharedString::from(format!("source-control-{}-account-{ix}", cli.program()));
-    let copy_id = SharedString::from(format!("source-control-{}-sign-in-{ix}", cli.program()));
+    let id = SharedString::from(format!("source-control-{host}-account-{ix}"));
+    let copy_id = SharedString::from(format!("source-control-{host}-sign-in-{ix}"));
     let sign_in = sign_in.map(SharedString::from);
     SettingField::render(move |_, _, cx| {
         h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(
                 div()
                     .id(id.clone())
                     .test_support()
                     .aria_label(who.clone())
-                    .text_sm()
-                    .text_color(tone.color(cx))
-                    .child(who.clone()),
+                    .child(tone.text(who.clone(), cx)),
             )
-            .children(sign_in.clone().map(|command| {
-                Clipboard::new(copy_id.clone())
-                    .value(command.clone())
-                    .tooltip(format!("Copy {command}"))
-            }))
+            .children(
+                sign_in
+                    .as_ref()
+                    .map(|command| copy_button(&copy_id, command)),
+            )
     })
+}
+
+/// Copies `command`, which a person runs in a terminal.
+fn copy_button(id: &SharedString, command: &SharedString) -> impl IntoElement {
+    // Wrapped, as Kit's clipboard registers no element for tests.
+    div().id(id.clone()).test_support().child(
+        Clipboard::new(SharedString::from(format!("{id}-copy")))
+            .value(command.clone())
+            .tooltip(format!("Copy {command}")),
+    )
 }

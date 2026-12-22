@@ -11,10 +11,10 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};
+use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail, PullRequestRollup};
 
 use super::{header::web_url, row, PullRequestSurface};
-use crate::design::space;
+use crate::{design::space, pull_requests::site_name};
 
 /// A row per check, those that need a look first; each opens its log.
 /// Says how many more there are past those read.
@@ -24,10 +24,14 @@ pub(super) fn checks(
 ) -> AnyElement {
     let theme = cx.theme();
     if detail.checks.is_empty() {
+        let none = match detail.summary.rollup {
+            PullRequestRollup::Unknown => "Checks unknown.",
+            _ => "No checks.",
+        };
         return div()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child("No checks.")
+            .child(none)
             .into_any_element();
     }
     let rows = detail
@@ -49,7 +53,10 @@ pub(super) fn checks(
                     .pt_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{more} more on GitHub")),
+                    .child(format!(
+                        "{more} more on {}",
+                        site_name(&detail.summary.id.host)
+                    )),
             )
         })
         .into_any_element()

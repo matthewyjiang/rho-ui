@@ -491,7 +491,7 @@ use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_SHELL};
+pub use host::{HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES, RHO_WITHOUT_SHELL};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -1065,21 +1065,18 @@ impl FakeDaemon {
         self.service.lock().host.shells.running()
     }
 
-    /// Has checking `gh` at `program`, as Settings name it, find `status`;
-    /// a program no test named is missing.
-    pub fn set_gh(&self, program: &str, status: rho_protocol::GhStatus) {
-        let mut service = self.service.lock();
-        let gh = &mut service.host.forge.gh;
-        gh.retain(|(known, _)| known != program);
-        gh.push((program.to_owned(), status));
+    /// Makes `forges` those it lists: until then github.com's alone,
+    /// without its `gh`.
+    pub fn set_forges(&self, forges: Vec<rho_protocol::ListedForge>) {
+        self.service.lock().host.forge.forges = forges;
     }
 
-    /// How many times `gh` was checked.
-    pub fn gh_checks(&self) -> usize {
-        self.service.lock().host.forge.checks
+    /// How many times its forges were listed.
+    pub fn forge_lists(&self) -> usize {
+        self.service.lock().host.forge.lists
     }
 
-    /// What was done to pull requests through `gh`, oldest first.
+    /// What was done to pull requests, oldest first.
     pub fn pull_request_actions(&self) -> Vec<Acted> {
         self.service.lock().host.forge.acted.clone()
     }
@@ -4486,6 +4483,7 @@ impl State {
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",
+                HostMethods::NoForges => RHO_WITHOUT_FORGES,
                 HostMethods::NoShell => RHO_WITHOUT_SHELL,
                 HostMethods::Missing => OLDER_RHO,
             }
