@@ -240,4 +240,5 @@ fn handoff_starts_over_on_the_same_model() {
         ui.label(notice).as_deref(),
         Some("Handed off · Small · 247k → 54k tokens")
     );
+    ui.shot("notice");
 }

@@ -1878,9 +1878,11 @@ impl SessionView {
     /// they go by and whether a failed one may offer Retry.
     fn follow_model(&mut self, cx: &mut Context<'_, Self>) {
         let models = self.session.options().map(SessionOptions::model);
-        let listed = self.settings.read(cx).listed_names();
+        let settings = self.settings.read(cx);
+        let (listed, providers) = (settings.listed_names(), settings.provider_entries());
         let settings = self.settings_allowed();
-        (self.transcript).set_handoffs(models, listed, settings, self.session.entries(), cx);
+        let entries = self.session.entries();
+        (self.transcript).set_handoffs(models, listed, providers, settings, entries, cx);
         let Some(model) = models.map(ModelOptions::current) else {
             return;
         };

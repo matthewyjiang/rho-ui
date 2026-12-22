@@ -33,14 +33,16 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use rho_ui_core::{SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind};
+use rho_ui_core::{
+    HandoffMove, SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind,
+};
 
 use super::message;
 use crate::design::{space, Pill as _, TOOL};
 use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
-use crate::transcript::{Marks, ModelLabels, Move, MoveKind};
+use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
 
 /// How far in each branch of the outline goes, about as far as the dot is
 /// wide and its gap.
@@ -300,14 +302,17 @@ impl HistorySurface {
             .prompt()
             .filter(|_| on_path)
             .map(|prompt| prompt.message.as_str().to_owned());
-        let title = if open { whole(row) } else { None }.unwrap_or_else(|| {
-            let view = self.view.upgrade();
-            let labels = view.as_ref().map(|view| view.read(cx).model_labels(cx));
-            title(
-                row,
-                labels.unwrap_or(ModelLabels::new(None, &[], previews::previews(cx))),
-            )
-        });
+        let title = if let Some((moves, _)) = row.handoff() {
+            let label = self.handoff_label(&moves, cx);
+            if open {
+                label.wrapped()
+            } else {
+                label.line()
+            }
+        } else {
+            let whole = if open { whole(row) } else { None };
+            whole.unwrap_or_else(|| title(row)).into_any_element()
+        };
         let age = row
             .wire()
             .saved_at
@@ -390,6 +395,16 @@ impl HistorySurface {
             .child(item)
             .children(actions)
             .into_any_element()
+    }
+
+    /// What the row of a handoff that made `moves` says, naming its models
+    /// as the transcript does.
+    fn handoff_label(&self, moves: &HandoffMove, cx: &App) -> Label {
+        let view = self.view.upgrade();
+        let labels = view.as_ref().map(|view| view.read(cx).model_labels(cx));
+        labels
+            .unwrap_or(ModelLabels::new(None, &[], &[], previews::previews(cx)))
+            .moved("Handed off", moves)
     }
 
     /// What open row `row` offers: its prompt's moves on the current path,
@@ -530,12 +545,9 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
     (!text.is_empty()).then(|| text.to_owned().into())
 }
 
-/// What row `row` says on its first line: its prompt's first line, or the
-/// compaction or handoff it is, which names its models as `labels` does.
-fn title(row: TreeRow<'_>, labels: ModelLabels<'_>) -> SharedString {
-    if let Some((moves, _)) = row.handoff() {
-        return format!("Handed off · {}", labels.moved(&moves)).into();
-    }
+/// What row `row`, but a handoff's, says on its first line: its prompt's
+/// first line, or the compaction it is.
+fn title(row: TreeRow<'_>) -> SharedString {
     match &row.wire().content {
         TreeRowContent::Compaction(counts) => format!(
             "Compacted context · {} → {} messages",
