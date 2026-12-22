@@ -30,12 +30,18 @@ fn open_saved(ui: &mut Harness, id: &str, query: &str) {
     });
 }
 
-/// Saves `count` more sessions, whose IDs are their titles, before the app
-/// first lists them.
-fn save_visits(ui: &Harness, count: usize) -> Vec<String> {
+/// Opens the app on `daemon`, which has every session the test saves: the
+/// app may not list one saved later.
+fn open(name: &'static str, daemon: FakeDaemon) -> Harness {
+    keep(&daemon, &["s1", "old"]);
+    Harness::open(name, daemon.target(), Some(daemon), Projects::default())
+}
+
+/// Saves `count` more sessions, whose IDs are their titles.
+fn save_visits(daemon: &FakeDaemon, count: usize) -> Vec<String> {
     let visits: Vec<String> = (0..count).map(|n| format!("visit-{n:02}")).collect();
     for id in &visits {
-        ui.fake().save_session(id, Path::new("/w/app"), id);
+        daemon.save_session(id, Path::new("/w/app"), id);
     }
     visits
 }
@@ -68,14 +74,12 @@ fn scroll(
 /// it was scrolled.
 #[test]
 fn only_the_sessions_shown_last_keep_their_view() {
-    let mut ui = Harness::start(
-        "views",
-        Script {
-            replay_turns: 20,
-            ..Script::default()
-        },
-    );
-    let visits = save_visits(&ui, KEPT + 4);
+    let daemon = FakeDaemon::start(Script {
+        replay_turns: 20,
+        ..Script::default()
+    });
+    let visits = save_visits(&daemon, KEPT + 4);
+    let mut ui = open("views", daemon);
     open_saved(&mut ui, "old", "b");
     scroll(&mut ui, |scroller, cx| {
         scroller.scroll_to_item(4, cx);
@@ -119,8 +123,9 @@ fn only_the_sessions_shown_last_keep_their_view() {
 /// never gets.
 #[test]
 fn a_form_filled_in_keeps_its_view() {
-    let mut ui = Harness::start("views-forms", Script::default());
-    let visits = save_visits(&ui, KEPT + 3);
+    let daemon = FakeDaemon::start(Script::default());
+    let visits = save_visits(&daemon, KEPT + 3);
+    let mut ui = open("views-forms", daemon);
     let forms = [
         ("s1", "first", "short", "half"),
         ("old", "b", "number", "-"),
@@ -188,9 +193,10 @@ fn pictures_out_of_sight_are_let_go() {
         )
         .expect("write a picture");
     }
-    let mut ui = Harness::start("views-pictures", Script::default());
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_session("gallery", &folder, "gallery");
+    let mut ui = open("views-pictures", daemon);
     ui.cx.update(|cx| decoded::test::set_budget(0, cx));
-    ui.fake().save_session("gallery", &folder, "gallery");
     open_saved(&mut ui, "gallery", "gallery");
     ui.fake().deliver(&SessionId::from("gallery"), &reply);
 

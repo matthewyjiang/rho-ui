@@ -87,12 +87,12 @@ pub use daemon::uploads::{
 };
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
-    BrowserWatch, BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
-    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
-    ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
-    HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, LeftSecret, LimitsError,
-    LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal, Location,
-    MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpSave, McpServe,
+    BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent,
+    DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement,
+    Excerpt, ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces,
+    HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, LeftSecret,
+    LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal,
+    Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpSave, McpServe,
     McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer, McpServeToken,
     McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook, Mesh, MeshError,
     OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, ProviderLimit,

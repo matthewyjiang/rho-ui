@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, Anchor, AnyElement, App, ClickEvent, Decorations, Edges, Entity,
+    div, px, rems, Anchor, AnyElement, App, ClickEvent, Decorations, Edges, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent,
     ParentElement as _, Pixels, Rems, Styled, WeakEntity, Window,
 };
@@ -170,6 +170,8 @@ pub(super) struct Panel {
     /// a runtime that sets its own reasoning.
     pub(super) runtime_options: Option<OptionsView>,
     pub(super) room: Rc<Room>,
+    /// Around all its controls.
+    pub(super) focus: FocusHandle,
 }
 
 /// The panel's content: the switch that says whose model the list picks,
@@ -210,6 +212,7 @@ pub(super) fn render_panel(
         .when_some(panel.room.most_height(window), |this, most| {
             this.max_h(most)
         })
+        .track_focus(&panel.focus)
         // A drag of a model group that drops anywhere but on another
         // group's label ends there: the groups fold as they were.
         .on_mouse_up(MouseButton::Left, end_drag(models))

@@ -80,7 +80,7 @@ use crate::{
     folders::{self, Typed},
     machine_icon::MachineIcon,
     machines::{self, KnownDaemons, MachineId, Machines, Place, Presence},
-    projects::Projects,
+    projects::{Cloning, Projects},
     repo,
     session_list::contains_ignore_case,
     store::{Key, StateDb},
@@ -507,7 +507,11 @@ impl ProjectPicker {
                 .and_then(|ix| list.delegate().rows.get(ix.row).cloned());
             change(list.delegate_mut(), cx);
             if let Some(before) = before {
-                let row = list.delegate().rows.iter().position(|row| *row == before);
+                let rows = &list.delegate().rows;
+                // A clone that landed is a project now, still the first row.
+                let landed = matches!(before, Row::Clone(_)) && !rows.is_empty();
+                let row =
+                    (rows.iter().position(|row| *row == before)).or_else(|| landed.then_some(0));
                 list.set_selected_index(row.map(|row| IndexPath::default().row(row)), window, cx);
             }
             cx.notify();
@@ -687,20 +691,8 @@ impl ProjectPicker {
 
     /// Takes `root`, a project that landed after a clone or a lookup that
     /// started after `moves` moves: the session starts there, unless the
-    /// draft moved since; either way, it joins the list.
-    fn landed(
-        &mut self,
-        root: Place,
-        epoch: Option<u64>,
-        moves: u64,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let list = self.list.read(cx).delegate();
-        if epoch.is_none() || list.workspaces.read(cx).epoch(&root.machine) != epoch {
-            return;
-        }
-        add(&self.projects, root.clone(), cx);
+    /// draft moved since.
+    fn landed(&mut self, root: Place, moves: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.moves == moves {
             self.chose(root, window, cx);
         }
@@ -708,47 +700,62 @@ impl ProjectPicker {
 
     /// Clones `source` into the draft's machine's clone folder, then adds
     /// the clone to the projects and starts the session there. One clone
-    /// at a time in this picker, though another draft's can clone the same
-    /// repository into the same folder at once: the later one then takes
-    /// the finished clone, or fails saying the folder is taken or the clone
-    /// incomplete. A failure says git's or ssh's words, even once the draft
-    /// this picker is in is gone.
+    /// at a time in this picker, and one of a repository to a machine at a
+    /// time in all. The projects list it while it runs, for the sidebar. It
+    /// joins them, or its failure says git's or ssh's words, even once the
+    /// draft this picker is in is gone.
     fn clone_repo(&mut self, source: Source, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let list = self.list.read(cx).delegate();
-        if list.cloning.is_some() {
+        if self.clone_runs(&source, cx) {
             return;
         }
+        let list = self.list.read(cx).delegate();
         let machine = list.machine().clone();
+        let workspaces = list.workspaces.clone();
         let host = list.workspaces.read(cx).host(&machine);
         let epoch = list.workspaces.read(cx).epoch(&machine);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
         let style = list.workspaces.read(cx).path_style(&machine);
-        self.set_cloning(Some((machine.clone(), source.url.clone())), cx);
+        let running = Cloning {
+            machine: machine.clone(),
+            source: source.clone(),
+            picker: cx.entity_id(),
+        };
+        let projects = self.projects.clone();
+        projects.update(cx, |projects, cx| {
+            projects.clone_started(running.clone());
+            cx.notify();
+        });
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let cloned = cloning::clone(host, source.clone(), folder, style).await;
-            let _ = this.update(cx, |this, cx| this.set_cloning(None, cx));
-            match cloned {
-                Ok(path) => {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.landed(Place::new(machine, path), epoch, moves, window, cx);
-                    });
+            let _ = cx.update(|window, cx| {
+                projects.update(cx, |projects, cx| {
+                    projects.clone_ended(&running);
+                    cx.notify();
+                });
+                match cloned {
+                    Ok(path) => {
+                        let root = Place::new(machine, path);
+                        if join(&projects, &workspaces, &root, epoch, cx) {
+                            let _ =
+                                this.update(cx, |this, cx| this.landed(root, moves, window, cx));
+                        }
+                    }
+                    Err(why) => {
+                        let title = format!("Couldn't clone {}", source.name);
+                        failure::tell(title, why, window, cx);
+                    }
                 }
-                Err(why) => {
-                    let title = format!("Couldn't clone {}", source.name);
-                    let _ = cx.update(|window, cx| failure::tell(title, why, window, cx));
-                }
-            }
+            });
         })
         .detach();
     }
 
-    fn set_cloning(&mut self, clone: Option<(MachineId, String)>, cx: &mut Context<'_, Self>) {
-        self.list.update(cx, |list, cx| {
-            list.delegate_mut().cloning = clone;
-            cx.notify();
-        });
-        cx.notify();
+    /// Whether a clone this picker started runs, or one of `source` to the
+    /// draft's machine from any draft.
+    fn clone_runs(&self, source: &Source, cx: &Context<'_, Self>) -> bool {
+        self.projects.read(cx).clone_of(cx.entity_id()).is_some()
+            || self.list.read(cx).delegate().clones(&source.url, cx)
     }
 
     /// The repository a URL in the search names, if the list offers to
@@ -779,7 +786,7 @@ impl ProjectPicker {
                     this.add_project(window, cx);
                 }));
         };
-        let cloning = self.list.read(cx).delegate().cloning.is_some();
+        let cloning = self.clone_runs(&source, cx);
         let label = if cloning {
             format!("Cloning {}…", source.folder())
         } else {
@@ -854,6 +861,7 @@ impl ProjectPicker {
         let host = list.workspaces.read(cx).host(&folder.machine);
         let epoch = list.workspaces.read(cx).epoch(&folder.machine);
         let label = list.machines.read(cx).label(&folder.machine);
+        let workspaces = list.workspaces.clone();
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let found = folders::resolve(host, folder.path.clone()).await;
@@ -861,7 +869,9 @@ impl ProjectPicker {
                 Ok(Some(found)) => {
                     let root = Place::new(folder.machine, found.root);
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.landed(root, epoch, moves, window, cx);
+                        if join(&this.projects, &workspaces, &root, epoch, cx) {
+                            this.landed(root, moves, window, cx);
+                        }
                     });
                     return;
                 }
@@ -1011,6 +1021,23 @@ fn elsewhere_id(place: &Place) -> SharedString {
 /// A subfolder row's element ID: `project-next:<path>`.
 fn next_id(place: &Place) -> SharedString {
     format!("project-next:{}", place.path.display()).into()
+}
+
+/// Adds `root`, which landed after a clone or a lookup, to `projects`,
+/// unless its machine went or connected anew since `epoch`. Returns whether
+/// it is a project now.
+fn join(
+    projects: &Entity<Projects>,
+    workspaces: &Entity<Workspaces>,
+    root: &Place,
+    epoch: Option<u64>,
+    cx: &mut App,
+) -> bool {
+    let same = epoch.is_some() && workspaces.read(cx).epoch(&root.machine) == epoch;
+    if same {
+        add(projects, root.clone(), cx);
+    }
+    same
 }
 
 /// Adds `root` to the user's projects.
@@ -1166,8 +1193,6 @@ struct ProjectList {
     /// first, then the subfolders it can go on to.
     found: Vec<Row>,
     rows: Vec<Row>,
-    /// The machine a repository is being cloned to, and its URL.
-    cloning: Option<(MachineId, String)>,
     /// Unix seconds of each listed project's newest session, by workspace
     /// index; 0 with none.
     last_used: Vec<(usize, i64)>,
@@ -1199,7 +1224,6 @@ impl ProjectList {
             searches: 0,
             found: Vec::new(),
             rows: Vec::new(),
-            cloning: None,
             last_used: Vec::new(),
             now: 0,
         };
@@ -1267,6 +1291,14 @@ impl ProjectList {
             let (projects, workspaces) = (self.projects.read(cx), self.workspaces.read(cx));
             picks.keep(|ix| known.contains(&ix) || projects.may_list(workspaces.get(ix).place()));
         }
+        // One that another draft cloned is a project now.
+        self.found = std::mem::take(&mut self.found)
+            .into_iter()
+            .map(|row| match row {
+                Row::Clone(source) => self.source_row(source, cx),
+                row => row,
+            })
+            .collect();
         // A session's added projects stay, as its session still reaches
         // them; only the window's checks follow the list.
         self.checks.retain(|ix| known.contains(ix));
@@ -1274,16 +1306,25 @@ impl ProjectList {
     }
 
     /// Whether `url` is cloning to the draft's machine.
-    fn clones(&self, url: &str) -> bool {
-        self.cloning
-            .as_ref()
-            .is_some_and(|(machine, cloning)| machine == self.machine() && cloning == url)
+    fn clones(&self, url: &str, cx: &App) -> bool {
+        self.projects.read(cx).is_cloning(self.machine(), url)
+    }
+
+    /// The row for `source`, a repository the search names: the draft's
+    /// machine's checkout of it, else a clone of it.
+    fn source_row(&self, source: Source, cx: &App) -> Row {
+        let workspaces = self.workspaces.read(cx);
+        let held = self.known.iter().copied().find(|&ix| {
+            let workspace = workspaces.get(ix);
+            workspace.machine() == self.machine() && workspace.project_key() == source.folder()
+        });
+        held.map_or(Row::Clone(source), Row::Project)
     }
 
     /// What a row that clones `url` shows on its right, muted: Clone to the
     /// draft's machine, or while it clones there, [`Self::cloning_tag`].
     fn clone_tag(&self, url: &str, cx: &App) -> AnyElement {
-        if self.clones(url) {
+        if self.clones(url, cx) {
             return Self::cloning_tag(cx);
         }
         let machine = self.machines.read(cx).label(self.machine());
@@ -1604,13 +1645,8 @@ impl ListDelegate for ProjectList {
         let typed = Typed::parse(query, home.as_deref(), workspaces.path_style(&machine));
         self.found
             .retain(|row| matches!((row, &typed), (Row::Next(folder), Some(typed)) if typed.leads_to(&folder.root.path)));
-        // A git URL: the machine's checkout of it, else a clone of it.
         if let Some(source) = Source::typed(query) {
-            let held = self.known.iter().copied().find(|&ix| {
-                let workspace = workspaces.get(ix);
-                *workspace.machine() == machine && workspace.project_key() == source.folder()
-            });
-            self.found = vec![held.map_or(Row::Clone(source), Row::Project)];
+            self.found = vec![self.source_row(source, cx)];
         }
         let host = self.workspaces.read(cx).host(&machine);
         self.refilter(cx);

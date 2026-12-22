@@ -322,7 +322,15 @@ pub(super) fn open_old_on_box(
     name: &'static str,
     script: Script,
 ) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
-    let (dir, remote, sshd, mut ui) = open_box(name, FakeDaemon::start(script));
+    open_old_on(name, FakeDaemon::start(script))
+}
+
+/// [`open_old_on_box`], where box's daemon is `remote`.
+pub(super) fn open_old_on(
+    name: &'static str,
+    remote: FakeDaemon,
+) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+    let (dir, remote, sshd, mut ui) = open_box(name, remote);
     ui.wait_until("the settled entry", |window, _, _| {
         is_visible(window, "toggle-settled")
     });

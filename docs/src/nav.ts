@@ -41,6 +41,7 @@ export const sidebar = [
       { label: 'Attachments', slug: 'guide/attachments' },
       { label: 'Commands and skills', slug: 'guide/commands' },
       { label: 'Claude Code, Antigravity and Devin', slug: 'guide/runtimes' },
+      { label: "Claude Code's adapter", slug: 'guide/claude-code-adapter' },
       { label: 'Switching models', slug: 'guide/switching-models' },
     ],
   },
