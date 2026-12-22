@@ -118,18 +118,27 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
         # Windows won't overwrite a running program, but will rename it: the
         # old one moves aside, so rho-ui can update itself while it runs.
         # The next install deletes it, once nothing runs it.
-        $OldExe = "$Exe.old"
-        Remove-Item -Force $OldExe -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $InstallDir -Filter "rho-ui.exe*.old" |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        # Names of this install's own, so two at once never write the same
+        # file. The copy is whole before it takes the program's name.
+        $Id = [System.Guid]::NewGuid()
+        $Staged = "$Exe.$Id.new"
+        $OldExe = "$Exe.$Id.old"
         try {
+            Copy-Item -Path $NewExe -Destination $Staged
             if (Test-Path $Exe) {
-                Move-Item -Path $Exe -Destination $OldExe -Force
+                Move-Item -Path $Exe -Destination $OldExe
             }
-            Copy-Item -Path $NewExe -Destination $Exe -Force
+            Move-Item -Path $Staged -Destination $Exe
         } catch {
+            $Why = $_.Exception.Message
             if (-not (Test-Path $Exe) -and (Test-Path $OldExe)) {
                 Move-Item -Path $OldExe -Destination $Exe -ErrorAction SilentlyContinue
             }
-            throw "can't replace $Exe; quit rho-ui and run this again. $($_.Exception.Message)"
+            throw "can't replace $Exe; quit rho-ui and run this again. $Why"
+        } finally {
+            Remove-Item -Force $Staged -ErrorAction SilentlyContinue
         }
 
         $Programs = [Environment]::GetFolderPath("Programs")

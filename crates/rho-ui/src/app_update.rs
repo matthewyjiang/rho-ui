@@ -1,23 +1,22 @@
 //! Updating rho-ui itself. A release build looks for a newer release at
-//! start and then every [`CHECK_EVERY`]; the Updates dialog
-//! ([`crate::updates`]) installs it, then restarts into it. Installing runs
-//! the release's own install script ([`rho_ui_core::release`]).
+//! start and then hourly; the Updates dialog ([`crate::updates`]) installs
+//! it, then restarts into it. [`rho_ui_core::release`] does both; this
+//! keeps the offer the views show.
 
 #[cfg(not(target_family = "wasm"))]
-use std::time::Duration;
+use std::ops::ControlFlow;
 
+use gpui_kit::Context;
+#[cfg(test)]
+use gpui_kit::SharedString;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::Task;
-use gpui_kit::{Context, SharedString};
+use rho_ui_core::AppOffer;
 #[cfg(not(target_family = "wasm"))]
-use rho_ui_core::release::{self, Installation};
-
-/// How long a release build waits between checks. Each is one request to
-/// github.com, not its API, and a second, for the Rho it needs, to
-/// raw.githubusercontent.com when a newer release is out. Releases come
-/// days apart.
-#[cfg(not(target_family = "wasm"))]
-const CHECK_EVERY: Duration = Duration::from_hours(1);
+use rho_ui_core::{
+    release::{self, Installation},
+    OfferState,
+};
 
 /// Whether this build updates itself: only the release builds, which
 /// `.github/workflows/release.yml` makes with `RHO_UI_RELEASE` set, and
@@ -25,33 +24,6 @@ const CHECK_EVERY: Duration = Duration::from_hours(1);
 /// build from source never replaces itself with a release.
 #[cfg(not(target_family = "wasm"))]
 const UPDATES: bool = option_env!("RHO_UI_RELEASE").is_some();
-
-/// A newer rho-ui, and how installing it is going.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AppOffer {
-    /// The release.
-    pub(crate) latest: SharedString,
-    /// The Rho it needs, when it says (the `needs-rho` file at its tag).
-    pub(crate) needs_rho: Option<semver::Version>,
-    pub(crate) state: OfferState,
-}
-
-/// How installing an [`AppOffer`] is going.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    target_family = "wasm",
-    expect(dead_code, reason = "a page in a browser never updates itself")
-)]
-pub(crate) enum OfferState {
-    /// It's out: install it.
-    Available,
-    /// It's installing.
-    Installing,
-    /// Installing it failed: try again. Why, in the script's words.
-    Failed { why: SharedString },
-    /// It's installed: restart into it.
-    Installed,
-}
 
 /// rho-ui's own updates.
 pub(crate) struct AppUpdate {
@@ -66,7 +38,7 @@ pub(crate) struct AppUpdate {
 #[cfg(not(target_family = "wasm"))]
 struct Updater {
     installer: Installer,
-    /// Every [`CHECK_EVERY`], for as long as rho-ui runs.
+    /// Hourly, for as long as rho-ui runs.
     _checks: Task<()>,
     /// The install under way, if one is.
     install: Option<Task<()>>,
@@ -113,52 +85,27 @@ impl AppUpdate {
         })
     }
 
-    /// Checks now and every [`CHECK_EVERY`] after. A newer release replaces
-    /// an offer to install an older one, or one that failed to, with the
-    /// Rho it needs; a failed check, as when GitHub is out of reach, leaves
-    /// the offer as it was, and says why on stderr. When only the Rho it
-    /// needs can't be read, the offer keeps what it knew of that, if it is
-    /// of the same release.
+    /// Checks now and hourly after, and offers what each check finds.
     #[cfg(not(target_family = "wasm"))]
-    #[expect(clippy::print_stderr, reason = "the desktop app has no log")]
     fn check(cx: &mut Context<'_, Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| loop {
-            match release::newer_release(env!("CARGO_PKG_VERSION")).await {
-                Ok(newer) => {
-                    let needs_rho = match &newer {
-                        Some(latest) => release::rho_needed(latest).await.inspect_err(|error| {
-                            eprintln!("rho-ui: {error}");
-                        }),
-                        None => Ok(None),
-                    };
+        cx.spawn(async move |this, cx| {
+            let timers = cx.background_executor().clone();
+            release::watch(
+                env!("CARGO_PKG_VERSION"),
+                |wait| timers.timer(wait),
+                |newer| {
                     let updated = this.update(cx, |this, cx| {
-                        let replaceable = this.offer.as_ref().is_none_or(|offer| {
-                            matches!(
-                                offer.state,
-                                OfferState::Available | OfferState::Failed { .. }
-                            )
-                        });
-                        if replaceable {
-                            let known = this
-                                .offer
-                                .take()
-                                .filter(|offer| Some(offer.latest.as_ref()) == newer.as_deref())
-                                .and_then(|offer| offer.needs_rho);
-                            this.offer = newer.map(|latest| AppOffer {
-                                latest: latest.into(),
-                                needs_rho: needs_rho.unwrap_or(known),
-                                state: OfferState::Available,
-                            });
+                        if AppOffer::check_found(&mut this.offer, newer) {
                             cx.notify();
                         }
                     });
-                    if updated.is_err() {
-                        break;
+                    match updated {
+                        Ok(()) => ControlFlow::Continue(()),
+                        Err(_) => ControlFlow::Break(()),
                     }
-                }
-                Err(error) => eprintln!("rho-ui: {error}"),
-            }
-            cx.background_executor().timer(CHECK_EVERY).await;
+                },
+            )
+            .await;
         })
     }
 
@@ -166,12 +113,7 @@ impl AppUpdate {
     /// running until [`Self::restart`].
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn install(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(offer) = self.offer.as_mut().filter(|offer| {
-            matches!(
-                offer.state,
-                OfferState::Available | OfferState::Failed { .. }
-            )
-        }) else {
+        let Some(offer) = self.offer.as_mut().filter(|offer| offer.installable()) else {
             return;
         };
         let Some(updater) = self.updater.as_mut() else {
@@ -231,7 +173,7 @@ impl AppUpdate {
         cx: &mut Context<'_, Self>,
     ) {
         self.offer = Some(AppOffer {
-            latest: latest.to_owned().into(),
+            latest: latest.to_owned(),
             needs_rho: needs_rho.map(|needs| semver::Version::parse(needs).expect("a version")),
             state: OfferState::Available,
         });
@@ -260,13 +202,13 @@ enum Installer {
 #[cfg(not(target_family = "wasm"))]
 impl Installer {
     /// Installs release `latest`; why not, in the script's words.
-    async fn install(&self, latest: &str) -> Result<(), SharedString> {
+    async fn install(&self, latest: &str) -> Result<(), String> {
         match self {
             Self::Release(installation) => release::install_release(latest, installation)
                 .await
-                .map_err(|error| error.to_string().into()),
+                .map_err(|error| error.to_string()),
             #[cfg(test)]
-            Self::Fake(release) => release.install().await,
+            Self::Fake(release) => release.install().await.map_err(|why| why.to_string()),
         }
     }
 

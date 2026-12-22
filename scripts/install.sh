@@ -92,7 +92,26 @@ need_cmd mktemp
 platform
 url="$(release_url)"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+# The new rho-ui, beside the one it replaces until it's whole: under a name
+# of its own, so two installs at once never write the same file.
+staged=""
+
+# Leaves nothing behind but one whole rho-ui, however the script ends.
+clean_up() {
+  # The app the new one was about to replace goes back.
+  if [ -n "$staged" ] && [ -d "$staged/old.app" ] && [ ! -e "$apps/Rho.app" ]; then
+    mv "$staged/old.app" "$apps/Rho.app" || {
+      echo "error: Rho.app is in $staged/old.app: move it back to $apps/Rho.app" >&2
+      staged=""
+    }
+  fi
+  rm -rf "$tmp" ${staged:+"$staged"}
+}
+trap clean_up EXIT
+# A trap that doesn't exit would let the script go on.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "downloading $asset ($VERSION)..."
 download "$url/$asset" "$tmp/$asset" ||
@@ -120,13 +139,11 @@ case "$target" in
     # Into a temporary name first, then renamed over the old one, so a
     # running rho-ui keeps its file. Checked there, not in $tmp, which may
     # be mounted noexec.
-    cp "$dir/rho-ui" "$bin.new"
-    chmod 0755 "$bin.new"
-    check_runs "$bin.new" || {
-      rm -f "$bin.new"
-      exit 1
-    }
-    mv -f "$bin.new" "$bin"
+    staged="$(mktemp "$bin.new.XXXXXX")"
+    cp "$dir/rho-ui" "$staged"
+    chmod 0755 "$staged"
+    check_runs "$staged" || exit 1
+    mv -f "$staged" "$bin"
 
     # The app menu's entry. The menu doesn't get the shell's PATH, so it
     # names rho-ui by its full path.
@@ -152,12 +169,18 @@ case "$target" in
     # download as quarantined, so Gatekeeper doesn't stop the first open.
     ditto -x -k "$tmp/$asset" "$tmp"
     check_runs "$dir/Rho.app/Contents/MacOS/rho-ui" || exit 1
-    # Beside the old app first, so a failed move leaves the old one.
+    # Beside the old app first, so a failed move leaves the old one, which
+    # then moves aside: clean_up puts it back if the new one doesn't follow.
     mkdir -p "$apps"
-    rm -rf "$apps/.Rho.app.new"
-    mv "$dir/Rho.app" "$apps/.Rho.app.new"
-    rm -rf "$apps/Rho.app"
-    mv "$apps/.Rho.app.new" "$apps/Rho.app"
+    staged="$(mktemp -d "$apps/.Rho.app.new.XXXXXX")"
+    mv "$dir/Rho.app" "$staged/Rho.app"
+    if [ -e "$apps/Rho.app" ]; then
+      mv "$apps/Rho.app" "$staged/old.app"
+    fi
+    mv "$staged/Rho.app" "$apps/Rho.app"
+    # Where another install put its app there in between, mv moved this one
+    # into it.
+    rm -rf "$apps/Rho.app/Rho.app"
     ln -sf "$apps/Rho.app/Contents/MacOS/rho-ui" "$bin"
     echo "Rho.app installed to $apps"
     ;;

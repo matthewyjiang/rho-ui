@@ -2,6 +2,7 @@
 //! keep each session's state. No GUI code lives here.
 
 pub mod agent_settings;
+mod app_offer;
 mod background;
 mod bridge;
 mod browser_step;
@@ -65,6 +66,7 @@ mod turn_clock;
 pub mod usage;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
+pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 #[cfg(not(target_family = "wasm"))]
 pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
