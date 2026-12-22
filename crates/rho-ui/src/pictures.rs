@@ -440,11 +440,13 @@ async fn fetch(
 }
 
 /// How many frames GPUI decodes the image `bytes` to, as it keeps every
-/// frame of a GIF or WebP, counted up to `most`. `None` when one before that
-/// doesn't decode: at a GIF cut short, GPUI would try again without end.
+/// frame of a GIF or WebP, counted up to `most`. `None` for a GIF with one
+/// before that which doesn't decode: GPUI would try the end of a GIF cut
+/// short again without end. It skips a WebP's.
 pub(crate) fn frames(bytes: &[u8], most: u64) -> Option<u64> {
     let cursor = std::io::Cursor::new(bytes);
-    let frames = if bytes.starts_with(b"GIF8") {
+    let gif = bytes.starts_with(b"GIF8");
+    let frames = if gif {
         image::codecs::gif::GifDecoder::new(cursor)
             .ok()
             .map(image::AnimationDecoder::into_frames)
@@ -460,11 +462,10 @@ pub(crate) fn frames(bytes: &[u8], most: u64) -> Option<u64> {
         return Some(1);
     };
     let mut count = 0;
-    for frame in frames {
-        if count == most {
-            break;
+    for frame in frames.take(usize::try_from(most).unwrap_or(usize::MAX)) {
+        if gif {
+            frame.ok()?;
         }
-        frame.ok()?;
         count += 1;
     }
     Some(count.max(1))
