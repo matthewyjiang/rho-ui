@@ -16,8 +16,8 @@ use rho_ui_core::{
     platform, Entry, RunState,
 };
 
-use super::{click_menu_item, keep, Harness, LaunchDir, Machines};
-use crate::desktop::Handed;
+use super::{click_menu_item, is_visible, keep, Harness, LaunchDir, Machines};
+use crate::{desktop::Handed, download::kept::Kept, keys::AsPage};
 
 /// The prompt whose reply names a file, a PDF and web links (`LINKS` in
 /// rho-ui-core's `fake_daemon/service.rs`).
@@ -218,9 +218,7 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
         },
     );
     ui.click("new-session");
-    ui.wait_until("the draft", |window, _, _| {
-        super::is_visible(window, "draft-view")
-    });
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send(PROMPT);
     let reply = reply(&mut ui);
     let pdf = repo.join("docs/report.pdf");
@@ -292,6 +290,110 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
     assert_eq!(handed(&ui).len(), 5, "nothing more went to the desktop");
 }
 
+/// Downloads the PDF `reply` links, until a notice says why it can't.
+fn download_fails(ui: &mut Harness, reply: &'static str) {
+    let before = notices(ui);
+    right_click_pdf(ui, reply);
+    click_menu_item(ui, "Download");
+    ui.poll(
+        super::WAIT,
+        "why it wasn't saved",
+        |ui| notices(ui) > before,
+        Harness::labels_seen,
+    );
+    for _ in 0..5 {
+        step(ui);
+    }
+}
+
+/// In a page, a file link's Download saves the file whole; one that grew
+/// over the limit or went since it linked says so, and saves nothing. The
+/// Files panel shows a long file's first part until asked for the rest, but
+/// downloads all of it, and offers a PDF, which a page can't draw, instead
+/// of reading it.
+#[test]
+fn a_page_downloads_a_sessions_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = platform::canonicalize(dir.path()).unwrap();
+    let report = write_files(&repo);
+    let long = "// a line of the fold\n".repeat(20_000);
+    std::fs::write(repo.join("src/fold.rs"), &long).unwrap();
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open_with(
+        "page-downloads",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            dir: Some(LaunchDir::Given(repo.clone())),
+            ..Machines::default()
+        },
+    );
+    let kept = Kept::default();
+    ui.cx.update(|cx| {
+        cx.set_global(AsPage);
+        cx.set_global(kept.clone());
+    });
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send(PROMPT);
+    let reply = reply(&mut ui);
+    // Not `assert_eq!` on the bytes, which would print megabytes.
+    let saved = |ui: &mut Harness, files: usize, name: &str, bytes: &[u8]| {
+        ui.poll(
+            super::WAIT,
+            "the file saved",
+            |ui| {
+                ui.frame();
+                kept.0.borrow().len() == files
+            },
+            Harness::labels_seen,
+        );
+        let kept = kept.0.borrow();
+        let (as_name, got) = kept.last().expect("a file saved");
+        assert_eq!((as_name.as_str(), got.len()), (name, bytes.len()));
+        assert!(got.iter().eq(bytes), "{name} has other bytes");
+    };
+
+    right_click_pdf(&mut ui, reply);
+    click_menu_item(&mut ui, "Download");
+    saved(&mut ui, 1, "report.pdf", &report);
+
+    let pdf = repo.join("docs/report.pdf");
+    let over = u64::try_from(crate::pictures::FILE_LIMIT).unwrap() + 1;
+    let file = std::fs::OpenOptions::new().write(true).open(&pdf);
+    file.unwrap().set_len(over).unwrap();
+    download_fails(&mut ui, reply);
+    ui.shot("over");
+    std::fs::remove_file(&pdf).unwrap();
+    download_fails(&mut ui, reply);
+    ui.shot("gone");
+    assert_eq!(kept.0.borrow().len(), 1);
+
+    right_click_pdf(&mut ui, reply);
+    click_menu_item(&mut ui, "Open in Files panel");
+    ui.settle();
+    ui.wait_until("the PDF offered, though it went", |window, _, _| {
+        is_visible(window, "files-message-download")
+    });
+    ui.shot("pdf");
+
+    let fold = read(&mut ui, |window, _| {
+        let link = window.within(reply).find_by_label("src/fold.rs:42");
+        link.bounds().center()
+    });
+    press(&mut ui, fold, MouseButton::Left);
+    ui.wait_until("the first part", |window, _, _| {
+        is_visible(window, "files-cut")
+    });
+    ui.shot("part");
+    ui.click("files-download");
+    saved(&mut ui, 2, "fold.rs", long.as_bytes());
+    ui.click("files-show-all");
+    ui.wait_until("all of it", |window, _, _| !is_visible(window, "files-cut"));
+    ui.shot("all");
+}
+
 /// Opens the app on a draft in `api`, a git repository in `home` on the
 /// workstation: a remote machine that a fake sshd and daemon serve from
 /// this machine's files. Returns the daemon there and the sshd.
@@ -349,7 +451,7 @@ fn draft_on_workstation(
     // The window lists the workstation's projects too, by name.
     let project: &'static str = format!("project-workstation:{}", api.display()).leak();
     ui.wait_until("the project", move |window, _, _| {
-        super::is_visible(window, project)
+        is_visible(window, project)
     });
     ui.click(project);
     let draft = Place::new(there, api);

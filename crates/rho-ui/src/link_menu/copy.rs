@@ -52,10 +52,12 @@ struct Copies(HashSet<SharedString>);
 
 impl Global for Copies {}
 
-/// A copy on its way, as its notice shows it.
+/// A copy, or a download, on its way, as its notice shows it.
 pub(crate) struct Copying {
-    name: SharedString,
-    /// The copy's own folder, which keys its notice and [`Copies`].
+    /// What it does, such as "Copying report.pdf".
+    title: SharedString,
+    /// The copy's own folder, which keys its notice and [`Copies`], or a
+    /// download's own name for itself.
     key: SharedString,
     read: u64,
     size: u64,
@@ -85,12 +87,12 @@ impl Render for Copying {
             .child(
                 div()
                     .text_color(cx.theme().foreground)
-                    .child(format!("Copying {}", self.name)),
+                    .child(self.title.clone()),
             )
             .child(
                 Progress::new(ElementId::from(self.key.clone()))
                     .value(percent)
-                    .accessibility_label(format!("Copying {}", self.name)),
+                    .accessibility_label(self.title.clone()),
             )
     }
 }
@@ -125,18 +127,45 @@ pub(crate) fn open_copy(
     };
     let folder = copy_folder(&cache, machine.as_str(), &path);
     let key: SharedString = folder.display().to_string().into();
-    if !cx.default_global::<Copies>().0.insert(key.clone()) {
+    if !begin(&key, cx) {
         return;
     }
     prune_old_copies(cx);
     let target = folder.join(name.as_ref());
-    let (progress, mut told) = mpsc::unbounded::<(u64, u64)>();
+    let (progress, told) = mpsc::unbounded();
     let copy = cx.background_spawn({
         let target = target.clone();
         async move { copy_to(&host, &path, &target, progress).await }
     });
+    let title = format!("Copying {name}").into();
+    let done = move |copied, window: &mut Window, cx: &mut App| match copied {
+        Ok(Copied::File) => desktop::hand(Handed::File(target), cx),
+        Ok(Copied::Gone) => fail(&name, "It no longer exists.", window, cx),
+        Err(why) => fail(&name, why, window, cx),
+    };
+    track(title, key, told, copy, done, window, cx);
+}
+
+/// Notes that the copy or download keyed `key` starts; `false` if it is on
+/// its way already.
+pub(crate) fn begin(key: &SharedString, cx: &mut App) -> bool {
+    cx.default_global::<Copies>().0.insert(key.clone())
+}
+
+/// Sees `copy`, which [`begin`] noted as `key`, through to `done`, showing
+/// `title` and how far along `told` says it is once it has taken
+/// [`QUIET`]. Cancel drops it.
+pub(crate) fn track<T: 'static>(
+    title: SharedString,
+    key: SharedString,
+    mut told: mpsc::UnboundedReceiver<(u64, u64)>,
+    copy: Task<T>,
+    done: impl FnOnce(T, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let copying = cx.new(|_| Copying {
-        name: name.clone(),
+        title,
         key: key.clone(),
         read: 0,
         size: 0,
@@ -166,11 +195,7 @@ pub(crate) fn open_copy(
         let copied = copy.await;
         let _ = cx.update(|window, cx| {
             end_copy(&key, window, cx);
-            match copied {
-                Ok(Copied::File) => desktop::hand(Handed::File(target), cx),
-                Ok(Copied::Gone) => fail(&name, "It no longer exists.", window, cx),
-                Err(why) => fail(&name, why, window, cx),
-            }
+            done(copied, window, cx);
         });
     });
     copying.update(cx, |copying, _| {

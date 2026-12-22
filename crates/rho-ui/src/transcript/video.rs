@@ -26,6 +26,7 @@ use gpui_kit::{
 use rho_ui_core::HostFile;
 use rho_ui_media::{reserve, Error, INPUT_LIMIT};
 
+use super::video_block;
 use crate::{
     design::space,
     folders::{self, NoHost, ReadError},
@@ -130,23 +131,12 @@ impl MarkdownPlugin for Block {
     }
 
     fn parse(&self, node: &mdast::Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        let mdast::Node::Code(code) = node else {
-            return None;
-        };
-        let start = &code.position.as_ref()?.start;
-        if code.lang.as_deref() != Some("video") || start.column != 1 {
-            return None;
-        }
-        let raw = cx.node_source(node)?;
-        let path = video_path(raw)?;
+        let (path, raw, line) = video_block::parse(node, cx)?;
         Some(
-            MarkdownNode::new(
-                self.name(),
-                (start.line, SharedString::from(path.to_owned())),
-            )
-            .text(path.to_owned())
-            .markdown(raw.to_owned())
-            .accessibility_label(path.to_owned()),
+            MarkdownNode::new(self.name(), (line, SharedString::from(path.to_owned())))
+                .text(path.to_owned())
+                .markdown(raw.to_owned())
+                .accessibility_label(path.to_owned()),
         )
     }
 
@@ -183,44 +173,6 @@ impl MarkdownPlugin for Block {
         })
         .into_any_element()
     }
-}
-
-/// A literal, portable relative spelling. Don't unescape it or let a Windows
-/// device name, stream or drive acquire meaning on the session's machine.
-fn video_path(raw: &str) -> Option<&str> {
-    let mut lines = raw.lines();
-    let (Some("```video"), Some(path), Some("```"), None) =
-        (lines.next(), lines.next(), lines.next(), lines.next())
-    else {
-        return None;
-    };
-    if !std::path::Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
-    {
-        return None;
-    }
-    for part in path.split('/') {
-        if part.is_empty()
-            || part.trim() != part
-            || part.ends_with('.')
-            || !part
-                .chars()
-                .all(|c| c.is_alphanumeric() || " ._-()".contains(c))
-        {
-            return None;
-        }
-        let stem = part.split('.').next()?.trim_end().to_ascii_uppercase();
-        if matches!(stem.as_str(), "NUL" | "CON" | "PRN" | "AUX")
-            || stem
-                .strip_prefix("COM")
-                .or_else(|| stem.strip_prefix("LPT"))
-                .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
-        {
-            return None;
-        }
-    }
-    Some(path)
 }
 
 enum State {
@@ -486,40 +438,5 @@ impl Render for Viewer {
             .items_center()
             .child(v_flex().w_full().max_w(rems(24.)).child(body))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::video_path;
-
-    #[test]
-    fn only_literal_relative_mp4_names() {
-        let block = |path: &str| format!("```video\n{path}\n```");
-        let path = "demos/試作 1.MP4";
-        assert_eq!(video_path(&block(path)), Some(path));
-        for bad in [
-            "/tmp/a.mp4",
-            "~/a.mp4",
-            "a/./b.mp4",
-            "../a.mp4",
-            "a//b.mp4",
-            "c:a.mp4",
-            "a\\b.mp4",
-            "x.mp4:s.mp4",
-            "a./b.mp4",
-            "NUL.mp4",
-            "Com¹.txt/a.mp4",
-            "file:///a.mp4",
-            "https://site/a.mp4",
-            "a?x.mp4",
-            "a#x.mp4",
-            "a%2fb.mp4",
-            "a\u{202e}.mp4",
-            "a\nb.mp4",
-            "a.mov",
-        ] {
-            assert_eq!(video_path(&block(bad)), None, "{bad}");
-        }
     }
 }

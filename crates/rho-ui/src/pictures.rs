@@ -448,7 +448,7 @@ async fn read_file(
     executor: &BackgroundExecutor,
 ) -> Load {
     match folders::read_file(host, folder, path, FILE_LIMIT).await {
-        Ok(HostFile::Bytes(bytes)) => preview(bytes, executor).await,
+        Ok(HostFile::Bytes(bytes)) => preview(bytes, path, executor).await,
         Ok(HostFile::TooLarge) => {
             Load::Failed(format!("It's over {} MiB.", FILE_LIMIT >> 20).into())
         }
@@ -499,7 +499,12 @@ async fn fetch(
         })
         .await;
     match decoded {
-        Ok((preview, decoded)) if decoded <= most => (Load::Read(preview), Some(decoded)),
+        Ok((preview, decoded)) if decoded <= most => {
+            // Its address without the query, which holds no name.
+            let address = url.split(['?', '#']).next();
+            let name = address.and_then(percent_decoded).unwrap_or_default();
+            (Load::Read(preview.named(&name)), Some(decoded))
+        }
         Ok(_) => (
             Load::Failed(
                 format!(
@@ -548,12 +553,16 @@ pub(crate) fn frames(bytes: &[u8], most: u64) -> Option<u64> {
     Some(count.max(1))
 }
 
-/// `bytes` read as the image they are, off the UI thread.
-async fn preview(bytes: Vec<u8>, executor: &BackgroundExecutor) -> Load {
+/// `bytes`, of the file at `path`, read as the image they are, off the UI
+/// thread.
+async fn preview(bytes: Vec<u8>, path: &str, executor: &BackgroundExecutor) -> Load {
     executor
         .spawn(async move { ImagePreview::from_file(bytes) })
         .await
-        .map_or_else(|why| Load::Failed(why.into()), Load::Read)
+        .map_or_else(
+            |why| Load::Failed(why.into()),
+            |preview| Load::Read(preview.named(path)),
+        )
 }
 
 impl Web {

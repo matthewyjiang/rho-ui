@@ -238,6 +238,8 @@ pub(crate) struct ImagePreview {
     aspect: f32,
     /// What it is, such as "PNG image, 1920 × 1080".
     label: SharedString,
+    /// What the file it was read from is called, if it was from one.
+    name: Option<SharedString>,
 }
 
 impl ImagePreview {
@@ -267,6 +269,7 @@ impl ImagePreview {
             height,
             aspect,
             label: format!("{} image, {width} × {height}", format.name()).into(),
+            name: None,
         }
     }
 
@@ -294,6 +297,41 @@ impl ImagePreview {
             ));
         }
         Ok(Self::drawn(format, bytes, width, height))
+    }
+
+    /// The preview, of a file called `name`.
+    pub(crate) fn named(self, name: &str) -> Self {
+        Self {
+            name: Some(name.to_owned().into()),
+            ..self
+        }
+    }
+
+    /// What to save it as: what its file is called, ending as an image of
+    /// its kind does unless it ends as one already.
+    pub(crate) fn file_name(&self) -> String {
+        let name = self
+            .name
+            .as_deref()
+            .and_then(|path| path.rsplit('/').next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("image");
+        let extension = match self.image.format() {
+            gpui_kit::ImageFormat::Jpeg => "jpg",
+            gpui_kit::ImageFormat::Gif => "gif",
+            gpui_kit::ImageFormat::Webp => "webp",
+            _ => "png",
+        };
+        let ends = |known: &&str| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case(known))
+        };
+        if ["png", "jpg", "jpeg", "gif", "webp"].iter().any(ends) {
+            name.to_owned()
+        } else {
+            format!("{name}.{extension}")
+        }
     }
 
     /// The image, for GPUI to draw.
@@ -569,6 +607,22 @@ mod tests {
         let pasted = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Jpeg, png(4, 2));
         let image = from_clipboard(&pasted).expect("a PNG is taken");
         assert_eq!(image.format(), ImageFormat::Png);
+    }
+
+    /// A picture is saved as the kind of image it is, whatever the agent
+    /// called its file.
+    #[test]
+    fn a_picture_is_saved_as_an_image() {
+        let picture = ImagePreview::from_file(png(4, 2)).unwrap();
+        assert_eq!(picture.file_name(), "image.png");
+        let cases = [
+            ("out/plot one.PNG", "plot one.PNG"),
+            ("evil.exe", "evil.exe.png"),
+            ("out/", "image.png"),
+        ];
+        for (path, want) in cases {
+            assert_eq!(picture.clone().named(path).file_name(), want, "{path}");
+        }
     }
 
     #[test]

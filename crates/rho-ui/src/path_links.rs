@@ -186,15 +186,15 @@ impl PathLinks {
         &self.place.machine
     }
 
+    /// The whole of `path`, from the session's folder unless absolute.
+    pub(crate) fn absolute(&self, path: &str) -> String {
+        absolute(&self.place.path, path)
+    }
+
     /// `located`, a file a link opens, as its menu offers it: its whole
     /// path, and its path from the root that holds it, if one does.
     pub(crate) fn file_link(&self, located: &Located) -> FileLink {
-        let path = &located.target().path;
-        let absolute = if is_absolute(path) {
-            path.clone()
-        } else {
-            format!("{}/{path}", self.roots[0])
-        };
+        let absolute = self.absolute(&located.target().path);
         let relative = self
             .roots
             .iter()
@@ -468,6 +468,16 @@ fn slashed_root(root: &Path) -> String {
         slashed[..1].make_ascii_uppercase();
     }
     slashed.trim_end_matches('/').to_owned()
+}
+
+/// The whole of `path`, as [`Target::path`] writes it, from `folder` unless
+/// absolute.
+pub(crate) fn absolute(folder: &Path, path: &str) -> String {
+    if is_absolute(path) {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", slashed_root(folder))
+    }
 }
 
 /// What of `file` is under `root`, both as [`slashed_root`] writes them,

@@ -3109,7 +3109,7 @@ impl SessionView {
         let agent_browses = self.browser().is_some_and(|browser| {
             browser.driver == BrowserDriver::Agent && browser.state == BrowserState::Running
         });
-        let runs = if self.machines.read(cx).in_page() {
+        let runs = if keys::in_page(cx) {
             Runs::BehindPage
         } else if self.transcript.links().read(cx).machine().is_local() {
             Runs::Here

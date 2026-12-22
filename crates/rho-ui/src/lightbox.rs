@@ -30,7 +30,8 @@ use self::drawing::{Drawing, Sharp};
 use crate::attachments::ImagePreview;
 use crate::decoded;
 use crate::design::{space, TOOL};
-use crate::keys::main_modifier;
+use crate::download;
+use crate::keys::{in_page, main_modifier};
 
 /// How much of the window the picture's stage takes: 1080 x 576 px in the
 /// default 1200 x 800 window, leaving room for the bar above and the
@@ -414,6 +415,24 @@ impl Lightbox {
                     .tooltip("Full size")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(1., None, cx))),
             )
+            .children(self.download_button(cx))
+    }
+
+    /// Downloads the picture, from a page. A drawing is no file.
+    fn download_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
+        let Picture::Image(image) = &self.picture else {
+            return None;
+        };
+        let image = image.clone();
+        in_page(cx).then(|| {
+            Button::new("lightbox-download")
+                .ghost()
+                .with_size(TOOL)
+                .icon(Icon::new(Lucide::Download))
+                .accessibility_label("Download")
+                .tooltip("Download")
+                .on_click(move |_, window, cx| download::picture(&image, window, cx))
+        })
     }
 }
 
