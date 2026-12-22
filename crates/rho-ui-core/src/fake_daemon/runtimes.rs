@@ -21,7 +21,7 @@
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
 //!   [`DEVIN_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
-//!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
+//!   ([`SessionCapability::ModelSettings`]), the modes it takes, and no
 //!   fast mode or commands. It offers only the model it runs, named by its
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
 //!   Devin runs in Bypass alone, and Antigravity in Plan or Bypass: a
@@ -32,7 +32,9 @@
 //!   `devin` is signed out.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
-//!   says it can't, from one table, so the two cannot disagree.
+//!   says it can't, from one table, so the two cannot disagree. With
+//!   [`RuntimeMethods::ClaudeDelegates`], a session on Claude Code can start
+//!   sessions as well.
 
 use std::path::{Path, PathBuf};
 
@@ -59,6 +61,9 @@ pub enum RuntimeMethods {
     /// each session's engine.
     #[default]
     Listed,
+    /// As rho 3.30: as [`Self::Listed`], and a session on Claude Code can
+    /// start sessions, so it takes what they open with too.
+    ClaudeDelegates,
     /// As rho 3.10 to 3.16: as [`Self::Listed`], but no session can
     /// switch runtime, Rho's loop included ([`BEFORE_SWITCH`]).
     BeforeSwitch,
@@ -67,6 +72,16 @@ pub enum RuntimeMethods {
     /// `rho/session/new` ignores the runtime it names, as an older rho
     /// reads no such field, and opens on rho's own loop.
     Absent,
+}
+
+impl RuntimeMethods {
+    /// Whether a session `engine` runs can do `capability`, which
+    /// [`unavailable`] says it can't, on this daemon.
+    fn adds(self, engine: AgentRuntime, capability: SessionCapability) -> bool {
+        self == Self::ClaudeDelegates
+            && engine == AgentRuntime::ClaudeCli
+            && capability == SessionCapability::Delegation
+    }
 }
 
 /// Whether the fake daemon's machine has agy ([`super::Script::antigravity`]).
@@ -322,8 +337,11 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
 }
 
 /// The permission modes a session on `runtime` takes, strictest first, as
-/// rho 3.27 lists them.
-fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
+/// rho 3.27 lists them: Devin's Bypass alone, as it asks no permission;
+/// Antigravity's Plan or Bypass, as rho can't put a person in front of its
+/// requests; and none of Claude Code's that let it act unasked, as rho
+/// can't fence those.
+pub(super) fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
     use PermissionMode::{AllowEdits, Auto, Bypass, Plan, Supervised};
     match runtime {
         AgentRuntime::ClaudeCli => vec![Plan, Supervised, Bypass],
@@ -523,6 +541,13 @@ pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> Op
     let mut capabilities = capabilities(engine);
     match runtimes {
         RuntimeMethods::Listed => {}
+        RuntimeMethods::ClaudeDelegates => {
+            for status in &mut capabilities {
+                if runtimes.adds(engine, status.capability) {
+                    status.unavailable = None;
+                }
+            }
+        }
         RuntimeMethods::BeforeSwitch => {
             for status in &mut capabilities {
                 if status.capability == SessionCapability::SwitchRuntime {
@@ -602,7 +627,7 @@ pub(super) fn fails_at_once(
 
 /// The options of a session on an agent's runtime, as rho reports one: its
 /// runtime's models, signed in as their provider, the reasoning it runs at
-/// alone, rho's permission modes, and no fast mode or commands.
+/// alone, the permission modes it [`takes`], and no fast mode or commands.
 pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
     SessionOptions {
         model: ModelOptions {
@@ -620,27 +645,10 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
         fast_mode: None,
         permission_mode: PermissionModeOptions {
             current: settings.mode,
-            available: agent_modes(settings.engine),
+            available: takes(settings.engine),
         },
         commands: Vec::new(),
         added_dirs: settings.added_dirs.clone(),
-    }
-}
-
-/// The permission modes a session `engine`, an agent's, runs in: Devin's
-/// Bypass alone, as it asks no permission; Antigravity's Plan or Bypass, as
-/// rho can't put a person in front of its requests; else rho's stricter
-/// ones.
-pub(super) fn agent_modes(engine: AgentRuntime) -> Vec<PermissionMode> {
-    match engine {
-        AgentRuntime::Devin => vec![PermissionMode::Bypass],
-        AgentRuntime::Antigravity => vec![PermissionMode::Plan, PermissionMode::Bypass],
-        _ => vec![
-            PermissionMode::Auto,
-            PermissionMode::Plan,
-            PermissionMode::AllowEdits,
-            PermissionMode::Supervised,
-        ],
     }
 }
 
@@ -838,7 +846,10 @@ impl State {
         let Some(engine) = self.sessions.get(id.as_str()).map(FakeSession::engine) else {
             return Ok(());
         };
-        change_needs(engine, change).map_or(Ok(()), |needs| require(engine, needs))
+        match change_needs(engine, change) {
+            Some(needs) if !self.runtimes.adds(engine, needs) => require(engine, needs),
+            _ => Ok(()),
+        }
     }
 }
 
