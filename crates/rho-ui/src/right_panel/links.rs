@@ -10,7 +10,8 @@ use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, WeakEntity, Windo
 use super::RightPanel;
 use crate::{link_menu, machines::SessionKey, session_view::SessionView};
 
-/// Opens the links in a tab of `session`, through the session's view.
+/// A tab's way to the view of its `session`: opens links and files' menus
+/// as a message there does.
 #[derive(Clone)]
 pub(super) struct TabLinks {
     panel: WeakEntity<RightPanel>,

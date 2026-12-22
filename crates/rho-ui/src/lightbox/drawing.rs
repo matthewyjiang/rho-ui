@@ -15,11 +15,11 @@ use super::Lightbox;
 struct Limits {
     /// Its longest side.
     side: f32,
-    /// All of it.
+    /// Its area.
     pixels: f32,
 }
 
-/// The pixels take 64 MiB. GPUI draws an SVG no longer than this (its
+/// The pixels take 64 MiB. GPUI draws an SVG no longer than `side` (its
 /// `rasterize_tree`'s `MAX_SIZE`), and desktop GPUs take a texture as
 /// long. In a debug build a chart of seven boxes took 0.4 s to draw with
 /// this many pixels, and 3 ms at 1080 × 60. Past either, the picture is

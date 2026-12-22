@@ -162,6 +162,7 @@ fn category(source: Source, mut parts: Vec<(String, u64)>) -> Category {
 /// says which daemon to read and when.
 pub(super) struct ContextSurface {
     reads: ReportRead<Reports>,
+    /// Finds the session's view, which says whether a turn runs.
     links: TabLinks,
     /// The session's machine, whose rho may be too old for the reports.
     machine: MachineId,

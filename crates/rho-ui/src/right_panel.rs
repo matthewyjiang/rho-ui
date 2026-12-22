@@ -1222,7 +1222,6 @@ impl RightPanel {
             }
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
-                let links = TabLinks::new(cx.weak_entity(), session.clone());
                 let sidebar = self.sidebar.clone();
                 let view = cx.new(|cx| {
                     PullRequestSurface::new(prs, workspaces, sidebar, session, links, cx)
@@ -1293,7 +1292,6 @@ impl RightPanel {
                 self.agents_tab(session, kind.unwrap_or(Kind::Session), cx)
             }
             Surface::Brief => {
-                let links = TabLinks::new(cx.weak_entity(), session.clone());
                 Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)))
             }
         }
