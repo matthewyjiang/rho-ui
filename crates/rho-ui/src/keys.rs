@@ -4,7 +4,8 @@
 
 use gpui_kit::{
     component::{input::Paste, notification::Notification},
-    App, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
+    App, FocusHandle, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
+    Window,
 };
 
 /// Whether shortcuts take Cmd, as on a Mac and on an iPad's or iPhone's
@@ -26,8 +27,19 @@ pub(crate) fn main_modifier(modifiers: Modifiers, cx: &App) -> bool {
     }
 }
 
+/// Makes a headless test's app a page: only GPUI's other test context can
+/// set the platform.
+#[cfg(test)]
+pub(crate) struct AsPage;
+#[cfg(test)]
+impl gpui_kit::Global for AsPage {}
+
 /// Whether the app runs in a browser, as rho-ui's web build does.
 pub(crate) fn in_page(cx: &App) -> bool {
+    #[cfg(test)]
+    if cx.has_global::<AsPage>() {
+        return true;
+    }
     cx.platform_info().target == PlatformTarget::Web
 }
 
@@ -57,6 +69,42 @@ fn in_app_window() -> bool {
 #[cfg(not(target_family = "wasm"))]
 fn in_app_window() -> bool {
     false
+}
+
+/// Whether a text field given the keyboard now would raise one on the
+/// screen, over half of a phone's: in a page, after a tap, on a device used
+/// with fingers. A tap on a field asks for that; any other doesn't.
+pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
+    in_page(cx) && window.last_input_was_touch() && by_finger()
+}
+
+/// Whether the device is mostly used with fingers, as a laptop with a touch
+/// screen isn't: GPUI's web platform raises a keyboard only then.
+#[cfg(target_family = "wasm")]
+fn by_finger() -> bool {
+    web_sys::window()
+        .and_then(|window| window.match_media("(pointer: coarse)").ok()?)
+        .is_some_and(|coarse| coarse.matches())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn by_finger() -> bool {
+    true
+}
+
+/// What to give the keyboard, for what the user may type next: `field`, or
+/// the `view` it is in, where the field [`raises_keyboard`].
+pub(crate) fn field_or_view(
+    field: FocusHandle,
+    view: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> FocusHandle {
+    if raises_keyboard(window, cx) {
+        view.clone()
+    } else {
+        field
+    }
 }
 
 /// In a page, leaves the paste key in text fields to the browser, over
@@ -277,6 +325,42 @@ mod tests {
                     let done = does(keys, context, cx);
                     assert_eq!(done, actions[computer], "{keys} in {context} on {os:?}");
                 }
+            });
+        }
+    }
+
+    /// Only a tap in a page keeps the keyboard out of a field: a key, a
+    /// mouse, and a tap on the desktop's touch screen put it there.
+    #[test]
+    fn a_tap_in_a_page_leaves_the_field_alone() {
+        use gpui_kit::{Empty, InputEvent as _, KeyDownEvent, MouseMoveEvent, TouchEvent};
+        let touch = || TouchEvent::default().to_platform_input();
+        let mouse = || MouseMoveEvent::default().to_platform_input();
+        let press = || {
+            KeyDownEvent {
+                keystroke: key("tab"),
+                is_held: false,
+                prefer_character_input: false,
+            }
+            .to_platform_input()
+        };
+        let (web, native) = (PlatformTarget::Web, PlatformTarget::Native);
+        for (target, input, in_field) in [
+            (web, touch(), false),
+            (web, mouse(), true),
+            (web, press(), true),
+            (native, touch(), true),
+        ] {
+            let mut cx = page_on(OperatingSystem::Ios);
+            let os = OperatingSystem::Ios;
+            cx.set_platform_info(PlatformInfo { os, target });
+            let case = format!("{input:?} on {target:?}");
+            let (_, cx) = cx.add_window_view(|_, _| Empty);
+            cx.update(|window, cx| {
+                window.dispatch_event(input, cx);
+                let (field, view) = (cx.focus_handle(), cx.focus_handle());
+                let to = field_or_view(field.clone(), &view, window, cx);
+                assert!(to == if in_field { field } else { view }, "{case}");
             });
         }
     }

@@ -57,10 +57,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    div, relative, rems, AnyElement, App, AppContext as _, Autocapitalize, Context, Entity,
+    EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Task, Window,
+    StyleRefinement, Styled as _, Subscription, Task, TextInputAction, Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions,
@@ -70,6 +70,7 @@ use rho_ui_core::{
 use crate::{
     design::{problem_line, space, Pill as _, TOOL},
     in_view::InView,
+    keys,
     path_links::PathLinks,
     sign_in,
     workspaces::tilde,
@@ -216,7 +217,7 @@ impl InputCard {
         let body = match request.form() {
             Form::Choices { choices, text } => {
                 let text = text.as_ref().map(|text| {
-                    let state = cx.new(|cx| InputState::new(window, cx).placeholder(text.hint));
+                    let state = cx.new(|cx| own_text(text.hint, window, cx));
                     subscriptions.push(cx.subscribe_in(
                         &state,
                         window,
@@ -359,8 +360,13 @@ impl InputCard {
 
     /// Moves the keyboard into the card: to the current question, or its
     /// choice the agent marked, or a secret's box, or else the card itself,
-    /// from which Tab goes to the first answer.
+    /// from which Tab goes to the first answer, and which has it after a tap
+    /// in a page ([`keys::raises_keyboard`]).
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        if keys::raises_keyboard(window, cx) {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
         let state = match &self.body {
             Body::Questions {
                 state,
@@ -994,6 +1000,19 @@ fn folder(request: &InputRequest, home: Option<&Path>) -> Option<SharedString> {
     Some(tilde(folder, home).into())
 }
 
+/// The box for the user's own words in place of a choice, which Enter sends.
+fn own_text(
+    hint: &'static str,
+    window: &mut Window,
+    cx: &mut Context<'_, InputState>,
+) -> InputState {
+    InputState::new(window, cx)
+        .placeholder(hint)
+        .autocorrect(true)
+        .autocapitalize(Autocapitalize::Sentences)
+        .input_action(TextInputAction::Send)
+}
+
 /// The Markdown the user reads to answer `request`: why the agent asks, or
 /// the plan to approve.
 fn prose(request: &InputRequest) -> Option<&str> {
@@ -1371,7 +1390,9 @@ fn item(question: &Question, window: &mut Window, cx: &mut App) -> Questionnaire
         let picked = picked.and_then(|suggestion| suggestion.own.clone());
         let marked = marked.and_then(|suggestion| suggestion.own.as_deref());
         let state = cx.new(|cx| {
-            let state = InputState::new(window, cx);
+            let state = InputState::new(window, cx)
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences);
             match (picked, marked) {
                 (Some(own), _) => state.placeholder(placeholder).default_value(own),
                 (None, Some(own)) => state.placeholder(format!("Suggested: {own}")),
