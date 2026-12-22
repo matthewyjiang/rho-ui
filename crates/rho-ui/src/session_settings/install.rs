@@ -5,10 +5,11 @@
 //!
 //! An install is the machine's, not one picker's, so every picker on a
 //! connection shows the same one, as does the machine's first-run setup
-//! ([`crate::onboarding`]), which can start it too. Its end alone doesn't say that sessions
-//! can run there: the runtimes are listed again, and the pickers take that
-//! list as the install ends. One whose connection drops goes on in the
-//! daemon: the next connection starts from what its own list says.
+//! ([`crate::onboarding`]), which can start it too. Its end alone doesn't
+//! say that sessions can run there: the runtimes are listed again, and the
+//! pickers take that list as the install ends. One whose connection drops
+//! goes on in the daemon: the next connection starts from what its own list
+//! says.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{

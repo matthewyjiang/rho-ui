@@ -12,7 +12,7 @@ Agents sign in themselves; until then turns fail. In a terminal on that machine:
 
 ```bash
 claude-agent-acp --cli auth login
-# If you installed it from the model picker:
+# If you installed it from Rho UI:
 ~/.rho/runtimes/claude-agent-acp/bin/claude-agent-acp --cli auth login
 rho login antigravity
 rho login devin

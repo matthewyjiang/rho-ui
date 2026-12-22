@@ -2,6 +2,7 @@
 //! which its daemon can install (`session_settings/install.rs`,
 //! `fake_daemon/runtimes.rs`).
 
+use gpui_kit::{point, ScrollDelta};
 use rho_ui_core::fake_daemon::{Answers, FakeInstall};
 use rho_ui_core::Runtime;
 
@@ -103,15 +104,22 @@ fn a_failed_install_can_be_tried_again_from_the_setup() {
     });
 
     scale_window(&mut ui, 175, (720., 480.));
+    ui.wait_until("the row to pick", |window, _, _| is_visible(window, CLAUDE));
     ui.shot("failed-scaled");
+    let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    ui.act(|window, cx| window.scroll(CLAUDE, down, cx));
+    ui.wait_until("the button", |window, _, _| {
+        is_usable(window, "onboarding-continue")
+    });
+    ui.shot("failed-scaled-end");
     ui.fake().lose_claude_code(FakeInstall::WithoutNode);
     next(&mut ui);
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.wait_until("Claude Code ruled out", |window, _, _| {
         is_visible(window, CLAUDE)
             && !is_usable(window, "onboarding-agent-claude-code-radio")
             && !is_usable(window, "onboarding-continue")
     });
-    scale_window(&mut ui, 100, (1200., 800.));
     shots(&mut ui, "without-node");
 }
 

@@ -1,7 +1,8 @@
 //! The onboarding's screens: one per [`Step`], large type on an empty
 //! page, a Back at the top left where the step has one, and the journey's
 //! progress dots at the bottom. A step's list scrolls in what the window
-//! leaves it, between the title and the step's buttons. They draw the
+//! leaves it, between the title and the step's buttons; in a window too
+//! short for that, the provider step scrolls whole. They draw the
 //! step and send the user's events to [`Onboarding`]; they decide nothing.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -43,12 +44,17 @@ use crate::sign_in::{browser_elsewhere, prompt_details};
 /// The column every step's content sits in.
 const COLUMN: gpui_kit::Rems = gpui_kit::Rems(28.);
 
+/// The window height under which the provider step scrolls whole: its title,
+/// machine chip, buttons and dots take about 22rem, and a row 4rem.
+const SHORT: gpui_kit::Rems = gpui_kit::Rems(26.);
+
 /// `machine`'s onboarding, filling its parent; nothing once it has none.
 /// `chip` names a remote machine above the step.
 pub(crate) fn render(
     onboarding: &Entity<Onboarding>,
     machine: &MachineId,
     chip: Option<SharedString>,
+    window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
     let state = onboarding.read(cx);
@@ -61,6 +67,8 @@ pub(crate) fn render(
     };
     let back = state.moves(machine, &Event::Back, cx);
     let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
+    let short = matches!(step, Step::Provider { .. })
+        && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
@@ -76,6 +84,22 @@ pub(crate) fn render(
             save,
         } => ui.models(scope, picked.as_ref(), save, cx),
         Step::Ready { model } => ui.ready(model, cx),
+    };
+    let column = v_flex()
+        .w_full()
+        .max_w(COLUMN)
+        .min_h_0()
+        .gap(rems(1.25))
+        .when(centered, gpui_kit::Styled::items_center)
+        .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
+        .child(body);
+    let column = if short {
+        column
+            .overflow_y_scrollbar()
+            .id(SharedString::from(format!("onboarding-short-{machine}")))
+            .into_any_element()
+    } else {
+        column.into_any_element()
     };
     let theme = cx.theme();
     Some(
@@ -93,18 +117,11 @@ pub(crate) fn render(
                     .min_h_0()
                     .items_center()
                     .when(centered, gpui_kit::Styled::justify_center)
-                    .when(!centered, |this| this.pt(rems(6.)))
+                    .when(!centered, |this| {
+                        this.pt(rems(if short { 3.5 } else { 6. }))
+                    })
                     .px(rems(2.))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(COLUMN)
-                            .min_h_0()
-                            .gap(rems(1.25))
-                            .when(centered, gpui_kit::Styled::items_center)
-                            .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
-                            .child(body),
-                    ),
+                    .child(column),
             )
             .child(
                 h_flex()
@@ -790,16 +807,17 @@ fn install_failed(agent: &Agent, cx: &App) -> Option<AnyElement> {
 /// has room for.
 fn installer_output(output: SharedString, window: &Window, cx: &App) -> impl IntoElement {
     let room = window.viewport_size();
+    let tallest = rems(14.)
+        .to_pixels(window.rem_size())
+        .min(room.height * 0.5);
     div()
         .id("onboarding-install-printed")
         .test_support()
         .w(COLUMN)
         .max_w(room.width * 0.85)
-        .h(rems(14.))
-        .max_h(room.height * 0.5)
         .font_family(cx.theme().mono_font_family.clone())
         .text_xs()
-        .child(v_flex().size_full().child(output).overflow_y_scrollbar())
+        .child(v_flex().max_h(tallest).child(output).overflow_y_scrollbar())
 }
 
 /// A spinner and what is under way.
