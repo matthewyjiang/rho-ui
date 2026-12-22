@@ -116,7 +116,7 @@ impl ClaudeCode {
 pub(super) enum ClaudeAdapter {
     /// Where every PATH finds it.
     Found,
-    /// In this folder alone; a daemon that can't install it lists it.
+    /// In this folder alone, on a daemon that serves no install.
     In(PathBuf),
     /// Nowhere, on a daemon that installs it as this says.
     Missing(FakeInstall),

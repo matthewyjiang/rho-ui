@@ -485,6 +485,14 @@ impl DraftView {
         self.focus_handle.clone()
     }
 
+    /// The open session's settings.
+    pub(crate) fn settings(&self) -> Option<&Entity<SessionSettings>> {
+        match &self.state {
+            SessionState::Open { settings, .. } => Some(settings),
+            _ => None,
+        }
+    }
+
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
     }

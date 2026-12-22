@@ -3333,6 +3333,24 @@ impl RhoApp {
         window.focus(&handle, cx);
     }
 
+    /// Hands on the keyboard once what had it left the screen: to the
+    /// settings panel's search while that panel is open, as when its list
+    /// scrolled the button away, where Escape closes the panel rather than
+    /// stops the turn; else to the pane.
+    fn focus_left_screen(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let settings = match &self.pane {
+            Pane::Draft(view) => view.read(cx).settings().cloned(),
+            Pane::Session(view) => Some(view.read(cx).settings().clone()),
+            Pane::Empty => None,
+        };
+        let kept = settings.is_some_and(|settings| {
+            settings.update(cx, |settings, cx| settings.keep_keyboard(window, cx))
+        });
+        if !kept {
+            self.focus_pane_view(window, cx);
+        }
+    }
+
     /// Puts the keyboard on the main pane's view but in none of its fields,
     /// so the app's shortcuts work and what is typed reaches nothing,
     /// unless a dialog is open.
@@ -3875,7 +3893,7 @@ impl RhoApp {
             // or switches away from hands the composer the keyboard
             // itself (`toggle_panel`, `toggle_sidebar`, the panel's
             // tabs).
-            cx.on_focus_lost(window, |this, window, cx| this.focus_pane_view(window, cx)),
+            cx.on_focus_lost(window, Self::focus_left_screen),
         ]
     }
 

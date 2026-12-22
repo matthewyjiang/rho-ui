@@ -68,7 +68,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
     Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+    ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
@@ -970,6 +971,16 @@ impl SessionSettings {
         if let Some(picker) = &self.models {
             picker.list.update(cx, |list, cx| list.focus(window, cx));
         }
+    }
+
+    /// Hands the search the keyboard while the panel is open; `false` if it
+    /// isn't.
+    pub(crate) fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let open = self.open && self.models.is_some();
+        if open {
+            self.focus_search(window, cx);
+        }
+        open
     }
 
     /// Takes a key typed on another control of the panel: one that types
@@ -1907,35 +1918,43 @@ fn set_catalog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let selected = list.read(cx).selected_index();
-    let installs = selected.and_then(|ix| list.read(cx).delegate().install_at(ix));
-    let on_button = list.read(cx).delegate().install_focused(window, cx);
+    let shown = list.read(cx);
+    let before = shown.delegate().install_row();
+    let selected = before.is_some() && shown.selected_index() == before;
+    let on_button = shown.delegate().install_focused(window, cx);
     let changed = list.update(cx, |list, cx| {
         list.delegate_mut().set_catalog(catalog, window, cx)
     });
-    let kept = !(changed && on_button)
-        || list.update(cx, |list, cx| {
-            list.delegate().keep_install_focus(window, cx)
-        });
-    if !kept {
-        select_checked(list, window, cx);
-        list.update(cx, |list, cx| list.focus(window, cx));
+    if !changed {
         return;
     }
-    if let Some(runtime) = installs.filter(|_| changed) {
-        let row = list.read(cx).delegate().install_row(runtime);
-        if row.is_some() {
-            list.update(cx, |list, cx| {
-                list.set_selected_index(row, window, cx);
-                cx.notify();
-            });
-        } else {
+    if selected || on_button {
+        let Some(row) = list.read(cx).delegate().install_row() else {
             select_checked(list, window, cx);
+            if on_button {
+                list.update(cx, |list, cx| list.focus(window, cx));
+            }
+            return;
+        };
+        list.update(cx, |list, cx| {
+            if on_button {
+                list.delegate().keep_install_focus(window, cx);
+            }
+            // Why it failed goes in over the row, and may push it out.
+            if before != Some(row) {
+                list.scroll_to_item(row, ScrollStrategy::Nearest, window, cx);
+            }
+            if selected {
+                list.set_selected_index(Some(row), window, cx);
+                cx.notify();
+            }
+        });
+        if selected {
+            return;
         }
-        return;
     }
     let delegate = list.read(cx).delegate();
-    if changed && (delegate.query.is_empty() || delegate.checked_row().is_some()) {
+    if delegate.query.is_empty() || delegate.checked_row().is_some() {
         select_checked(list, window, cx);
     }
 }

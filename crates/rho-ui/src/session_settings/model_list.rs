@@ -1294,7 +1294,8 @@ pub(super) struct ModelList {
     /// rho's providers in the order their groups show, while no search is
     /// on: where a drag can put a group.
     providers: Vec<SharedString>,
-    /// The keyboard's places in the row that installs a runtime's program.
+    /// The keyboard's places in the row that installs a runtime's program:
+    /// one, as rho offers to install only Claude Code's.
     install_focus: InstallFocus,
     install_output: Output,
 }
@@ -1445,12 +1446,10 @@ impl ModelList {
         }
     }
 
-    /// Where the row that installs `runtime`'s program is, if it shows.
-    pub(super) fn install_row(&self, runtime: Runtime) -> Option<IndexPath> {
+    /// Where the row that installs a runtime's program is, if it shows.
+    pub(super) fn install_row(&self) -> Option<IndexPath> {
         self.shown.iter().enumerate().find_map(|(section, rows)| {
-            let row = rows
-                .iter()
-                .position(|row| matches!(row, Row::Install(offer) if offer.runtime == runtime))?;
+            let row = (rows.iter()).position(|row| matches!(row, Row::Install(_)))?;
             Some(IndexPath::default().section(section).row(row))
         })
     }
@@ -1461,16 +1460,14 @@ impl ModelList {
     }
 
     /// Keeps the keyboard, which was on a button of the row that installs,
-    /// on one the row still has; `false` if the row is gone.
-    pub(super) fn keep_install_focus(&self, window: &mut Window, cx: &mut App) -> bool {
-        let offer = self.shown.iter().flatten().find_map(|row| match row {
-            Row::Install(offer) => Some(offer),
-            _ => None,
+    /// on one the row still has: only a failure shows more than the first.
+    pub(super) fn keep_install_focus(&self, window: &mut Window, cx: &mut App) {
+        let failed = self.shown.iter().flatten().any(|row| {
+            matches!(row, Row::Install(offer) if matches!(offer.attempt, Some(Attempt::Failed(_))))
         });
-        if offer.is_some_and(|offer| !matches!(offer.attempt, Some(Attempt::Failed(_)))) {
+        if !failed {
             self.install_focus.start.focus(window, cx);
         }
-        offer.is_some()
     }
 
     /// Has the session's daemon install `runtime`'s program.

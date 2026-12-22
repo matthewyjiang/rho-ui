@@ -39,6 +39,13 @@ npm error It is likely you do not have the permissions to access this file as th
 npm error
 npm error A complete log of this run can be found in: /home/ada/.npm/_logs/2026-12-21T23_41_07_482Z-debug-0.log";
 
+/// Why rho 3.28 can't install on a machine without npm.
+const NO_NPM: &str = "could not install Claude Code's adapter: Node.js must be installed on this \
+    machine first: npm was not found on the PATH your login shell sets. If it is installed, add it \
+    to that PATH in the file a login shell reads (zsh: ~/.zprofile; bash: the first of \
+    ~/.bash_profile, ~/.bash_login and ~/.profile that exists): rho does not see what only \
+    interactive shells set up, as nvm does in ~/.zshrc or ~/.bashrc";
+
 /// The app on a daemon whose machine lacks the adapter, which `install`
 /// says comes of installing.
 fn without_adapter(name: &'static str, install: FakeInstall) -> Harness {
@@ -219,6 +226,33 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     });
     shoot_sizes(&mut ui, "failed-details");
 
+    // Reading on scrolls the button out, and Escape is the panel's still.
+    tab_to(&mut ui, "runtime-install-output-claude-code");
+    for _ in 0..30 {
+        ui.act(|window, cx| {
+            if is_visible(window, INSTALL) {
+                window.press("down", cx);
+            }
+        });
+        ui.frame();
+    }
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, INSTALL), "the row scrolled out");
+        window.press("escape", cx);
+    });
+    ui.wait_until("the panel closed", |window, _, _| {
+        !is_visible(window, "config-panel-content")
+    });
+    ui.click("config-panel");
+    for _ in 0..30 {
+        ui.act(|window, cx| {
+            if !is_visible(window, INSTALL) {
+                window.press("up", cx);
+            }
+        });
+        ui.frame();
+    }
+
     // The keyboard stays in the row as the button it was on goes.
     tab_to(&mut ui, "runtime-install-output-claude-code");
     ui.fake().hold(Answers::RuntimeInstalls);
@@ -259,6 +293,28 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
         is_visible(window, OPUS) && !is_visible(window, "model-claude-code/sonnet")
     });
     assert_eq!(model(&mut ui), before);
+}
+
+/// Why an install failed takes rows over the button that tries again: it
+/// stays in view, with the keyboard, in a list too short for both.
+#[test]
+fn a_long_reason_leaves_try_again_in_reach() {
+    let mut ui = without_adapter(
+        "runtime-install-no-npm",
+        FakeInstall::Fails(NO_NPM.to_owned()),
+    );
+    open_session(&mut ui);
+    scale_window(&mut ui, 100, (720., 480.));
+    search_claude(&mut ui);
+    ui.wait_until("Install", |window, _, _| is_usable(window, INSTALL));
+    ui.act(|window, cx| window.press("down", cx));
+    tab_to(&mut ui, INSTALL);
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("Try again, with the keyboard", |window, _, _| {
+        window.find(INSTALL).label() == Some("Try to install Claude Code again")
+            && window.find(INSTALL).focused() == Some(true)
+    });
+    ui.shot("in-reach");
 }
 
 /// Where the daemon can't make Claude Code run, the section says why and
