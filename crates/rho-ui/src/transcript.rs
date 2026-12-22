@@ -30,6 +30,7 @@ pub(crate) mod moves;
 mod older;
 mod outputs;
 mod scroll;
+mod turn_rail;
 pub(crate) mod streaming;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
@@ -40,6 +41,7 @@ mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
+pub(crate) use turn_rail::RailSource;
 pub(crate) use viewport::Viewport;
 
 use std::{
@@ -390,6 +392,7 @@ struct Markdown {
 pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
     scroll: Scroll,
+    turn_rail: turn_rail::TurnRail,
     /// The keyboard's place in what folds.
     keys: Keys,
     timeline: Timeline,
@@ -507,6 +510,7 @@ impl Transcript {
             sessions: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,
+            turn_rail: turn_rail::TurnRail::default(),
             scroller,
             timeline: Timeline::default(),
             release: None,

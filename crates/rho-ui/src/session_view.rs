@@ -152,7 +152,8 @@ use crate::{
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
+        Linked, LinkedPr, ModelLabels, MoveHandler, RailSource, ReplyText, RetryHandler,
+        Transcript, Viewport,
     },
     usage::UsageRing,
     web_link,
@@ -3423,6 +3424,7 @@ impl SessionView {
         .with_jump_button_style(design::floating_button(cx))
         .size_full();
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             // A subagent's session has no composer to quote into.
@@ -3468,7 +3470,34 @@ impl SessionView {
                     cx,
                 ),
             )
+            .children(self.render_turn_rail(cx))
             .into_any_element()
+    }
+
+    /// PROTOTYPE. The rail of the session's turns, over the transcript.
+    fn render_turn_rail(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
+        let shown = self.history_shown();
+        let tree = match &shown {
+            HistoryShown::Read { tree, .. } => Some(tree),
+            _ => None,
+        };
+        let view = cx.entity().downgrade();
+        self.transcript.render_turn_rail(RailSource {
+            tree,
+            entries: self.loading.drawn(&self.session).unwrap_or_default(),
+            older: self.session.earlier().is_some(),
+            seeking: self.is_seeking(),
+            seek: Rc::new(move |id: &str, window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    let like = (this.session.entries().iter())
+                        .find(|entry| matches!(entry, Entry::User(_)));
+                    if let Some(like) = like {
+                        let turn = Viewport::at_message(id.to_owned(), like);
+                        let _ = this.seek_landing(turn, window, cx);
+                    }
+                });
+            }),
+        })
     }
 
     /// Says so while no connection follows the session: what it shows

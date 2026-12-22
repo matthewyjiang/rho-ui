@@ -71,6 +71,22 @@ fn entry_id(entry: &Entry) -> Option<&str> {
     }
 }
 
+impl Viewport {
+    /// The user message `id` at the top, loaded or not; `like` is any other
+    /// user message.
+    pub(crate) fn at_message(id: String, like: &Entry) -> Self {
+        Self::Reading(Anchor {
+            entry: EntryAnchor::Identified {
+                kind: mem::discriminant(like),
+                id,
+            },
+            occurrence: 0,
+            part: 0,
+            offset: Pixels::ZERO,
+        })
+    }
+}
+
 impl Transcript {
     /// Where the transcript is scrolled now, over `entries` as drawn.
     pub(crate) fn viewport(&self, entries: &[Entry], cx: &App) -> Viewport {

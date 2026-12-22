@@ -182,6 +182,7 @@ mod title_bar;
 mod tool_steps;
 mod transcript_keys;
 mod turn_endings;
+mod turn_rail;
 mod unsent;
 mod updates;
 mod uploads;

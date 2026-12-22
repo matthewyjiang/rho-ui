@@ -2,7 +2,11 @@
 //! scroller goes only to a place in an item, so [`Scroll`] notes where the
 //! items on screen are drawn, and finds the place that far away.
 
-use std::{cell::Cell, cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, Ref, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 use gpui_kit::component::{message_scroller::MessageScrollerState, ElementExt as _};
 use gpui_kit::{
@@ -89,6 +93,37 @@ impl Scroll {
     pub(super) fn to_item(&self, item: usize, cx: &mut App) {
         self.scroller
             .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
+    }
+
+    /// Where the scroller shows its items, and where it drew those on screen.
+    pub(super) fn drawn(&self) -> (Bounds<Pixels>, Ref<'_, BTreeMap<usize, Bounds<Pixels>>>) {
+        (self.view.get(), self.drawn.borrow())
+    }
+
+    /// The place at the view's top, and whether the view follows the end.
+    pub(super) fn top(&self, cx: &App) -> (ListOffset, bool) {
+        let scroller = self.scroller.read(cx);
+        (scroller.logical_scroll_top(), scroller.is_following_tail())
+    }
+
+    /// Scrolls item `item`'s top to `below` under the view's top, or above
+    /// it if that is negative.
+    pub(super) fn place(&self, item: usize, below: Pixels, cx: &mut App) {
+        let place = match item.checked_sub(1) {
+            Some(before) if below > Pixels::ZERO => {
+                self.above.set(Some((before, below)));
+                ListOffset {
+                    item_ix: before,
+                    offset_in_item: Pixels::ZERO,
+                }
+            }
+            _ => ListOffset {
+                item_ix: item,
+                offset_in_item: (-below).max(Pixels::ZERO),
+            },
+        };
+        self.scroller
+            .update(cx, |scroller, cx| scroller.scroll_to_offset(place, cx));
     }
 
     /// Scrolls `distance` down, or up if it is negative. The list keeps
