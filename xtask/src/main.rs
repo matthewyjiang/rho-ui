@@ -342,9 +342,10 @@ fn clippy_web() -> Result<()> {
     .env("CLIPPY_CONF_DIR", config))
 }
 
-/// std's calls that compile for a browser and panic there, which stops the
-/// whole page. They are only banned for the web build: elsewhere they work,
-/// and `web_time`, which has the clocks that don't panic, is std's own.
+/// The std calls rho-ui might make that compile for a browser but panic
+/// there, which freezes the page; ones that only return an error are left
+/// out. They are only banned for the web build: elsewhere they work, and
+/// `web_time`, which has the clocks that don't panic, is std's own.
 const BROWSER_PANICS: &str = r#"
     { path = "std::time::Instant::now", reason = "panics in a browser: use web_time::Instant" },
     { path = "std::time::SystemTime::now", reason = "panics in a browser: use web_time::SystemTime" },
