@@ -49,8 +49,9 @@ const SCHEMA: &str = "
         path BLOB NOT NULL,
         PRIMARY KEY (machine, path)
     ) STRICT, WITHOUT ROWID;
-    -- The last settings sync to each machine, as JSON, kept so Revert can
-    -- put back what it overwrote; see crate::settings_sync.
+    -- The last settings sync to each computer, which `machine` names, as
+    -- JSON, kept so Revert can put back what it overwrote; see
+    -- crate::settings_sync.
     CREATE TABLE sync_snapshots (
         machine TEXT PRIMARY KEY,
         snapshot TEXT NOT NULL
