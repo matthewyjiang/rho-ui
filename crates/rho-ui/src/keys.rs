@@ -119,6 +119,7 @@ pub(crate) fn loses_key_up(keystroke: &Keystroke, cx: &App) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::input::Paste;
     use gpui_kit::{Action, KeyContext, PlatformInfo, TestAppContext, TestDispatcher};
 
     use super::*;
@@ -220,6 +221,7 @@ mod tests {
         page_on(OperatingSystem::Mac).update(|cx| {
             assert_eq!(shown(&crate::SearchSessions, cx).as_deref(), Some("⇧⌘F"));
             assert_eq!(shown(&crate::ToggleRightPanel, cx).as_deref(), Some("⌥⌘B"));
+            assert_eq!(shown(&Paste, cx).as_deref(), Some("⌘V"));
             assert_eq!(shown(&crate::NewSession, cx), None);
         });
     }
