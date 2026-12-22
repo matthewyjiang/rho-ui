@@ -134,6 +134,11 @@ impl Child {
         self.is_delegated() || kind != Kind::Lead
     }
 
+    /// Whether it runs as `agent`, whatever runtime runs it.
+    pub(crate) fn runs(&self, agent: &str) -> bool {
+        self.agent.as_deref() == Some(agent)
+    }
+
     /// The agent its row names, running on `runtime`: a subagent's
     /// definition, such as `explorer`, or a started session's, such as
     /// `orchestrator`. A started session that runs as its runtime's own

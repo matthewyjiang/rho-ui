@@ -14,8 +14,8 @@
 //!
 //! The same list picks the model of the sessions a session starts
 //! ([`Target::Started`]): `Default`, which leaves them on the config's
-//! model, then the models the session offers, which the daemon takes for
-//! them.
+//! model, then rho's models, whatever runs the session, then those of the
+//! other runtimes the daemon takes for them.
 //!
 //! Every row keeps two lanes: a glyph slot as wide as the search field's
 //! icon, at its edge, and the text after it, where the search field's text
@@ -354,7 +354,11 @@ impl Catalog {
             Section {
                 heading: Some(Heading {
                     runtime: Runtime::Rho,
-                    state: HeadingState::Open,
+                    // A session on another runtime has them with the list.
+                    state: match self.runtimes {
+                        Listing::Loading if rho_models.is_empty() => HeadingState::Loading,
+                        _ => HeadingState::Open,
+                    },
                 }),
                 rows: Vec::new(),
                 groups: by_provider(rho_models, &self.providers, rho),

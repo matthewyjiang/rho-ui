@@ -609,11 +609,11 @@ impl From<Option<PermissionMode>> for StartedMode {
 /// so they take the config's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartedSessionChange {
-    /// Open them in this mode, one of the session's
-    /// [`SessionOptions::permission_mode`] choices.
+    /// Open them in this mode, one their runtime takes
+    /// ([`crate::RuntimeInfo::permission_modes`]).
     PermissionMode(Option<PermissionMode>),
-    /// Open them on `runtime`, on `model`: for rho's own loop one of
-    /// [`ModelOptions::available`], for another runtime one it lists, or
+    /// Open them on `runtime`, on `model`: for rho's own loop one of rho's
+    /// ([`crate::Daemon::list_models`]), for another runtime one it lists, or
     /// with `None`, the runtime's default, for rho's loop the config's
     /// model. Another runtime than rho's takes a daemon that
     /// [chooses started runtimes](crate::DaemonInfo::chooses_started_runtimes);

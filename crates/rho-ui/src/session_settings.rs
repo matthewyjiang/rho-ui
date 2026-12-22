@@ -853,8 +853,7 @@ impl SessionSettings {
     }
 
     /// What the sessions this one starts open with, as the controls show
-    /// it, while the session can start any: an agent of another runtime
-    /// starts none of rho's sessions.
+    /// it, while the session can start any, which its engine says.
     fn started_controls(&self) -> Option<&StartedSessionDefaults> {
         self.started_shown
             .as_ref()

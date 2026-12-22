@@ -643,8 +643,8 @@ fn a_session_takes_another_sessions_settings() {
 /// What a person chose for the sessions a session starts reaches the
 /// session as the daemon reports it, on each change and in a later
 /// client's replay, and copies whole to another session, a part not chosen
-/// too, sending only what differs; `None` clears a part, and a mode the daemon reports as unknown keeps the model it
-/// sent.
+/// too, sending only what differs; `None` clears a part, and a mode the
+/// daemon reports as unknown keeps the model it sent.
 #[test]
 fn a_session_follows_the_choice_for_the_sessions_it_starts() {
     let fake = FakeDaemon::start(Script::default());
