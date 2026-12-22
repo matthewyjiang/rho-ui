@@ -100,6 +100,11 @@ fn find(ui: &mut Harness, query: &str) {
         window.press("secondary-f", cx);
         window.input(query, cx);
     });
+    draw_frames(ui);
+}
+
+/// Draws 40 frames, 16 ms apart.
+fn draw_frames(ui: &mut Harness) {
     for _ in 0..40 {
         ui.cx.advance_clock(Duration::from_millis(16));
         ui.frame();
@@ -160,6 +165,41 @@ fn find_says_when_a_long_output_hides_lines() {
     ui.settle();
     shots(&mut ui, "note");
     copies_all(&mut ui, ix, "Body");
+}
+
+/// Moving to a match in a step's command opens the step, whose long body
+/// gets its height only as its parse lands: the view stays on the command.
+#[test]
+fn find_stays_on_a_match_above_a_body_still_parsing() {
+    let (daemon, id) = daemon(Shows::Code);
+    let mut ui = Harness::open(
+        "find-above",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    let ix = open(&mut ui, &format!("session-local-{id}"));
+    find(&mut ui, "cat src/count.rs");
+    ui.wait_for_label("find-count", "1 of 2 · hidden output not searched");
+    ui.act(|window, cx| window.press("enter", cx));
+    draw_frames(&mut ui);
+    ui.wait_for_label("find-count", "2 of 2 · hidden output not searched");
+    let (command, output) = (
+        SharedString::from(format!("command-text-{ix}")),
+        SharedString::from(format!("output-text-{ix}")),
+    );
+    ui.wait_until("the command, over the whole body", |window, _, _| {
+        let (Some(command), Some(output)) = (
+            window.try_find(command.clone()),
+            window.try_find(output.clone()),
+        ) else {
+            return false;
+        };
+        let bar = window.find("find-bar").bounds();
+        let prompt = window.find_by_label("Prompt").bounds();
+        let line = command.bounds().center().y;
+        output.bounds().size.height > prompt.top() && bar.bottom() < line && line < prompt.top()
+    });
 }
 
 /// A remote machine's daemon keeps a big output until its step opens: find

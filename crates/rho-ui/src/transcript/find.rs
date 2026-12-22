@@ -318,6 +318,9 @@ pub(crate) struct Find {
     /// Kit text view holding it has done so ([`Transcript::reveal_text`]).
     /// Text rho-ui draws asks Kit to while it is due ([`Find::marks`]).
     reveal: Cell<Option<Instant>>,
+    /// How many times it scrolled to a match. Kit's `SelectableText` scrolls
+    /// to a range once under one id, so the current match's takes this.
+    reveals: usize,
 }
 
 impl Find {
@@ -376,8 +379,12 @@ impl Find {
                 continue;
             }
             let is_current = current.is_some_and(|at| at.ix == ix);
-            if is_current && self.reveal_due(cx) {
-                marks.reveal = Some(hit.range.clone());
+            if is_current {
+                let reveals = self.reveals;
+                marks.id = SharedString::from(format!("find-{entry}-{field:?}-{reveals}")).into();
+                if self.reveal_due(cx) {
+                    marks.reveal = Some(hit.range.clone());
+                }
             }
             marks.ranges.push((hit.range.clone(), is_current));
         }
@@ -746,7 +753,13 @@ impl Transcript {
             if current && self.find.reveal_due(cx) {
                 // From its item again: before its text had a height, the
                 // list may have reached its end, which it then follows.
+                // Still by when the user moved to it, so a text that streams
+                // in doesn't hold the view.
+                let since = self.find.reveal.get();
                 self.reveal(entries, None, cx);
+                if self.find.reveal.get().is_some() {
+                    self.find.reveal.set(since);
+                }
             }
         }
         if let Some(from) = self.find.from.filter(|_| any) {
@@ -1012,6 +1025,7 @@ impl Transcript {
             self.scroller
                 .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
         }
+        self.find.reveals += 1;
         self.find.reveal.set(Some(cx.background_executor().now()));
         self.reveal_text(cx);
     }
