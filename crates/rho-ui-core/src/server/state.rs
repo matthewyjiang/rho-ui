@@ -293,6 +293,22 @@ impl Outbox {
         }
     }
 
+    /// Sends over `socket` all that can go now. Returns whether the
+    /// connection holds.
+    async fn send(&mut self, socket: &mut Socket) -> bool {
+        while let Some(write) = self.unsent() {
+            if !socket.write(write).await {
+                return false;
+            }
+            self.sent += 1;
+            // A server from before 0.27 answers none.
+            if socket.page.is_none() {
+                self.answered(None);
+            }
+        }
+        true
+    }
+
     /// The next write to send. [`Self::sent`] counts it once it went.
     fn unsent(&mut self) -> Option<&StateWrite> {
         let mut waiting = self.waiting.iter();
@@ -411,18 +427,7 @@ async fn save(
             }
         }
         if let Some(open) = &mut socket {
-            let mut went = true;
-            while let Some(write) = outbox.unsent() {
-                went = open.write(write).await;
-                if !went {
-                    break;
-                }
-                outbox.sent += 1;
-                if page.is_none() {
-                    outbox.answered(None);
-                }
-            }
-            if !went {
+            if !outbox.send(open).await {
                 socket = None;
                 continue;
             }
