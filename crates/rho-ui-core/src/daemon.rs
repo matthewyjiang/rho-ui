@@ -523,6 +523,12 @@ impl DaemonInfo {
         .all(|feature| self.features.contains(feature))
     }
 
+    /// Whether an MCP server's stored secrets can be sealed from it and to
+    /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
+    pub(crate) fn copies_stored_secrets(&self) -> bool {
+        self.features.contains(&DaemonFeature::StoredMcpSecrets)
+    }
+
     /// Whether it updates the rho it runs from, for a person's frontend
     /// (`daemon_update`, rho 3.11 on).
     pub fn updates_rho(&self) -> bool {

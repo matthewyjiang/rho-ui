@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::DateTime;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use rho_ui_core::{
-    sync::{self, Diff, Failure, GroupKind, Pass, Plan, RevertReview, RowKey, Snapshot, Written},
+    sync::{
+        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, RevertReview, RowKey, Snapshot,
+        Written,
+    },
     AgentSettingsChanged, Daemon, SyncId,
 };
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +93,9 @@ pub(crate) enum Ran {
         failed: Vec<Failure>,
         /// The landed rows that apply once the target's rho restarts.
         restart: Vec<String>,
+        /// The stored secrets the landed MCP servers read that didn't come
+        /// with them.
+        left: Vec<LeftSecrets>,
         /// The target changed since it was read, so the run stopped there:
         /// what landed before stays, and nothing after it was written.
         stale: bool,
@@ -119,6 +125,7 @@ impl Outcome {
             landed,
             failed,
             restart,
+            left,
             ..
         } = &mut self.ran
         else {
@@ -127,6 +134,7 @@ impl Outcome {
         self.owns |= written.wrote();
         *landed += written.whole().count();
         restart.extend(restarts(&written));
+        left.extend(left_secrets(&written));
         let Some(at) = failed.iter().position(|f| f.item.key() == key) else {
             return;
         };
@@ -147,6 +155,15 @@ fn restarts(written: &Written) -> Vec<String> {
         .whole()
         .filter(|item| item.needs_restart())
         .map(|item| item.label().to_owned())
+        .collect()
+}
+
+/// The stored secrets that didn't come with the rows of `written` that
+/// landed whole.
+fn left_secrets(written: &Written) -> Vec<LeftSecrets> {
+    written
+        .whole()
+        .filter_map(|item| item.left_secrets().cloned())
         .collect()
 }
 
@@ -672,6 +689,7 @@ impl SettingsSync {
                 landed: written.whole().count(),
                 total,
                 restart: restarts(&written),
+                left: left_secrets(&written),
                 stale: written.stale,
                 failed: written.failed,
             };

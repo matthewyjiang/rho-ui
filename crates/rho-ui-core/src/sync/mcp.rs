@@ -1,20 +1,25 @@
 //! The MCP servers of rho's `config.toml`, read and written whole server
 //! at a time through `rho/mcp/config/*`. A server's header and environment
 //! values are secrets: a put keeps the target's own value where it is the
-//! same, and takes the rest sealed from the source.
+//! same, and takes the rest sealed from the source. The secrets it reads
+//! from the credential store come with it too, in the same request; those
+//! that can't, its row and the sync's outcome say ([`LeftSecrets`]).
 
 use rho_protocol::{
-    ConfigRevision, McpConfigSetParams, McpSecret, McpServerChange, McpServerEntry, SecretItem,
-    SecretSource, SyncId,
+    ConfigRevision, McpConfigSetParams, McpSecret, McpSecretKind, McpSecretSlot, McpServerChange,
+    McpServerEntry, SecretItem, SecretSource, SyncId,
 };
 use serde_json::Value;
 
 use super::secrets::{self, Held, Secrets};
-use super::{Action, Change, Copy, GroupKind, McpServer, Part, Planned, Row, RowKey, Side};
-use crate::{Daemon, DaemonError};
+use super::{
+    Action, Change, Copy, GroupKind, LeftBecause, LeftSecrets, McpServer, Part, Planned, Row,
+    RowKey, Side,
+};
+use crate::{mcp_draft::stored_names, Daemon, DaemonError};
 
 impl McpServer {
-    fn of(entry: &McpServerEntry) -> Self {
+    pub(super) fn of(entry: &McpServerEntry) -> Self {
         Self {
             value: Box::new(entry.value.clone()),
             secrets: entry.secrets.clone(),
@@ -48,7 +53,7 @@ pub(super) fn rows(source: &Side, target: &Side, secrets: &Secrets) -> Vec<Row> 
         let server = McpServer::of(entry);
         let there = theirs(&entry.identity).map(McpServer::of);
         let copy = match &to {
-            Ok(_) => copy(entry, &server, there.as_ref(), secrets)?,
+            Ok(_) => copy(entry, &server, there.as_ref(), secrets, &source.label)?,
             Err(why) => Copy::Cannot(why.clone()),
         };
         // A write over the same entry changes only secrets' values.
@@ -76,6 +81,8 @@ pub(super) fn rows(source: &Side, target: &Side, secrets: &Secrets) -> Vec<Row> 
             before: Some(there.clone()),
             after: None,
             keep: Vec::new(),
+            stored: Vec::new(),
+            left: None,
         };
         Some(row(
             &entry.identity,
@@ -87,15 +94,18 @@ pub(super) fn rows(source: &Side, target: &Side, secrets: &Secrets) -> Vec<Row> 
     ours.chain(only_theirs).collect()
 }
 
-/// What syncing server `entry`, read as `ours`, writes over `there`, the
-/// target's; `None` when the target holds the same, its secrets' values
-/// too.
+/// What syncing server `entry`, read as `ours` on the machine `source`,
+/// writes over `there`, the target's; `None` when the target holds the same,
+/// its secrets' values too.
 fn copy(
     entry: &McpServerEntry,
     ours: &McpServer,
     there: Option<&McpServer>,
     secrets: &Secrets,
+    source: &str,
 ) -> Option<Copy> {
+    let identity = &entry.identity;
+    let mut same = there == Some(ours);
     let mut keep = Vec::new();
     for slot in &entry.secrets {
         let Some(item) = secrets::mcp_item(&entry.identity, slot) else {
@@ -104,21 +114,75 @@ fn copy(
         };
         match secrets.held(&item) {
             Ok(Held::Same) => keep.push(slot.clone()),
-            Ok(Held::Differs | Held::Absent) => {}
-            Ok(Held::Missing | Held::Unknown) => {
-                let why = format!("Couldn't compare its secret {}", slot.name);
-                return Some(Copy::Cannot(why));
-            }
+            Ok(Held::Differs | Held::Absent) => same = false,
+            Ok(Held::Missing | Held::Unknown) => return Some(uncompared(&slot.name)),
             Err(why) => return Some(Copy::Cannot(why.to_owned())),
         }
     }
-    let change = Change::Mcp {
-        identity: entry.identity.clone(),
+    let names = secrets::stored(identity, &entry.value);
+    let (mut stored, mut left) = (Vec::new(), Vec::new());
+    if secrets.too_old().is_some() {
+        left.extend(names);
+    } else {
+        for name in names {
+            match secrets.held(&SecretItem::mcp_stored(identity, &name)) {
+                // Sent all the same: the target may store another value for
+                // it before the sync, which must not go to this server.
+                Ok(Held::Same) => stored.push(name),
+                Ok(Held::Differs | Held::Absent) => {
+                    same = false;
+                    stored.push(name);
+                }
+                Ok(Held::Missing) => left.push(name),
+                Ok(Held::Unknown) => return Some(uncompared(&name)),
+                Err(why) => return Some(Copy::Cannot(why.to_owned())),
+            }
+        }
+    }
+    if same {
+        return None;
+    }
+    let left = (!left.is_empty()).then(|| LeftSecrets {
+        server: identity.clone(),
+        names: left,
+        because: match secrets.too_old() {
+            Some(label) => LeftBecause::TooOld(label.to_owned()),
+            None => LeftBecause::NoValue(source.to_owned()),
+        },
+        goes_to: there
+            .is_none_or(|there| !runs_the_same(ours, there, &keep))
+            .then(|| address(ours)),
+    });
+    Some(Copy::Write(Change::Mcp {
+        identity: identity.clone(),
         before: there.cloned(),
         after: Some(ours.clone()),
         keep,
-    };
-    (!change.is_noop()).then_some(Copy::Write(change))
+        stored,
+        left,
+    }))
+}
+
+/// Why a server can't sync: nothing says how the target holds its secret
+/// `name`.
+fn uncompared(name: &str) -> Copy {
+    Copy::Cannot(format!("Couldn't compare its secret {name}"))
+}
+
+/// Whether `ours` sends its secrets where `there`, the target's server of
+/// its name, does: everything rho starts or reaches it by is the same, `keep`
+/// being the secrets whose values are.
+fn runs_the_same(ours: &McpServer, there: &McpServer, keep: &[McpSecretSlot]) -> bool {
+    const WHERE: [&str; 6] = ["transport", "url", "command", "args", "cwd", "env_from_env"];
+    fn env(server: &McpServer) -> impl Iterator<Item = &McpSecretSlot> {
+        let slots = server.secrets.iter();
+        slots.filter(|slot| slot.kind == McpSecretKind::Env)
+    }
+    WHERE
+        .iter()
+        .all(|key| ours.value.get(key) == there.value.get(key))
+        && env(ours).eq(env(there))
+        && env(ours).all(|slot| keep.contains(slot))
 }
 
 fn row(identity: &str, from: Option<&McpServer>, to: Option<&McpServer>, copy: Copy) -> Row {
@@ -139,10 +203,10 @@ fn row(identity: &str, from: Option<&McpServer>, to: Option<&McpServer>, copy: C
     }
 }
 
-/// A server for people: where it is, and the names of its secrets.
-pub(super) fn shown(server: &McpServer) -> String {
+/// Where a server is, for people: its URL, or its command.
+fn address(server: &McpServer) -> String {
     let field = |name| server.value.get(name).and_then(Value::as_str);
-    let at = match (field("url"), field("command")) {
+    match (field("url"), field("command")) {
         (Some(url), _) => url.to_owned(),
         (None, Some(command)) => {
             let args = server.value.get("args").and_then(Value::as_array);
@@ -153,11 +217,17 @@ pub(super) fn shown(server: &McpServer) -> String {
                 .join(" ")
         }
         (None, None) => "configured".to_owned(),
-    };
-    if server.secrets.is_empty() {
+    }
+}
+
+/// A server for people: where it is, and the names of its secrets.
+pub(super) fn shown(server: &McpServer) -> String {
+    let at = address(server);
+    let own = server.secrets.iter().map(|slot| slot.name.clone());
+    let names: Vec<String> = own.chain(stored_names(&server.value)).collect();
+    if names.is_empty() {
         return at;
     }
-    let names: Vec<&str> = server.secrets.iter().map(|s| s.name.as_str()).collect();
     format!("{at} · {}", names.join(", "))
 }
 
@@ -173,7 +243,7 @@ pub(super) fn value(side: &Side, identity: &str) -> Result<Option<McpServer>, St
 
 /// Writes the servers `items` change to `target`, the machine `label`, in
 /// one request against `revision`, journaled under `sync`; the secrets it
-/// doesn't keep are sealed from `source`.
+/// doesn't keep, and the stored ones it copies, are sealed from `source`.
 pub(super) async fn write(
     source: Option<&Daemon>,
     target: &Daemon,
@@ -184,11 +254,13 @@ pub(super) async fn write(
 ) -> Result<(), DaemonError> {
     let mut changes = Vec::new();
     let mut sealed: Vec<SecretItem> = Vec::new();
+    let mut reading = Vec::new();
     for item in items {
         let Change::Mcp {
             identity,
             after,
             keep,
+            stored,
             ..
         } = &item.change
         else {
@@ -217,13 +289,21 @@ pub(super) async fn write(
             value: (*server.value).clone(),
             secrets: secrets.collect(),
         });
+        if !stored.is_empty() {
+            reading.push((identity.as_str(), server.clone()));
+        }
+        sealed.extend(
+            stored
+                .iter()
+                .map(|name| SecretItem::mcp_stored(identity, name)),
+        );
     }
     let mut params = McpConfigSetParams::new(revision, changes).with_sync(sync.clone());
     if !sealed.is_empty() {
         let source = source.ok_or_else(|| {
             DaemonError::Refused("Its secrets come from the source, which isn't here".to_owned())
         })?;
-        let export = secrets::seal(source, target, sealed, label)
+        let export = secrets::seal(source, target, sealed, &reading, label)
             .await
             .map_err(DaemonError::Refused)?;
         if !export.missing.is_empty() {

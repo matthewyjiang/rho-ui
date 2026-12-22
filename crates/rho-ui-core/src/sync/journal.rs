@@ -137,18 +137,48 @@ pub(super) fn mcp_row(
     let now = mcp::value(target, identity);
     match (now, changed(journal, &journaled)) {
         (Ok(now), Ok(state)) => {
-            let state = if now.as_ref() == after {
-                state
-            } else {
+            let mut shown = show(now.as_ref());
+            let state = if now.as_ref() != after {
                 RevertState::Changed
+            } else {
+                if state == RevertState::Changed {
+                    shown.push_str(" · other secret values");
+                }
+                state
             };
-            let values = [show(before), show(after), show(now.as_ref())];
+            let values = [show(before), show(after), shown];
             row(item, journaled, values, state)
         }
         (Err(why), _) | (_, Err(why)) => {
             RevertRow::blocked(item, [show(before), show(after)], "Unknown".to_owned(), why)
         }
     }
+}
+
+/// Of `items`, the MCP servers a write to `target` under `sync` failed on,
+/// those it may have left half written. A write with stored secrets deletes
+/// the old ones first, and where the target couldn't put them back, only
+/// its journal of `sync` still holds them. All of them if it can't say.
+pub(super) async fn unsettled(target: &Daemon, sync: &SyncId, items: &[Planned]) -> Vec<Planned> {
+    let with_stored =
+        |item: &Planned| matches!(&item.change, Change::Mcp { stored, .. } if !stored.is_empty());
+    if !items.iter().any(with_stored) {
+        return Vec::new();
+    }
+    let journaled = match target.sync_status(sync.clone()).await {
+        Ok(Some(status)) => status.items,
+        // It put everything back, its journal too.
+        Ok(None) => return Vec::new(),
+        Err(_) => return items.to_vec(),
+    };
+    let is_journaled = |item: &&Planned| match &item.change {
+        Change::Mcp { identity, .. } => {
+            let server = SyncItem::mcp_server(identity);
+            journaled.iter().any(|status| status.item == server)
+        }
+        _ => false,
+    };
+    items.iter().filter(is_journaled).cloned().collect()
 }
 
 /// Puts back what the target, the machine `label`, journaled of `sync` for

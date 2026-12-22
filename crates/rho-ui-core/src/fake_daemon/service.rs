@@ -86,6 +86,7 @@ use super::{
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
     runtimes::{self, Antigravity, RuntimeMethods},
+    secrets::StoredSecretCopies,
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
     steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
@@ -1253,6 +1254,9 @@ impl Service for Fake {
         }
         features.insert(DaemonFeature::MessageOrigins);
         features.insert(DaemonFeature::SessionSeen);
+        if state.secrets.copies == StoredSecretCopies::Served {
+            features.insert(DaemonFeature::StoredMcpSecrets);
+        }
         if state.ended_work == super::ended::EndedWork::Kept {
             features.insert(DaemonFeature::EndedBackground);
         }
@@ -1624,7 +1628,7 @@ impl Service for Fake {
         match (&request.ask, &params.answer) {
             (Ask::Secret(ask), InputAnswer::Secret { value }) => {
                 let slot = (ask.server.clone(), ask.name.clone());
-                state.asked_secrets.insert(slot, value.expose().to_owned());
+                state.secrets.stored.insert(slot, value.expose().to_owned());
             }
             (Ask::SessionSecret(ask), InputAnswer::Secret { value }) => {
                 let value = value.expose().to_owned();
@@ -2862,7 +2866,8 @@ impl SettingsService for Fake {
     }
 
     async fn sync_export(&self, params: SyncExportParams) -> Result<SyncExportResponse, RpcError> {
-        let state = self.lock();
+        let mut guard = self.lock();
+        let state = &mut *guard;
         state.secrets.export(&state.auth, params)
     }
 

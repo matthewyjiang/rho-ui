@@ -20,7 +20,8 @@ use gpui_kit::{
     Styled as _, Subscription,
 };
 use rho_ui_core::sync::{
-    Action, Group, Offer, RevertRow, RevertState, Row as SyncRow, RowKey, RowState,
+    Action, Group, LeftBecause, LeftSecrets, Offer, RevertRow, RevertState, Row as SyncRow, RowKey,
+    RowState,
 };
 use rho_ui_core::{AuthStatus, AuthSummary};
 
@@ -28,6 +29,7 @@ use super::rows::{section, Row};
 use super::SettingsView;
 use crate::design::space;
 use crate::settings_view::{status_mark, MachineDropdown, Mark, Tone};
+use crate::words::listed;
 use crate::{
     auths::Auths,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -255,19 +257,22 @@ fn banners(
     let Some(outcome) = outcome else {
         return rows;
     };
-    let (failed, restart) = match &outcome.ran {
+    let (failed, restart, left) = match &outcome.ran {
         Ran::Unread(why) => {
             rows.push(unwritten_row(outcome.kind, why.clone(), target));
             return rows;
         }
         Ran::Written {
-            failed, restart, ..
+            failed,
+            restart,
+            left,
+            ..
         } => {
             if outcome.ran.stop() == Some(Stop::Before) {
                 let why = "It changed since it was read.".to_owned();
                 rows.push(unwritten_row(outcome.kind, why, target));
             }
-            (failed, restart)
+            (failed, restart, left)
         }
     };
     let verb = match outcome.kind {
@@ -291,10 +296,65 @@ fn banners(
                 .into_any_element(),
         );
     }
+    rows.extend(left.iter().map(|left| left_row(left, target, cx)));
     if !restart.is_empty() {
         rows.push(restart_row(restart, &outcome.target, target, machine_list));
     }
     rows
+}
+
+/// A server that synced to `target` without the stored secrets it reads,
+/// with what to do about it.
+fn left_row(left: &LeftSecrets, target: &str, cx: &App) -> AnyElement {
+    let title = format!("{} synced without {}", left.server, secret_names(left));
+    let id = SharedString::from(format!("sync-left-{}", left.server));
+    let mark = status_mark(id, title.clone(), Mark::Warn, "Missing", cx);
+    Row::new(title, mark)
+        .description(Some(left_words(left, target)))
+        .into_any_element()
+}
+
+/// "its secret TOKEN", or "its secrets KEY and TOKEN".
+fn secret_names(left: &LeftSecrets) -> String {
+    let names: Vec<SharedString> = left.names.iter().map(Into::into).collect();
+    let secrets = if names.len() == 1 {
+        "secret"
+    } else {
+        "secrets"
+    };
+    format!("its {secrets} {}", listed(&names))
+}
+
+/// Why a server's stored secrets don't come to `target` with it, how to
+/// put that right, and where a value `target` has already would go.
+fn left_words(left: &LeftSecrets, target: &str) -> String {
+    let (it, a_value) = if left.names.len() == 1 {
+        ("it", "a value")
+    } else {
+        ("them", "values")
+    };
+    let store = format!("set {it} on {target} in Settings → MCP & hooks");
+    let mut words = match &left.because {
+        LeftBecause::TooOld(machine) => {
+            format!("Rho on {machine} is too old to copy {it}. Update it, or {store}.")
+        }
+        LeftBecause::NoValue(machine) => {
+            let store = crate::words::leading(&store);
+            format!("{machine} has no value stored for {it}. {store}.")
+        }
+    };
+    if let Some(to) = &left.goes_to {
+        words.push_str(&format!(
+            " If {target} already has {a_value} stored for {}, {} now goes to {to}.",
+            left.server,
+            if left.names.len() == 1 {
+                "that"
+            } else {
+                "each"
+            },
+        ));
+    }
+    words
 }
 
 /// One prompt to restart `machine`, `target`, for the settings that apply
@@ -514,8 +574,13 @@ fn row_lines(row: &SyncRow, target: &str) -> Vec<String> {
         RowState::CantCopy(why) => Some(why),
         RowState::Checked | RowState::Unchecked => None,
     };
+    let left = row.left_secrets().map(|left| {
+        let names = secret_names(left);
+        format!("Doesn't copy {names}: {}", left_words(left, target))
+    });
     std::iter::once(change)
         .chain(row.note.clone())
+        .chain(left)
         .chain(reason)
         .collect()
 }

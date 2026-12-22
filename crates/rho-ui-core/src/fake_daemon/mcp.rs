@@ -106,7 +106,7 @@ impl State {
     /// reads when it next starts.
     fn github_secret_stored(&self) -> bool {
         let slot = (MCP_GITHUB.to_owned(), MCP_GITHUB_SECRET.to_owned());
-        self.asked_secrets.contains_key(&slot)
+        self.secrets.stored.contains_key(&slot)
     }
 
     /// `rho/mcp/secret/set`: stores the secret with those secret asks
@@ -126,7 +126,8 @@ impl State {
             ));
         }
         self.secrets.forget_seen(&params.server);
-        self.asked_secrets
+        self.secrets
+            .stored
             .insert((params.server, params.name), params.value);
         Ok(())
     }
@@ -135,7 +136,8 @@ impl State {
     /// one was stored.
     pub(super) fn delete_mcp_secret(&mut self, params: McpSecretDeleteParams) -> bool {
         let deleted = self
-            .asked_secrets
+            .secrets
+            .stored
             .remove(&(params.server.clone(), params.name))
             .is_some();
         // rho forgets on any delete it's asked, stored or not.

@@ -21,6 +21,10 @@ pub struct Written {
     /// A store changed on the target since it was read, so the plan
     /// stopped there: nothing after it was written, plugins included.
     pub stale: bool,
+    /// The target may have written an MCP server only in part, so its
+    /// journal of this sync alone may hold a secret it replaced: the next
+    /// sync to it must be more of this one ([`super::Snapshot::stopped`]).
+    pub unsettled: bool,
 }
 
 impl Written {
@@ -138,7 +142,14 @@ impl Step {
                 match wrote {
                     Ok(()) => (items, Wrote::All),
                     Err(DaemonError::Conflict(_)) => return Err(Stale),
-                    Err(error) => (items, Wrote::None(error.to_string())),
+                    Err(error) => {
+                        if store == Store::Mcp {
+                            let partly = journal::unsettled(target, sync, &items).await;
+                            written.unsettled |= !partly.is_empty();
+                            written.landed.extend(partly);
+                        }
+                        (items, Wrote::None(error.to_string()))
+                    }
                 }
             }
             Self::Keys(items) => {
@@ -235,7 +246,11 @@ pub async fn retry(machines: Machines<'_>, failure: &Failure, sync: &SyncId) -> 
             after: after.clone(),
         }),
         Change::Mcp {
-            identity, after, ..
+            identity,
+            after,
+            stored,
+            left,
+            ..
         } => mcp::value(&now, identity).map(|before| Change::Mcp {
             identity: identity.clone(),
             before,
@@ -243,6 +258,8 @@ pub async fn retry(machines: Machines<'_>, failure: &Failure, sync: &SyncId) -> 
             // The target may have changed a secret it held the same: seal
             // them all from the source.
             keep: Vec::new(),
+            stored: stored.clone(),
+            left: left.clone(),
         }),
         // What the journal keeps goes back over what the target holds now.
         Change::Restore { item, .. } => Ok(Change::Restore {
