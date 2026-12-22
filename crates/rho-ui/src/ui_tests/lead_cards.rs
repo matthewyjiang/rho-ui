@@ -746,51 +746,90 @@ fn an_answered_question_leaves_its_card_at_once() {
     });
 }
 
-/// The Leads header folds the rows away, still saying how many leads
-/// need the user; a search shows them anyway. The app opens with the
-/// leads as the user left them.
+/// The Leads and Sessions headers each fold their own rows away, by mouse
+/// or keyboard, still saying how many need the user; a search shows them
+/// anyway. The app opens with each as the user left it.
 #[test]
-fn the_leads_fold_and_stay_folded_across_runs() {
+fn the_leads_and_sessions_fold_apart_and_stay_folded_across_runs() {
+    const LEAD: &str = "session-local-lead-ui";
+    const SESSION: &str = "session-local-p-scroll";
     let Tree {
         mut ui,
         _home,
         _projects,
-    } = open("leads-fold", WIDE_REMS);
+    } = open("sections-fold", WIDE_REMS);
+    ui.fake()
+        .pose("c-bisect", Pose::Question("Bisect further?"));
+    ui.wait_until("the question", |window, _, _| {
+        label_of(window, "session-local-p-scroll-agents")
+            .is_some_and(|label| label.contains("needs you"))
+    });
     ui.shot("open");
 
     ui.click("leads-header");
     ui.wait_until("the leads folded", |window, _, _| {
-        !is_visible(window, "session-local-lead-ui") && is_visible(window, "session-local-p-scroll")
+        !is_visible(window, LEAD) && is_visible(window, SESSION)
     });
     assert_eq!(
         ui.label("leads-header").as_deref(),
         Some("Leads · 2 need you")
     );
-    assert_eq!(ui.state.get(Key::LeadsFold).as_deref(), Some("folded"));
+    // The list starts at the Leads header, whose folded rows Down skips.
+    for key in ["secondary-p", "tab", "down", "enter"] {
+        ui.act(|window, cx| window.press(key, cx));
+    }
+    ui.wait_until("the sessions folded", |window, _, _| {
+        !is_visible(window, SESSION) && !is_visible(window, "session-local-p-docs")
+    });
+    assert_eq!(
+        ui.label("sessions-header").as_deref(),
+        Some("Sessions · 1 needs you")
+    );
+    let saved = |ui: &Harness| [Key::LeadsFold, Key::SessionsFold].map(|key| ui.state.get(key));
+    let both = |leads: &str, sessions: &str| [leads, sessions].map(|fold| Some(fold.to_owned()));
+    assert_eq!(saved(&ui), both("folded", "folded"));
     ui.shot("folded");
 
     ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("Ship", cx));
-    ui.wait_until("the matching lead", |window, _, _| {
-        is_visible(window, "session-local-lead-ui")
+    ui.act(|window, cx| window.input("rho-ui", cx));
+    ui.wait_until("the matches", |window, _, _| {
+        is_visible(window, LEAD) && is_visible(window, SESSION)
     });
+    // Held open, a header neither folds nor stops the keyboard.
+    ui.act(|window, cx| window.press("up", cx));
+    let at = sidebar_keys::highlighted(&mut ui).expect("a match");
+    assert!(at.starts_with("session-local-lead-"), "{at}");
+    ui.click("sessions-header");
+    ui.act(|window, _| {
+        for header in ["leads-header", "sessions-header"] {
+            assert_eq!(window.find(header).expanded(), None, "{header}");
+        }
+    });
+    assert_eq!(saved(&ui), both("folded", "folded"));
+    ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
         window.press("backspace", cx);
     });
     ui.wait_until("folded again once the search is cleared", |window, _, _| {
-        !is_visible(window, "session-local-lead-ui")
+        !is_visible(window, LEAD) && !is_visible(window, SESSION)
     });
 
-    let mut ui = ui.reopen("leads-fold-reopened");
-    ui.wait_until("the leads, still folded", |window, _, _| {
+    let mut ui = ui.reopen("sections-fold-reopened");
+    ui.wait_until("both, still folded", |window, _, _| {
         is_visible(window, "leads-header")
-            && is_visible(window, "session-local-p-scroll")
-            && !is_visible(window, "session-local-lead-ui")
+            && is_visible(window, "sessions-header")
+            && !is_visible(window, LEAD)
+            && !is_visible(window, SESSION)
     });
     ui.click("leads-header");
-    ui.wait_until("the leads open", |window, _, _| {
-        is_visible(window, "session-local-lead-ui")
+    ui.wait_until("the leads alone open", |window, _, _| {
+        is_visible(window, LEAD) && !is_visible(window, SESSION)
     });
-    assert_eq!(ui.state.get(Key::LeadsFold).as_deref(), Some("open"));
+    assert_eq!(saved(&ui), both("open", "folded"));
+    ui.click("sessions-header");
+    ui.wait_until("the sessions open", |window, _, _| {
+        is_visible(window, SESSION)
+    });
+    assert_eq!(saved(&ui), both("open", "open"));
 }

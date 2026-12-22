@@ -85,6 +85,16 @@ impl Preview {
         })
     }
 
+    /// The preview of an image whose header doesn't read as its format.
+    pub(crate) fn unreadable() -> Self {
+        Self::File {
+            name: "Image".into(),
+            detail: "Can’t be previewed".into(),
+            tooltip: "Can’t be previewed".into(),
+            icon: Lucide::FileImage,
+        }
+    }
+
     /// Says why a file goes by its path, `why`, where it would only say
     /// that it does.
     pub(crate) fn linked_because(mut self, why: &str) -> Self {

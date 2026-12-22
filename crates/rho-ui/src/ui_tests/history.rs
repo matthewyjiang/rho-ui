@@ -7,14 +7,17 @@ use gpui_kit::{
     component::message_scroller::MessageScrollerState,
     px,
     test::{TestEventExt as _, TestWindowExt as _},
-    ListOffset, SharedString,
+    ClipboardEntry, ExternalPaths, ListOffset, SharedString,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
-    Entry, RunState, SessionId, TreeNodeId, TreeRowContent,
+    Attachment, Entry, Prompt, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
-use super::{bounds, is_usable, is_visible, message_enter, open_from_menu, Harness, Send};
+use super::{
+    bounds, composer_attachments, is_usable, is_visible, message_enter, open_from_menu, pasted_png,
+    Harness, Send, RED,
+};
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
 /// and `u1`, with the tree `rows` and its conversation at `current`, and
@@ -119,6 +122,42 @@ fn select(node: &str) -> TreeChange {
     TreeChange::Select(TreeNodeId::new(node))
 }
 
+/// Edit and Rewind show once Tab reaches them, with the pointer elsewhere,
+/// and hide again once it leaves.
+#[test]
+fn a_messages_actions_show_for_the_keyboard() {
+    let rows = vec![
+        tree_start("start"),
+        tree_turn("u0", "start", Some("cp0")),
+        tree_turn("u1", "u0", None),
+    ];
+    let (mut ui, Entries { u0, .. }) = open_with_tree("moves-by-keyboard", rows, "u1");
+    let moves = SharedString::from(format!("user-{u0}-moves"));
+    ui.act(|window, _| assert!(!is_visible(window, moves.clone())));
+    let on = |ui: &mut Harness, button: SharedString| {
+        let on = |window: &gpui_kit::Window| {
+            let button = window.try_find(button.clone());
+            button.is_some_and(|button| button.focused() == Some(true))
+        };
+        let on = ui.cx.update_window(ui.window, |_, window, _| on(window));
+        on.expect("window is open")
+    };
+    // More stops than the window has: a tripwire.
+    let mut presses = 0;
+    while !on(&mut ui, id("edit", u0)) {
+        ui.act(|window, cx| window.press("tab", cx));
+        presses += 1;
+        assert!(presses < 100, "Tab never reached Edit");
+    }
+    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Edit shows"));
+    ui.shot("edit");
+    ui.act(|window, cx| window.press("tab", cx));
+    assert!(on(&mut ui, id("rewind", u0)));
+    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Rewind shows"));
+    ui.act(|window, cx| window.press("tab", cx));
+    ui.act(|window, _| assert!(!is_visible(window, moves), "both hide"));
+}
+
 /// Continue from a reply selects that reply's turn, and Undo goes back to
 /// where the conversation was; a prompt asked again shows "2 / 2" and its
 /// arrow selects the end of the other version; Edit continues from before
@@ -180,6 +219,113 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
         (edited.as_str(), ui.composer_text()),
         ("Question 0: what does this do?", String::new())
     );
+}
+
+/// Edit and a rewind put a message back with its image and its file, in
+/// their order, naming a file that is gone, with the keyboard after its
+/// text; undoing the edit takes all of it back, and leaves what was typed
+/// before it.
+#[test]
+fn an_edited_or_rewound_message_keeps_its_attachments() {
+    let mut ui = Harness::start("edit-attachments", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let [kept, gone] = ["kept.pdf", "gone.pdf"].map(|name| dir.path().join(name));
+    for file in [&kept, &gone] {
+        std::fs::write(file, b"%PDF-1.7\n\x00\xff").expect("write a file");
+    }
+    ui.paste(pasted_png(320, 180, RED));
+    ui.paste_entry(ClipboardEntry::ExternalPaths(ExternalPaths(
+        [kept.clone(), gone.clone()].into_iter().collect(),
+    )));
+    ui.wait_until("all three", |window, _, _| {
+        composer_attachments(window).len() == 3
+    });
+    // Ends in a skill's name, which the menu would offer to complete.
+    let asked = "what are these? $pstack";
+    ui.send(asked);
+    ui.wait_until("the approval", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    let session = ui.session();
+    let Some(Entry::User(message)) = session.entries().first() else {
+        panic!("the prompt comes first: {:?}", session.entries());
+    };
+    let rows = vec![
+        tree_start("start"),
+        tree_turn(message.id(), "start", Some("cp0")),
+    ];
+    ui.fake().set_tree(session.id(), rows, message.id());
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the turn over", |session| {
+        session.state() == &RunState::Idle
+    });
+    std::fs::remove_file(&gone).expect("remove a file");
+    ui.act(|window, cx| window.press("secondary-p", cx));
+
+    let came_back = |ui: &mut Harness| {
+        ui.wait_until("the notice", |window, _, _| {
+            is_visible(window, "history-notice")
+        });
+        let back = active_prompt(ui);
+        let [Attachment::Image(_), Attachment::File(file)] = back.attachments() else {
+            panic!("the image and the file: {back:?}");
+        };
+        assert_eq!(file.path().as_ref(), Some(&kept));
+    };
+    ui.type_in("a draft");
+    hover(&mut ui, "user-0".into());
+    click(&mut ui, "edit-0".into());
+    came_back(&mut ui);
+    ui.act(|window, cx| window.input("!", cx));
+    assert_eq!(ui.composer_text(), format!("{asked}\n\na draft!"));
+    ui.act(|window, cx| window.press("backspace", cx));
+    click(&mut ui, "history-undo".into());
+    ui.wait_until("the draft alone", |_, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let prompt = view.read(cx).composer_prompt(cx);
+            prompt.text() == "a draft" && prompt.attachments().is_empty()
+        })
+    });
+    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.act(|window, cx| window.press("backspace", cx));
+
+    hover(&mut ui, "user-0".into());
+    click(&mut ui, "edit-0".into());
+    came_back(&mut ui);
+    super::shots(&mut ui, "edited");
+    ui.wait_until("Undo is ready", |window, _, _| {
+        is_usable(window, "history-undo")
+    });
+    // The menu would open to complete the name, and take Escape.
+    ui.act(|window, cx| window.press("left", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("the composer empty", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).composer_prompt(cx).is_empty())
+    });
+
+    hover(&mut ui, "user-0".into());
+    click(&mut ui, "rewind-0".into());
+    ui.wait_until("the dialog", |window, _, _| {
+        is_visible(window, "rewind-dialog")
+    });
+    settle(&mut ui);
+    click(&mut ui, "rewind-confirm".into());
+    came_back(&mut ui);
+    assert_eq!(ui.composer_text(), asked);
+}
+
+/// What the active session's composer would send.
+fn active_prompt(ui: &mut Harness) -> Prompt {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).composer_prompt(cx)
+    })
 }
 
 /// Opens a long conversation whose earlier branches replay shorter transcripts.

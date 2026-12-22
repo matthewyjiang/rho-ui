@@ -170,7 +170,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
     });
     ui.click("take-back-waiting");
     let prompt = returned(&mut ui, 2);
-    assert_eq!(prompt.text(), "Review the report and notes.\nMore");
+    assert_eq!(prompt.text(), "Review the report and notes.\n\nMore");
     remote.release(Answers::Uploads);
     ui.wait_until("the cancelled request finished", |_, _, _| {
         remote.waiting(Answers::Uploads) == 0
@@ -206,6 +206,11 @@ fn losing_a_later_file_retains_the_first_in_the_same_session() {
     ui.wait_until("the failure", |w, _, _| is_visible(w, "composer-refusal"));
     assert_eq!(returned(&mut ui, 3).text(), "Review the report and notes.");
     assert_eq!(remote.prompts("s1"), 0);
+    let why = ui.composer_refusal().expect("the failure says why");
+    assert!(
+        why.contains("second.pdf") && !why.contains("report.pdf"),
+        "only the lost file is named: {why}"
+    );
     shots(&mut ui, "failed");
 }
 
@@ -262,11 +267,12 @@ fn a_side_question_uploads_only_after_the_fork_is_attached() {
     assert_eq!(remote.upload_sessions(), ["fork-1"]);
 }
 
-/// Stop ends a turn, not the file transfer. A steer cannot become a new
-/// prompt; an explicitly queued prompt, in contrast, is now due.
+/// A held message goes once its turn ends by itself. Stopped, the turn
+/// gives it back whole, above what was typed since, and starts no other.
+/// A steer still uploading can't become a prompt either.
 #[test]
-fn the_turn_ending_releases_a_held_upload_but_not_a_steer() {
-    for held in [false, true] {
+fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
+    for (held, stops) in [(false, true), (true, true), (true, false)] {
         let remote = FakeDaemon::start(Script {
             tui_job: TuiJob::Running,
             ..Script::default()
@@ -294,25 +300,50 @@ fn the_turn_ending_releases_a_held_upload_but_not_a_steer() {
                 is_visible(w, "take-back-waiting") && remote.waiting(Answers::Uploads) == 1
             });
         }
-        ui.click("composer-stop");
-        ui.wait_until("stopped", |w, cx, app| {
-            is_visible(w, "take-back-waiting")
-                && app
-                    .active_session()
-                    .is_some_and(|view| !view.read(cx).session().state().is_busy())
-        });
+        if stops {
+            ui.type_in("typed since");
+            ui.click("composer-stop");
+        } else {
+            remote.finish(TUI_SESSION);
+        }
+        ui.wait_for_session("the turn over", |s| !s.state().is_busy());
         remote.release(Answers::Uploads);
-        if held {
+        if stops {
+            let back = returned(&mut ui, 1);
+            assert_eq!(back.text(), "wait\n\ntyped since");
+            assert_eq!(remote.prompts(TUI_SESSION), 0);
+        } else {
             ui.wait_until("the following turn", |w, _, _| {
                 is_visible(w, "approval-allow-once")
             });
             assert_eq!(remote.prompts(TUI_SESSION), 1);
-        } else {
-            assert_eq!(returned(&mut ui, 1).text(), "wait");
-            assert_eq!(remote.prompts(TUI_SESSION), 0);
         }
         assert_eq!(remote.steers(TUI_SESSION), []);
     }
+}
+
+/// A prompt still uploading as another turn runs comes back when that turn
+/// is stopped, and starts none once the upload would have ended.
+#[test]
+fn stop_takes_back_a_prompt_still_uploading() {
+    let remote = FakeDaemon::start(Script::default());
+    remote.enable_uploads();
+    remote.hold(Answers::Uploads);
+    let mut ui = workstation(&remote);
+    ui.click("session-workstation-s1");
+    ui.wait_for_session("ready", |s| s.state() == &RunState::Idle);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, report) = notes_and_report(dir.path());
+    attach(&mut ui, &[report]);
+    ui.send("review this");
+    ui.wait_until("preparing", |_, _, _| remote.waiting(Answers::Uploads) == 1);
+    remote.pose("s1", rho_ui_core::fake_daemon::Pose::Working);
+    ui.wait_for_session("another turn", |s| s.running_turn().is_some());
+    ui.click("composer-stop");
+    assert_eq!(returned(&mut ui, 1).text(), "review this");
+    remote.release(Answers::Uploads);
+    ui.wait_for_session("the turn over", |s| !s.state().is_busy());
+    assert_eq!(remote.prompts("s1"), 0);
 }
 
 #[test]
@@ -412,7 +443,7 @@ fn an_outstanding_fork_does_not_strand_a_held_prompt() {
     ui.wait_until("fork requested", |_, _, _| {
         remote.waiting(Answers::Forks) == 1
     });
-    ui.click("composer-stop");
+    remote.finish(TUI_SESSION);
     ui.wait_for_session("turn ended", |s| !s.state().is_busy());
     remote.release(Answers::Forks);
     ui.wait_until("the parent sent the notes", |w, _, _| {

@@ -11,14 +11,96 @@
       html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1e22; }
       #loading { color: #9a9aa4; font: 14px system-ui, sans-serif; position: absolute; inset: 0;
                  display: flex; align-items: center; justify-content: center; }
+      /* Over the canvas, whose last picture stays, with any text not sent. */
+      #stopped { box-sizing: border-box; position: fixed; inset: 0 0 auto 0; width: 100%; max-width: none; margin: 0;
+                 padding: 12px 16px; border: 0; border-bottom: 2px solid light-dark(#c62828, #ff8a80);
+                 font: 15px/1.4 system-ui, sans-serif; color-scheme: light dark;
+                 background: light-dark(#ffe5e2, #4a1f1f); color: light-dark(#5f1410, #ffe3e0); }
+      #stopped::backdrop { background: none; }
+      #stopped[open] { display: flex; gap: 8px 16px; align-items: center; justify-content: center; }
+      #stopped p { margin: 0; min-width: 0; }
+      #stopped button { flex: none; font: inherit; padding: 4px 14px; }
+      /* The canvas is blank: nothing on it to keep in view. */
+      #stopped.blank { height: 100%; max-height: none; flex-direction: column; text-align: center; border: 0;
+                       background: light-dark(#fff, #1e1e22); color: light-dark(#2a2a30, #dcdce4); }
+      #stopped.blank p { max-width: 28em; }
     </style>
   </head>
   <body>
     <div id="loading">Loading rho-ui…</div>
+    <!-- Modal, so the dead canvas can neither keep the focus nor take it back. -->
+    <dialog id="stopped" role="alertdialog" aria-labelledby="stopped-why">
+      <p id="stopped-why">Rho UI stopped working. <span>Reloading loses text you haven't sent.</span></p>
+      <button onclick="location.reload()">Reload</button>
+    </dialog>
     <script type="module">
-      import init from "./rho-ui.js";
-      await init();
-      document.getElementById("loading").remove();
+      // Wasm that trapped, as a panic does, runs no more, and a canvas that
+      // lost its graphics draws no more. Neither can say so itself, so the
+      // page does, and gives the console one report to copy.
+      const dialog = document.getElementById("stopped");
+      // A browser lets Escape close even a dialog that cancels it.
+      dialog.addEventListener("close", () => dialog.showModal());
+      if (location.pathname === "/guest") {
+        // A reload has no key to come back with (`src/guest/browser.rs`).
+        dialog.querySelector("span").textContent = "To go on, open the original guest link in a new tab.";
+        dialog.querySelector("button").remove();
+      }
+      // The first panic. What the app logs after it only says that it left
+      // things borrowed, again at each frame, and would bury it.
+      let panic;
+      const consoleError = console.error;
+      console.error = (...said) => {
+        if (panic) return;
+        if (String(said[0]).startsWith("panicked at")) panic = said[0].split("\n\nStack:")[0];
+        consoleError.apply(console, said);
+      };
+      // Without what a panic quotes, which may be a session's text.
+      const unquoted = (text) => text.replace(/"(?:[^"\\]|\\.)*("|$)/gs, '"…"');
+      let reported = false;
+      const stopped = (why) => {
+        if (reported) return;
+        reported = true;
+        dialog.showModal();
+        consoleError.call(console, [
+          "Rho UI stopped working. To report it, copy these lines:",
+          unquoted(why),
+          `rho-ui ${globalThis.rhoUiVersion ?? "(version unknown)"}`,
+          navigator.userAgent,
+          new Date().toISOString(),
+        ].join("\n"));
+      };
+      const blank = (why) => {
+        dialog.classList.add("blank");
+        document.getElementById("stopped-why").firstChild.textContent =
+          "Rho UI lost its graphics. What was on this page couldn't be kept. ";
+        stopped(why);
+      };
+      const trapped = (event, error) => {
+        if (!(error instanceof WebAssembly.RuntimeError)) return;
+        if (reported) event.preventDefault();
+        stopped(panic ?? `WebAssembly trapped: ${error.message}`);
+      };
+      addEventListener("error", (event) => trapped(event, event.error));
+      addEventListener("unhandledrejection", (event) => trapped(event, event.reason));
+      addEventListener("webglcontextlost", () => blank("The WebGL graphics context was lost."), true);
+      const adapter = globalThis.GPUAdapter?.prototype;
+      const requestDevice = adapter?.requestDevice;
+      if (requestDevice) adapter.requestDevice = async function (...asked) {
+        const device = await requestDevice.apply(this, asked);
+        device.lost.then(({ reason, message }) => {
+          if (reason !== "destroyed") blank(`The WebGPU device was lost: ${message}`);
+        });
+        return device;
+      };
+      const loading = document.getElementById("loading");
+      try {
+        const { default: init } = await import("./rho-ui.js");
+        await init();
+        loading.remove();
+      } catch (error) {
+        loading.textContent = "Rho UI didn't load. Reload the page to try again.";
+        throw error;
+      }
     </script>
   </body>
 </html>

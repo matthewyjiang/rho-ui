@@ -5,8 +5,8 @@
 //! in a terminal, so the page offers the command to copy rather than
 //! running it.
 //!
-//! Every machine has its own CLIs and sign-ins. With more than one
-//! machine, a picker heads the page; this machine shows first.
+//! Every machine has its own CLIs and sign-ins: the page shows those of the
+//! machine picked for all of Settings.
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
@@ -24,7 +24,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 
-use super::{machine_picker, update, value, PickedMachine, SettingsView, Tone, CONTROL_REMS};
+use super::{machine_picker, reverting, update, value, SettingsView, Tone, CONTROL_REMS};
 use crate::{
     forge::{Account, AuthState, Check, CliProbe, CliStatus, ForgeCli, Forges, TokenSource},
     machines::{unreachable_note, MachineId, Machines},
@@ -32,12 +32,10 @@ use crate::{
     workspaces::{tilde, Workspaces},
 };
 
-/// The page's own state: which machine it shows, and each CLI's Program
-/// box for that machine.
+/// The page's own state: each CLI's Program box for the machine shown.
 pub(super) struct SourceControlFields {
     forges: Entity<Forges>,
     workspaces: Entity<Workspaces>,
-    machine: PickedMachine,
     /// In [`ForgeCli::ALL`]'s order.
     programs: Vec<ProgramInput>,
     /// The machine whose programs `programs` hold.
@@ -53,57 +51,38 @@ struct ProgramInput {
 }
 
 impl SourceControlFields {
-    /// Checks this machine's CLIs, unless they have been since it
-    /// connected.
     pub(super) fn new(
         machines: &Entity<Machines>,
         workspaces: Entity<Workspaces>,
         forges: Entity<Forges>,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        forges.update(cx, |forges, cx| {
-            forges.ensure_checked(&MachineId::local(), cx);
-        });
         let subscriptions = [
             cx.observe(&forges, |_, _, cx| cx.notify()),
             // A machine connecting: check its CLIs, if it is the one shown.
             cx.observe(machines, |this, _, cx| {
-                let machine = this.source_control_machine(cx);
-                this.source_control
-                    .forges
-                    .update(cx, |forges, cx| forges.ensure_checked(&machine, cx));
+                let machine = this.machine(cx);
+                this.source_control.check(&machine, cx);
                 cx.notify();
             }),
         ];
         Self {
             forges,
             workspaces,
-            machine: PickedMachine::new(),
             programs: Vec::new(),
             programs_for: None,
             _subscriptions: subscriptions,
         }
     }
+
+    /// Checks `machine`'s CLIs, unless they have been since it connected.
+    pub(super) fn check(&self, machine: &MachineId, cx: &mut App) {
+        self.forges
+            .update(cx, |forges, cx| forges.ensure_checked(machine, cx));
+    }
 }
 
 impl SettingsView {
-    /// The machine the page shows.
-    fn source_control_machine(&self, cx: &App) -> MachineId {
-        self.source_control
-            .machine
-            .shown(self.machine_list.read(cx))
-    }
-
-    /// Shows `machine`'s CLIs, checking them if nothing has yet.
-    fn pick_source_control_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
-        self.source_control
-            .forges
-            .update(cx, |forges, cx| forges.ensure_checked(&machine, cx));
-        if self.source_control.machine.pick(machine) {
-            cx.notify();
-        }
-    }
-
     /// Gives each CLI a Program box holding what Settings set for `machine`.
     fn sync_programs(
         &mut self,
@@ -165,18 +144,14 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Destination {
-        let machine = self.source_control_machine(cx);
+        let machine = self.machine(cx);
         if self.source_control.programs_for.as_ref() != Some(&machine) {
             self.sync_programs(&machine, window, cx);
         }
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let page = Destination::new("Source control", Lucide::GitBranch).tools(machine_picker(
-            machines,
-            &machine,
-            view,
-            Self::pick_source_control_machine,
-        ));
+        let page = Destination::new("Source control", Lucide::GitBranch)
+            .tools(machine_picker(machines, &machine, view));
         if let Some(why) = unreachable_note(machines, &machine) {
             return page
                 .group(Section::new().item(SettingItem::new("Status", value(why, Tone::Muted))));
@@ -264,7 +239,7 @@ impl SettingsView {
 
         let group = Section::named(cli.label())
             .item(status_item.keywords([cli.forge_name(), "version"]))
-            .item(program_item(program).keywords([cli.forge_name(), "path"]));
+            .item(program_item(program, machine).keywords([cli.forge_name(), "path"]));
         let Some(Check::Done(CliProbe::Found(status))) = check else {
             return vec![group];
         };
@@ -275,18 +250,25 @@ impl SettingsView {
 }
 
 /// A CLI's Program box, applied on Enter or when it loses the keyboard.
-fn program_item(program: &ProgramInput) -> SettingItem {
+fn program_item(program: &ProgramInput, machine: &MachineId) -> SettingItem {
     let state = program.state.clone();
-    let name = program.cli.program();
+    let (cli, machine) = (program.cli, machine.clone());
+    let name = cli.program();
     let id = SharedString::from(format!("setting-{name}-program"));
     SettingItem::new(
         format!("{name} program"),
         SettingField::render(move |options, _, _| {
-            Input::new(&state)
+            let input = Input::new(&state)
                 .id(id.clone())
                 .aria_label(format!("{name} program"))
                 .with_size(options.size())
-                .w(rems(CONTROL_REMS))
+                .w(rems(CONTROL_REMS));
+            let machine = machine.clone();
+            let saved = move |cx: &mut App| {
+                let path = cx.global::<Settings>().cli_path(&machine, cli);
+                SharedString::from(path.to_owned())
+            };
+            reverting(&state, saved, input)
         }),
     )
 }
