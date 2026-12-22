@@ -8,7 +8,7 @@
 //! with it. At the default text size both are the same size as Kit's.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{white, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     div, rems, AnyElement, App, Hsla, IntoElement, ParentElement as _, Rems, RenderOnce,
     Styled as _, Window,
@@ -25,7 +25,7 @@ const DISC: Rems = rems(1.);
 pub(crate) enum Mark {
     /// A dot of this colour, top right.
     Dot(Hsla),
-    /// This icon in white on a disc of this colour, bottom right.
+    /// This icon in the page's colour on a disc of this one, bottom right.
     Icon(IconName, Hsla),
 }
 
@@ -59,7 +59,7 @@ impl RenderOnce for StatusMark {
                 .border_1()
                 .border_color(cx.theme().background)
                 .bg(color)
-                .text_color(white())
+                .text_color(cx.theme().background)
                 .child(Icon::new(icon).xsmall()),
         };
         div()

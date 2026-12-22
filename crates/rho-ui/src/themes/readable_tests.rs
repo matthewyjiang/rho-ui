@@ -25,6 +25,10 @@ const ASKS_TINT: f32 = 0.08;
 /// 0.13.0's `menu/menu_item.rs`).
 const MENU_TINT: f32 = 0.12;
 
+/// The opacity of the border color that fills a hovered outline button
+/// (gpui-component 0.13.0's `button/button.rs`, `outline_background`).
+const OUTLINE_HOVER: f32 = 0.5;
+
 /// A background, opaque, and what it is called when text on it fails.
 type Ground = (&'static str, Hsla);
 
@@ -107,7 +111,39 @@ fn muted_grounds(theme: &Theme) -> Vec<Ground> {
         ("a popover's field", popover.blend(input)),
         ("a group's field", page.blend(theme.group_box).blend(input)),
         ("a card's field", page.blend(theme.secondary).blend(input)),
+        (
+            "a hovered outline button",
+            page.blend(theme.input.opacity(OUTLINE_HOVER)),
+        ),
         ("the sidebar's field", sidebar_rows(theme)[0].1.blend(input)),
+    ]
+}
+
+/// What an unselected tab's label is drawn on: the bar's fill, over what
+/// holds it.
+fn tab_grounds(theme: &Theme) -> Vec<Ground> {
+    let page = theme.background;
+    [page, page.blend(theme.popover), page.blend(theme.group_box)]
+        .into_iter()
+        .flat_map(|under| {
+            [
+                ("a bare tab bar", under),
+                ("a segmented tab bar", under.blend(theme.tab_bar_segmented)),
+            ]
+        })
+        .collect()
+}
+
+/// What a button's label is drawn on.
+fn button_grounds(theme: &Theme) -> Vec<Ground> {
+    let page = theme.background;
+    vec![
+        ("the page", page),
+        ("a filled button", page.blend(theme.secondary)),
+        (
+            "the selected machine's row",
+            page.blend(theme.group_box).blend(theme.secondary_active),
+        ),
     ]
 }
 
@@ -120,6 +156,28 @@ fn delete_buttons(theme: &Theme) -> Vec<Ground> {
             [
                 ("the button", under.blend(theme.button_danger)),
                 ("the hovered button", under.blend(theme.button_danger_hover)),
+            ]
+        })
+        .collect()
+}
+
+/// What outlined Remove and Unlink buttons are drawn on, at rest and
+/// hovered (gpui-component 0.13.0's `button/button.rs`,
+/// `outline_background`).
+fn outlined_delete_buttons(theme: &Theme) -> Vec<Ground> {
+    let page = theme.background;
+    [page, page.blend(theme.group_box)]
+        .into_iter()
+        .flat_map(|under| {
+            [
+                (
+                    "the outlined button",
+                    under.blend(theme.danger.opacity(0.1)),
+                ),
+                (
+                    "the hovered outlined button",
+                    under.blend(theme.danger_hover.opacity(0.2)),
+                ),
             ]
         })
         .collect()
@@ -144,11 +202,18 @@ fn faint(theme: &Theme) -> Vec<String> {
             theme.sidebar_foreground.opacity(HEADING),
             vec![sidebar_rows(theme)[0]],
         ),
+        ("a tab", theme.tab_foreground, tab_grounds(theme)),
+        (
+            "a button's label",
+            theme.secondary_foreground,
+            button_grounds(theme),
+        ),
         (
             "Delete",
             theme.button_danger_foreground,
             delete_buttons(theme),
         ),
+        ("Remove", theme.danger, outlined_delete_buttons(theme)),
     ];
     let popover = theme.background.blend(theme.popover);
     for (name, color) in [
@@ -181,8 +246,9 @@ fn faint(theme: &Theme) -> Vec<String> {
 
 /// In every bundled theme, muted, status and sidebar text and Delete reach
 /// [`READABLE`] on what they are drawn on, lit rows included; muted text
-/// stays fainter than the text it is set back from; and a selected row
-/// stands out from its list. A theme file copied anew from Kit brings its
+/// stays fainter than main text and buttons; a selected settings page
+/// or tab is no fainter than its neighbours; and a selected row stands out
+/// from its list. A theme file copied anew from Kit brings its
 /// faint colors back without a word otherwise.
 #[test]
 fn bundled_themes_are_readable() {
@@ -198,12 +264,22 @@ fn bundled_themes_are_readable() {
         );
 
         let page = theme.background;
-        let (main, muted) = (
-            contrast(theme.foreground, page),
-            contrast(theme.muted_foreground, page),
-        );
-        if main <= muted {
-            problems.push(format!("{name}: main text {main:.2}, muted {muted:.2}"));
+        let on_page = |text| contrast(text, page);
+        let muted = on_page(theme.muted_foreground);
+        for (text, color) in [
+            ("main text", theme.foreground),
+            ("a button's label", theme.secondary_foreground),
+        ] {
+            let ratio = on_page(color);
+            if ratio <= muted {
+                problems.push(format!("{name}: {text} {ratio:.2}, muted text {muted:.2}"));
+            }
+        }
+        if theme.sidebar_accent_foreground != theme.sidebar_foreground {
+            problems.push(format!("{name}: the selected settings page changes color"));
+        }
+        if on_page(theme.tab_active_foreground) < on_page(theme.tab_foreground) {
+            problems.push(format!("{name}: the selected tab is the faintest"));
         }
 
         let popover = page.blend(theme.popover);

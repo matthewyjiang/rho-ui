@@ -17,7 +17,7 @@ under that project's license:
 | `spaceduck.json` | Spaceduck | https://github.com/pineapplegiant/spaceduck | MIT | Copyright (c) 2020 pineapplegiant |
 | `tokyonight.json` | Tokyo Night | https://github.com/folke/tokyonight.nvim | Apache-2.0 | none given; author Folke Lemaitre |
 
-Rho UI changed colors in them so that text reads: muted, status and sidebar
+Rho UI changed colors in them so that text reads: muted, status, tab and sidebar
 text and the Delete button's label reach a contrast of 4.5 to 1 on everything
 Rho UI draws them on, and a selected row stands out from the list. Each color
 that fell short moved in lightness, by the least that passes, with its hue

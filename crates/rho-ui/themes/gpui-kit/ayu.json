@@ -35,7 +35,7 @@
         "secondary.foreground": "#2f3944",
         "secondary.hover.background": "#e0e0e0",
         "tab.active.background": "#FCFCFC",
-        "tab.active.foreground": "#5C6773",
+        "tab.active.foreground": "#33383c",
         "tab.background": "#ECECED00",
         "tab_bar.background": "#F4F4F5",
         "title_bar.background": "#ECECED",
