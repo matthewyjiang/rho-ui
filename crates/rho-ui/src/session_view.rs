@@ -325,7 +325,7 @@ struct Listed {
 
 /// How well a view has kept up with its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Hold {
+enum Pace {
     CaughtUp,
     /// The app let the session go, off screen, and hasn't followed it again.
     LetGo,
@@ -398,7 +398,7 @@ pub(crate) struct SessionView {
     /// connection ended goes again at once if one answered since it went,
     /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
-    hold: Hold,
+    pace: Pace,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -577,7 +577,7 @@ impl SessionView {
             opening: None,
             link: Link::Following,
             attachments: 0,
-            hold: Hold::CaughtUp,
+            pace: Pace::CaughtUp,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1498,7 +1498,7 @@ impl SessionView {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         // The panel reads as the session shows again, unless it can't yet.
-        let let_go = std::mem::replace(&mut self.hold, Hold::CaughtUp) == Hold::LetGo;
+        let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
         let shown_again = let_go && self.link == Link::Following;
         self.link = Link::Following;
         cx.notify();
@@ -1507,7 +1507,7 @@ impl SessionView {
         }
         self.unloaded = false;
         if !shown_again {
-            self.hold = Hold::Behind;
+            self.pace = Pace::Behind;
         }
         self.follow_asked();
         self.reported = None;
@@ -1868,8 +1868,8 @@ impl SessionView {
             }
             None => {}
         }
-        if self.hold == Hold::Behind {
-            self.hold = Hold::CaughtUp;
+        if self.pace == Pace::Behind {
+            self.pace = Pace::CaughtUp;
             cx.emit(SessionEvent::CaughtUp);
         }
         if let Some(mcp) = &self.mcp {
