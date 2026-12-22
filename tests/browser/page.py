@@ -1,0 +1,165 @@
+"""The page, driven as its user would, with real clicks and keys."""
+
+import io
+import json
+import time
+
+from PIL import Image
+from playwright.sync_api import Error
+
+# How long a step waits for what it wants to see: a tripwire for a page that
+# will never show it, not a time anything should take.
+LIMIT = 60
+
+# What each computer's browser says it runs on, which picks the page's keys.
+COMPUTERS = {
+    "linux": ("X11; Linux x86_64", "Linux x86_64"),
+    "mac": ("Macintosh; Intel Mac OS X 10_15_7", "MacIntel"),
+}
+
+
+# Asks the page what its last frame drew (`web/seen.rs`): nothing, before
+# the app starts.
+SEEN = """globalThis.rhoUiSeen?.() ?? '{"elements": [], "texts": []}'"""
+
+# The same, of a frame that paints everything. The page's own work for the
+# frame was asked for first, so it is done by the time this reads it.
+REPAINTED = f"""new Promise(drawn => {{
+    globalThis.rhoUiRepaint?.();
+    requestAnimationFrame(drawn);
+}}).then(() => {SEEN})"""
+
+
+class Page:
+    """`find`, `click` and `wait_drawn` take the `ElementId` the headless UI
+    tests use, such as "open-settings", so a new layout breaks no step."""
+
+    def __init__(self, browser, computer):
+        self.context = browser.new_context(viewport={"width": 1280, "height": 800})
+        self.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        self.tab = self.context.new_page()
+        # Everything the console got, and what of it no page should say.
+        self.console, self.problems = [], []
+        self.tab.on("console", lambda said: self._heard(said.type, said.text, said.location["url"]))
+        self.tab.on("pageerror", lambda error: self._heard("uncaught", error.stack or error.message))
+        self.tab.on("crash", lambda _: self._heard("crash", "the browser's tab crashed"))
+        self.mac = computer == "mac"
+        system, platform = COMPUTERS[computer]
+        version = browser.version
+        self.browser_tab = self.context.new_cdp_session(self.tab)
+        self.browser_tab.send("Emulation.setUserAgentOverride", {
+            "userAgent": f"Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) "
+                         f"Chrome/{version} Safari/537.36",
+            "platform": platform,
+        })
+
+    def open(self, url):
+        self.tab.goto(url)
+        self.wait("the page to open", lambda: self.find("open-settings"))
+
+    def _heard(self, kind, text, source=""):
+        self.console.append(f"[{kind}] {text} {source}".rstrip())
+        if kind in ("error", "uncaught", "crash"):
+            self.problems.append(self.console[-1])
+
+    def check(self):
+        """Fails if the page panicked, stopped, or put an error in the
+        console."""
+        # Asking the page also brings in what its console got until now.
+        if not self.problems and self.tab.evaluate("document.getElementById('stopped')?.open"):
+            self.problems.append("it says it stopped working")
+        if self.problems:
+            raise AssertionError("the page broke:\n" + "\n".join(self.problems))
+
+    def seen(self, ask=SEEN):
+        """The elements and texts of the last frame."""
+        self.check()
+        try:
+            return json.loads(self.tab.evaluate(ask))
+        except Error:
+            self.check()  # Says why, where the page had already broken.
+            raise
+
+    def find(self, id):
+        """The visible element `id`, or None. Of several, the topmost."""
+        found = [e for e in self.seen()["elements"] if e["path"][-1] == id and e["visible"]]
+        return min(found, key=lambda e: (e["box"][1], e["box"][0]), default=None)
+
+    def says(self, text):
+        """Where the page shows `text`: its left, top, right and bottom. None
+        if it doesn't. Paints the page again first, so it can't tell that the
+        app forgot to: `find` and `wait_drawn` can."""
+        found = (shown["box"] for shown in self.seen(REPAINTED)["texts"] if shown["visible"] and text in shown["text"])
+        return next(found, None)
+
+    def value(self, id):
+        """What is typed in the field `id`."""
+        return next((e["value"] for e in self.seen()["elements"] if id in e["path"] and e["value"] is not None), None)
+
+    def wait(self, what, ready):
+        """Tries `ready` once a frame until it holds, and returns what it
+        gave."""
+        end = time.monotonic() + LIMIT
+        while not (value := ready()):
+            if time.monotonic() > end:
+                shown = sorted({e["path"][-1] for e in self.seen()["elements"] if e["visible"]})
+                texts = [text["text"] for text in self.seen(REPAINTED)["texts"] if text["visible"]]
+                raise AssertionError(f"waited {LIMIT} s for {what}\nelements: {shown}\ntexts: {texts}")
+            self.frame()
+        return value
+
+    def frame(self):
+        """Waits for the browser's next frame."""
+        self.tab.evaluate("new Promise(drawn => requestAnimationFrame(() => drawn()))")
+
+    def wait_still(self, what, where):
+        """Waits until `where`, tried on two frames, gives the same twice:
+        what it finds shows and has stopped moving."""
+        def still():
+            before = where()
+            self.frame()
+            return before and before == where() and before
+
+        return self.wait(what, still)
+
+    def click(self, id):
+        found = self.wait_still(f"{id} to click", lambda: self.find(id))
+        self.tab.mouse.click(*middle(found["box"]))
+
+    def type(self, text):
+        self.tab.keyboard.type(text)
+
+    def press(self, keys):
+        """Such as "Enter" or "Mod+c", whose Mod is Cmd on a Mac and Ctrl
+        elsewhere."""
+        if self.mac and keys == "Mod+v":
+            # The system pastes on a Mac, not Chromium, so it has to be told.
+            self.browser_tab.send("Input.dispatchKeyEvent", {
+                "type": "rawKeyDown", "modifiers": 4, "key": "v", "code": "KeyV",
+                "windowsVirtualKeyCode": 86, "commands": ["paste"],
+            })
+            return
+        self.tab.keyboard.press(keys.replace("Mod", "Meta" if self.mac else "Control"))
+
+    def scroll(self, box, down):
+        """Turns the wheel over the middle of `box`, by `down` pixels."""
+        self.tab.mouse.move(*middle(box))
+        self.tab.mouse.wheel(0, down)
+
+    def picture(self, id):
+        """The pixels of element `id`."""
+        left, top, right, bottom = self.wait(id, lambda: self.find(id))["box"]
+        clip = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+        return Image.open(io.BytesIO(self.tab.screenshot(clip=clip))).convert("RGB")
+
+    def wait_drawn(self, id):
+        """Waits until element `id` is more than one flat color."""
+        self.wait(f"{id} to be drawn", lambda: len(self.picture(id).getcolors(1 << 24)) > 1)
+
+    def clipboard(self):
+        return self.tab.evaluate("navigator.clipboard.readText()")
+
+
+def middle(box):
+    left, top, right, bottom = box
+    return (left + right) / 2, (top + bottom) / 2

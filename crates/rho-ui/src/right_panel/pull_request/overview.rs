@@ -17,7 +17,7 @@ use crate::{
     machines::MachineId,
     pr_mark::state_shown,
     pull_requests::Choice,
-    session_list::Status,
+    session_list::{Row, Status},
 };
 
 pub(super) struct Overview {
@@ -42,9 +42,11 @@ enum Work {
 }
 
 impl Work {
-    fn of(status: Option<Status>) -> Self {
-        match status {
+    fn of(row: &Row) -> Self {
+        match row.status() {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Self::NeedsYou,
+            // Done for the user to read, and its pull request goes on.
+            Some(Status::Done) if row.watching => Self::InProgress,
             None | Some(Status::Done | Status::Ended(_)) => Self::Finished,
             Some(
                 Status::Working(_)
@@ -246,7 +248,7 @@ impl PullRequestSurface {
             .read(cx)
             .list()
             .row(&self.session)
-            .map(|row| Work::of(row.status()));
+            .map(Work::of);
         let work = work.filter(|_| choices.iter().any(agent_link));
         let query = overview.search.read(cx).value().trim().to_lowercase();
         let rows: Vec<_> = choices

@@ -1,8 +1,8 @@
 //! What reaches the user while they are away from the window, on a lead
-//! with an orchestrator and two workers: only the lead calls, for itself
-//! and for a request under it.
+//! with an orchestrator and two workers: a turn's end they wait on, and a
+//! request under the lead, as the lead's.
 
-use rho_ui_core::{fake_daemon::Pose, DaemonId};
+use rho_ui_core::{fake_daemon::Pose, DaemonId, PromptedBy};
 
 use super::*;
 
@@ -41,20 +41,32 @@ fn away_from_a_lead() -> (Harness, tempfile::TempDir) {
     (ui, home)
 }
 
-/// Runs a turn of session `id` from start to end, as its own row or
-/// the lead's says.
-fn run_a_turn(ui: &mut Harness, id: &str) {
-    let busy = format!("session-local-{id}-busy");
-    let working = |ui: &mut Harness| {
-        ui.label(busy.clone()).is_some()
-            || ui
-                .label("session-local-lead-activity")
-                .is_some_and(|says| says.contains("working"))
-    };
+/// Starts a turn of session `id`, and waits for the sidebar to say so.
+fn start_a_turn(ui: &mut Harness, id: &str) {
     ui.fake().pose(id, Pose::Working);
-    advance_until(ui, STEP, "its turn", working);
+    advance_until(ui, STEP, "its turn", |ui| works(ui, id));
+}
+
+/// Ends the turn of session `id`, and waits for the sidebar to say so.
+fn end_a_turn(ui: &mut Harness, id: &str) {
     ui.fake().finish(id);
-    advance_until(ui, STEP, "its turn's end", |ui| !working(ui));
+    advance_until(ui, STEP, "its turn's end", |ui| !works(ui, id));
+}
+
+/// Runs a turn of session `id` from start to end.
+fn run_a_turn(ui: &mut Harness, id: &str) {
+    start_a_turn(ui, id);
+    end_a_turn(ui, id);
+}
+
+/// Whether a turn of session `id` runs: as its own row says, or for one
+/// under the lead, as the lead's says of them all.
+fn works(ui: &mut Harness, id: &str) -> bool {
+    if ["lead", "stray"].contains(&id) {
+        return ui.label(format!("session-local-{id}-busy")).is_some();
+    }
+    ui.label("session-local-lead-activity")
+        .is_some_and(|says| says.contains("working"))
 }
 
 /// How many sessions the title counts, and each notification so far: its
@@ -70,9 +82,10 @@ fn told(ui: &mut Harness) -> (usize, Vec<(String, String)>) {
     (count, posted.collect())
 }
 
-/// A worker's or an orchestrator's finished turn is its starter's to read,
-/// so it calls no one; the lead's own does, and so does that of a session
-/// whose starter isn't listed, which is in the sidebar itself.
+/// From a daemon that doesn't say who is behind a turn, a worker's or an
+/// orchestrator's finished turn is its starter's to read, so it calls no
+/// one; the lead's own does, and so does that of a session whose starter
+/// isn't listed, which is in the sidebar itself.
 #[test]
 fn only_a_main_sessions_finished_turn_calls() {
     let (mut ui, _home) = away_from_a_lead();
@@ -88,6 +101,67 @@ fn only_a_main_sessions_finished_turn_calls() {
     run_a_turn(&mut ui, "stray");
     let stray = ("Fix the lexer".to_owned(), "session-local-stray".to_owned());
     assert_eq!(told(&mut ui), (2, vec![lead, stray]), "the stray finished");
+}
+
+/// Once the daemon says who is behind each turn, a turn's end calls when
+/// the user waits on it: a worker's they prompted, as its own, and not the
+/// lead's that a report woke while a worker works or watches a pull
+/// request, until it does neither. The lead's they prompted calls though a report wakes it at once.
+#[test]
+fn a_turn_calls_who_waits_on_it() {
+    let (mut ui, _home) = away_from_a_lead();
+    for id in ["lead", "w1"] {
+        ui.fake().set_prompted_by(id, PromptedBy::Agent);
+    }
+    ui.fake().set_prompted_by("w2", PromptedBy::Person);
+    let call = |title: &str, id: &str| (title.to_owned(), format!("session-local-{id}"));
+
+    let watch = |ui: &mut Harness, watches: bool| {
+        ui.fake().edit_pull_requests(&SessionId::from("w1"), |set| {
+            set.linked[0].watched = watches;
+        });
+    };
+    let knows = |ui: &mut Harness, watches: bool| {
+        let w1 = SessionKey::local("w1");
+        ui.wait_until("what w1 watches", |_, cx, app| {
+            app.pull_requests().read(cx).watching().contains(&w1) == watches
+        });
+    };
+    let pr = linked_pr("github.com", 307, "Fix", PullRequestLinkOrigin::Agent);
+    ui.fake()
+        .edit_pull_requests(&SessionId::from("w1"), |set| set.linked.push(pr));
+    start_a_turn(&mut ui, "w1");
+    // Learned from the lead's turn, though the window is unfocused.
+    watch(&mut ui, true);
+    run_a_turn(&mut ui, "lead");
+    knows(&mut ui, true);
+    assert_eq!(told(&mut ui), (0, vec![]), "w1 will wake the lead");
+    end_a_turn(&mut ui, "w1");
+    assert_eq!(told(&mut ui), (0, vec![]), "its pull request will wake w1");
+    watch(&mut ui, false);
+    run_a_turn(&mut ui, "w1");
+    knows(&mut ui, false);
+    let mut calls = vec![call("Ship the parser", "lead")];
+    assert_eq!(told(&mut ui), (1, calls.clone()), "the lead's work is done");
+
+    run_a_turn(&mut ui, "w2");
+    calls.push(call("Test the parser", "w2"));
+    assert_eq!(told(&mut ui), (1, calls.clone()), "the user prompted w2");
+
+    // The test's clock stands still from the lead's end to its next turn.
+    ui.fake().set_prompted_by("lead", PromptedBy::Person);
+    start_a_turn(&mut ui, "lead");
+    ui.fake().finish("lead");
+    ui.wait_until("the lead's turn over", |window, _, _| {
+        !is_visible(window, "session-local-lead-busy")
+    });
+    ui.fake().set_prompted_by("lead", PromptedBy::Agent);
+    ui.fake().pose("lead", Pose::Working);
+    ui.wait_until("a report's turn", |window, _, _| {
+        is_visible(window, "session-local-lead-busy")
+    });
+    calls.push(call("Ship the parser", "lead"));
+    assert_eq!(told(&mut ui), (1, calls), "the user prompted the lead");
 }
 
 /// A request under a lead that only the user can answer calls once, as the

@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::attachments::ImagePreview;
+use crate::decoded;
 use crate::design::{space, TOOL};
 use crate::keys::main_modifier;
 
@@ -303,7 +304,7 @@ impl Lightbox {
             .w(shown.width)
             .h(shown.height)
             .child(
-                img(self.picture.image())
+                img(decoded::source(&self.picture.image()))
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )

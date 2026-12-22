@@ -29,6 +29,7 @@ mod cloning;
 mod composer;
 mod configured;
 mod confirm;
+mod decoded;
 mod design;
 mod desktop;
 mod draft;

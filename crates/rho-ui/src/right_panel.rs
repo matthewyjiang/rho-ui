@@ -735,7 +735,7 @@ impl RightPanel {
             // The composer is under the panel.
             window.focus(&self.focus, cx);
         } else if let Some(view) = view.upgrade() {
-            window.focus(&view.read(cx).focus_target(cx), cx);
+            window.focus(&view.read(cx).focus_target(window, cx), cx);
         }
     }
 
@@ -750,7 +750,7 @@ impl RightPanel {
         match self.tab(key) {
             Some(Tab::Terminal { .. }) => self.focus_terminal(key, window, cx),
             Some(Tab::SideChat { view, .. }) => {
-                window.focus(&view.read(cx).focus_target(cx), cx);
+                window.focus(&view.read(cx).focus_target(window, cx), cx);
                 true
             }
             _ => false,
@@ -1323,7 +1323,7 @@ impl RightPanel {
             return;
         };
         let key = set.next_key(Surface::SideChat);
-        let composer = view.read(cx).focus_target(cx);
+        let composer = view.read(cx).focus_target(window, cx);
         set.push(Tab::SideChat {
             number: key.number,
             view,
