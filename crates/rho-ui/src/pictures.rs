@@ -22,6 +22,7 @@ pub(crate) use comparison::Comparison;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gpui_kit::assets::IconName as Lucide;
@@ -34,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, App, BackgroundExecutor, Context, Entity, EventEmitter,
+    div, px, AnyElement, App, BackgroundExecutor, ClickEvent, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -705,11 +706,18 @@ fn decoded(value: &str) -> String {
         })
 }
 
+/// What a text does with a click on a link to a URL.
+pub(crate) type LinkHandler =
+    Arc<dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync>;
+
 /// The Markdown plugin that draws a text's pictures, of text `entry`,
 /// read by `pictures`.
 pub(crate) struct Plugin {
     pub(crate) pictures: Entity<Pictures>,
     pub(crate) entry: usize,
+    /// What the text does with its links, for the address of a picture that
+    /// can't be shown.
+    pub(crate) on_link: LinkHandler,
 }
 
 impl MarkdownPlugin for Plugin {
@@ -813,9 +821,9 @@ impl MarkdownPlugin for Inline {
 }
 
 /// The card a picture that can't be shown shows in its place: `wanted`'s
-/// name, its address (a link, when it's a web one, so it can still be
-/// seen in the browser) and `why`.
-fn failed(wanted: &Wanted, why: SharedString, cx: &App) -> impl IntoElement {
+/// name, its address (a link that `on_link` opens, when it's a web one, so
+/// it can still be seen) and `why`.
+fn failed(wanted: &Wanted, why: SharedString, on_link: &LinkHandler, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let opens = web_address(&wanted.src).is_ok();
     let said: SharedString = if opens {
@@ -844,13 +852,17 @@ fn failed(wanted: &Wanted, why: SharedString, cx: &App) -> impl IntoElement {
                 .min_w_0()
                 .child(wanted.name())
                 .when(opens, |this| {
+                    let on_link = Arc::clone(on_link);
+                    let address = SharedString::from(wanted.src.clone());
                     this.child(
                         div().id("picture-link").test_support().child(
                             Link::new("picture-address")
-                                .href(wanted.src.clone())
-                                // Not a click on the card, which
-                                // reads it again.
-                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .on_click(move |event, window, cx| {
+                                    // Not a click on the card, which
+                                    // reads it again.
+                                    cx.stop_propagation();
+                                    on_link(&address, event, window, cx);
+                                })
                                 .text_xs()
                                 .child(wanted.src.clone()),
                         ),
@@ -934,7 +946,9 @@ impl Plugin {
                         ),
                 )
                 .into_any_element(),
-            Load::Failed(why) => row.child(failed(wanted, why, cx)).into_any_element(),
+            Load::Failed(why) => row
+                .child(failed(wanted, why, &self.on_link, cx))
+                .into_any_element(),
             Load::Unread(why) => {
                 let (pictures, entry, src) =
                     (self.pictures.clone(), self.entry, wanted.src.clone());
@@ -953,6 +967,7 @@ impl Plugin {
                         .child(failed(
                             wanted,
                             format!("{why} Click to try again.").into(),
+                            &self.on_link,
                             cx,
                         )),
                 )
