@@ -66,6 +66,14 @@ impl RhoApp {
         }
     }
 
+    /// The sidebar may show other than `machine`'s last list says: the next
+    /// one is shown even if it says the same.
+    pub(super) fn list_outdated(&mut self, machine: &MachineId) {
+        if let Some(connection) = self.connection_mut(machine) {
+            connection.listed = None;
+        }
+    }
+
     /// Whether a read of some machine's sessions is under way, for UI tests.
     #[cfg(test)]
     pub(crate) fn reads_sessions(&self) -> bool {

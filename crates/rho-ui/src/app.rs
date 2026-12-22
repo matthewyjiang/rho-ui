@@ -279,8 +279,8 @@ struct Connection {
     /// Where that read stands.
     sessions_read: SessionsRead,
     /// What the sidebar shows of a read, so one that says the same leaves
-    /// it be; `None` once a change made here, or by the daemon's work, may
-    /// have moved it on.
+    /// it be; `None` once a change made here, by the daemon's work, or that
+    /// an open session told of, may have moved it on.
     listed: Option<SessionListing>,
     /// How many renames and marks made here its daemon hasn't answered.
     /// The sidebar shows them already, and a list read meanwhile may not:
@@ -3873,6 +3873,8 @@ impl RhoApp {
             |this, view, event: &SessionEvent, window, cx| match event {
                 SessionEvent::LiveChanged => {
                     if view.read(cx).is_listed() {
+                        // Its title may be another than the last list's.
+                        this.list_outdated(&view.read(cx).key().machine);
                         let visible = view.read(cx).visible_root(cx);
                         let shown = this.limits.is_none()
                             && matches!(&this.pane, Pane::Session(active) if active == view);

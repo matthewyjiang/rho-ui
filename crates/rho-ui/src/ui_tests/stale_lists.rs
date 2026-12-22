@@ -231,3 +231,20 @@ fn a_rename_being_typed_outlasts_a_list_read_again() {
         fake.title("older").as_deref() == Some("Half of a title")
     });
 }
+
+/// A rename an open session heard, and whose undoing nothing here followed,
+/// goes with the next list, though that says what the last one did.
+#[test]
+fn a_rename_undone_unheard_goes_with_the_next_list() {
+    let mut ui = at_rest("rename-undone");
+    ui.click("session-local-older");
+    ui.wait_for_daemon("the session open", |fake| fake.followers("older") == 1);
+    ui.fake().retitle("older", "Renamed elsewhere");
+    ui.wait_for_label("session-local-older", "Renamed elsewhere");
+    ui.click("session-local-newest");
+    ui.wait_for_daemon("it let go", |fake| fake.followers("older") == 0);
+    ui.fake().retitle("older", "older");
+    advance_until(&mut ui, RELIST, "the title it had", |ui| {
+        ui.label("session-local-older").as_deref() == Some("older")
+    });
+}
