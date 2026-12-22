@@ -78,6 +78,7 @@ mod ask_first;
 mod back;
 mod bridge;
 mod browser;
+mod browser_notifications;
 mod cards;
 mod command_refresh;
 mod composer_footer;
