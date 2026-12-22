@@ -59,7 +59,8 @@ Windows PowerShell:
   if ((Get-Content -LiteralPath "$stage\SHA256SUMS") -notcontains "$hash  $pack") {
     throw 'Checksum mismatch'
   }
-  Remove-Item -Force -ErrorAction Ignore -LiteralPath "$dir\rho-ui-guest-v1.release"
+  $record = "$dir\rho-ui-guest-v1.release"
+  if (Test-Path -LiteralPath $record) { Remove-Item -Force -LiteralPath $record }
   $target = Join-Path $dir $pack
   if ([IO.File]::Exists($target)) {
     [IO.File]::Replace("$stage\$pack", $target, "$stage\previous.zip")

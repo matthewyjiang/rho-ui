@@ -4,8 +4,9 @@
 //! machine's `sh`, in a home of the test's choosing and an environment of
 //! only `HOME`, `PATH` (`bin` in that home, where a test puts stand-ins,
 //! then `/usr/bin:/bin`) and `SHELL` (`/bin/sh`), and the variables the
-//! client sets (as an sshd whose `AcceptEnv` names them all). It refuses a connection's session channels past
-//! [`MAX_SESSIONS`] open at once, as sshd's `MaxSessions` does.
+//! client sets (as an sshd whose `AcceptEnv` names them all). It refuses a
+//! connection's session channels past [`MAX_SESSIONS`] open at once, as
+//! sshd's `MaxSessions` does.
 //! [`FakeSshd::hold_sessions`] leaves the session channels asked for
 //! unconfirmed, as a slow link does for a moment, and it counts those it
 //! took and those over. It forwards each `direct-streamlocal` channel to
