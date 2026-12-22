@@ -56,6 +56,7 @@ use crate::{
     design::{IconLine, OnIconLine as _, TOOL},
     download,
     folders::{self, NoHost, ReadError},
+    held_menu::{Foot, HeldMenu},
     keys::in_page,
     machines::Place,
     path_links::{self, Located},
@@ -205,6 +206,10 @@ pub(super) struct FilesSurface {
     tree: Entity<TreeState>,
     /// The row the keyboard is at, which the tree selects.
     cursor: RowCursor<SharedString>,
+    /// The menu open on a file of the tree.
+    menu: Entity<HeldMenu>,
+    /// The highlighted row's.
+    foot: Foot,
     /// The folders opened in the tree, which a new list keeps open.
     expanded: HashSet<SharedString>,
     status: Status,
@@ -253,6 +258,8 @@ impl FilesSurface {
             links,
             tree,
             cursor: RowCursor::new(cx),
+            menu: cx.new(|_| HeldMenu::default()),
+            foot: Foot::default(),
             expanded: HashSet::new(),
             status: Status::Loading,
             listing: Files::default(),
@@ -631,20 +638,31 @@ impl FilesSurface {
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
         let (links, folder) = (self.links.clone(), self.place.path.clone());
+        let (held, foot) = (self.menu.clone(), self.foot.clone());
         let tree = tree(&self.tree, move |_, entry, _, _, cx| {
             let row = render_entry(entry, &view, muted);
-            match view.upgrade() {
-                Some(view) => view.read(cx).cursor.mark(row, &entry.item().id, cx),
-                None => row,
+            let Some(view) = view.upgrade() else {
+                return row;
+            };
+            let (view, id) = (view.read(cx), &entry.item().id);
+            let row = view.cursor.mark(row, id, cx);
+            if view.cursor.at() == Some(id) {
+                view.foot.of(row)
+            } else {
+                row
             }
         })
-        .context_menu(move |_, entry, menu, _, cx| {
-            if entry.is_folder() {
-                return menu;
+        .context_menu(move |_, entry, none, window, cx| {
+            if !entry.is_folder() {
+                let file = |menu, _: &mut Window, cx: &mut Context<'_, _>| {
+                    links.file_menu(&folder, &entry.item().id, menu, cx)
+                };
+                foot.open(&held, file, window, cx);
             }
-            links.file_menu(&folder, &entry.item().id, menu, cx)
+            none
         });
-        self.keyed(div().id("files-tree").size_full().child(tree), window, cx)
+        let tree = div().id("files-tree").size_full().child(tree);
+        self.keyed(tree, window, cx)
     }
 
     fn render_preview(
@@ -1015,6 +1033,12 @@ impl Render for FilesSurface {
                 })
                 .into_any_element(),
         };
+        // Whatever the list becomes, its menu is in sight while it is open.
+        let browser = div()
+            .size_full()
+            .child(self.menu.clone())
+            .child(browser)
+            .into_any_element();
         let Some(file) = self.render_file(window, cx) else {
             return browser;
         };

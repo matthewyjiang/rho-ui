@@ -25,7 +25,7 @@ use gpui_kit::component::{
     h_flex,
     kbd::Kbd,
     list::{List, ListItem, ListState},
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenuItem},
     separator::Separator,
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
 };
@@ -48,6 +48,7 @@ use crate::{
     cloning::Source,
     design::{quiet, space, TOOL},
     folders::Typed,
+    held_menu::HeldMenuExt as _,
     keys,
     machines::{self, MachineId, Presence},
     project_stack::{self, Naming},
@@ -205,6 +206,7 @@ impl ProjectPicker {
             .track_focus(&self.window_focus)
             .on_action(cx.listener(Self::check_selected))
             .w_full()
+            .child(self.list.read(cx).delegate().menu.clone())
             .child(
                 // The padding sits outside the list's height, which holds
                 // its rows whole.
@@ -722,7 +724,7 @@ impl ProjectList {
                             .children(tag)
                             .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
                     )
-                    .context_menu(move |menu, _, cx| {
+                    .held_menu(&self.menu, move |menu, _, cx| {
                         let menu = with_remove(menu, &projects, &root, cx);
                         let Some((source, here)) = clone.clone() else {
                             return menu;

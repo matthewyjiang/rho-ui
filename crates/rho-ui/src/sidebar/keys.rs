@@ -106,10 +106,15 @@ impl SidebarView {
 
     /// Scrolls the highlighted row into view.
     fn reveal_highlight(&self) {
-        let ix = self.cursor.at().and_then(|at| {
-            let mut items = self.list.items().iter();
-            items.position(|&item| self.row_id(item).as_ref() == Some(at))
-        });
+        if let Some(at) = self.cursor.at() {
+            self.reveal(at);
+        }
+    }
+
+    /// Scrolls `row` into view.
+    pub(super) fn reveal(&self, row: &RowId) {
+        let mut items = self.list.items().iter();
+        let ix = items.position(|&item| self.row_id(item).as_ref() == Some(row));
         if let Some(ix) = ix {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }

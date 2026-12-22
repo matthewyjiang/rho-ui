@@ -6,11 +6,11 @@
 //! What a menu offers is [`entries`], from the link and what the session
 //! can do with it ([`Here`]); a click's own choice is [`left_click`]. A
 //! [`Pick`] shows the link in the session's right panel, or does something
-//! on this machine ([`act`]). [`LinkMenu`] shows the menu at the
-//! pointer: a file link draws itself, but Kit's `TextView` draws a web link
-//! and only tells of its right click, so no element can carry Kit's
-//! `ContextMenuExt`. The right panel's files are elements of their own,
-//! whose menus take the same entries ([`fill`]).
+//! on this machine ([`act`]). The session shows the menu at the pointer
+//! ([`crate::held_menu`]): a file link draws itself, but Kit's `TextView`
+//! draws a web link and only tells of its right click, so no element can
+//! carry a menu. The right panel's files are elements of their own, whose
+//! menus take the same entries ([`fill`]).
 
 pub(crate) mod copy;
 
@@ -22,9 +22,7 @@ use gpui_kit::component::{
     Icon,
 };
 use gpui_kit::{
-    anchored, deferred, div, px, AnchoredPositionMode, App, ClickEvent, ClipboardItem, Context,
-    DismissEvent, Entity, FocusHandle, Focusable as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Point, Render, SharedString, Subscription, Window,
+    App, ClickEvent, ClipboardItem, Entity, MouseButton, Pixels, Point, SharedString, Window,
 };
 use rho_ui_core::PullRequestId;
 use url::{Host, Url};
@@ -376,83 +374,6 @@ impl Press {
             }
             event => web_link::opens(event).then_some(Self::Open),
         }
-    }
-}
-
-/// The menu open at the pointer.
-struct Open {
-    menu: Entity<PopupMenu>,
-    at: Point<Pixels>,
-    _dismissed: Subscription,
-}
-
-/// A link's menu, drawn over the session at the pointer.
-#[derive(Default)]
-pub(crate) struct LinkMenu {
-    open: Option<Open>,
-}
-
-impl LinkMenu {
-    /// Shows `entries` at `at`, the pointer, handing what is picked to
-    /// `on_pick`. The keyboard goes to the menu, and back where it was once
-    /// the menu closes.
-    pub(crate) fn show(
-        &mut self,
-        entries: Vec<Entry>,
-        at: Point<Pixels>,
-        on_pick: PickHandler,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| fill(menu, entries, &on_pick));
-        let before: Option<FocusHandle> = window.focused(cx);
-        let dismissed = cx.subscribe_in(
-            &menu,
-            window,
-            move |this, menu, _: &DismissEvent, window, cx| {
-                this.open = None;
-                // Not from where a click that shut the menu put it, as
-                // Kit's own menus leave it.
-                let kept = menu.focus_handle(cx).contains_focused(window, cx)
-                    || window.focused(cx).is_none();
-                if let Some(before) = before.as_ref().filter(|_| kept) {
-                    window.focus(before, cx);
-                }
-                cx.notify();
-            },
-        );
-        window.focus(&menu.focus_handle(cx), cx);
-        self.open = Some(Open {
-            menu,
-            at,
-            _dismissed: dismissed,
-        });
-        cx.notify();
-    }
-}
-
-impl Render for LinkMenu {
-    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
-        let Some(open) = &self.open else {
-            return div().into_any_element();
-        };
-        // Kit offers a menu at the pointer only as `ContextMenuExt` on the
-        // element pressed; this draws one the way it does (gpui-component
-        // 1.1.0's `menu/context_menu.rs`), over the page and under dialogs.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "kept off the window's edge as Kit's context menu is, in pixels"
-        )]
-        let margin = px(8.);
-        deferred(
-            anchored()
-                .position_mode(AnchoredPositionMode::Window)
-                .position(open.at)
-                .snap_to_window_with_margin(margin)
-                .child(open.menu.clone()),
-        )
-        .with_priority(gpui_kit::base::POPUP_PRIORITY)
-        .into_any_element()
     }
 }
 

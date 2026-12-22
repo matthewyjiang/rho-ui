@@ -55,7 +55,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     list::{ListDelegate, ListEvent, ListItem, ListState},
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
@@ -78,6 +78,7 @@ use crate::{
     cloning::{self, Source},
     folder_chooser,
     folders::{self, Typed},
+    held_menu::{HeldMenu, HeldMenuExt as _},
     machine_icon::MachineIcon,
     machines::{self, KnownDaemons, MachineId, Machines, Place, Presence},
     projects::{Cloning, Projects},
@@ -1164,6 +1165,8 @@ struct ProjectList {
     workspaces: Entity<Workspaces>,
     projects: Entity<Projects>,
     machines: Entity<Machines>,
+    /// The menu open on a project.
+    menu: Entity<HeldMenu>,
     /// Each project's index in the workspaces, in the order added.
     known: Vec<usize>,
     /// What the draft picks: where its session starts, which is checked,
@@ -1214,6 +1217,7 @@ impl ProjectList {
             workspaces,
             projects,
             machines,
+            menu: cx.new(|_| HeldMenu::default()),
             known: Vec::new(),
             mode,
             checked: None,
@@ -1606,7 +1610,9 @@ impl ProjectList {
                     )
                     // Its machine may be gone from the settings, so it can be
                     // removed from here.
-                    .context_menu(move |menu, _, cx| with_remove(menu, &projects, &root, cx)),
+                    .held_menu(&self.menu, move |menu, _, cx| {
+                        with_remove(menu, &projects, &root, cx)
+                    }),
             )
     }
 }
