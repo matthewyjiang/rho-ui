@@ -466,7 +466,7 @@ impl Harness {
         }
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
-            Arc::new(crate::Assets::new("")),
+            Arc::new(crate::Assets),
             headless_renderer,
         );
         // The daemon's answers arrive on a socket: its I/O thread wakes

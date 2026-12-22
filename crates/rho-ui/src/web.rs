@@ -91,12 +91,12 @@ pub(crate) fn main() {
     // A reload without the key must never try to restore an owner session.
     if window.location().pathname().expect("the page has a path") == "/guest" {
         let token = crate::guest::browser::take_token(&window);
-        run(&origin, async move |cx| {
+        run(async move |cx| {
             cx.update(|cx| crate::guest::browser::open(token, cx));
         });
         return;
     }
-    let server = ServerTarget::new(origin.clone(), token(&window));
+    let server = ServerTarget::new(origin, token(&window));
     reload_on_new_token(&window);
     let launch = LaunchConfig {
         dir: LaunchDir::Default(None),
@@ -110,15 +110,15 @@ pub(crate) fn main() {
         },
         notifier: Notifier::System,
     };
-    run(&origin, async move |cx| {
+    run(async move |cx| {
         let (db, settings, custom) = shared_state(&server).await;
         cx.update(|cx| open_app(launch, &db, settings, CustomThemes::Files(custom), cx));
     });
 }
 
-fn run(origin: &str, open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
+fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     gpui_kit::platform::single_threaded_web()
-        .with_assets(Assets::new(origin))
+        .with_assets(Assets)
         .run(move |cx| {
             typing::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
