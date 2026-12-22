@@ -1037,13 +1037,16 @@ impl FolderChooser {
         let entity = self.machines.clone();
         let action = DaemonAction::Connect(self.machine.clone());
         let label = self.machines.read(cx).label(&self.machine);
-        // The note leads with what its title says; a failure's detail is
-        // its reason alone.
+        // The note leads with what its title says; a failure's detail
+        // doesn't.
         let (title, detail) = match self.machines.read(cx).unreached(&self.machine) {
             Some(Unreached { title, why }) => (title, Some(sentence(&why))),
-            None if connecting => (why.clone(), None),
-            None => (format!("Can't connect to {label}"), Some(why.clone())),
+            None if connecting => (why, None),
+            None => (format!("Can't connect to {label}"), Some(why)),
         };
+        let spoken = detail
+            .as_ref()
+            .map_or_else(|| title.clone(), |detail| format!("{title}: {detail}"));
         message(
             if connecting {
                 Mark::Busy
@@ -1065,7 +1068,7 @@ impl FolderChooser {
         )
         .id("folder-away")
         .test_support()
-        .aria_label(SharedString::from(why))
+        .aria_label(SharedString::from(spoken))
     }
 }
 
