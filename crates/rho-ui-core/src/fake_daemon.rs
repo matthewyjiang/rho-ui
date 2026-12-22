@@ -2213,6 +2213,12 @@ impl FakeDaemon {
         });
     }
 
+    /// Takes saved session `id`'s folder away, as with its drive: rho
+    /// leaves the session out of its lists, and keeps it.
+    pub fn take_folder(&self, id: &str) {
+        self.service.lock().folderless.insert(id.to_owned());
+    }
+
     /// Stops listing subagent `id`'s run in the job list, as rho does some
     /// time after the run ended.
     ///
@@ -4098,6 +4104,9 @@ struct State {
     /// The subagent sessions whose runs the job list no longer lists, as
     /// rho drops a run some time after it ended.
     unlisted: BTreeSet<String>,
+    /// The sessions whose folder isn't there now, as on an unmounted
+    /// drive, which rho keeps and leaves out of its lists.
+    folderless: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
     /// How many `rho/session/list_detailed` requests it got, each page and
@@ -4368,6 +4377,7 @@ impl State {
             delete_gate: None,
             sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
+            folderless: BTreeSet::new(),
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,

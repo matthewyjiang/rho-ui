@@ -7,7 +7,8 @@
 //! update and `rho update` on each machine, together. Each Rho restarts
 //! into its update by itself once nothing would be cut short, and rho-ui
 //! connects again ([`crate::app`]). rho-ui restarts into its own last, once
-//! every install ended, after a countdown the user can stop.
+//! every install ended, after a countdown the user can stop. The countdown
+//! waits for what the restart would cut short ([`Hold`]).
 
 mod dialog;
 mod update_rho;
@@ -48,6 +49,30 @@ pub(crate) const RESTART_COUNTDOWN: Duration = Duration::from_secs(5);
 /// How long the footer says "Up to date" after a run: as long as GPUI Kit
 /// shows a notification (`gpui-component` 0.12.0, `notification.rs:885`).
 const DONE_SHOWN: Duration = Duration::from_secs(5);
+
+/// How often it looks whether the countdown has ended, or what holds it
+/// has.
+const TICK: Duration = Duration::from_secs(1);
+
+/// What a restart of rho-ui would cut short: its sessions run on in Rho,
+/// and typed messages come back. The worst first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Hold {
+    /// A message's files are uploading.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a browser uploads nothing")
+    )]
+    Upload,
+    /// A message waits to go, and would come back unsent.
+    Message,
+    /// A side chat works, waits on the user or holds a message: it wouldn't
+    /// come back.
+    SideChat,
+}
+
+/// Says what holds the restart, if anything does.
+type Holds = Box<dyn Fn(&App) -> Option<Hold>>;
 
 /// What a row is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,6 +156,8 @@ impl RowState {
 pub(crate) enum Entry {
     /// rho-ui restarts into its update in `seconds`.
     Restarting { seconds: u64 },
+    /// rho-ui restarts into its update once what holds it ends.
+    Held(Hold),
     /// The run is on its `at`th of `of` updates, `on` the one named.
     Updating {
         at: usize,
@@ -164,6 +191,9 @@ impl Entry {
     pub(crate) fn text(&self) -> String {
         match self {
             Self::Restarting { seconds } => format!("Restarting rho-ui in {seconds} s"),
+            Self::Held(Hold::Upload) => "Restarts after an upload".to_owned(),
+            Self::Held(Hold::Message) => "Restarts after a message goes".to_owned(),
+            Self::Held(Hold::SideChat) => "Restarts after a side chat".to_owned(),
             Self::Updating { at, of, .. } => format!("Updating · {at} of {of}"),
             Self::NeedYou { count: 1, one, .. } => format!("{one} needs you"),
             Self::NeedYou {
@@ -196,7 +226,7 @@ impl Entry {
             Self::NeedYou { .. } => Some(Lucide::TriangleAlert),
             Self::RestartToFinish => Some(Lucide::RotateCw),
             Self::Available { .. } => Some(Lucide::CircleArrowUp),
-            Self::Waiting { .. } => Some(Lucide::Clock),
+            Self::Waiting { .. } | Self::Held(_) => Some(Lucide::Clock),
             Self::UpToDate => Some(Lucide::CircleCheck),
         }
     }
@@ -276,6 +306,8 @@ pub(crate) enum Phase {
     Running,
     /// rho-ui restarts into its update in this many seconds.
     Countdown(u64),
+    /// rho-ui restarts into its update once what holds it ends.
+    Held(Hold),
     /// Nothing is under way or out to install.
     Settled,
 }
@@ -327,6 +359,8 @@ enum Stage {
     Running,
     /// Every install ended: rho-ui restarts into its own at this instant.
     Countdown(Instant),
+    /// Every install ended, and the countdown waits for this to end.
+    Held(Hold),
     /// The user said Not now to the countdown: rho-ui restarts when asked.
     PutOff,
     /// A run without rho-ui ended; the footer says so until this instant.
@@ -361,7 +395,10 @@ impl Run {
     /// Whether more may join it: not once rho-ui's restart was put off,
     /// or a run without rho-ui ended.
     fn open(&self) -> bool {
-        matches!(self.stage, Stage::Running | Stage::Countdown(_))
+        matches!(
+            self.stage,
+            Stage::Running | Stage::Countdown(_) | Stage::Held(_)
+        )
     }
 }
 
@@ -380,6 +417,8 @@ pub(crate) struct Updates {
     details: BTreeSet<Item>,
     /// Counts down to rho-ui's restart, or to the end of "Up to date".
     timer: Task<()>,
+    /// What holds the countdown; see [`Self::wait_while`].
+    holds: Holds,
     _subscriptions: [Subscription; 3],
 }
 
@@ -404,8 +443,15 @@ impl Updates {
             confirming: None,
             details: BTreeSet::new(),
             timer: Task::ready(()),
+            holds: Box::new(|_| None),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Has the countdown to rho-ui's restart wait while `holds` names what
+    /// it would cut short.
+    pub(crate) fn wait_while(&mut self, holds: impl Fn(&App) -> Option<Hold> + 'static) {
+        self.holds = Box::new(holds);
     }
 
     /// rho-ui's own update, then each machine's Rho that has one, or had
@@ -621,6 +667,8 @@ impl Updates {
     pub(crate) fn phase(&self, rows: &[Row], cx: &App) -> Phase {
         if let Some(seconds) = self.seconds_left(cx) {
             Phase::Countdown(seconds)
+        } else if let Some(Stage::Held(hold)) = self.run.as_ref().map(|run| run.stage) {
+            Phase::Held(hold)
         } else if rows.iter().any(|row| row.state.busy()) {
             Phase::Running
         } else if rows.iter().any(|row| row.state == RowState::Available) {
@@ -651,6 +699,7 @@ impl Updates {
         let rows = self.rows(cx);
         match self.phase(&rows, cx) {
             Phase::Countdown(seconds) => return Some(Entry::Restarting { seconds }),
+            Phase::Held(hold) => return Some(Entry::Held(hold)),
             Phase::Running => {
                 let busy = rows.iter().filter(|row| row.state.busy());
                 let ran: Vec<&Row> = rows.iter().filter(|row| self.ran(&row.item)).collect();
@@ -847,7 +896,7 @@ impl Updates {
         self.app_update.update(cx, AppUpdate::restart);
     }
 
-    /// Stops the countdown: rho-ui restarts when the user asks.
+    /// Stops the countdown, or its wait: rho-ui restarts when the user asks.
     pub(crate) fn not_now(&mut self, cx: &mut Context<'_, Self>) {
         self.put_off(cx);
     }
@@ -888,44 +937,62 @@ impl Updates {
         let ran: Vec<&Row> = rows.iter().filter(|row| run.includes(&row.item)).collect();
         let held = ran.iter().any(|row| row.state.needs_you());
         match run.stage {
-            Stage::Countdown(_) if held => {
+            Stage::Countdown(_) | Stage::Held(_) if held => {
                 run.stage = Stage::Running;
                 self.timer = Task::ready(());
                 return;
             }
             Stage::Running => {}
-            Stage::Countdown(_) | Stage::PutOff | Stage::Done(_) => return,
+            Stage::Countdown(_) | Stage::Held(_) | Stage::PutOff | Stage::Done(_) => return,
         }
         let installing =
             |row: &&Row| row.state == RowState::Installing || (!run.app && row.state.busy());
         if held || ran.iter().any(installing) {
             return;
         }
-        let now = cx.background_executor().now();
         if run.app {
-            let at = now + RESTART_COUNTDOWN;
-            run.stage = Stage::Countdown(at);
+            self.count_down(cx);
             self.timer = cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let ended = this.update(cx, |this, cx| {
-                    let counting =
-                        this.run.as_ref().map(|run| run.stage) == Some(Stage::Countdown(at));
-                    if counting && cx.background_executor().now() >= at {
-                        this.restart_app(cx);
-                    }
-                    cx.notify();
-                    !counting || this.seconds_left(cx).is_none()
-                });
-                if ended.unwrap_or(true) {
+                cx.background_executor().timer(TICK).await;
+                if !this.update(cx, Self::count_down).unwrap_or(false) {
                     break;
                 }
             });
         } else {
-            run.stage = Stage::Done(now + DONE_SHOWN);
+            run.stage = Stage::Done(cx.background_executor().now() + DONE_SHOWN);
             self.timer = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DONE_SHOWN).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             });
         }
+    }
+
+    /// Moves the countdown to rho-ui's restart on: starts it, restarts once
+    /// it ends, or while something holds it, waits, to count afresh after.
+    /// Says whether there is more to wait for.
+    fn count_down(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let now = cx.background_executor().now();
+        let hold = (self.holds)(cx);
+        let Some(run) = &mut self.run else {
+            return false;
+        };
+        let next = match (run.stage, hold) {
+            (Stage::PutOff | Stage::Done(_), _) => return false,
+            (Stage::Running | Stage::Countdown(_) | Stage::Held(_), Some(hold)) => {
+                Stage::Held(hold)
+            }
+            (Stage::Countdown(at), None) if now >= at => {
+                self.restart_app(cx);
+                return false;
+            }
+            (Stage::Countdown(at), None) => Stage::Countdown(at),
+            (Stage::Running | Stage::Held(_), None) => Stage::Countdown(now + RESTART_COUNTDOWN),
+        };
+        // A countdown shows another number each time.
+        if run.stage != next || matches!(next, Stage::Countdown(_)) {
+            run.stage = next;
+            cx.notify();
+        }
+        true
     }
 }

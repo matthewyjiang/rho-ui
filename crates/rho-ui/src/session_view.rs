@@ -66,6 +66,7 @@ mod share;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
+mod unsent;
 #[cfg(not(target_family = "wasm"))]
 mod uploads;
 mod waiting;
@@ -1870,9 +1871,7 @@ impl SessionView {
 
     /// Warns that the message just put back in the composer may have run.
     fn warn_maybe_sent(&self, cx: &mut Context<'_, Self>) {
-        let why = "This may have been sent. Check the conversation before sending it again.";
-        self.composer
-            .update(cx, |composer, cx| composer.refuse(why.into(), cx));
+        self.composer.update(cx, ComposerState::warn_maybe_sent);
     }
 
     /// Puts the steers a turn dropped, unread, back in the composer.

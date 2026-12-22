@@ -99,6 +99,7 @@ mod transcript;
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
+mod unsent;
 mod updates;
 mod usage;
 #[cfg(target_family = "wasm")]
