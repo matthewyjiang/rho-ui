@@ -19,15 +19,14 @@ use std::path::{Path, PathBuf};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::DialogEntrance,
+    button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     popover::Popover,
     select::{Select, SelectEvent, SelectState},
     switch::Switch,
     tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _,
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
@@ -41,34 +40,23 @@ use super::links::{Kept, Linked, Mesh, MODES};
 use super::list;
 use super::rows::{section, Row};
 use super::{SettingsView, HIDE_ROOM};
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Presence};
 use crate::settings::Settings;
 
-/// The retained parts of the link inspector: each editable column's mode
-/// picker, and the folder being typed for Add folder.
-pub(super) struct GrantPickers {
-    /// Each keeper's mode picker, for the link shown.
-    modes: HashMap<MachineId, ModePicker>,
-    folder: Entity<InputState>,
-}
+/// The retained parts of the link inspector: each editable column's, by
+/// the machine that keeps the grant, for the link shown.
+pub(super) type GrantPickers = HashMap<MachineId, GrantPicker>;
 
-/// The mode picker of one machine's grant.
-struct ModePicker {
-    /// The mode it shows.
+/// The mode picker of one machine's grant, and the folder being typed for
+/// its Add folder.
+pub(super) struct GrantPicker {
+    /// The mode the picker shows.
     shown: Option<PermissionMode>,
-    state: Entity<SelectState<Vec<SharedString>>>,
-    _subscription: Subscription,
-}
-
-impl GrantPickers {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<'_, SettingsView>) -> Self {
-        let folder = cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/project"));
-        Self {
-            modes: HashMap::new(),
-            folder,
-        }
-    }
+    mode: Entity<SelectState<Vec<SharedString>>>,
+    folder: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// What a grant says in words, one row each, for the link preview and a
@@ -102,8 +90,8 @@ pub(super) fn endpoint_labels(link: &Linked, mesh: &Mesh, cx: &App) -> [SharedSt
 }
 
 impl SettingsView {
-    /// Gives each machine whose grant the inspector shows editable a mode
-    /// picker showing it, and drops the rest, as the link `ends` join.
+    /// Gives each machine whose grant the inspector shows editable its
+    /// [`GrantPicker`], and drops the rest, as the link `ends` join.
     pub(super) fn sync_grant_pickers(
         &mut self,
         ends: &[Item; 2],
@@ -121,7 +109,7 @@ impl SettingsView {
                         })
                         .collect()
                 });
-        let pickers = &mut self.machines.pickers.modes;
+        let pickers = &mut self.machines.pickers;
         pickers.retain(|keeper, _| kept.iter().any(|(kept, _)| kept == keeper));
         for (keeper, grant) in kept {
             let index = |mode: Option<PermissionMode>| {
@@ -132,7 +120,7 @@ impl SettingsView {
                 if picker.shown != grant.up_to {
                     picker.shown = grant.up_to;
                     let selected = index(grant.up_to);
-                    picker.state.update(cx, |state, cx| {
+                    picker.mode.update(cx, |state, cx| {
                         state.set_selected_index(selected, window, cx);
                     });
                 }
@@ -142,7 +130,7 @@ impl SettingsView {
             let selected = index(grant.up_to);
             let state = cx.new(|cx| SelectState::new(labels, selected, window, cx));
             let picked = keeper.clone();
-            let subscription = cx.subscribe_in(
+            let picks = cx.subscribe_in(
                 &state,
                 window,
                 move |this, _, event: &SelectEvent<Vec<SharedString>>, _, cx| {
@@ -155,7 +143,7 @@ impl SettingsView {
                     };
                     let mode = *mode;
                     // So a failed change, read back unchanged, resets it.
-                    if let Some(picker) = this.machines.pickers.modes.get_mut(&picked) {
+                    if let Some(picker) = this.machines.pickers.get_mut(&picked) {
                         picker.shown = Some(mode);
                     }
                     this.edit_grant(&picked, cx, |_| GrantChange {
@@ -164,12 +152,20 @@ impl SettingsView {
                     });
                 },
             );
+            let folder = cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/project"));
+            let adds_to = keeper.clone();
+            let adds = cx.subscribe_in(&folder, window, move |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.add_folder(&adds_to, window, cx);
+                }
+            });
             pickers.insert(
                 keeper,
-                ModePicker {
+                GrantPicker {
                     shown: grant.up_to,
-                    state,
-                    _subscription: subscription,
+                    mode: state,
+                    folder,
+                    _subscriptions: [picks, adds],
                 },
             );
         }
@@ -477,8 +473,8 @@ impl SettingsView {
                     });
                 })
         };
-        let mode = self.machines.pickers.modes.get(keeper).map(|picker| {
-            Select::new(&picker.state)
+        let mode = self.machines.pickers.get(keeper).map(|picker| {
+            Select::new(&picker.mode)
                 .id(SharedString::from(format!("grant-mode-{keeper}")))
                 .small()
                 .accessibility_label(list::control_name("Most permissive mode", keeper, cx))
@@ -548,12 +544,8 @@ impl SettingsView {
                 })
                 .collect(),
         };
-        let add = {
-            let (view, keeper, input) = (
-                view.clone(),
-                keeper.clone(),
-                self.machines.pickers.folder.clone(),
-            );
+        let add = self.machines.pickers.get(keeper).map(|picker| {
+            let (view, keeper, input) = (view.clone(), keeper.clone(), picker.folder.clone());
             Popover::new(SharedString::from(format!("grant-folder-add-{keeper}")))
                 .anchor(Anchor::TopLeft)
                 .trigger(
@@ -566,7 +558,7 @@ impl SettingsView {
                 .content(move |_, _, cx| {
                     folder_field(&input, &keeper, &view, cx).into_any_element()
                 })
-        };
+        });
         // Removing folders never widens a grant: back to any folder only
         // when asked.
         let any = matches!(grant.folders, Folders::Only(_)).then(|| {
@@ -588,14 +580,17 @@ impl SettingsView {
         v_flex()
             .gap_1()
             .child(h_flex().flex_wrap().gap_1().children(chips))
-            .child(h_flex().gap_1().child(add).children(any))
+            .child(h_flex().gap_1().children(add).children(any))
             .into_any_element()
     }
 
     /// Adds the folder typed into Add folder's field to the grant `keeper`
     /// keeps, and empties the field.
     fn add_folder(&mut self, keeper: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let input = self.machines.pickers.folder.clone();
+        let Some(input) = (self.machines.pickers.get(keeper)).map(|picker| picker.folder.clone())
+        else {
+            return;
+        };
         let typed = input.read(cx).value().trim().to_owned();
         if typed.is_empty() {
             return;
@@ -703,21 +698,16 @@ fn confirm_unlink(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (ends, labels, view) = (ends.clone(), labels.clone(), view.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (ends, view) = (ends.clone(), view.clone());
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Unlink).text_color(cx.theme().danger))
-            .title(format!("Unlink {} and {}?", labels[0], labels[1]))
-            .description("Agents on each stop reaching the other.")
-            .confirm()
-            .ok_text("Unlink")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                let _ = view.update(cx, |this, cx| this.unlink(&ends, cx));
-                true
-            })
+    let (ends, view) = (ends.clone(), view.clone());
+    Confirmation {
+        icon: Lucide::Unlink,
+        stakes: Stakes::Loss,
+        title: format!("Unlink {} and {}?", labels[0], labels[1]).into(),
+        consequence: "Agents on each stop reaching the other.".into(),
+        confirm: "Unlink".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        let _ = view.update(cx, |this, cx| this.unlink(&ends, cx));
     });
 }
 

@@ -20,14 +20,15 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, WeakEntity, Window,
+    div, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
     RewindAction, RewindConversation, RewindFile, RewindPreview, TreeNodeId, UntrackedEffectKind,
 };
 
 use super::SessionView;
+use crate::confirm::opened_on;
 use crate::design::{space, Pill as _};
 
 /// The dialog's width: the file list's paths read best on a wide line,
@@ -54,6 +55,9 @@ struct Shown {
     asked: Asked,
     cwd: PathBuf,
     view: WeakEntity<SessionView>,
+    /// Cancel's keyboard focus: a rewind can't be undone, so the dialog
+    /// opens on it.
+    cancel: FocusHandle,
 }
 
 /// The start of `text`, to name a message by in a sentence.
@@ -92,7 +96,9 @@ pub(super) fn open(
         asked,
         cwd,
         view,
+        cancel: cx.focus_handle(),
     });
+    let cancel = shown.cancel.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let content = Rc::clone(&shown);
         dialog
@@ -101,8 +107,9 @@ pub(super) fn open(
             .w(window.rem_size() * WIDTH_REMS)
             // In the middle of the window, as Settings is.
             .centered()
-            .content(move |body, _, cx| body.child(self::body(&content, cx)))
+            .content(move |body, window, cx| body.child(self::body(&content, window, cx)))
     });
+    cancel.focus(window, cx);
 }
 
 /// Whether a file's action puts something back.
@@ -146,7 +153,7 @@ fn title(shown: &Shown) -> String {
 }
 
 /// Everything under the title, its buttons last.
-fn body(shown: &Rc<Shown>, cx: &App) -> AnyElement {
+fn body(shown: &Rc<Shown>, window: &Window, cx: &App) -> AnyElement {
     let plan = shown.preview.plan();
     let written = written(&shown.preview);
     let goes_back = goes_back(shown);
@@ -211,7 +218,11 @@ fn body(shown: &Rc<Shown>, cx: &App) -> AnyElement {
         )
         .children(untracked)
         .children(uncaptured)
-        .child(DialogFooter::new().child(cancel).child(confirm))
+        .child(
+            DialogFooter::new()
+                .child(opened_on(cancel, &shown.cancel, window, cx))
+                .child(confirm),
+        )
         .into_any_element()
 }
 

@@ -84,6 +84,7 @@ mod configured;
 mod cross_machine;
 mod devices;
 mod devin;
+mod dialog_enter;
 mod draft_settings;
 mod ended_background;
 mod endings;

@@ -54,14 +54,12 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::DialogEntrance,
+    button::{Button, ButtonVariants as _},
     h_flex,
     list::{ListEvent, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
     ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
-    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -78,6 +76,7 @@ use rho_ui_core::{
 };
 
 use crate::auths::{Auths, Read};
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
 use crate::logos;
 use crate::machines::MachineId;
@@ -575,23 +574,17 @@ impl SessionSettings {
         let description =
             format!("{when}{from} summarizes the conversation so far, and {picks_up}.");
         let weak = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (weak, ask) = (weak.clone(), ask.clone());
-            alert
-                .entrance(DialogEntrance::Fade)
-                .icon(Icon::new(Lucide::ArrowRightLeft).text_color(cx.theme().primary))
-                .title(title.clone())
-                .description(description.clone())
-                .confirm()
-                .ok_text("Switch")
-                .ok_variant(ButtonVariant::Primary)
-                .on_ok(move |_, window, cx| {
-                    let change = ask.clone().confirm();
-                    let _ = weak.update(cx, |this, cx| {
-                        this.request(Change::Model(change), window, cx);
-                    });
-                    true
-                })
+        Confirmation {
+            icon: Lucide::ArrowRightLeft,
+            stakes: Stakes::Change,
+            title: title.into(),
+            consequence: description.into(),
+            confirm: "Switch".into(),
+        }
+        .ask(window, cx, move |window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.request(Change::Model(ask.confirm()), window, cx);
+            });
         });
     }
 

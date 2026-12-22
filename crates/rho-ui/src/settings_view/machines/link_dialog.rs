@@ -26,9 +26,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    div, rems, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{link_machines, Grant, LinkError, LinkSide, MeshError};
 
@@ -36,6 +36,7 @@ use super::graph::Item;
 use super::link_inspector::grant_words;
 use super::links::{machine_ids, Mesh};
 use super::{list, Inspected, SettingsView};
+use crate::confirm::opened_on;
 use crate::machines::MachineId;
 
 /// The dialog's width, 30 rems: two columns of what the link allows.
@@ -54,6 +55,9 @@ struct LinkDialog {
     phase: Phase,
     /// What the person unticked of linking with the rest too.
     unticked: also::Unticked,
+    /// The confirm button's keyboard focus: the dialog opens on it with
+    /// both machines given, and on the first picker otherwise.
+    confirm: FocusHandle,
 }
 
 /// A select for each machine to link, and what follows each.
@@ -101,12 +105,14 @@ pub(super) fn open(
             pickers: None,
             phase: Phase::Ready,
             unticked: also::Unticked::default(),
+            confirm: cx.focus_handle(),
         };
         if picking {
             dialog.add_pickers(window, cx);
         }
         dialog
     });
+    let confirm = (!picking).then(|| content.read(cx).confirm.clone());
     window.open_dialog(cx, move |dialog, window, cx| {
         let content_now = content.read(cx);
         let title = content_now.title(&content_now.mesh(cx), cx);
@@ -117,6 +123,9 @@ pub(super) fn open(
             .w(window.rem_size() * WIDTH_REMS)
             .content(move |body, _, _| body.child(content.clone()))
     });
+    if let Some(confirm) = confirm {
+        confirm.focus(window, cx);
+    }
 }
 
 impl LinkDialog {
@@ -294,7 +303,7 @@ fn problem(error: &LinkError, from: &str, to: &str) -> (String, Option<String>) 
 }
 
 impl Render for LinkDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let pickers = self.pickers.as_ref().map(|pickers| {
             let [from, to] = &pickers.selects;
@@ -355,6 +364,18 @@ impl Render for LinkDialog {
             Phase::Ready => "Link",
         };
         let entity = cx.entity().downgrade();
+        let confirm = Button::new("link-confirm")
+            .primary()
+            .icon(Lucide::Link)
+            .label(label)
+            .loading(linking)
+            .disabled(self.pair(&mesh).is_none() || linking)
+            .on_click(move |_, window, cx| {
+                let _ = entity.update(cx, |this, cx| match linked.clone() {
+                    Some(ends) => this.show_link(ends, window, cx),
+                    None => this.link(window, cx),
+                });
+            });
         v_flex()
             .id("link-dialog")
             .test_support()
@@ -374,20 +395,7 @@ impl Render for LinkDialog {
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .child(
-                        Button::new("link-confirm")
-                            .primary()
-                            .icon(Lucide::Link)
-                            .label(label)
-                            .loading(linking)
-                            .disabled(self.pair(&mesh).is_none() || linking)
-                            .on_click(move |_, window, cx| {
-                                let _ = entity.update(cx, |this, cx| match linked.clone() {
-                                    Some(ends) => this.show_link(ends, window, cx),
-                                    None => this.link(window, cx),
-                                });
-                            }),
-                    ),
+                    .child(opened_on(confirm, &self.confirm, window, cx)),
             )
             .min_w(rems(20.))
     }

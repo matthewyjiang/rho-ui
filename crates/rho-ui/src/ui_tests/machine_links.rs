@@ -125,7 +125,7 @@ pub(super) fn open_machines(
     ui
 }
 
-/// Presses Link with `from`'s and `to`'s reads of their links held, as a
+/// Presses Enter, which the dialog opens ready to link on, with `from`'s and `to`'s reads of their links held, as a
 /// slow machine's. Every read asked before the two are linked goes out,
 /// Link's own checks among them; the reads after, which show the new link,
 /// go once the dialog has closed.
@@ -134,7 +134,7 @@ fn link_with_late_reads(ui: &mut Harness, from: &FakeDaemon, to: &FakeDaemon) {
     for daemon in both {
         daemon.hold(Answers::MeshLists);
     }
-    ui.click("link-confirm");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.poll(
         WAIT,
         "the machines linked",
@@ -787,7 +787,7 @@ fn renaming_a_machine_renames_it_in_its_rho() {
         window.press("secondary-a", cx);
         window.input("lab", cx);
     });
-    ui.click("rename-confirm");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the dialog closed", |window, _, _| {
         !is_visible(window, "rename-name")
     });

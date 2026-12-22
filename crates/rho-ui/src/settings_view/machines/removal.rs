@@ -7,8 +7,8 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::ButtonVariant, dialog::DialogEntrance, h_flex, menu::PopupMenuItem,
-    notification::Notification, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    h_flex, menu::PopupMenuItem, notification::Notification, ActiveTheme as _, Icon, Sizable as _,
+    WindowExt as _,
 };
 use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -19,6 +19,7 @@ use rho_ui_core::{Daemon, DaemonId};
 use super::rows::section;
 use super::words::listed;
 use super::{list, SettingsView};
+use crate::confirm::{Confirmation, Stakes};
 use crate::machines::{KnownDaemons, MachineId};
 
 /// Removing one machine everywhere, through another.
@@ -169,26 +170,21 @@ fn confirm(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (removal, label, view) = (removal.clone(), label.clone(), view.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (removal, view) = (removal.clone(), view.clone());
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Unlink).text_color(cx.theme().danger))
-            .title(format!("Remove {label} from all machines?"))
-            .description(format!(
-                "{} unlink it. A machine that's asleep unlinks it as soon as it wakes.",
-                listed(&removal.linked)
-            ))
-            .confirm()
-            .ok_text("Remove everywhere")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, window, cx| {
-                let removal = removal.clone();
-                let _ = view.update(cx, |_, cx| {
-                    SettingsView::remove_everywhere(removal, window, cx);
-                });
-                true
-            })
+    let (removal, view) = (removal.clone(), view.clone());
+    Confirmation {
+        icon: Lucide::Unlink,
+        stakes: Stakes::Loss,
+        title: format!("Remove {label} from all machines?").into(),
+        consequence: format!(
+            "{} unlink it. A machine that's asleep unlinks it as soon as it wakes.",
+            listed(&removal.linked)
+        )
+        .into(),
+        confirm: "Remove everywhere".into(),
+    }
+    .ask(window, cx, move |window, cx| {
+        let _ = view.update(cx, |_, cx| {
+            SettingsView::remove_everywhere(removal, window, cx);
+        });
     });
 }

@@ -7,16 +7,15 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::{Alert, AlertVariant},
-    button::ButtonVariant,
-    dialog::DialogEntrance,
     form::Field,
-    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::problem_line;
 
 /// Whether the user tried to save (or, in the MCP dialog, to test), after
@@ -113,24 +112,16 @@ pub(super) fn refused(id: &'static str, why: &SharedString) -> impl IntoElement 
 pub(super) fn confirm_removal(
     name: &str,
     effect: &SharedString,
-    remove: impl Fn(&mut App) + Clone + 'static,
+    remove: impl FnOnce(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (title, effect) = (format!("Remove {name}?"), effect.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let remove = remove.clone();
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-            .title(title.clone())
-            .description(effect.clone())
-            .confirm()
-            .ok_text("Remove")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                remove(cx);
-                true
-            })
-    });
+    Confirmation {
+        icon: Lucide::Trash,
+        stakes: Stakes::Loss,
+        title: format!("Remove {name}?").into(),
+        consequence: effect.clone(),
+        confirm: "Remove".into(),
+    }
+    .ask(window, cx, move |_, cx| remove(cx));
 }

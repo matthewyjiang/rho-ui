@@ -494,7 +494,7 @@ fn add_key_stores_the_key_a_server_waits_for() {
     shot_dialog(&mut ui, "Save", "mcp-edit-key");
     // It opens on the missing value.
     ui.act(|window, cx| window.input("Bearer gh", cx));
-    ui.click("mcp-save");
+    ui.act(|window, cx| window.press("enter", cx));
     wait_gone(&mut ui, "mcp-form");
     assert_eq!(
         ui.fake()

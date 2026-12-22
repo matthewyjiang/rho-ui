@@ -452,7 +452,9 @@ fn a_rewind_asks_with_its_plan_then_says_what_it_did() {
     });
     settle(&mut ui);
     ui.shot("moved");
-    click(&mut ui, "rewind-confirm".into());
+    // From Cancel, which has the keyboard, to the button that rewinds.
+    ui.act(|window, cx| window.press("tab", cx));
+    ui.act(|window, cx| window.press("enter", cx));
     wait_for_changes(&mut ui, &[rewind.clone(), rewind]);
     ui.wait_until("the prompt back in the composer", |_, cx, app| {
         app.active_session()

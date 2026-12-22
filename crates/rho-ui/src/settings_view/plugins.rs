@@ -15,19 +15,19 @@ mod add;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::confirm::{Confirmation, Stakes};
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
-    dialog::DialogEntrance,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{RenderOptions, SettingField, SettingItem},
     spinner::Spinner,
     switch::Switch,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement as _,
@@ -611,23 +611,19 @@ fn confirm_removal(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (configured, row, removal) = (configured.clone(), row.clone(), removal.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (configured, row) = (configured.clone(), row.clone());
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-            .title(format!("Remove {}?", removal.name))
-            .description(format!(
-                "{} Sessions opened afterwards won't load it.",
-                removal.effect
-            ))
-            .confirm()
-            .ok_text("Remove")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                row.send(&configured, Change::Remove, cx);
-                true
-            })
+    let (configured, row) = (configured.clone(), row.clone());
+    Confirmation {
+        icon: Lucide::Trash,
+        stakes: Stakes::Loss,
+        title: format!("Remove {}?", removal.name).into(),
+        consequence: format!(
+            "{} Sessions opened afterwards won't load it.",
+            removal.effect
+        )
+        .into(),
+        confirm: "Remove".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        row.send(&configured, Change::Remove, cx);
     });
 }

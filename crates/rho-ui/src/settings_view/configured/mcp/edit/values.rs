@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputState},
     tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
@@ -132,11 +132,13 @@ impl Rows {
         });
         let var = field(var_typed, "VARIABLE", window, cx);
         let edits = [&name, &value, &var].map(|input| {
-            cx.subscribe(input, |this: &mut ServerForm, _, event, cx| {
-                if let InputEvent::Change = event {
-                    this.edited(cx);
-                }
-            })
+            cx.subscribe_in(
+                input,
+                window,
+                |this: &mut ServerForm, _, event, window, cx| {
+                    this.typed(event, window, cx);
+                },
+            )
         });
         self.rows.push(Row {
             key: self.next,

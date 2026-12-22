@@ -11,14 +11,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 
 /// The dialog's content: the name field, and why the last rename failed.
@@ -28,6 +28,7 @@ struct Rename {
     name: Entity<InputState>,
     renaming: bool,
     failed: Option<SharedString>,
+    _submits: Subscription,
 }
 
 impl SettingsView {
@@ -86,12 +87,17 @@ fn open(
     cx: &mut App,
 ) {
     let input = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
-    let content = cx.new(|_| Rename {
+    let content = cx.new(|cx| Rename {
         view: view.clone(),
         machine: machine.clone(),
         name: input.clone(),
         renaming: false,
         failed: None,
+        _submits: cx.subscribe_in(&input, window, |this: &mut Rename, _, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.rename(window, cx);
+            }
+        }),
     });
     let first = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {

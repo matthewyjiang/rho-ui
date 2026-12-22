@@ -9,15 +9,14 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
-    dialog::DialogEntrance,
     h_flex,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     select::Select,
     setting::{RenderOptions, SettingItem},
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement,
@@ -29,6 +28,7 @@ use super::{
     declared, file, file_title, keyword, model_line, model_text, reasoning, runtime_name, source,
     ShownAgent,
 };
+use crate::confirm::{Confirmation, Stakes};
 use crate::previews::Previews;
 use crate::{
     configured::{AgentChange, ChangeState, Configured, Outcome},
@@ -324,22 +324,17 @@ impl Deletion {
 /// Asks before deleting `row`'s agent file; the daemon deletes it only
 /// once the user confirms.
 fn confirm_deletion(row: &Row, deletion: &Deletion, window: &mut Window, cx: &mut App) {
-    let (row, deletion) = (row.clone(), deletion.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let row = row.clone();
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-            .title(format!("Delete {}?", deletion.name))
-            .description(deletion.effect.clone())
-            .confirm()
-            .ok_text("Delete")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                row.configured.update(cx, |configured, cx| {
-                    configured.delete_agent(&row.agent.machine, row.agent.key.clone(), cx);
-                });
-                true
-            })
+    let row = row.clone();
+    Confirmation {
+        icon: Lucide::Trash,
+        stakes: Stakes::Loss,
+        title: format!("Delete {}?", deletion.name).into(),
+        consequence: deletion.effect.clone().into(),
+        confirm: "Delete".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        row.configured.update(cx, |configured, cx| {
+            configured.delete_agent(&row.agent.machine, row.agent.key.clone(), cx);
+        });
     });
 }

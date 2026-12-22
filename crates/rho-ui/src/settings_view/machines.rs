@@ -361,7 +361,7 @@ impl MachineFields {
             devices: DeviceFields::new(rho_settings, cx),
             links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
             mcp: McpFields::new(rho_settings, workspaces),
-            pickers: GrantPickers::new(window, cx),
+            pickers: GrantPickers::new(),
             view_scroll: ScrollHandle::new(),
             reveal: false,
 
@@ -388,6 +388,8 @@ impl SettingsView {
                     .set_offset(point(Pixels::ZERO, Pixels::ZERO));
             }
             self.machines.inspected = inspected;
+            // A folder typed for one link's Add folder isn't for the next's.
+            self.machines.pickers.clear();
             cx.notify();
         }
     }

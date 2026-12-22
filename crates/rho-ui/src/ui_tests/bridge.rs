@@ -411,7 +411,7 @@ fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
 }
 
 /// A host name the bridge wasn't told to allow (403) is said under the
-/// address, the token kept. Replace takes the pairing string setup prints
+/// address, the token kept. Replace, which Cancel undoes, takes the pairing string setup prints
 /// for another address, says the machine moves there, and Save moves it.
 #[test]
 fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
@@ -434,7 +434,17 @@ fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
     });
     ui.shot("refused");
 
+    // Cancel puts the box away, and what was pasted in it.
     ui.click("machine-token-replace-devbox");
+    paste_into(&mut ui, "machine-token-devbox", "not a token");
+    ui.act(|window, _| assert!(is_visible(window, "machine-token-note-devbox")));
+    ui.shot("replacing");
+    ui.click("machine-token-cancel-devbox");
+    ui.click("machine-token-replace-devbox");
+    ui.act(|window, _| {
+        assert!(is_visible(window, "machine-token-devbox"));
+        assert!(window.try_find("machine-token-note-devbox").is_none());
+    });
     paste_into(&mut ui, "machine-token-devbox", &pairing(&bridge.address()));
     let moves = format!("Moves to {}", bridge.address().authority());
     ui.act(|window, _| {

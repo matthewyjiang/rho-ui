@@ -50,9 +50,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
-    dialog::DialogEntrance,
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
     hover_card::HoverCard,
@@ -60,7 +59,7 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _,
-    Sizable as _, Size, StyledExt as _, Theme, VirtualListScrollHandle, WindowExt as _,
+    Sizable as _, Size, StyledExt as _, Theme, VirtualListScrollHandle,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -75,6 +74,7 @@ use rho_ui_core::{
     SessionMark, SessionSeen,
 };
 
+use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
@@ -3099,22 +3099,16 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
         .icon(Icon::new(Lucide::Trash))
         .disabled(row.busy)
         .on_click(move |_, window, cx| {
-            let (view, id, title) = (view.clone(), id.clone(), title.clone());
-            window.open_alert_dialog(cx, move |alert, _, cx| {
-                let (view, id) = (view.clone(), id.clone());
-                alert
-                    .entrance(DialogEntrance::Fade)
-                    .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-                    .title(format!("Delete “{title}”?"))
-                    .description("This can't be undone.")
-                    .confirm()
-                    .ok_text("Delete")
-                    .ok_variant(ButtonVariant::Danger)
-                    .on_ok(move |_, _, cx| {
-                        let id = id.clone();
-                        let _ = view.update(cx, |_, cx| cx.emit(SidebarEvent::Delete { id }));
-                        true
-                    })
+            let (view, id) = (view.clone(), id.clone());
+            Confirmation {
+                icon: Lucide::Trash,
+                stakes: Stakes::Loss,
+                title: format!("Delete “{title}”?").into(),
+                consequence: "This can't be undone.".into(),
+                confirm: "Delete".into(),
+            }
+            .ask(window, cx, move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.emit(SidebarEvent::Delete { id }));
             });
         })
 }
