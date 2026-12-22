@@ -179,7 +179,8 @@ fn a_daemon_through_the_server_runs_sessions_and_scripts_on_its_machine() {
 /// served to anyone, and set no cookie that a browser would send to every
 /// other server on the host; a WebSocket must offer the token as its
 /// subprotocol, which the server names back, and come from a page this
-/// server served, not one of another server on the machine.
+/// server served, not one of another server on the machine, nor one that
+/// shows this page in a frame.
 #[test]
 fn only_a_page_holding_the_token_reaches_the_server() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -201,6 +202,7 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     let page = server.http("GET / HTTP/1.1");
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(!page.to_ascii_lowercase().contains("set-cookie"), "{page}");
+    assert!(page.contains("frame-ancestors 'none'"), "{page}");
     for refused in [
         upgrade(&[&ours]),
         upgrade(&[&ours, &protocol("wrong")]),

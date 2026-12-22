@@ -18,13 +18,7 @@ The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it pr
 
 ## From another machine
 
-Whoever reaches `rho-ui serve` can run anything as its user, which is why it listens on localhost. To use it from another machine, tunnel to it:
-
-```bash
-ssh -L 8765:127.0.0.1:8765 HOST
-```
-
-Then open the printed URL on your machine.
+The server listens on localhost, as whoever reaches it can run anything as its user. To open it from a laptop or a phone, see [The browser from another machine](./browser-remote).
 
 ## What differs from the desktop
 
