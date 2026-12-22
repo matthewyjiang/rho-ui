@@ -43,6 +43,7 @@
 mod bypass;
 mod changes;
 mod groups;
+mod install;
 mod model_list;
 mod panel;
 mod providers;
@@ -91,6 +92,8 @@ pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
+pub(crate) use install::bind_keys;
+use install::{InstallChanged, RuntimeInstalls};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -233,6 +236,11 @@ pub(crate) struct SessionSettings {
     /// Whether the panel opened during that request, whose answer may say
     /// what was so before: they are listed again once it lands.
     list_again: bool,
+    /// Whether [`Self::runtimes`] came over an earlier connection.
+    runtimes_stale: bool,
+    /// The installs of runtimes' programs, every connection's.
+    installs: Entity<RuntimeInstalls>,
+    _installs: Subscription,
     /// Asking for the models of the runtimes that list none yet, since the
     /// panel last opened.
     asked_models: ModelAsk,
@@ -306,6 +314,7 @@ enum ModelAsk {
 }
 
 /// What `rho/runtime/list` and `rho/model/list` answered.
+#[derive(Clone)]
 enum Fetched {
     /// The runtimes, and rho's own models unless their read failed.
     Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
@@ -352,6 +361,8 @@ impl SessionSettings {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let installs = RuntimeInstalls::shared(cx);
+        let changed = cx.subscribe_in(&installs, window, Self::on_install_changed);
         let mut settings = Self {
             daemon,
             session,
@@ -367,6 +378,9 @@ impl SessionSettings {
             listed_names: Rc::from([]),
             runtimes_task: None,
             list_again: false,
+            runtimes_stale: false,
+            installs,
+            _installs: changed,
             asked_models: ModelAsk::Unasked,
             picking: Picking::Own,
             config: None,
@@ -396,6 +410,7 @@ impl SessionSettings {
     /// the runtimes listed before. A lead lists them for the sessions it
     /// starts alone.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.runtimes_stale = false;
         let daemon = self.daemon.clone();
         self.list_again = false;
         self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -410,6 +425,51 @@ impl SessionSettings {
                 }
             });
         }));
+    }
+
+    /// Shows an install on the session's connection as it stands now, and
+    /// once one worked, the runtimes as listed after it: a list asked for
+    /// earlier says what was so before.
+    fn on_install_changed(
+        &mut self,
+        _: &Entity<RuntimeInstalls>,
+        event: &InstallChanged,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !event.on.is_of(&self.daemon) {
+            return;
+        }
+        let focused = self
+            .models
+            .as_ref()
+            .is_some_and(|picker| picker.list.read(cx).delegate().install_focused(window));
+        if let Some(listed) = &event.listed {
+            self.runtimes_task = None;
+            self.show_runtimes(listed.clone(), window, cx);
+            self.ask_models(window, cx);
+        }
+        self.show_catalog(window, cx);
+        // The keyboard would leave the panel with the button.
+        if focused && self.open && event.listed.is_some() {
+            self.focus_search(window, cx);
+        }
+    }
+
+    /// Has the session's daemon install `runtime`'s program.
+    fn install(&self, runtime: Runtime, cx: &mut App) {
+        if self.allowed == Availability::Enabled {
+            let daemon = self.daemon.clone();
+            self.installs
+                .update(cx, |installs, cx| installs.start(runtime, daemon, cx));
+        }
+    }
+
+    /// Shows or hides what a failed install of `runtime`'s program printed.
+    fn toggle_install_output(&self, runtime: Runtime, cx: &mut App) {
+        self.installs.update(cx, |installs, cx| {
+            installs.toggle_output(runtime, &self.daemon, cx);
+        });
     }
 
     /// Shows the runtimes as `fetched` lists them.
@@ -852,6 +912,7 @@ impl SessionSettings {
             RuntimeList::Listed(listed) => Listing::Listed(Runtimes {
                 listed: listed.runtimes.clone(),
                 rho_models: listed.rho_models.clone(),
+                attempts: self.installs.read(cx).attempts(&self.daemon),
                 engine: self.engine.clone(),
                 others: self.others(),
             }),
@@ -973,6 +1034,7 @@ impl SessionSettings {
         // followed again on the same one keeps what its ask found.
         if !daemon.is_same_connection(&self.daemon) {
             self.asked_models = ModelAsk::Unasked;
+            self.runtimes_stale = true;
         }
         self.daemon = daemon;
         self.runtimes_task = None;
@@ -992,6 +1054,11 @@ impl SessionSettings {
         if self.allowed != allowed {
             self.allowed = allowed;
             self.show_catalog(window, cx);
+            // A panel left open over a reconnect hears what is so now; a
+            // closed one asks as it opens.
+            if self.open && self.runtimes_stale && allowed == Availability::Enabled {
+                self.list_runtimes(window, cx);
+            }
             self.release_queued(window, cx);
         }
     }
@@ -1795,6 +1862,10 @@ fn new_model_picker(
                 if list.update(cx, |list, cx| list.delegate().toggle_at(*ix, cx)) {
                     return;
                 }
+                if let Some(runtime) = list.read(cx).delegate().install_at(*ix) {
+                    this.install(runtime, cx);
+                    return;
+                }
                 let Some(pick) = list.read(cx).delegate().pick_at(*ix) else {
                     return;
                 };
@@ -1836,16 +1907,32 @@ fn new_model_picker(
 
 /// Lists `catalog` in place of the picker's, if it differs, searched again
 /// for what was typed, with the keyboard on the choice in effect. A search
-/// that leaves that choice out keeps its own first match.
+/// that leaves that choice out keeps its own first match. A row that
+/// installs keeps the keyboard while it shows, and never leaves it on the
+/// model that takes its place.
 fn set_catalog(
     list: &Entity<ListState<ModelList>>,
     catalog: Catalog,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let selected = list.read(cx).selected_index();
+    let installs = selected.and_then(|ix| list.read(cx).delegate().install_at(ix));
     let changed = list.update(cx, |list, cx| {
         list.delegate_mut().set_catalog(catalog, window, cx)
     });
+    if let Some(runtime) = installs.filter(|_| changed) {
+        let row = list.read(cx).delegate().install_row(runtime);
+        if row.is_some() {
+            list.update(cx, |list, cx| {
+                list.set_selected_index(row, window, cx);
+                cx.notify();
+            });
+        } else {
+            select_checked(list, window, cx);
+        }
+        return;
+    }
     let delegate = list.read(cx).delegate();
     if changed && (delegate.query.is_empty() || delegate.checked_row().is_some()) {
         select_checked(list, window, cx);

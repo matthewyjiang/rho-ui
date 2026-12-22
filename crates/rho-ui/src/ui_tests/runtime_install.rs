@@ -1,0 +1,293 @@
+//! Installing Claude Code's adapter from the model picker, through the
+//! session's daemon (`session_settings/install.rs`,
+//! `fake_daemon/runtimes.rs`).
+
+use rho_ui_core::fake_daemon::{
+    runtimes::{CLAUDE_INSTALL, CLAUDE_NEEDS_NODE, CLAUDE_UNAVAILABLE},
+    Answers, FakeInstall,
+};
+use rho_ui_core::Runtime;
+
+use super::*;
+
+const INSTALL: &str = "runtime-install-claude-code";
+const REASON: &str = "model-reason-claude-code";
+const OPUS: &str = "model-claude-code/opus";
+
+/// How an install fails: why, then the end of npm's output, as npm 11 ends
+/// one whose folder it can't write.
+const DENIED: &str = "npm could not write to /home/ada/.rho/runtimes/claude-agent-acp
+npm error code EACCES
+npm error syscall mkdir
+npm error path /home/ada/.rho/runtimes/claude-agent-acp/lib
+npm error errno -13
+npm error Error: EACCES: permission denied, mkdir '/home/ada/.rho/runtimes/claude-agent-acp/lib'
+npm error     at async mkdir (node:internal/fs/promises:859:10)
+npm error     at async /usr/lib/node_modules/npm/node_modules/@npmcli/arborist/lib/arborist/reify.js:624:20
+npm error     at async Promise.allSettled (index 0)
+npm error     at async [reifyPackages] (/usr/lib/node_modules/npm/node_modules/@npmcli/arborist/lib/arborist/reify.js:325:11)
+npm error     at async Arborist.reify (/usr/lib/node_modules/npm/node_modules/@npmcli/arborist/lib/arborist/reify.js:142:5)
+npm error     at async Install.exec (/usr/lib/node_modules/npm/lib/commands/install.js:150:5)
+npm error     at async Npm.exec (/usr/lib/node_modules/npm/lib/npm.js:208:9) {
+npm error   errno: -13,
+npm error   code: 'EACCES',
+npm error   syscall: 'mkdir'
+npm error }
+npm error
+npm error The operation was rejected by your operating system.
+npm error It is likely you do not have the permissions to access this file as the current user
+npm error
+npm error A complete log of this run can be found in: /home/ada/.npm/_logs/2026-12-21T23_41_07_482Z-debug-0.log";
+
+/// The app on a daemon whose machine lacks the adapter, which `install`
+/// says comes of installing.
+fn without_adapter(name: &'static str, install: FakeInstall) -> Harness {
+    let mut ui = Harness::start(name, Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.fake().lose_claude_code(install);
+    ui
+}
+
+/// Opens the panel of the session or draft shown, searched for Claude
+/// Code, whose section is below the fold.
+fn search_claude(ui: &mut Harness) {
+    ui.click("config-panel");
+    ui.wait_until("the panel", |window, _, _| {
+        is_visible(window, "config-panel-content")
+    });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.input("claude code", cx);
+    });
+    ui.wait_until("Claude Code alone", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code") && !is_visible(window, "model-runtime-rho")
+    });
+}
+
+/// Opens the session "old", which can switch to Claude Code.
+fn open_session(ui: &mut Harness) {
+    ui.click("session-local-old");
+    ui.wait_until("the session settings, open to change", |window, _, app| {
+        app.draft().is_none() && is_usable(window, "config-panel")
+    });
+}
+
+/// Whether Claude Code's models show with nothing left to install.
+fn offers_models(window: &Window) -> bool {
+    is_visible(window, OPUS) && !is_visible(window, INSTALL) && !is_visible(window, REASON)
+}
+
+/// The section's reason, whole, over the rows it takes from the first.
+fn reason(ui: &mut Harness) -> String {
+    let rows: Vec<String> = ui
+        .label(REASON)
+        .into_iter()
+        .chain((1..).map_while(|n| ui.label(format!("{REASON}-{n}"))))
+        .collect();
+    rows.join(" ")
+}
+
+/// Shoots the open panel in each theme, in a window with room and in the
+/// narrowest one.
+fn shoot_sizes(ui: &mut Harness, step: &str) {
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(ui, step);
+    scale_window(ui, 100, (720., 480.));
+    shots(ui, &format!("{step}-narrow"));
+    scale_window(ui, 175, (720., 480.));
+    ui.shot(&format!("{step}-scaled"));
+    scale_window(ui, 100, (1200., 800.));
+}
+
+/// Install in a draft's picker installs the adapter through its daemon,
+/// once: the picker reopened, and another session's, show the same install
+/// under way. Once it is over, the picker left open offers Claude Code's
+/// models, and a draft opens its session on one.
+#[test]
+fn an_install_makes_claude_codes_models_pickable() {
+    let mut ui = without_adapter("runtime-install", FakeInstall::Works);
+    ui.fake().hold(Answers::RuntimeInstalls);
+    ui.open_draft();
+    search_claude(&mut ui);
+    ui.wait_until("Install", |window, _, _| is_usable(window, INSTALL));
+    ui.act(|window, _| assert!(!is_visible(window, REASON)));
+    shoot_sizes(&mut ui, "missing");
+    ui.click(INSTALL);
+    ui.wait_for_daemon("the install", |fake| {
+        fake.waiting(Answers::RuntimeInstalls) == 1
+    });
+    let installing = |window: &Window, _: &App, _: &RhoApp| {
+        is_visible(window, INSTALL) && !is_usable(window, INSTALL)
+    };
+    ui.wait_until("the install under way", installing);
+    shoot_sizes(&mut ui, "installing");
+
+    ui.act(|window, cx| window.press("escape", cx));
+    search_claude(&mut ui);
+    ui.wait_until("the same install, reopened", installing);
+    ui.act(|window, cx| window.press("escape", cx));
+    open_session(&mut ui);
+    search_claude(&mut ui);
+    ui.wait_until("the same install, in a session", installing);
+    assert_eq!(ui.fake().waiting(Answers::RuntimeInstalls), 1);
+
+    ui.fake().release(Answers::RuntimeInstalls);
+    ui.wait_until("Claude Code's models, no reopening", |window, _, _| {
+        offers_models(window)
+    });
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shoot_sizes(&mut ui, "installed");
+    ui.act(|window, cx| window.press("escape", cx));
+
+    ui.open_draft();
+    search_claude(&mut ui);
+    ui.click(OPUS);
+    ui.wait_until("a session on Claude Code", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            (draft.read(cx).session())
+                .is_some_and(|session| session.engine().runtime() == Some(Runtime::ClaudeCode))
+        })
+    });
+}
+
+/// A failed install says why, with the command to run instead and npm's
+/// output on request. The keyboard alone installs, from the list's row and
+/// from the button, and no Enter on either picks a model, even as the
+/// models take the row's place.
+#[test]
+fn a_failed_install_can_be_tried_again_from_the_keyboard() {
+    let mut ui = without_adapter(
+        "runtime-install-failed",
+        FakeInstall::Fails(DENIED.to_owned()),
+    );
+    open_session(&mut ui);
+    let model = |ui: &mut Harness| {
+        let session = ui.session();
+        let options = session.options().expect("its options");
+        options.model().current().clone()
+    };
+    let before = model(&mut ui);
+    search_claude(&mut ui);
+    ui.wait_until("Install", |window, _, _| is_usable(window, INSTALL));
+    ui.act(|window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_until("why it failed", |window, _, _| is_visible(window, REASON));
+    let why = DENIED.lines().next().expect("a first line");
+    assert_eq!(reason(&mut ui), why);
+    shoot_sizes(&mut ui, "failed");
+    ui.click("runtime-install-copy-claude-code");
+    let copied = ui
+        .cx
+        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(CLAUDE_INSTALL));
+    ui.click("runtime-install-output-claude-code");
+    ui.wait_until("npm's output", |window, _, _| {
+        window
+            .elements()
+            .iter()
+            .filter_map(|element| element.label())
+            .any(|label| label.contains("npm error code EACCES"))
+    });
+    shoot_sizes(&mut ui, "failed-details");
+
+    ui.fake().lose_claude_code(FakeInstall::Works);
+    ui.fake().hold(Answers::RuntimeInstalls);
+    for _ in 0..8 {
+        ui.act(|window, cx| {
+            if window.find(INSTALL).focused() != Some(true) {
+                window.press("tab", cx);
+            }
+        });
+        ui.frame();
+    }
+    ui.act(|window, cx| {
+        assert_eq!(window.find(INSTALL).focused(), Some(true), "Tab reaches it");
+        window.press("enter", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_for_daemon("the second try", |fake| {
+        fake.waiting(Answers::RuntimeInstalls) == 1
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.fake().release(Answers::RuntimeInstalls);
+    ui.wait_until("Claude Code's models", |window, _, _| offers_models(window));
+    ui.act(|window, cx| window.input(" opus", cx));
+    ui.wait_until("the search has the keyboard", |window, _, _| {
+        is_visible(window, OPUS) && !is_visible(window, "model-claude-code/sonnet")
+    });
+    assert_eq!(model(&mut ui), before);
+}
+
+/// Where the daemon can't make Claude Code run, the section says why and
+/// offers no install: a daemon that installs nothing, and one whose install
+/// worked for a client whose PATH has no Node.js.
+#[test]
+fn what_an_install_cannot_fix_says_why() {
+    let mut ui = without_adapter("runtime-install-node", FakeInstall::WithoutNode);
+    ui.fake()
+        .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    ui.open_draft();
+    search_claude(&mut ui);
+    ui.wait_until("the older daemon's reason", |window, _, _| {
+        is_visible(window, REASON)
+    });
+    assert_eq!(reason(&mut ui), CLAUDE_UNAVAILABLE);
+    ui.act(|window, _| assert!(!is_visible(window, INSTALL)));
+    shoot_sizes(&mut ui, "older-daemon");
+
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.fake().lose_claude_code(FakeInstall::WithoutNode);
+    search_claude(&mut ui);
+    ui.click(INSTALL);
+    ui.wait_until("what is still missing", |window, _, _| {
+        is_visible(window, REASON) && !is_visible(window, INSTALL)
+    });
+    assert_eq!(reason(&mut ui), CLAUDE_NEEDS_NODE);
+    shoot_sizes(&mut ui, "needs-node");
+}
+
+/// A connection lost mid-install fails nothing: the next one shows what its
+/// list says, in the picker left open too, and Install joins or starts one
+/// there.
+#[test]
+fn a_connection_lost_mid_install_is_no_failure() {
+    let mut ui = without_adapter("runtime-install-dropped", FakeInstall::Works);
+    open_session(&mut ui);
+    search_claude(&mut ui);
+    ui.fake().hold(Answers::RuntimeInstalls);
+    ui.click(INSTALL);
+    ui.wait_for_daemon("the install", |fake| {
+        fake.waiting(Answers::RuntimeInstalls) == 1
+    });
+    ui.fake().crash();
+    ui.wait_until("the lost connection", |window, _, _| {
+        is_visible(window, "retry-local")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, REASON)));
+    ui.shot("lost");
+    let lists = ui.fake().runtime_lists();
+    ui.click("retry-local");
+    ui.wait_until("the session followed again", |window, _, _| {
+        is_usable(window, "config-panel")
+    });
+    let open = |ui: &mut Harness| {
+        let mut open = false;
+        ui.act(|window, _| open = is_visible(window, "config-panel-content"));
+        open
+    };
+    if !open(&mut ui) {
+        search_claude(&mut ui);
+    }
+    ui.wait_for_daemon("a list on the new connection", |fake| {
+        fake.runtime_lists() > lists
+    });
+    ui.wait_until("Install again", |window, _, _| is_usable(window, INSTALL));
+    ui.act(|window, _| assert!(!is_visible(window, REASON)));
+    ui.click(INSTALL);
+    ui.fake().release(Answers::RuntimeInstalls);
+    ui.wait_until("Claude Code's models", |window, _, _| offers_models(window));
+}

@@ -148,6 +148,7 @@ mod reconnect;
 mod recorded;
 mod remote_machines;
 mod restore;
+mod runtime_install;
 mod runtime_options;
 mod runtime_switch;
 mod runtimes;

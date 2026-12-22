@@ -761,6 +761,7 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(session_view::GuestOrigins(db.clone()));
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
+    session_settings::bind_keys(cx);
     cx.bind_keys([
         // Kit's Enter confirms a dialog whatever has the keyboard, a field
         // or Cancel too: here it is the focused control's alone.

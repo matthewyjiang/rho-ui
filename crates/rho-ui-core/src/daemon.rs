@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
     },
     time::Duration,
 };
@@ -1010,6 +1010,23 @@ pub struct Daemon {
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
 }
 
+/// Which connection something was asked on, kept without holding the
+/// connection open ([`Daemon::connection`]).
+#[derive(Clone, Debug)]
+pub struct Connection(Weak<Client>);
+
+impl Connection {
+    /// Whether `daemon` is this connection, not one made since.
+    pub fn is_of(&self, daemon: &Daemon) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&daemon.client))
+    }
+
+    /// Whether nothing holds the connection any more.
+    pub fn is_gone(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
 /// The machine the daemon runs on, as the sessions this client opens see it.
 #[derive(Debug)]
 pub(crate) struct Machine {
@@ -1420,6 +1437,11 @@ impl Daemon {
     /// browser watch lives only as long as the connection that made it.
     pub fn is_same_connection(&self, other: &Daemon) -> bool {
         Arc::ptr_eq(&self.client, &other.client)
+    }
+
+    /// Which connection this is, to tell it from another later.
+    pub fn connection(&self) -> Connection {
+        Connection(Arc::downgrade(&self.client))
     }
 
     /// Who answered `rho/hello`.

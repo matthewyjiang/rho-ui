@@ -8,7 +8,8 @@
 //! runtime's agent, and Antigravity's load while the picker asks for them
 //! ([`Probe`]); in any other, the others list only their heading, with why
 //! ([`Fixed`]). A runtime this machine can't run is greyed out with
-//! the daemon's reason. From an older daemon, the session's own models
+//! the daemon's reason, or where the daemon can install what is missing,
+//! a row that does ([`super::install`]). From an older daemon, the session's own models
 //! alone.
 //!
 //! The same list picks the model of the sessions a session starts
@@ -47,7 +48,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, Font,
+    div, font, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Font,
     IndentAdjustment, InteractiveElement, IntoElement, LineFragment, LineWrapper, MouseButton,
     ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, WeakEntity, Window,
@@ -58,6 +59,7 @@ use rho_ui_core::{
 };
 
 use super::groups::{Group, ModelGroups, Side};
+use super::install::{install_item, Attempt, Offer};
 use super::panel::{content_width, PANEL_INSET};
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
@@ -213,6 +215,9 @@ pub(super) struct Runtimes {
     /// rho's own models (`rho/model/list`), for a session on another
     /// runtime, whose options offer only that runtime's.
     pub(super) rho_models: Vec<ModelChoice>,
+    /// The installs of the runtimes' programs on the machine, under way or
+    /// failed.
+    pub(super) attempts: Vec<(Runtime, Attempt)>,
     /// What runs the session, and what it can't do.
     pub(super) engine: Engine,
     pub(super) others: Others,
@@ -262,7 +267,10 @@ enum Row {
     /// Why its runtime's models can't be picked, after its heading: whole
     /// in [`ModelList::sections`], and once shown, up to [`REASON_LINES`]
     /// of its lines a row, each ending in a newline but the last.
-    Reason(SharedString),
+    Reason(SharedString, Tone),
+    /// Installs what its runtime's models need, in place of why they can't
+    /// be picked.
+    Install(Offer),
     /// The sessions it starts on the config's model, which `resolves_to`
     /// names once known.
     Default { resolves_to: Option<SharedString> },
@@ -272,6 +280,15 @@ enum Row {
         model: Option<ModelRef>,
         pick: Option<Pick>,
     },
+}
+
+/// What a [`Row::Reason`] tells of, which colours it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    /// How things are.
+    State,
+    /// Something the user started that failed.
+    Failure,
 }
 
 /// The rows of one runtime, under its heading; an untitled section for
@@ -343,7 +360,7 @@ impl Catalog {
                     .filter(|info| info.runtime() != Runtime::Rho)
                     .map(|info| {
                         let runtime = info.runtime();
-                        other_section(info, &listed.rho_models, &self.providers, |model| {
+                        other_section(info, listed, &self.providers, |model| {
                             Some(Pick::Started {
                                 runtime,
                                 model: model.cloned(),
@@ -408,19 +425,18 @@ impl Catalog {
                 (others, _) => others,
             };
             if let Others::Switch(_) = others {
-                return other_section(info, &runtimes.rho_models, &self.providers, |model| {
+                return other_section(info, runtimes, &self.providers, |model| {
                     model.map(|model| Pick::Model(model.clone()))
                 });
             }
             // A fixed runtime's others list only their heading, saying
             // why, or with why none can run there.
             if let Others::Fixed(fixed) = others {
-                let (state, rows) = match info.unavailable() {
-                    Some(why) => (
-                        HeadingState::Refused,
-                        vec![Row::Reason(why.to_owned().into())],
-                    ),
-                    None => (HeadingState::Fixed(fixed), Vec::new()),
+                let rows = unavailable_rows(info, &runtimes.attempts);
+                let state = if rows.is_empty() {
+                    HeadingState::Fixed(fixed)
+                } else {
+                    HeadingState::Refused
                 };
                 return Section {
                     heading: Some(Heading { runtime, state }),
@@ -428,7 +444,7 @@ impl Catalog {
                     groups: Vec::new(),
                 };
             }
-            return other_section(info, &runtimes.rho_models, &self.providers, |model| {
+            return other_section(info, runtimes, &self.providers, |model| {
                 Some(Pick::Runtime {
                     runtime,
                     model: model.cloned(),
@@ -442,7 +458,7 @@ impl Catalog {
             RuntimeModels::Session | RuntimeModels::Unlisted => (&self.own[..]).into(),
         };
         let mut rows: Vec<Row> = reason
-            .map(|why| Row::Reason(why.to_owned().into()))
+            .map(|why| Row::Reason(why.to_owned().into(), Tone::State))
             .into_iter()
             .collect();
         let mut groups = Vec::new();
@@ -492,27 +508,60 @@ impl Catalog {
     }
 }
 
+/// Why this machine can't run the runtime of `info`, if it can't: the
+/// daemon's reason, or where the daemon can install what is missing, the
+/// row that does, with why the last of `attempts` at it failed over it and
+/// what the installer printed under it.
+fn unavailable_rows(info: &RuntimeInfo, attempts: &[(Runtime, Attempt)]) -> Vec<Row> {
+    let Some(why) = info.unavailable() else {
+        return Vec::new();
+    };
+    let Some(command) = info.install() else {
+        return vec![Row::Reason(why.to_owned().into(), Tone::State)];
+    };
+    let runtime = info.runtime();
+    let attempt = attempts
+        .iter()
+        .find(|(of, _)| *of == runtime)
+        .map(|(_, attempt)| attempt.clone());
+    let failure = match &attempt {
+        Some(Attempt::Failed(failure)) => Some(failure.clone()),
+        Some(Attempt::Running) | None => None,
+    };
+    let (why, output) = failure.map_or((None, None), |failure| {
+        let output = failure.output.filter(|_| failure.shows_output);
+        (Some(failure.why), output)
+    });
+    let offer = Row::Install(Offer {
+        runtime,
+        command: command.to_owned().into(),
+        attempt,
+    });
+    why.map(|why| Row::Reason(why, Tone::Failure))
+        .into_iter()
+        .chain([offer])
+        .chain(output.map(|output| Row::Reason(output, Tone::State)))
+        .collect()
+}
+
 /// The section of a runtime that isn't the session's own, whose rows
-/// `pick` what they name: its models, rho's (`rho_models`) under their
-/// providers, or for a runtime that names none, its own default. One this
-/// machine can't run says why, and picks nothing.
+/// `pick` what they name: its models, rho's under their providers, or for
+/// a runtime that names none, its own default. One this machine can't run
+/// says why, or offers to install it, and picks nothing.
 fn other_section(
     info: &RuntimeInfo,
-    rho_models: &[ModelChoice],
+    runtimes: &Runtimes,
     providers: &ProviderNames,
     pick: impl Fn(Option<&ModelRef>) -> Option<Pick>,
 ) -> Section {
     let runtime = info.runtime();
     let reason = info.unavailable();
     let pick = |model: Option<&ModelRef>| reason.is_none().then(|| pick(model)).flatten();
-    let mut rows: Vec<Row> = reason
-        .map(|why| Row::Reason(why.to_owned().into()))
-        .into_iter()
-        .collect();
+    let mut rows = unavailable_rows(info, &runtimes.attempts);
     let mut groups = Vec::new();
     match info.models() {
         RuntimeModels::Session => {
-            groups = by_provider(rho_models, providers, |model| pick(Some(model)));
+            groups = by_provider(&runtimes.rho_models, providers, |model| pick(Some(model)));
         }
         RuntimeModels::Listed { models, .. } => rows.extend(
             models
@@ -559,6 +608,7 @@ fn unlisted_section(runtime: Runtime, probe: Probe) -> Section {
             HeadingState::Refused,
             vec![Row::Reason(
                 format!("Couldn't list {}'s models", runtime.name()).into(),
+                Tone::State,
             )],
         ),
     };
@@ -645,7 +695,10 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
                                     })
                             }
                             Row::Default { .. } => contains_ignore_case("Default", word),
-                            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => false,
+                            Row::Heading(..)
+                            | Row::Provider(..)
+                            | Row::Reason(..)
+                            | Row::Install(_) => false,
                         }
                 })
             };
@@ -677,7 +730,7 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
             let reason = section
                 .rows
                 .iter()
-                .filter(|row| matches!(row, Row::Reason(_)))
+                .filter(|row| matches!(row, Row::Reason(..) | Row::Install(_)))
                 .cloned();
             Some(Section {
                 heading: section.heading,
@@ -822,9 +875,9 @@ impl ReasonWrap {
                     .rows
                     .into_iter()
                     .flat_map(|row| match row {
-                        Row::Reason(why) => wrap(&why, &mut wrapper, self.width)
+                        Row::Reason(why, tone) => wrap(&why, &mut wrapper, self.width)
                             .chunks(REASON_LINES)
-                            .map(|lines| Row::Reason(lines.join("\n").into()))
+                            .map(|lines| Row::Reason(lines.join("\n").into(), tone))
                             .collect(),
                         row => vec![row],
                     })
@@ -834,8 +887,14 @@ impl ReasonWrap {
     }
 }
 
-/// `text`'s lines as `wrapper` breaks it at `width`.
+/// `text`'s lines as `wrapper` breaks each at `width`, blank ones left out.
 fn wrap(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedString> {
+    text.lines()
+        .flat_map(|line| wrap_line(line, wrapper, width))
+        .collect()
+}
+
+fn wrap_line(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedString> {
     let fragments = [LineFragment::text(text)];
     let mut ends: Vec<usize> = wrapper
         .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
@@ -1059,6 +1118,38 @@ fn label_row(id: String) -> ListItem {
     })
 }
 
+/// Lines of a reason, which follows the heading of `runtime`: the `n`th row
+/// under it.
+fn reason_item(
+    runtime: Option<Runtime>,
+    n: usize,
+    lines: &SharedString,
+    tone: Tone,
+    cx: &App,
+) -> ListItem {
+    let theme = cx.theme();
+    let id = match (runtime, n) {
+        (Some(runtime), 0) => format!("model-reason-{}", runtime_id(runtime)),
+        (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
+        (None, n) => format!("model-reason-{n}"),
+    };
+    label_row(id)
+        .accessibility_label(lines.replace('\n', " "))
+        // Its lines fill the row.
+        .py_0()
+        .child(lane(
+            None,
+            v_flex()
+                .text_size(REASON_TEXT)
+                .line_height(REASON_LEADING)
+                .text_color(match tone {
+                    Tone::State => theme.muted_foreground,
+                    Tone::Failure => theme.danger,
+                })
+                .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
+        ))
+}
+
 /// A provider's label, a step below its runtime's heading: its mark and
 /// name on the text lane, muted, then how it folds its group. A drag moves
 /// the group among the others; `dragged` is the one a drag moves, if any,
@@ -1204,6 +1295,8 @@ pub(super) struct ModelList {
     /// rho's providers in the order their groups show, while no search is
     /// on: where a drag can put a group.
     providers: Vec<SharedString>,
+    /// The focus of the button that installs a runtime's program.
+    install_focus: FocusHandle,
 }
 
 impl ModelList {
@@ -1211,7 +1304,7 @@ impl ModelList {
         catalog: Catalog,
         settings: WeakEntity<SessionSettings>,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
     ) -> Self {
         let mut list = Self {
             shown: Vec::new(),
@@ -1223,6 +1316,7 @@ impl ModelList {
             settings,
             dragged: None,
             providers: Vec::new(),
+            install_focus: cx.focus_handle(),
         };
         list.show(window, cx);
         list
@@ -1332,6 +1426,44 @@ impl ModelList {
         self.shown.get(ix.section)?.get(ix.row)
     }
 
+    /// The runtime whose program Enter on the row at `ix` installs, if it
+    /// is that row, whether or not an install can start now.
+    pub(super) fn install_at(&self, ix: IndexPath) -> Option<Runtime> {
+        match self.row(ix)? {
+            Row::Install(offer) => Some(offer.runtime),
+            _ => None,
+        }
+    }
+
+    /// Where the row that installs `runtime`'s program is, if it shows.
+    pub(super) fn install_row(&self, runtime: Runtime) -> Option<IndexPath> {
+        self.shown.iter().enumerate().find_map(|(section, rows)| {
+            let row = rows
+                .iter()
+                .position(|row| matches!(row, Row::Install(offer) if offer.runtime == runtime))?;
+            Some(IndexPath::default().section(section).row(row))
+        })
+    }
+
+    /// Whether the keyboard is on the button that installs.
+    pub(super) fn install_focused(&self, window: &Window) -> bool {
+        self.install_focus.is_focused(window)
+    }
+
+    /// Has the session's daemon install `runtime`'s program.
+    pub(super) fn install(&self, runtime: Runtime, cx: &mut App) {
+        let _ = self
+            .settings
+            .update(cx, |settings, cx| settings.install(runtime, cx));
+    }
+
+    /// Shows or hides what a failed install of `runtime`'s program printed.
+    pub(super) fn toggle_install_output(&self, runtime: Runtime, cx: &mut App) {
+        let _ = self.settings.update(cx, |settings, cx| {
+            settings.toggle_install_output(runtime, cx);
+        });
+    }
+
     /// What Enter on the row at `ix` picks: a model's pick, and `None` for
     /// one that can't be picked, or while the session can't change. A
     /// heading or note picks nothing, but for the first row a search
@@ -1346,16 +1478,16 @@ impl ModelList {
                 runtime: Runtime::Rho,
                 model: None,
             }),
-            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => None,
+            Row::Heading(..) | Row::Provider(..) | Row::Reason(..) | Row::Install(_) => None,
         };
         let row = self.row(ix)?;
         let searched_first = ix == IndexPath::default() && !self.query.is_empty();
         match row {
             Row::Model { .. } | Row::Default { .. } => pick(row),
-            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) if searched_first => {
+            Row::Heading(..) | Row::Provider(..) | Row::Reason(..) if searched_first => {
                 self.shown.first()?.iter().find_map(pick)
             }
-            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => None,
+            Row::Heading(..) | Row::Provider(..) | Row::Reason(..) | Row::Install(_) => None,
         }
     }
 
@@ -1433,26 +1565,11 @@ impl ListDelegate for ModelList {
                 let dragged = self.dragged.clone();
                 provider_item(&provider, fold, at, dragged.as_ref(), cx)
             }
-            // Lines of the reason, which follows its runtime's heading.
-            Row::Reason(lines) => {
-                let n = ix.row.saturating_sub(1);
-                let id = match (runtime, n) {
-                    (Some(runtime), 0) => format!("model-reason-{}", runtime_id(runtime)),
-                    (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
-                    (None, n) => format!("model-reason-{n}"),
-                };
-                label_row(id)
-                    .accessibility_label(lines.replace('\n', " "))
-                    // Its lines fill the row.
-                    .py_0()
-                    .child(lane(
-                        None,
-                        v_flex()
-                            .text_size(REASON_TEXT)
-                            .line_height(REASON_LEADING)
-                            .text_color(theme.muted_foreground)
-                            .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
-                    ))
+            Row::Install(offer) => {
+                install_item(offer, self.catalog.availability, &self.install_focus, cx)
+            }
+            Row::Reason(lines, tone) => {
+                reason_item(runtime, ix.row.saturating_sub(1), lines, *tone, cx)
             }
             Row::Default { resolves_to } => ListItem::new("model-started-default")
                 .rounded(theme.radius)
