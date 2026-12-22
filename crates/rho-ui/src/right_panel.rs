@@ -324,6 +324,12 @@ pub(crate) enum TerminalShortcut {
     Pane(PaneCommand),
 }
 
+/// Opens a surface in the right panel, as its row in the empty panel does:
+/// the command palette's action.
+#[derive(Clone, Copy, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = rho_ui, no_json)]
+pub(crate) struct OpenSurface(pub(crate) Surface);
+
 /// What a session asks the panel to show ([`RightPanel::show_request`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PanelRequest {
@@ -989,6 +995,26 @@ impl RightPanel {
         }
     }
 
+    /// The surfaces the session on screen can open here, with a tab or
+    /// without ([`TabSet::tools`]).
+    pub(crate) fn tools(&self, cx: &App) -> Vec<Surface> {
+        self.set()
+            .map_or_default(|set| set.tools(self.workspaces.read(cx), cx))
+    }
+
+    /// Shows `surface`, as the user picked it: [`Self::open`], with the
+    /// keyboard following ([`Self::change_tabs`]).
+    pub(crate) fn pick(
+        &mut self,
+        surface: Surface,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_tabs(window, cx, |this, window, cx| {
+            this.open(surface, window, cx)
+        });
+    }
+
     /// Shows `surface` for the session on screen: a new tab of a surface
     /// that opens many, else its tab, opened if it has none. Returns the
     /// tab shown, or `None` with no session on screen. Side chat asks the
@@ -1652,11 +1678,7 @@ impl RightPanel {
                     .icon(Icon::new(surface.icon()))
                     .disabled(refused.is_some())
                     .on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.change_tabs(window, cx, |this, window, cx| {
-                                this.open(surface, window, cx)
-                            });
-                        });
+                        let _ = view.update(cx, |this, cx| this.pick(surface, window, cx));
                     }),
             );
         }
@@ -1884,9 +1906,7 @@ impl RightPanel {
                     .disabled(true)
                     .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
                 None => row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.change_tabs(window, cx, |this, window, cx| {
-                        this.open(surface, window, cx)
-                    });
+                    this.pick(surface, window, cx);
                 })),
             };
             rows.push(row.into_any_element());

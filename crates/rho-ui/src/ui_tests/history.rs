@@ -119,6 +119,42 @@ fn select(node: &str) -> TreeChange {
     TreeChange::Select(TreeNodeId::new(node))
 }
 
+/// Edit and Rewind show once Tab reaches them, with the pointer elsewhere,
+/// and hide again once it leaves.
+#[test]
+fn a_messages_actions_show_for_the_keyboard() {
+    let rows = vec![
+        tree_start("start"),
+        tree_turn("u0", "start", Some("cp0")),
+        tree_turn("u1", "u0", None),
+    ];
+    let (mut ui, Entries { u0, .. }) = open_with_tree("moves-by-keyboard", rows, "u1");
+    let moves = SharedString::from(format!("user-{u0}-moves"));
+    ui.act(|window, _| assert!(!is_visible(window, moves.clone())));
+    let on = |ui: &mut Harness, button: SharedString| {
+        let on = |window: &gpui_kit::Window| {
+            let button = window.try_find(button.clone());
+            button.is_some_and(|button| button.focused() == Some(true))
+        };
+        let on = ui.cx.update_window(ui.window, |_, window, _| on(window));
+        on.expect("window is open")
+    };
+    // More stops than the window has: a tripwire.
+    let mut presses = 0;
+    while !on(&mut ui, id("edit", u0)) {
+        ui.act(|window, cx| window.press("tab", cx));
+        presses += 1;
+        assert!(presses < 100, "Tab never reached Edit");
+    }
+    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Edit shows"));
+    ui.shot("edit");
+    ui.act(|window, cx| window.press("tab", cx));
+    assert!(on(&mut ui, id("rewind", u0)));
+    ui.act(|window, _| assert!(is_visible(window, moves.clone()), "Rewind shows"));
+    ui.act(|window, cx| window.press("tab", cx));
+    ui.act(|window, _| assert!(!is_visible(window, moves), "both hide"));
+}
+
 /// Continue from a reply selects that reply's turn, and Undo goes back to
 /// where the conversation was; a prompt asked again shows "2 / 2" and its
 /// arrow selects the end of the other version; Edit continues from before

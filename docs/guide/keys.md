@@ -6,13 +6,13 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 
 ## App
 
-On desktop, type part of a command in the palette, then use the arrows and <kbd>Enter</kbd>. <kbd>Escape</kbd> clears the search, then closes the palette.
+On desktop, type part of a command or panel tool in the palette, then use the arrows and <kbd>Enter</kbd>. <kbd>Escape</kbd> clears the search, then closes the palette.
 
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette |
-| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name, even with a session open |
-| <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt without changing the draft |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name. The arrows and <kbd>Enter</kbd> open one; <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key opens its menu |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt |
 | <kbd>Alt</kbd>+<kbd>Left</kbd>, or <kbd>Cmd</kbd>+<kbd>[</kbd> on macOS | Back from a child session |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New session |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
@@ -30,7 +30,7 @@ On desktop, type part of a command in the palette, then use the arrows and <kbd>
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
-| <kbd>Escape</kbd> | Close the completion menu. Otherwise, cancel a message edit you haven't changed, or stop a running turn |
+| <kbd>Escape</kbd> | Close the completion menu, cancel an unchanged message edit, or stop a running turn |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
 ## Approvals, plans and questions
@@ -54,7 +54,7 @@ On desktop, type part of a command in the palette, then use the arrows and <kbd>
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the selected text |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select all of the message you clicked in (a long reply is selected in parts) |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the transcript: <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> move to the next and previous match, <kbd>Escape</kbd> closes. With no session open, it goes to the sidebar's search |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search every saved session's conversation, and open one on its match |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search every saved conversation |
 
 In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom, and <kbd>Escape</kbd> closes it.
 

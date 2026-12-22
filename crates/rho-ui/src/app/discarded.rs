@@ -35,7 +35,7 @@ impl RhoApp {
             self.drafts.remove(ix);
         }
         if matches!(&self.pane, Pane::Draft(shown) if *shown == view) {
-            self.replace_pane(Pane::Empty, window, cx);
+            self.empty_pane(window, cx);
         } else {
             self.sync_drafts(cx);
         }

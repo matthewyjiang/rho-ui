@@ -1,6 +1,6 @@
 //! App commands, dispatched on the main window rather than the palette's field.
 
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::component::{
     command::{Command, CommandItem, CommandState},
@@ -9,9 +9,10 @@ use gpui_kit::component::{
     kbd::Kbd,
     WindowExt as _,
 };
-use gpui_kit::{Action, App, AppContext as _, ParentElement as _, Styled as _, Window};
+use gpui_kit::{Action, App, AppContext as _, Context, ParentElement as _, Styled as _, Window};
 
 use super::{Pane, RhoApp};
+use crate::right_panel::{OpenSurface, PanelLayout, Surface};
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, OpenSettings,
     SearchSessions, ToggleRightPanel, ToggleSidebar,
@@ -35,30 +36,47 @@ impl RhoApp {
             }
     }
 
+    /// Opens `surface` in the right panel, shown if it was hidden, for the
+    /// session on screen.
+    pub(super) fn open_surface(
+        &self,
+        surface: Surface,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        PanelLayout::show(cx);
+        self.panel
+            .update(cx, |panel, cx| panel.pick(surface, window, cx));
+    }
+
     pub(super) fn show_commands(&self, window: &mut Window, cx: &mut App) {
         if window.has_active_dialog(cx) {
             return;
         }
-        let mut commands: Vec<(&str, &'static dyn Action)> = vec![
-            ("New session", &NewSession),
-            ("New lead", &NewLead),
-            ("Filter sessions", &FilterSessions),
-            ("Search sessions", &SearchSessions),
+        let mut commands: Vec<(&'static str, Box<dyn Action>)> = vec![
+            ("New session", Box::new(NewSession)),
+            ("New lead", Box::new(NewLead)),
+            ("Filter sessions", Box::new(FilterSessions)),
+            ("Search sessions", Box::new(SearchSessions)),
         ];
         if self.has_back(cx) {
-            commands.push(("Back", &GoBack));
+            commands.push(("Back", Box::new(GoBack)));
         }
         if self.limits.is_none() && matches!(self.pane, Pane::Session(_)) {
-            commands.push(("Find in transcript", &FindInTranscript));
+            commands.push(("Find in transcript", Box::new(FindInTranscript)));
         }
         if self.has_prompt(cx) {
-            commands.push(("Focus prompt", &FocusPrompt));
+            commands.push(("Focus prompt", Box::new(FocusPrompt)));
         }
-        commands.push(("Toggle sidebar", &ToggleSidebar));
+        commands.push(("Toggle sidebar", Box::new(ToggleSidebar)));
         if self.limits.is_none() {
-            commands.push(("Toggle right panel", &ToggleRightPanel));
+            commands.push(("Toggle right panel", Box::new(ToggleRightPanel)));
+            for surface in self.panel.read(cx).tools(cx) {
+                commands.push((surface.label(), Box::new(OpenSurface(surface))));
+            }
         }
-        commands.push(("Settings", &OpenSettings));
+        commands.push(("Settings", Box::new(OpenSettings)));
+        let commands: Rc<[_]> = commands.into();
         let root = self.focus_handle.clone();
         let state = cx.new(|cx| CommandState::new(window, cx));
         let first = Cell::new(true);
@@ -68,31 +86,31 @@ impl RhoApp {
             }
             let state = state.clone();
             let root = root.clone();
-            let commands = commands.clone();
+            let commands = Rc::clone(&commands);
             dialog
                 .entrance(DialogEntrance::Fade)
                 .p_0()
                 .content(move |content, _, _| {
                     // Kit's item.action dispatches before the dialog closes, with
                     // the palette's key context rather than the app's.
-                    let items =
-                        commands.iter().map(|&(label, action)| {
-                            CommandItem::new().label(label).child(move |window, _| {
-                                h_flex().w_full().justify_between().child(label).children(
-                                    Kbd::binding_for_action(action, Some("RhoApp"), window),
-                                )
-                            })
-                        });
+                    let items = commands.iter().map(|(label, action)| {
+                        let (label, action) = (*label, action.boxed_clone());
+                        CommandItem::new().label(label).child(move |window, _| {
+                            h_flex().w_full().justify_between().child(label).children(
+                                Kbd::binding_for_action(action.as_ref(), Some("RhoApp"), window),
+                            )
+                        })
+                    });
                     let root = root.clone();
                     let palette = Command::new(&state)
                         .bordered(false)
                         .placeholder("Search commands")
                         .max_h(gpui_kit::rems(21.))
                         .items(items);
-                    let commands = commands.clone();
+                    let commands = Rc::clone(&commands);
                     content.child(palette.on_confirm(move |index, window, cx| {
                         window.close_dialog(cx);
-                        root.dispatch_action(commands[index.row].1, window, cx);
+                        root.dispatch_action(commands[index.row].1.as_ref(), window, cx);
                     }))
                 })
         });
