@@ -3330,7 +3330,9 @@ fn click_menu_item(ui: &mut Harness, label: &str) {
 /// Every item in the macOS menu bar works where it's chosen: the window
 /// handles its action, else the app does. An item nothing handles shows
 /// greyed out and does nothing. Items that edit text work in a text box.
-/// Choosing Settings opens the settings, as a menu item dispatches it.
+/// Back works in a session another one started, and not in a draft, which
+/// has nothing above it. Choosing Settings opens the settings, as a menu
+/// item dispatches it.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_menu_bar_offers_only_what_works() {
@@ -3340,11 +3342,36 @@ fn the_menu_bar_offers_only_what_works() {
     ui.wait_until("saved sessions in the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
+    let menus = ui.cx.update(|cx| cx.get_menus()).expect("a menu bar");
+    let action_of = |title: &str, label: &str| {
+        menus
+            .iter()
+            .filter(|menu| menu.name == title)
+            .flat_map(|menu| &menu.items)
+            .find_map(|item| match item {
+                OwnedMenuItem::Action { name, action, .. } if name == label => {
+                    Some(action.boxed_clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {title} > {label} in the menu bar"))
+    };
+    let back = action_of("View", "Back");
+
+    ui.fake()
+        .start_session("s1", "w1", "Write the parser", Started::Idle);
+    ui.search_sidebar("parser");
+    ui.click("session-local-w1");
+    ui.wait_for_session("the child", |session| session.id().as_str() == "w1");
+    ui.act(|window, _| window.activate_window());
+    let works = ui.cx.update(|cx| cx.is_action_available(back.as_ref()));
+    assert!(works, "View > Back does nothing in a child session");
+
+    ui.search_sidebar("");
     ui.click("new-session");
     // The draft's composer has the keyboard, so the Edit items apply.
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, _| window.activate_window());
-    let menus = ui.cx.update(|cx| cx.get_menus()).expect("a menu bar");
     let mut items = 0;
     for menu in &menus {
         for item in &menu.items {
@@ -3353,21 +3380,16 @@ fn the_menu_bar_offers_only_what_works() {
             };
             items += 1;
             let works = ui.cx.update(|cx| cx.is_action_available(action.as_ref()));
-            assert!(works, "{} > {name} does nothing here", menu.name);
+            if action.partial_eq(back.as_ref()) {
+                assert!(!works, "{} > {name} is offered in a draft", menu.name);
+            } else {
+                assert!(works, "{} > {name} does nothing here", menu.name);
+            }
         }
     }
     assert!(items > 10, "the menu bar lists its items, not {items}");
 
-    let settings = menus
-        .iter()
-        .flat_map(|menu| &menu.items)
-        .find_map(|item| match item {
-            OwnedMenuItem::Action { name, action, .. } if name == "Settings…" => {
-                Some(action.boxed_clone())
-            }
-            _ => None,
-        })
-        .expect("Settings in the menu bar");
+    let settings = action_of("Rho", "Settings…");
     ui.cx.update(|cx| cx.dispatch_action(settings.as_ref()));
     ui.wait_until("the settings dialog", |window, _, _| {
         is_visible(window, "setting-ui-font")
