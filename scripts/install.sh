@@ -111,6 +111,8 @@ trap clean_up EXIT
 # A trap that doesn't exit would let the script go on.
 trap 'exit 129' HUP
 trap 'exit 130' INT
+# As when the rho-ui that ran this quits, and nothing reads what it prints.
+trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 echo "downloading $asset ($VERSION)..."
@@ -144,6 +146,10 @@ case "$target" in
     chmod 0755 "$staged"
     check_runs "$staged" || exit 1
     mv -f "$staged" "$bin"
+
+    # What an install that was killed left, a day on: one under way is
+    # younger.
+    find "$INSTALL_DIR" -maxdepth 1 -name 'rho-ui.new*' -mtime +0 -exec rm -f {} + || true
 
     # The app menu's entry. The menu doesn't get the shell's PATH, so it
     # names rho-ui by its full path.
@@ -181,6 +187,9 @@ case "$target" in
     # Where another install put its app there in between, mv moved this one
     # into it.
     rm -rf "$apps/Rho.app/Rho.app"
+    # What an install that was killed left, a day on: one under way is
+    # younger.
+    find "$apps" -maxdepth 1 -name '.Rho.app.new*' -mtime +0 -exec rm -rf {} + || true
     ln -sf "$apps/Rho.app/Contents/MacOS/rho-ui" "$bin"
     echo "Rho.app installed to $apps"
     ;;

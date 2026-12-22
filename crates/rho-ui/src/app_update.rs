@@ -3,9 +3,6 @@
 //! it, then restarts into it. [`rho_ui_core::release`] does both; this
 //! keeps the offer the views show.
 
-#[cfg(not(target_family = "wasm"))]
-use std::ops::ControlFlow;
-
 use gpui_kit::Context;
 #[cfg(test)]
 use gpui_kit::SharedString;
@@ -94,15 +91,11 @@ impl AppUpdate {
                 env!("CARGO_PKG_VERSION"),
                 |wait| timers.timer(wait),
                 |newer| {
-                    let updated = this.update(cx, |this, cx| {
+                    let _ = this.update(cx, |this, cx| {
                         if AppOffer::check_found(&mut this.offer, newer) {
                             cx.notify();
                         }
                     });
-                    match updated {
-                        Ok(()) => ControlFlow::Continue(()),
-                        Err(_) => ControlFlow::Break(()),
-                    }
                 },
             )
             .await;

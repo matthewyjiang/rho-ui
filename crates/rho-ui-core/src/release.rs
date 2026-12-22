@@ -10,7 +10,6 @@ use std::{
     fs::{self, File, TryLockError},
     future::Future,
     io,
-    ops::ControlFlow,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime},
@@ -123,7 +122,9 @@ impl Installation {
         let before = self.program_file();
         let _lock = self.lock(waiting);
         let now = self.program_file();
-        if now.is_some() && now != before {
+        // With none there before, the other one was between moving the old
+        // program aside and the new one in, and may have put the old back.
+        if before.is_some() && now.is_some() && now != before {
             return Ok(());
         }
         let output = output(script)?;
@@ -182,8 +183,8 @@ fn lock_file(dir: &Path) -> io::Result<File> {
 }
 
 /// Checks for a release newer than `current`, this rho-ui's version, now and
-/// every [`CHECK_EVERY`] after, waiting with `sleep`, and hands `found` what
-/// each check found until it breaks. A check that fails, as when GitHub is
+/// every [`CHECK_EVERY`] after, waiting with `sleep`, until dropped, and
+/// hands `found` what each check found. A check that fails, as when GitHub is
 /// out of reach, only says why on stderr.
 #[expect(
     clippy::print_stderr,
@@ -192,7 +193,7 @@ fn lock_file(dir: &Path) -> io::Result<File> {
 pub async fn watch<S: Future<Output = ()>>(
     current: &str,
     sleep: impl Fn(Duration) -> S,
-    mut found: impl FnMut(Option<NewerRelease>) -> ControlFlow<()>,
+    mut found: impl FnMut(Option<NewerRelease>),
 ) {
     loop {
         match check(current).await {
@@ -200,9 +201,7 @@ pub async fn watch<S: Future<Output = ()>>(
                 if let Some(Err(error)) = newer.as_ref().map(|newer| &newer.needs_rho) {
                     eprintln!("rho-ui: {error}");
                 }
-                if found(newer).is_break() {
-                    return;
-                }
+                found(newer);
             }
             Err(error) => eprintln!("rho-ui: {error}"),
         }

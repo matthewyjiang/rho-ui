@@ -2,7 +2,7 @@
 //! and, where a release is built, the repository's own `scripts/install.sh`
 //! on a made-up release, which a fake `curl` hands it.
 
-use std::{cell::Cell, fs, path::Path};
+use std::{fs, path::Path, sync::mpsc, thread};
 
 use super::{lock_file, Installation};
 use crate::platform;
@@ -34,17 +34,22 @@ fn an_install_waits_for_the_one_under_way() {
         let installation = installed(dir.path(), "old");
         let first = lock_file(dir.path()).expect("the folder opens");
         first.lock().expect("no other install");
-        let waited = Cell::new(false);
         // Fails if it runs.
         let mut script = platform::background_command(dir.path().join("no-such-script"));
-        let second = installation.install_with(&mut script, || {
-            waited.set(true);
-            if first_installs {
-                installed(dir.path(), "the new one");
-            }
-            first.unlock().expect("the first install ends");
+        let (waiting, waits) = mpsc::channel();
+        let second = thread::scope(|scope| {
+            let folder = dir.path();
+            scope.spawn(move || {
+                waits.recv().expect("the second waits");
+                if first_installs {
+                    installed(folder, "the new one");
+                }
+                first.unlock().expect("the first install ends");
+            });
+            installation.install_with(&mut script, move || {
+                waiting.send(()).expect("the first is under way");
+            })
         });
-        assert!(waited.get(), "the second waited");
         assert_eq!(second.is_err(), second_runs, "{second:?}");
     }
 }
@@ -77,6 +82,19 @@ for arg; do
   out=$arg
 done
 cp "$(dirname "$0")/${url##*/}" "$out"
+"#;
+
+    /// An `mv` that can't put the new rho-ui in the old one's place, but
+    /// does all else, such as putting the old one back.
+    const MV: &str = r#"#!/bin/sh
+for arg; do from=$to to=$arg; done
+case $from in
+  */old.app) ;;
+  *) case $to in
+    "$RHO_UI_APP_DIR/Rho.app" | "$RHO_UI_INSTALL_DIR/rho-ui") exit 1 ;;
+  esac ;;
+esac
+exec /bin/mv "$@"
 "#;
 
     /// Makes a release whose `rho-ui` is the `sh` script `program`, with the
@@ -130,7 +148,7 @@ cp "$(dirname "$0")/${url##*/}" "$out"
             .arg(SCRIPT)
             .env("PATH", format!("{}:{path}", release.display()))
             .env("HOME", home)
-            // The caller's would win over HOME.
+            // Never the caller's, whatever the script comes to run.
             .env("RHO_HOME", home.join("rho"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env("TMPDIR", home)
@@ -183,17 +201,25 @@ exit 2
         assert_eq!(entries(apps.path()).len(), 1, "{:?}", entries(apps.path()));
     }
 
-    /// A build that doesn't run here, and a script told to stop, leave the
-    /// rho-ui that was there, and nothing beside it.
+    /// A build that doesn't run here, a script told to stop, and a new
+    /// rho-ui that can't take the old one's place leave the one that was
+    /// there, and nothing beside it.
     #[test]
     fn an_install_that_doesnt_finish_leaves_the_old_one_alone() {
-        for (case, ends) in [("doesn't run", "exit 1"), ("stopped", "kill -TERM 0")] {
+        for (case, ends) in [
+            ("doesn't run", "exit 1"),
+            ("stopped", "kill -TERM 0"),
+            ("doesn't move", "exit 2"),
+        ] {
             let release_dir = tempfile::tempdir().expect("a folder");
             let (apps, home) = (
                 tempfile::tempdir().expect("apps"),
                 tempfile::tempdir().expect("home"),
             );
             release(release_dir.path(), &format!("#!/bin/sh\n{ends}\n"));
+            if case == "doesn't move" {
+                write_program(&release_dir.path().join("mv"), MV);
+            }
             let installation = installed(apps.path(), "old");
 
             let mut script = install(release_dir.path(), apps.path(), home.path());
