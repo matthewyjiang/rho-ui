@@ -1431,8 +1431,10 @@ impl RenderOnce for Composer {
                         .children(leading.map(|draw| draw(fit, cx))),
                 )
                 .child(
+                    // Clipped, so what has no room left never lies under Stop.
                     h_flex()
                         .min_w_0()
+                        .overflow_x_hidden()
                         .gap(gap)
                         .children(status)
                         .children(usage)

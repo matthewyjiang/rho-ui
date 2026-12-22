@@ -66,7 +66,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
     Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
+    SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
@@ -1442,17 +1442,15 @@ impl Cut {
     /// when it starts or stops being cut.
     fn watch(&self, name: SharedString) -> Div {
         let cut = Rc::clone(&self.0);
+        let text = StyledText::new(name.clone());
+        let drawn = text.layout().clone();
         div()
             .min_w_0()
             .truncate()
-            .child(name.clone())
-            .on_prepaint(move |bounds, window, _| {
-                let style = window.text_style();
-                let size = style.font_size.to_pixels(window.rem_size());
-                let run = style.to_run(name.len());
-                let whole = window.text_system().shape_line(name, size, &[run], None);
-                // Layout rounds the room text gets to whole pixels.
-                let is_cut = whole.width.floor() > bounds.size.width;
+            .child(text)
+            .on_prepaint(move |_, window, _| {
+                // The text as laid out, with an ellipsis where it is cut.
+                let is_cut = drawn.text() != name.as_ref();
                 if cut.replace(is_cut) != is_cut {
                     window.request_animation_frame();
                 }
@@ -1462,7 +1460,7 @@ impl Cut {
 
 /// How much faster the model's name gives way than the reasoning level
 /// beside it: enough that the level stays whole until the name is gone.
-const NAME_SHRINK: f32 = 1000.;
+const NAME_SHRINK: f32 = 1_000_000.;
 
 /// Keep the provider whole. The model's name gives way when space is tight,
 /// and only then the reasoning level. One child keeps the button's gap off
@@ -1667,8 +1665,9 @@ enum ModeButton {
 
 impl ModeButton {
     /// The button, naming `mode` where it has the room; as an icon alone, it
-    /// names it in its tooltip.
-    fn button(self, mode: PermissionMode, cx: &App) -> Button {
+    /// names it in its tooltip. With `fixed`, why the session can't switch,
+    /// it opens nothing and its tooltip says why.
+    fn button(self, mode: PermissionMode, fixed: Option<SharedString>, cx: &App) -> Button {
         let (style, size) = match self {
             Self::Composer(_) => (ghost_on_secondary(cx), CHROME),
             Self::Quiet => (quiet(cx), TOOL),
@@ -1676,15 +1675,21 @@ impl ModeButton {
         let button = Button::new("config-mode")
             .custom(style)
             .with_size(size)
-            .icon(Lucide::Shield);
+            .icon(Lucide::Shield)
+            .disabled(fixed.is_some());
         let name = mode.label();
         match self {
             Self::Composer(FooterFit::Compact) => button
                 .accessibility_label(format!("Mode, {name}"))
-                .tooltip(name),
-            Self::Composer(FooterFit::Labeled) | Self::Quiet => {
-                button.accessibility_label("Mode").label(name)
-            }
+                .tooltip(match fixed {
+                    Some(why) => format!("{name}: {why}").into(),
+                    None => SharedString::from(name),
+                }),
+            Self::Composer(FooterFit::Labeled) | Self::Quiet => button
+                .accessibility_label("Mode")
+                .label(name)
+                .dropdown_caret(fixed.is_none())
+                .when_some(fixed, Button::tooltip),
         }
     }
 
@@ -1709,17 +1714,8 @@ fn mode_menu(
     cx: &App,
 ) -> AnyElement {
     let current = modes.current();
-    if let Some(why) = fixed {
-        return button
-            .button(current, cx)
-            .tooltip(match button {
-                ModeButton::Composer(FooterFit::Compact) => {
-                    format!("{}: {why}", current.label()).into()
-                }
-                ModeButton::Composer(FooterFit::Labeled) | ModeButton::Quiet => why,
-            })
-            .disabled(true)
-            .into_any_element();
+    if fixed.is_some() {
+        return button.button(current, fixed, cx).into_any_element();
     }
     let choices = modes
         .available()
@@ -1730,9 +1726,8 @@ fn mode_menu(
             change: Change::Own(OptionChange::PermissionMode(mode)),
         })
         .collect();
-    let labeled = !matches!(button, ModeButton::Composer(FooterFit::Compact));
     choice_menu(
-        button.button(current, cx).dropdown_caret(labeled),
+        button.button(current, None, cx),
         availability,
         button.anchor(),
         choices,
