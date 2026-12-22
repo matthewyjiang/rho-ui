@@ -29,7 +29,8 @@ use russh::{
 
 use super::{
     config::{AgentKeys, IdentityAgent, Resolved, Skipped},
-    host_key::Verifier,
+    connection::is_link_failure,
+    host_key::{Refusal, Verifier},
 };
 use crate::daemon::DaemonError;
 
@@ -319,7 +320,8 @@ fn agent_order(agent: &[AgentIdentity], configured: &[PublicKey], which: AgentKe
 /// # Errors
 ///
 /// Fails, saying what was tried, when the host accepts none of the keys,
-/// or the connection closes.
+/// or the connection closes: as [`DaemonError::Offline`] if its link
+/// failed.
 pub(super) async fn sign_in(
     handle: &mut Handle<Verifier>,
     host: &str,
@@ -335,8 +337,9 @@ pub(super) async fn sign_in(
         files: Vec::new(),
     };
     let mut rsa_hash = RsaHash::Unasked;
+    let mut closed = None;
     for offer in offers(&held, identities, resolved.agent_keys) {
-        let accepted = try_offer(
+        match try_offer(
             handle,
             user,
             &offer,
@@ -345,18 +348,34 @@ pub(super) async fn sign_in(
             &mut tried,
         )
         .await
-        .map_err(|error| {
-            DaemonError::Unreachable(format!(
-                "the connection to {host} closed while signing in: {error}"
-            ))
-        })?;
-        if accepted {
-            return Ok(());
+        {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                closed = Some(error);
+                break;
+            }
         }
     }
-    Err(DaemonError::Unreachable(
-        tried.failure(host, user, identities),
-    ))
+    let ended = handle.is_closed();
+    // A connection that ended gives `Ok` only if the host said it
+    // disconnects, as sshd does once it refused `MaxAuthTries` keys. That
+    // is a refusal, as is a host with no way left to sign in: trying again
+    // would spend all of those tries each time, and may get the user's
+    // address blocked.
+    let link_failed =
+        ended && matches!(handle.await, Err(Refusal::Ssh(error)) if is_link_failure(&error));
+    let why = match closed {
+        Some(error) if link_failed || !ended => {
+            format!("the connection to {host} closed while signing in: {error}")
+        }
+        _ => tried.failure(host, user, identities),
+    };
+    Err(if link_failed {
+        DaemonError::Offline(why)
+    } else {
+        DaemonError::Unreachable(why)
+    })
 }
 
 /// The key agent `setting` names, bound to the connection on `handle`,

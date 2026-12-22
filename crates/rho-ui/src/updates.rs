@@ -491,7 +491,7 @@ impl Updates {
                     RowState::Restarting
                 }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,
-                (_, Some(MachineStatus::Failed(_))) => {
+                (_, Some(MachineStatus::Offline(_) | MachineStatus::Failed(_))) => {
                     unreachable.push(Row {
                         item: Item::Rho(id.clone()),
                         from,

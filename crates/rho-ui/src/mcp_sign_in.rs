@@ -6,9 +6,7 @@
 //! runs what the caller asked, as to read the servers again; failed, it
 //! says why in a notification. Closing it cancels the sign-in.
 
-use gpui_kit::component::{
-    dialog::DialogEntrance, notification::Notification, Size, WindowExt as _,
-};
+use gpui_kit::component::{dialog::DialogEntrance, Size, WindowExt as _};
 use std::cell::Cell;
 
 use gpui_kit::{
@@ -17,6 +15,7 @@ use gpui_kit::{
 };
 use rho_ui_core::LoginPrompt;
 
+use crate::failure;
 use crate::{
     auths::{Auths, AuthsEvent, Ended, LoginOf},
     machines::MachineId,
@@ -105,9 +104,8 @@ impl McpSignIn {
                 Ok(()) => after(window, cx),
                 Err(Ended::Cancelled) => {}
                 Err(Ended::Failed(why)) => {
-                    let failed = Notification::error(why.clone())
-                        .title(format!("Couldn't sign in to {identity}"));
-                    window.push_notification(failed, cx);
+                    let title = format!("Couldn't sign in to {identity}");
+                    failure::tell(title, why.clone(), window, cx);
                 }
             }
         });

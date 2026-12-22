@@ -119,6 +119,8 @@ pub struct FakeSshd {
     unreachable: Arc<AtomicBool>,
     /// The connections it dropped for that.
     turned_away: Arc<AtomicUsize>,
+    /// The key offer it drops the connection at; none at 0.
+    cut_at_offer: Arc<AtomicUsize>,
     /// What its clients' heartbeats run on.
     clock: HeartbeatClock,
     _runtime: Runtime,
@@ -132,6 +134,16 @@ impl FakeSshd {
     /// If the OS refuses a thread, a port, or a temporary directory, or a
     /// key can't be made or written: a test can't go on without them.
     pub fn start(home: &Path) -> Self {
+        Self::start_allowing(home, server::Config::default().max_auth_attempts)
+    }
+
+    /// As [`Self::start`], but hangs up on a client that tries another key
+    /// after `refusals` were refused, as sshd does at its `MaxAuthTries`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::start`].
+    pub fn start_allowing(home: &Path, refusals: usize) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory for the fake sshd");
         let host_key = random_key();
         let accepted = random_key();
@@ -183,12 +195,14 @@ impl FakeSshd {
         let config = Arc::new(server::Config {
             keys: vec![host_key],
             methods: MethodSet::from(&[MethodKind::PublicKey][..]),
+            max_auth_attempts: refusals,
             auth_rejection_time: Duration::ZERO,
             auth_rejection_time_initial: Some(Duration::ZERO),
             ..server::Config::default()
         });
         let key_offers: Arc<AtomicUsize> = Arc::default();
         let sign_ins: Arc<AtomicUsize> = Arc::default();
+        let cut_at_offer: Arc<AtomicUsize> = Arc::default();
         let daemon_starts = DaemonStarts::default();
         let hold_sessions = Hold::default();
         let sessions = watch::Sender::new(Sessions::default());
@@ -198,6 +212,7 @@ impl FakeSshd {
             accepted: accepted.public_key().clone(),
             key_offers: Arc::clone(&key_offers),
             sign_ins: Arc::clone(&sign_ins),
+            cut_at_offer: Arc::clone(&cut_at_offer),
             daemon_starts: Arc::clone(&daemon_starts),
             hold_sessions: hold_sessions.clone(),
             sessions: sessions.clone(),
@@ -225,6 +240,7 @@ impl FakeSshd {
             links,
             unreachable,
             turned_away,
+            cut_at_offer,
             clock: HeartbeatClock::default(),
             _runtime: runtime,
         }
@@ -249,6 +265,14 @@ impl FakeSshd {
     /// Drops every connection open now, as a link that broke.
     pub fn cut(&self) {
         self.set_links(LinkState::CUT);
+    }
+
+    /// Drops the connection the `offer`th key from now comes over, counted
+    /// from 1, in place of answering it, as a link that broke under the
+    /// sign-in.
+    pub fn cut_at_offer(&self, offer: usize) {
+        self.cut_at_offer
+            .store(self.key_offers() + offer, Ordering::SeqCst);
     }
 
     /// Drops each new connection at once, until [`Self::reachable`].
@@ -437,6 +461,7 @@ struct Sshd {
     accepted: PublicKey,
     key_offers: Arc<AtomicUsize>,
     sign_ins: Arc<AtomicUsize>,
+    cut_at_offer: Arc<AtomicUsize>,
     daemon_starts: DaemonStarts,
     hold_sessions: Hold,
     sessions: watch::Sender<Sessions>,
@@ -453,8 +478,12 @@ impl server::Handler for Sshd {
         _user: &str,
         _offer: PublicKeyOffer<'_>,
     ) -> impl std::future::Future<Output = Result<Auth, Self::Error>> + Send {
-        self.key_offers.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok(Auth::Accept))
+        let offer = self.key_offers.fetch_add(1, Ordering::SeqCst) + 1;
+        std::future::ready(if offer == self.cut_at_offer.load(Ordering::SeqCst) {
+            Err(russh::Error::Disconnect)
+        } else {
+            Ok(Auth::Accept)
+        })
     }
 
     fn auth_publickey(

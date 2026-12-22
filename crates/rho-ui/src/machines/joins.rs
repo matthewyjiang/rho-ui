@@ -213,6 +213,9 @@ impl JoinToast {
         let (id, lines) = (self.id.clone(), self.lines.clone());
         let notification = Notification::new()
             .with_type(self.tone)
+            // One that says what went wrong stays, as other failures do
+            // ([`crate::failure`]).
+            .autohide(matches!(self.tone, NotificationType::Success))
             .title(self.title.clone())
             .content(move |_, _, _| {
                 v_flex()

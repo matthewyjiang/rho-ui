@@ -195,9 +195,9 @@ impl Inspected {
 }
 
 /// One remote machine's fields. Its name shows the host while empty and
-/// applies as typed, as does its clone folder; its `rho` program or its
-/// bridge's address applies on Enter or when it loses the keyboard, as a
-/// change reconnects to the machine.
+/// applies as typed, as does its clone folder; its ssh host, its `rho`
+/// program or its bridge's address applies on Enter or when it loses the
+/// keyboard, as a change reconnects to the machine.
 struct RemoteFields {
     id: MachineId,
     name: Entity<InputState>,
@@ -208,13 +208,18 @@ struct RemoteFields {
 
 /// The fields of how a remote machine is reached.
 enum Reached {
-    Ssh { rho: Entity<InputState> },
+    Ssh {
+        host: Entity<InputState>,
+        /// Why the host typed can't be one, until another is.
+        host_problem: Option<SharedString>,
+        rho: Entity<InputState>,
+    },
     Bridge(BridgeFields),
 }
 
 /// What a settings search finds the page by: Kit matches its one item by
 /// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 32] = [
+const KEYWORDS: [&str; 33] = [
     "Machines",
     "Graph",
     "Link",
@@ -226,6 +231,7 @@ const KEYWORDS: [&str; 32] = [
     "Icon",
     "Reached over",
     "ssh",
+    Field::Host.title(),
     "Bridge",
     Field::Rho.title(),
     Field::Address.title(),
@@ -417,8 +423,9 @@ impl SettingsView {
 
     /// Gives each remote machine its fields, drops the fields of machines
     /// that are gone, with the inspector's hold on one, and shows each
-    /// machine's name, as after a rename, and each bridge machine's address,
-    /// as after its token row moved it, as the settings hold them. The graph
+    /// machine's name, as after a rename, over its host, and each bridge
+    /// machine's address, as after its token row moved it, as the settings
+    /// hold them. The graph
     /// shows the machines as the settings have them.
     pub(super) fn sync_machine_fields(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.sync_graph(cx);
@@ -445,6 +452,7 @@ impl SettingsView {
                     if input.value().trim() != machine.label {
                         input.set_value(machine.label.clone(), window, cx);
                     }
+                    input.set_placeholder(machine.host(), window, cx);
                 });
                 if let (Reached::Bridge(bridge), Reach::Bridge { address, .. }) =
                     (&fields.reached, &machine.reach)
@@ -456,6 +464,23 @@ impl SettingsView {
             let fields = remote_fields(&machine, window, cx);
             self.machines.remote.push(fields);
         }
+    }
+
+    /// Says under ssh machine `id`'s host why it can't be one, or with
+    /// `None` that it can.
+    fn say_host_problem(
+        &mut self,
+        id: &MachineId,
+        problem: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let fields = self.machines.remote.iter_mut();
+        for fields in fields.filter(|fields| fields.id == *id) {
+            if let Reached::Ssh { host_problem, .. } = &mut fields.reached {
+                *host_problem = problem.map(SharedString::from);
+            }
+        }
+        cx.notify();
     }
 
     /// The Machines page: one item, the toolbar above the view and the
@@ -863,7 +888,20 @@ fn reached_fields(
     cx: &mut Context<'_, SettingsView>,
 ) -> Reached {
     match reach {
-        Reach::Ssh { rho, .. } => {
+        Reach::Ssh { host, rho } => {
+            let host = cx.new(|cx| InputState::new(window, cx).default_value(host.clone()));
+            let host_id = id.clone();
+            subscriptions.push(cx.subscribe_in(
+                &host,
+                window,
+                move |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let host = input.read(cx).value().trim().to_owned();
+                        let problem = set_host(&host_id, &host, cx).err();
+                        this.say_host_problem(&host_id, problem, cx);
+                    }
+                },
+            ));
             let rho = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(DEFAULT_REMOTE_RHO)
@@ -880,7 +918,11 @@ fn reached_fields(
                     }
                 },
             ));
-            Reached::Ssh { rho }
+            Reached::Ssh {
+                host,
+                host_problem: None,
+                rho,
+            }
         }
         Reach::Bridge { address, .. } => {
             Reached::Bridge(BridgeFields::new(address, id, subscriptions, window, cx))
@@ -892,6 +934,7 @@ fn reached_fields(
 #[derive(Clone, Copy)]
 enum Field {
     Name,
+    Host,
     Rho,
     Address,
     CloneFolder,
@@ -902,6 +945,7 @@ impl Field {
     const fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
+            Self::Host => "SSH host",
             Self::Rho => "Rho path",
             Self::Address => "Address",
             Self::CloneFolder => "Clone folder",
@@ -912,6 +956,7 @@ impl Field {
     fn id(self) -> &'static str {
         match self {
             Self::Name => "machine-name",
+            Self::Host => "machine-host",
             Self::Rho => "machine-rho",
             Self::Address => "machine-address",
             Self::CloneFolder => "machine-clone-folder",
@@ -975,6 +1020,43 @@ fn set_label(id: &MachineId, label: &str, cx: &mut App) {
         |machine| label.clone_into(&mut machine.label),
         cx,
     );
+}
+
+/// Why `host` can't be the ssh host of `machine`, or of a new machine for
+/// `None`: `ssh` couldn't take it, or another machine has it.
+fn ssh_host_problem(
+    host: &str,
+    machine: Option<&MachineId>,
+    settings: &Settings,
+) -> Option<&'static str> {
+    let taken = settings.machines.iter().any(|other| {
+        Some(&other.id) != machine
+            && matches!(&other.reach, Reach::Ssh { host: known, .. } if known == host)
+    });
+    machines::host_problem(host).or(taken.then_some("That machine is on the list."))
+}
+
+/// Reaches ssh machine `id` at `host` from now on. Its ID stays, and with
+/// it its sessions, drafts and settings.
+///
+/// # Errors
+///
+/// Why `host` can't be its host; see [`ssh_host_problem`].
+fn set_host(id: &MachineId, host: &str, cx: &mut App) -> Result<(), &'static str> {
+    if let Some(problem) = ssh_host_problem(host, Some(id), cx.global::<Settings>()) {
+        return Err(problem);
+    }
+    change_machine(
+        id,
+        |machine| !matches!(&machine.reach, Reach::Ssh { host: was, .. } if was != host),
+        |machine| {
+            if let Reach::Ssh { host: was, .. } = &mut machine.reach {
+                host.clone_into(was);
+            }
+        },
+        cx,
+    );
+    Ok(())
 }
 
 /// Sets the `rho` program of ssh machine `id`; empty means

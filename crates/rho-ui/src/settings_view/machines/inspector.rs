@@ -1,8 +1,9 @@
 //! A machine in the inspector: who it is and how it is doing, how adding
 //! the machines it is linked with is coming along ([`super::join`]), its
-//! paired devices ([`super::devices`]), then its settings. Every machine has
-//! a name, an icon and a clone folder; an ssh machine has the `rho` it runs
-//! there, and a bridge machine its address, its token and its Rho
+//! paired devices ([`super::devices`]), then its settings. One rho-ui can't
+//! reach says why under its head, with Reconnect. Every machine has
+//! a name, an icon and a clone folder; an ssh machine has its host and the
+//! `rho` it runs there, and a bridge machine its address, its token and its Rho
 //! ([`super::bridge`], [`super::rho`]). A remote machine ends with Remove,
 //! which asks first. Each control is named for a screen reader by
 //! [`Machines::control_name`], after the machine it belongs to.
@@ -10,6 +11,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    alert::Alert,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputGroup, InputGroupAddon, InputGroupButton, InputState},
@@ -29,9 +31,9 @@ use super::{
 };
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::space,
+    design::{problem_line, space, TOOL},
     machine_icon::{MachineIcon, GROUPS},
-    machines::{MachineId, Machines},
+    machines::{self, DaemonAction, KnownDaemons, MachineId, Machines, Unreached},
     settings::{update, Settings},
 };
 
@@ -77,8 +79,13 @@ impl SettingsView {
             Shown::Remote(fields) => {
                 let mut rows = vec![field(Field::Name, &fields.name)];
                 let removable = match &fields.reached {
-                    Reached::Ssh { rho } => {
+                    Reached::Ssh {
+                        host,
+                        host_problem,
+                        rho,
+                    } => {
                         rows.push(reached_over(id, Lucide::Terminal, "ssh", cx));
+                        rows.push(host_row(id, host, host_problem.as_ref(), cx));
                         rows.push(field(Field::Rho, rho));
                         true
                     }
@@ -121,6 +128,7 @@ impl SettingsView {
                 .into_any_element()
         });
         std::iter::once(head)
+            .chain(unreached(id, &self.machine_list, cx))
             .chain(self.join_section(id, cx))
             .chain(self.removal_section(id, cx))
             .chain(self.device_sections(id, cx))
@@ -184,6 +192,70 @@ fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App)
         .into_any_element()
 }
 
+/// Why rho-ui can't reach machine `id`, with Reconnect; `None` while it does,
+/// or tries to. One asleep, as its head says, needs no reason.
+fn unreached(id: &MachineId, machines: &Entity<Machines>, cx: &App) -> Option<AnyElement> {
+    let known = machines.read(cx);
+    let Unreached { title, why } = known.unreached(id)?;
+    let asleep = known
+        .presence(id, KnownDaemons::of(id, cx).as_ref())
+        .is_asleep();
+    let alert = (!asleep).then(|| {
+        div()
+            .id(SharedString::from(format!("machine-unreached-{id}")))
+            .test_support()
+            .aria_label(SharedString::from(format!("{title}: {why}")))
+            .child(
+                Alert::error(
+                    SharedString::from(format!("machine-unreached-alert-{id}")),
+                    why,
+                )
+                .title(title)
+                .small(),
+            )
+    });
+    let (label, icon) = known.connect_label(id);
+    let (machines, action) = (machines.clone(), DaemonAction::Connect(id.clone()));
+    let connect = Button::new(SharedString::from(format!("machine-connect-{id}")))
+        .outline()
+        .with_size(TOOL)
+        .icon(icon)
+        .label(label)
+        .accessibility_label(list::control_name(label, id, cx))
+        .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx));
+    Some(
+        v_flex()
+            .gap(space::SIBLING)
+            .children(alert)
+            .child(h_flex().justify_end().child(connect))
+            .into_any_element(),
+    )
+}
+
+/// Ssh machine `id`'s host, which applies on Enter or as it loses the
+/// keyboard, with `problem`, why the one typed can't be its host.
+fn host_row(
+    id: &MachineId,
+    host: &Entity<InputState>,
+    problem: Option<&SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let control = v_flex()
+        .gap_1()
+        .w(rems(CONTROL_REMS))
+        .child(
+            Input::new(host)
+                .id(SharedString::from(format!("{}-{id}", Field::Host.id())))
+                .aria_label(list::control_name(Field::Host.title(), id, cx)),
+        )
+        .children(
+            problem
+                .cloned()
+                .map(|problem| problem_line("machine-host-problem", problem, cx)),
+        );
+    Row::new(Field::Host.title(), control).into_any_element()
+}
+
 /// What `machine` is reached over, which stays as it was added.
 fn reached_over(machine: &MachineId, icon: Lucide, how: &'static str, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("machine-reached-{machine}"));
@@ -239,7 +311,7 @@ fn field_row(
                 .input(input)
                 .into_any_element()
         }
-        Field::Rho | Field::Address | Field::CloneFolder => {
+        Field::Host | Field::Rho | Field::Address | Field::CloneFolder => {
             input.w(rems(CONTROL_REMS)).into_any_element()
         }
     };

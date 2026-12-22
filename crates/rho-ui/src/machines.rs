@@ -383,8 +383,11 @@ pub(crate) enum MachineStatus {
     /// Its daemon refused rho-ui for speaking a newer protocol: rho-ui must
     /// be updated, or restarted if it was updated while it ran.
     NewerDaemon,
+    /// The network failed the connection; why, in ssh's, the bridge's
+    /// or `rho-ui serve`'s words. rho-ui keeps trying, in the background.
+    Offline(SharedString),
     /// Couldn't connect, or the connection closed; why, in rho's or ssh's
-    /// words.
+    /// words. rho-ui waits for the user's Reconnect.
     Failed(SharedString),
     /// Its bridge refused rho-ui, or rho-ui didn't send it the token: what
     /// the user fixes in the machine's settings.
@@ -440,7 +443,10 @@ impl Connection {
                 | MachineStatus::NewerDaemon,
             ) => Self::Outdated,
             Some(
-                MachineStatus::Failed(_) | MachineStatus::Refused(_) | MachineStatus::NotBack(_),
+                MachineStatus::Offline(_)
+                | MachineStatus::Failed(_)
+                | MachineStatus::Refused(_)
+                | MachineStatus::NotBack(_),
             )
             | None => Self::Unreachable,
         }
@@ -514,6 +520,19 @@ impl Listing {
             Listing::Jobs => "jobs",
         }
     }
+}
+
+/// How far the machines' saved sessions have come in ([`Machines::listings`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listings {
+    /// A machine is still connecting.
+    Connecting,
+    /// A machine is connected, and has yet to list its sessions.
+    Loading,
+    /// Every machine that is connected has listed its sessions.
+    In,
+    /// No machine has listed any, for a reason the sidebar's footer gives.
+    Missing,
 }
 
 /// How a machine's link is down ([`Outage`]).
@@ -617,6 +636,8 @@ struct Entry {
     status: MachineStatus,
     /// Its link stalled or dropped, while it connects again.
     outage: Option<Outage>,
+    /// Whether its daemon has listed its saved sessions on this connection.
+    listed: bool,
     /// Why its daemon refused to list its saved sessions.
     sessions_error: Option<SharedString>,
     /// Why its daemon refused to list its jobs.
@@ -730,7 +751,9 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
     let label = machines.label(machine);
     match machines.status(machine) {
         None | Some(MachineStatus::Connecting) => Some(format!("Connecting to {label}…")),
-        Some(MachineStatus::Failed(why)) => Some(format!("Can't reach {label}: {why}")),
+        Some(MachineStatus::Offline(why) | MachineStatus::Failed(why)) => {
+            Some(format!("Can't reach {label}: {why}"))
+        }
         Some(MachineStatus::Refused(why)) => Some(format!("Can't reach {label}: {why}")),
         Some(MachineStatus::OlderDaemon { .. }) => Some(format!(
             "Rho on {label} is older than rho-ui: restart its daemon to connect"
@@ -749,7 +772,51 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
     }
 }
 
+/// Why rho-ui can't reach a machine, as an alert says it
+/// ([`Machines::unreached`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unreached {
+    pub(crate) title: String,
+    pub(crate) why: String,
+}
+
 impl Machines {
+    /// Why rho-ui can't reach `id`, whose connection failed; `None` for one
+    /// connected, connecting, stopped, or of another protocol. A remote
+    /// machine that trying again won't bring back says that it waits for
+    /// Reconnect, as the others are tried again by themselves.
+    pub(crate) fn unreached(&self, id: &MachineId) -> Option<Unreached> {
+        let label = self.label(id);
+        let cant_reach = format!("Can't reach {label}");
+        let (title, why, waits) = match self.status(id)? {
+            MachineStatus::Offline(why) => (cant_reach, why.to_string(), false),
+            MachineStatus::Failed(why) => (cant_reach, why.to_string(), true),
+            MachineStatus::Refused(refusal) => (cant_reach, refusal.to_string(), true),
+            MachineStatus::NotBack(why) => (
+                format!("Rho on {label} didn't come back"),
+                why.to_string(),
+                true,
+            ),
+            MachineStatus::Connecting
+            | MachineStatus::Ready { .. }
+            | MachineStatus::OlderDaemon { .. }
+            | MachineStatus::OlderRho
+            | MachineStatus::NewerDaemon
+            | MachineStatus::Stopped => return None,
+        };
+        let why = if waits && !id.is_local() {
+            let end = if why.ends_with(['.', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{why}{end} Rho UI won't try again until you press Reconnect.")
+        } else {
+            why
+        };
+        Some(Unreached { title, why })
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Machine> {
         self.list.iter().map(|entry| &entry.machine)
     }
@@ -770,6 +837,7 @@ impl Machines {
                         machine,
                         status: MachineStatus::Connecting,
                         outage: None,
+                        listed: false,
                         sessions_error: None,
                         jobs_error: None,
                     },
@@ -921,6 +989,7 @@ impl Machines {
         let changed = entry.status != status;
         if changed {
             entry.status = status;
+            entry.listed = false;
             entry.sessions_error = None;
             entry.jobs_error = None;
         }
@@ -991,14 +1060,34 @@ impl Machines {
         listing: Listing,
         error: Option<SharedString>,
     ) -> bool {
-        let Some(slot) = self.entry_mut(id).map(|entry| entry.error_mut(listing)) else {
+        let Some(entry) = self.entry_mut(id) else {
             return false;
         };
-        if *slot == error {
-            return false;
-        }
+        let first = listing == Listing::Sessions && error.is_none() && !entry.listed;
+        entry.listed |= first;
+        let slot = entry.error_mut(listing);
+        let changed = first || *slot != error;
         *slot = error;
-        true
+        changed
+    }
+
+    /// How far the saved sessions of every machine have come in, for a list
+    /// with none to show.
+    pub(crate) fn listings(&self) -> Listings {
+        let any = |which: fn(&Entry) -> bool| self.list.iter().any(which);
+        if any(|entry| entry.status == MachineStatus::Connecting) {
+            Listings::Connecting
+        } else if any(|entry| {
+            matches!(entry.status, MachineStatus::Ready { .. })
+                && !entry.listed
+                && entry.sessions_error.is_none()
+        }) {
+            Listings::Loading
+        } else if any(|entry| entry.listed) {
+            Listings::In
+        } else {
+            Listings::Missing
+        }
     }
 
     /// Each machine with something wrong: its ID, how its connection is
@@ -1048,8 +1137,10 @@ impl Machines {
             .zip(server)
             .is_some_and(|(remote, server)| {
                 let both_down = remote.outage.is_some() && server.outage.is_some();
-                let failed_alike = matches!(remote.status, MachineStatus::Failed(_))
-                    && remote.status == server.status;
+                let failed_alike = matches!(
+                    remote.status,
+                    MachineStatus::Offline(_) | MachineStatus::Failed(_)
+                ) && remote.status == server.status;
                 both_down || failed_alike
             })
     }
@@ -1089,6 +1180,15 @@ mod tests {
             wrong(&machines),
             std::slice::from_ref(&local),
             "both links are down"
+        );
+
+        let offline = MachineStatus::Offline("no answer".into());
+        machines.set_status(&local, offline.clone());
+        machines.set_status(&devbox, offline);
+        assert_eq!(
+            wrong(&machines),
+            std::slice::from_ref(&local),
+            "neither was reached"
         );
 
         let failed = |why: &'static str| MachineStatus::Failed(why.into());
@@ -1159,6 +1259,44 @@ mod tests {
             refused(&machines).is_empty(),
             "a new connection starts over"
         );
+    }
+
+    /// An empty list says "No sessions yet" only once a machine has listed
+    /// its sessions: not while one connects or has yet to answer, nor when
+    /// none could be asked, and not again on a new connection.
+    #[test]
+    fn no_sessions_are_told_from_none_listed_yet() {
+        let remote = RemoteMachine::new("workstation");
+        let (id, targets) = (remote.id(), remote.targets(&Keychain::Os));
+        let mut machines = Machines::default();
+        machines.set(vec![Machine {
+            id: id.clone(),
+            label: "workstation".into(),
+            icon: MachineIcon::Server,
+            target: targets.daemon,
+            rho: targets.rho,
+            clone_folder: SharedString::default(),
+        }]);
+        let ready = || MachineStatus::Ready {
+            version: "3.0.0".into(),
+            pid: 7,
+            another_build: false,
+            serves: Serves::Host,
+            updates_rho: true,
+        };
+        assert_eq!(machines.listings(), Listings::Connecting);
+        machines.set_status(&id, ready());
+        assert_eq!(machines.listings(), Listings::Loading);
+        machines.set_error(&id, Listing::Jobs, None);
+        assert_eq!(machines.listings(), Listings::Loading, "only its jobs");
+        machines.set_error(&id, Listing::Sessions, Some("no list".into()));
+        assert_eq!(machines.listings(), Listings::Missing);
+        assert!(machines.set_error(&id, Listing::Sessions, None));
+        assert_eq!(machines.listings(), Listings::In);
+        machines.set_status(&id, MachineStatus::Offline("no route".into()));
+        assert_eq!(machines.listings(), Listings::Missing);
+        machines.set_status(&id, ready());
+        assert_eq!(machines.listings(), Listings::Loading);
     }
 
     /// A new machine's ID is its host, made one the settings file keeps,

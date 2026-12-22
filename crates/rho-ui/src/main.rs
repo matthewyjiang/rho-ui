@@ -32,6 +32,7 @@ mod confirm;
 mod design;
 mod desktop;
 mod draft;
+mod failure;
 mod figures;
 mod fold;
 mod folder_chooser;
