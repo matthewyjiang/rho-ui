@@ -38,8 +38,11 @@ pub fn with_changes(file: &str, was: &str, now: &str) -> String {
         // Removed, or added, and so in the file only if another app added
         // one of that ID.
         let machine_gone = machine(key).is_some_and(|id| had.contains(id) != has.contains(id));
+        // Trust the app doesn't know of was for the address it had.
         let moved = key.ends_with(TRUST)
-            && machine(key).is_some_and(|id| another(id) && address(&old, id) != address(&new, id));
+            && machine(key).is_some_and(|id| {
+                (another(id) || !old.contains_key(key)) && address(&old, id) != address(&new, id)
+            });
         !gone && !machine_gone && !moved
     });
     for line in now.lines() {
@@ -228,7 +231,10 @@ mod tests {
             ),
             format!("{by_hand}machine.a.trust_project_hooks = true\n")
         );
-        // One this app knows keeps it as it moves.
+        // Nor does trust this app hasn't heard of go along as it moves the
+        // machine; trust it knows does.
+        let moved = known.replace("//a", "//c");
+        assert_eq!(with_changes(&trusted, known, &moved), moved);
         assert_eq!(
             with_changes(&trusted, &trusted, &trusted.replace("//a", "//c")),
             trusted.replace("//a", "//c")
