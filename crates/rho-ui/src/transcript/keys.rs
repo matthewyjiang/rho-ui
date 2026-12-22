@@ -75,13 +75,8 @@ impl Keys {
             let stays = match reveal.get() {
                 Reveal::No => return,
                 Reveal::Once => false,
-                Reveal::Until(end) => {
-                    if cx.background_executor().now() >= end {
-                        reveal.set(Reveal::No);
-                        return;
-                    }
-                    true
-                }
+                // Ended by `Transcript::follow_opening`.
+                Reveal::Until(_) => true,
             };
             window.defer(cx, move |window, cx| {
                 scroll.show(bounds, window, cx);
@@ -251,7 +246,11 @@ impl Transcript {
             return;
         }
         window.request_animation_frame();
-        self.bring_item(entries, cx);
+        // Unknown where anything is, as older history went before it, the
+        // next frame checks.
+        if self.scroll.last().is_some() {
+            self.bring_item(entries, cx);
+        }
     }
 
     /// Goes to the last line on screen, nearest the prompt, unless the

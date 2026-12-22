@@ -577,11 +577,15 @@ pub(crate) struct WorkRow<'a> {
 /// Marks the lines of work row `row` that open or fold for the keyboard.
 #[derive(Clone, Copy)]
 pub(crate) struct Lines<'a> {
-    pub(crate) keys: &'a Keys,
-    pub(crate) row: usize,
+    keys: &'a Keys,
+    row: usize,
 }
 
-impl Lines<'_> {
+impl<'a> Lines<'a> {
+    pub(crate) fn new(keys: &'a Keys, row: usize) -> Self {
+        Self { keys, row }
+    }
+
     fn mark<E>(self, line: E, fold: Fold, cx: &App) -> E
     where
         E: StatefulInteractiveElement + ParentElement + Styled,
@@ -680,25 +684,25 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         .child(
             Collapsible::new()
                 .open(listed.is_open())
-                // Hang the guide under the summary icon and keep each
-                // step's icon in its original column.
-                .when(listed.is_open(), |this| {
-                    this.content(
-                        v_flex()
-                            .gap(space::SIBLING)
-                            .child(
-                                v_flex()
-                                    .ml(rems(ICON_REMS / 2.))
-                                    .border_l_1()
-                                    .border_color(cx.theme().border)
-                                    .pl(rems(ICON_REMS / 2.))
-                                    .children(steps()),
-                            )
-                            .child(Separator::horizontal()),
-                    )
-                }),
+                .when(listed.is_open(), |this| this.content(list(steps(), cx))),
         )
         .into_any_element()
+}
+
+/// A row's `steps` under its summary line, on a guide that hangs under the
+/// summary's icon and keeps each step's icon in its original column.
+fn list(steps: impl Iterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
+    v_flex()
+        .gap(space::SIBLING)
+        .child(
+            v_flex()
+                .ml(rems(ICON_REMS / 2.))
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .pl(rems(ICON_REMS / 2.))
+                .children(steps),
+        )
+        .child(Separator::horizontal())
 }
 
 /// The icon of a settled row's summary line: how its steps ended, if not

@@ -1707,10 +1707,7 @@ impl Transcript {
                             retry: &handlers.retry_outputs,
                         },
                         whole: &handlers.whole,
-                        lines: Lines {
-                            keys: &self.keys,
-                            row,
-                        },
+                        lines: Lines::new(&self.keys, row),
                         on_fold,
                     },
                     cx,

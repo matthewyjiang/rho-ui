@@ -3341,6 +3341,21 @@ impl SessionView {
         )
     }
 
+    /// What shows in place of a transcript with no rows yet.
+    fn render_placeholder(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let placeholder = Empty::new();
+        match &self.loading {
+            Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
+                EmptyHeader::new()
+                    .media(EmptyMedia::new().child(Spinner::new()))
+                    .description(EmptyDescription::new().child("Loading session…")),
+            ),
+            Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
+            Loading::Ready => placeholder,
+        }
+        .into_any_element()
+    }
+
     fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         // A replaying session may have entries already, but no rows yet.
         if self
@@ -3348,17 +3363,7 @@ impl SessionView {
             .drawn(&self.session)
             .is_none_or(<[Entry]>::is_empty)
         {
-            let placeholder = Empty::new();
-            return match &self.loading {
-                Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
-                    EmptyHeader::new()
-                        .media(EmptyMedia::new().child(Spinner::new()))
-                        .description(EmptyDescription::new().child("Loading session…")),
-                ),
-                Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
-                Loading::Ready => placeholder,
-            }
-            .into_any_element();
+            return self.render_placeholder(cx);
         }
 
         let view = cx.entity().downgrade();

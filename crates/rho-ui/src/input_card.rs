@@ -945,6 +945,17 @@ impl InputCard {
         row.child(actions).into_any_element()
     }
 
+    /// Scrolls the card's middle as `key` says; at its end, or with none
+    /// shown, a key for a page is the transcript's.
+    fn scroll_key(&self, key: ScrollKey, window: &Window, cx: &mut Context<'_, Self>) {
+        let shown = self.middle.scroll.bounds().size.height;
+        if !self.minimized() && self.middle.scroll_by(key.distance(shown, window)) {
+            cx.notify();
+        } else if matches!(key, ScrollKey::PageUp | ScrollKey::PageDown) {
+            cx.propagate();
+        }
+    }
+
     /// `parts` in the card's middle, which scrolls when the card has less
     /// room than they take, between the header and the answers, which stay
     /// put. It is Kit's `overflow_y_scrollbar` taken apart, as that keeps
@@ -1290,18 +1301,7 @@ impl Render for InputCard {
             .when(self.asks_secret(), |this| {
                 this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
             })
-            .when(self.focus_handle.is_focused(window), |this| {
-                this.key_context(LINES_CONTEXT)
-            })
-            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
-                let shown = this.middle.scroll.bounds().size.height;
-                if !this.minimized() && this.middle.scroll_by(key.distance(shown, window)) {
-                    cx.notify();
-                } else if matches!(key, ScrollKey::PageUp | ScrollKey::PageDown) {
-                    // The transcript's.
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(|this, key, window, cx| this.scroll_key(*key, window, cx)))
             .w_full()
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
@@ -1313,7 +1313,7 @@ impl Render for InputCard {
             .border_color(cx.theme().input)
             .bg(cx.theme().secondary)
             .when(self.focus_handle.is_focused(window), |this| {
-                this.focus_ring_style(window, cx)
+                this.key_context(LINES_CONTEXT).focus_ring_style(window, cx)
             })
             // The first key, paste or click in the card starts on it.
             .capture_key_down(cx.listener(|this, _, _, cx| this.start(cx)))

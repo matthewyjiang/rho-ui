@@ -41,6 +41,12 @@ impl Scroll {
         self.drawn.borrow_mut().clear();
     }
 
+    /// Older history gave the items other places.
+    pub(super) fn items_moved(&self) {
+        self.redraws();
+        self.above.set(None);
+    }
+
     /// `row`, what item `item` draws, noting where.
     pub(super) fn note(&self, row: AnyElement, item: usize) -> Div {
         let this = self.clone();
