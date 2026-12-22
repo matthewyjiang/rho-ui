@@ -11216,11 +11216,17 @@ fn rho_settings_write_and_follow_the_daemon() {
             && fake.agent_setting("general.permission_mode")
                 == Some(SettingValue::Text("plan".into()))
     });
-    ui.act(|window, cx| window.hover("reset", cx));
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.shot("reset-button");
+    ui.click(compact);
+    ui.wait_until("the switch off again", |_, _, _| {
+        fake.agent_setting("general.auto_compact") == Some(SettingValue::Bool(false))
+    });
     ui.click("reset");
-    shot_dialog(&mut ui, "Reset", "reset-both");
+    shot_dialog(&mut ui, "Reset", "reset-all");
+    assert!(
+        ui.labels_seen().contains("Reset 3 settings?"),
+        "these two and the model, the ones the file sets: {}",
+        ui.labels_seen()
+    );
     ui.act(|window, cx| window.press("enter", cx));
     ui.settle();
     ui.act(|window, cx| window.press("secondary-f", cx));
@@ -11229,11 +11235,11 @@ fn rho_settings_write_and_follow_the_daemon() {
     shot_dialog(&mut ui, "Reset", "reset-one");
     ui.click("confirm-ok");
     ui.wait_until("the permission mode reset", |_, _, _| {
-        fake.agent_setting("general.permission_mode").is_none()
+        fake.agent_setting("general.permission_mode") == Some(SettingValue::Text("auto".into()))
     });
     assert_eq!(
         fake.agent_setting("general.auto_compact"),
-        Some(SettingValue::Bool(true)),
+        Some(SettingValue::Bool(false)),
         "a setting the search hides stays, and Cancel reset neither"
     );
     ui.act(|window, cx| window.press("secondary-f", cx));

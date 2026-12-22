@@ -401,8 +401,9 @@ impl SettingsView {
     }
 
     /// Asks before resetting `setting`, called `label`. Kit's reset button
-    /// resets each changed setting it shows in turn, only those that match
-    /// while a search is typed, so this gathers them and asks once.
+    /// calls this for each setting it shows in turn, only those that match
+    /// while a search is typed, whether the file sets them or not. So this
+    /// gathers those the file sets and asks once.
     fn offer_reset(
         &mut self,
         label: SharedString,
@@ -410,6 +411,9 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !setting.is_set(cx) {
+            return;
+        }
         self.rho.resetting.push((label, setting));
         if self.rho.resetting.len() > 1 {
             return;
