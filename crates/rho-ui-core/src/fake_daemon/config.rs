@@ -6,10 +6,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use rho_protocol::{
-    Applies, ConfigCategory, ConfigGetResponse, ConfigNamespace, ConfigRevision, ConfigSchema,
-    ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse, ConfigWatch, ConfigWriter, ErrorCode,
-    IntegerUnit, ModelRuntime, ModelSelection, RpcError, SettingChange, SettingChoice,
-    SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, ValueSource,
+    Applies, ConfigCategory, ConfigError, ConfigGetResponse, ConfigNamespace, ConfigRevision,
+    ConfigSchema, ConfigSchemaAnswer, ConfigSetParams, ConfigSetResponse, ConfigWatch,
+    ConfigWriter, ErrorCode, IntegerUnit, ModelRuntime, ModelSelection, RpcError, SettingChange,
+    SettingChoice, SettingEntry, SettingKey, SettingKind, SettingSpec, SettingValue, ValueSource,
 };
 use tokio::sync::watch;
 
@@ -316,6 +316,21 @@ impl FakeConfig {
     /// How many `rho/config/get` requests it answered.
     pub(super) fn reads(&self) -> usize {
         self.reads
+    }
+
+    /// Has the file not load, for a setting and why, or load again: the
+    /// values stay as they were.
+    pub(super) fn set_error(&mut self, error: Option<(&str, &str)>) {
+        self.move_revision();
+        self.state.send_modify(|state| {
+            Arc::make_mut(state).errors = error
+                .map(|(key, why)| ConfigError {
+                    key: Some(SettingKey::new(key)),
+                    message: why.to_owned(),
+                })
+                .into_iter()
+                .collect();
+        });
     }
 
     /// Publishes `values` as the next revision, written by `writer`.

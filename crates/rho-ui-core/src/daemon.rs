@@ -96,6 +96,7 @@ mod configured;
 mod devices;
 #[cfg(local)]
 pub(crate) mod export;
+mod forges;
 mod global_files;
 pub(crate) mod guest;
 mod history;
@@ -134,6 +135,7 @@ pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, B
 pub use cliproxyapi::ProxySetupError;
 pub use config_files::{HooksFileRead, TableRead};
 pub use devices::{DeviceError, PairedDevice};
+pub use forges::ForgeEditError;
 pub use history::HistoryError;
 pub use hook_trust::HookTrust;
 pub use hooks_config::HookEditError;

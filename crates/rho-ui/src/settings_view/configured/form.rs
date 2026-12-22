@@ -1,7 +1,8 @@
-//! What the add and edit dialogs of an MCP server, a hook and a prompt
-//! template share: the line under a field saying what it lacks, which lines show,
-//! and the alert saying why the daemon refused a save. Rows share the
-//! confirmation of a removal, and the page its alerts ([`alerted`]).
+//! What the add and edit dialogs of an MCP server, a hook, a prompt template
+//! and a source control forge share: the line under a field saying what it
+//! lacks, which lines show, and the alert saying why the daemon refused a
+//! save. Rows share the confirmation of a removal, and the page its alerts
+//! ([`alerted`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -27,14 +28,14 @@ pub(in crate::settings_view) enum Tried {
 }
 
 /// What each field lacks, once it should say so, by the field's spot.
-pub(super) struct Lines<S>(Vec<(S, String)>);
+pub(in crate::settings_view) struct Lines<S>(Vec<(S, String)>);
 
 impl<S: Copy + Eq> Lines<S> {
     /// One line a field, the first of its `problems`: `spot` says where a
     /// problem shows and whether only once the user `tried` (a field left
     /// empty isn't wrong while the user is still filling the form in), and
     /// `said` what it says.
-    pub(super) fn of<P>(
+    pub(in crate::settings_view) fn of<P>(
         problems: impl IntoIterator<Item = P>,
         tried: Tried,
         spot: impl Fn(&P) -> (S, bool),
@@ -50,7 +51,7 @@ impl<S: Copy + Eq> Lines<S> {
         Self(lines)
     }
 
-    pub(super) fn at(&self, at: S) -> Option<String> {
+    pub(in crate::settings_view) fn at(&self, at: S) -> Option<String> {
         self.0
             .iter()
             .find(|(it, _)| *it == at)
@@ -107,13 +108,13 @@ pub(in crate::settings_view) fn alerted(
 }
 
 /// The alert `id` of why the daemon refused a save.
-pub(super) fn refused(id: &'static str, why: &SharedString) -> impl IntoElement {
+pub(in crate::settings_view) fn refused(id: &'static str, why: &SharedString) -> impl IntoElement {
     alerted(id, AlertVariant::Error, Some("Not saved"), why.clone())
 }
 
 /// Asks before removing `name`, saying what that does (`effect`); `remove`
 /// runs only once the user confirms.
-pub(super) fn confirm_removal(
+pub(in crate::settings_view) fn confirm_removal(
     name: &str,
     effect: &SharedString,
     remove: impl FnOnce(&mut App) + 'static,

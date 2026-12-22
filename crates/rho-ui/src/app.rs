@@ -118,7 +118,7 @@ use crate::{
     session_view::{Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
-    settings_view,
+    settings_view::{self, AddForge},
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
     unsent::DraftId,
     updates::{AppUpdates, Updates},
@@ -713,7 +713,8 @@ impl RhoApp {
         let updates =
             cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
         cx.set_global(AppUpdates(updates.clone()));
-        let forges = cx.new(|_| Forges::new(workspaces.clone()));
+        let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
+        let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
@@ -730,7 +731,6 @@ impl RhoApp {
             Self::follow_sidebar(&sidebar, window, cx);
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
-        let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
         let auths = cx.new(|_| Auths::default());
         let onboarding = cx.new(|cx| {
             Onboarding::new(
@@ -4527,6 +4527,10 @@ impl RhoApp {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, asked: &AddForge, window, cx| {
+                let start = settings_view::Start::AddForge(asked.clone());
+                this.open_settings_at(start, window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {
                 this.open_settings_at(settings_view::Start::HookTrust, window, cx);

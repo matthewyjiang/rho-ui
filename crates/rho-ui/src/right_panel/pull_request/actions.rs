@@ -163,7 +163,7 @@ impl PullRequestSurface {
             && detail.summary.state == PullRequestState::Open;
         // Why merging is off now, under what the last action failed for,
         // which may be long past.
-        let off = conflicts.then(|| format!("It conflicts with {}.", detail.base).into());
+        let off = conflicts.then(|| format!("It conflicts with {}.", base_name(detail)).into());
         let failed = match acting {
             Acting::Failed(why) => Some(why.clone()),
             Acting::Idle | Acting::Confirming { .. } | Acting::Running(_) => None,
@@ -322,6 +322,15 @@ fn goes_over(detail: &PullRequestDetail) -> String {
     }
 }
 
+/// The branch a merge goes into, in words where the forge left it out.
+fn base_name(detail: &PullRequestDetail) -> &str {
+    if detail.base.is_empty() {
+        "its base branch"
+    } else {
+        &detail.base
+    }
+}
+
 /// Asks to confirm a merge `method`'s way of commit `head`, and says which
 /// checks it would go over.
 fn confirm(
@@ -339,7 +348,7 @@ fn confirm(
                 .flex_1()
                 .min_w_0()
                 .text_sm()
-                .child(format!("{verb} into {}{over}?", detail.base)),
+                .child(format!("{verb} into {}{over}?", base_name(detail))),
         )
         .child(
             Button::new("pull-request-merge-confirm")

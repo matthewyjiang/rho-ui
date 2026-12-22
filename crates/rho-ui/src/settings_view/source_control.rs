@@ -4,11 +4,18 @@
 //! lists. Opening the page lists them if nothing has since the machine
 //! connected; Refresh lists them again. Signing in asks questions in a
 //! terminal, so the page offers the command to copy rather than running
-//! it, and a forge is added or changed in `[forges]` of the machine's
-//! `config.toml`.
+//! it.
+//!
+//! Add forge… and a row's Edit… set one in the machine's `config.toml`
+//! ([`edit`]), and a row's Remove… takes it out ([`row`]). The list that
+//! follows says whether it works. A pull request on a host nothing serves
+//! opens the page with Add forge… on that host ([`AddForge`]).
 //!
 //! Every machine has its own forges and sign-ins: the page shows those of
 //! the machine picked for all of Settings.
+
+mod edit;
+mod row;
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
@@ -22,14 +29,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, HostPath, ListedForge,
+    ForgeDraft, ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, HostPath,
+    ListedForge, TableEntry,
 };
 
 use super::{
-    described, machine_picker, outdated_item, status_field, unreachable_item, value, Mark,
+    described, machine_picker, outdated_item, status_mark, unreachable_item, value, Mark,
     SettingsView, Tone,
 };
 use crate::{
@@ -38,6 +46,22 @@ use crate::{
     machines::{MachineId, Machines},
     pull_requests, site_icon,
 };
+use edit::Where;
+use row::Offer;
+
+/// Opens Settings on this page with Add forge… filled in for `host`, on
+/// `machine`: what a pull request there offers when nothing serves it. The
+/// host comes from the pull request, not from the person, so the dialog
+/// warns of it, and only its own button saves.
+#[derive(Clone, Debug, PartialEq, Eq, gpui_kit::Action)]
+#[action(namespace = rho_ui, no_json)]
+pub(crate) struct AddForge {
+    pub(crate) machine: MachineId,
+    pub(crate) host: String,
+}
+
+/// The row that heads the page, for Settings to open on.
+const ADD_ITEM: &str = "source-control-add-item";
 
 /// The page's own state.
 pub(super) struct SourceControlFields {
@@ -71,6 +95,13 @@ impl SourceControlFields {
         self.forges
             .update(cx, |forges, cx| forges.ensure_listed(machine, cx));
     }
+
+    /// [`Self::read`], and `machine`'s `config.toml` again, for a page that
+    /// was just opened.
+    pub(super) fn read_afresh(&self, machine: &MachineId, cx: &mut App) {
+        self.forges
+            .update(cx, |forges, cx| forges.follow_config(machine, cx));
+    }
 }
 
 impl SettingsView {
@@ -97,12 +128,99 @@ impl SettingsView {
         };
         let refresh = refresh_button(&self.source_control.forges, &machine);
         let page = page.tools(move |window, cx| scope(window, cx).child(refresh(cx)));
-        match forges.listing(&machine) {
-            Some(Listing::Listed(forges)) => page.groups(forges.iter().map(forge_section)),
-            Some(Listing::Failed(why)) => page.group(status(format!("Couldn't check: {why}"))),
-            Some(Listing::Older { .. }) | None => page.group(status("Checking…".to_owned())),
+        let target = self.forge_target(&machine, cx);
+        let page = page.group(Section::new().item(add_item(target.clone())));
+        let (page, listed) = match forges.listing(&machine) {
+            Some(Listing::Listed(listed)) => (page, Some(listed.as_slice())),
+            Some(Listing::Failed(why)) => {
+                let why = status(format!("Couldn't check: {why}"));
+                (page.group(why), None)
+            }
+            Some(Listing::Older { .. }) | None => {
+                return page.group(status("Checking…".to_owned()));
+            }
+        };
+        let (page, entries) = match forges.entries(&machine) {
+            Ok(entries) => (page, entries),
+            Err(why) => {
+                let item = config_item("Can't be read", why.clone());
+                (page.group(Section::new().item(item)), &[][..])
+            }
+        };
+        let unloaded = forges
+            .loads(&machine, cx)
+            .and_then(Result::err)
+            .filter(|_| forges.entries(&machine).is_ok());
+        let page = page.groups(unloaded.map(|why| {
+            let why = format!("{why}\nRho uses no change to it until it loads.");
+            Section::new().item(config_item("Doesn't load", why.into()))
+        }));
+        let section = |host: &str, forge: Option<&ListedForge>| {
+            let entry = entries.iter().find(|entry| entry.key == host);
+            let standing = match forge {
+                _ if forges.checking(&machine, host) => Standing::checking(),
+                Some(forge) if entry.is_none() || forges.uses_entry(&machine, host) => {
+                    Standing::of(forge)
+                }
+                _ if forges.is_listing(&machine) => Standing::checking(),
+                // The list failed, which the page says.
+                _ if listed.is_none() => Standing::unknown("Not checked", None),
+                _ => Standing::unused(),
+            };
+            forge_section(host, forge, entry, standing, &target)
+        };
+        // Those rho lists, then the entries it doesn't: one just added, or
+        // every new one while it can't use the file.
+        let listed = listed.unwrap_or_default();
+        let unlisted = entries
+            .iter()
+            .filter(|entry| !listed.iter().any(|forge| forge.host == entry.key));
+        page.groups(
+            (listed.iter().map(|forge| section(&forge.host, Some(forge))))
+                .chain(unlisted.map(|entry| section(&entry.key, None))),
+        )
+    }
+
+    /// Where the page's dialogs write.
+    fn forge_target(&self, machine: &MachineId, cx: &App) -> Where {
+        let place = if machine.is_local() {
+            "this machine".to_owned()
+        } else {
+            self.machine_list.read(cx).label(machine).to_string()
+        };
+        Where {
+            machine: machine.clone(),
+            place,
+            forges: self.source_control.forges.clone(),
         }
     }
+
+    /// Shows the page with Add forge… over it, filled in for `host`.
+    pub(super) fn add_forge(&mut self, host: &str, window: &mut Window, cx: &mut App) {
+        self.show_page();
+        self.panel
+            .update(cx, |panel, cx| panel.reveal_item(ADD_ITEM, cx));
+        let target = self.forge_target(&self.machine(cx), cx);
+        edit::open_linked(target, host, window, cx);
+    }
+}
+
+/// The row that heads the page, with Add forge….
+fn add_item(target: Where) -> SettingItem {
+    let field = SettingField::render(move |options, _, _| {
+        let target = target.clone();
+        Button::new("source-control-add")
+            .outline()
+            .with_size(options.size())
+            .icon(Lucide::Plus)
+            .label("Add forge…")
+            .on_click(move |_, window, cx| {
+                edit::open(target.clone(), ForgeDraft::default(), window, cx);
+            })
+    });
+    SettingItem::new("Your forges", field)
+        .id(ADD_ITEM)
+        .keywords(["Add forge", "Add a forge", "adapter", "GitHub Enterprise"])
 }
 
 /// Lists `machine`'s forges again; it spins while a list runs.
@@ -119,8 +237,8 @@ fn refresh_button(
             .ghost()
             .small()
             .icon(IconName::RotateCw)
-            .accessibility_label("Check again")
-            .tooltip("Check again")
+            .accessibility_label("Refresh")
+            .tooltip("Refresh")
             .loading(listing)
             .disabled(listing)
             .on_click(move |_, _, cx| {
@@ -129,32 +247,77 @@ fn refresh_button(
     }
 }
 
-/// `forge`'s section: the host it serves with how its program is, then its
-/// accounts.
-fn forge_section(forge: &ListedForge) -> Section {
-    let icon = site_icon::outline(&forge.host).map_or_else(
+/// Says what is wrong with `config.toml`, and `why`.
+fn config_item(says: &'static str, why: SharedString) -> SettingItem {
+    let field = SettingField::render(move |_, _, cx| {
+        status_mark("source-control-config".into(), says, Mark::Bad, says, cx)
+    });
+    SettingItem::new("config.toml", field).description(why)
+}
+
+/// The section of `host`: its row, which says how it stands, then its
+/// accounts, unless they are being checked. `forge` is as rho lists it and
+/// `entry` as `config.toml` sets it, where they do.
+fn forge_section(
+    host: &str,
+    forge: Option<&ListedForge>,
+    entry: Option<&TableEntry>,
+    mut standing: Standing,
+    target: &Where,
+) -> Section {
+    let offer = Offer::of(forge, entry);
+    let note = match offer {
+        Offer::Change { draft: None, .. } => {
+            Some("Edit it in config.toml: this page can't show its entry.")
+        }
+        Offer::Add => Some(
+            "Rho reads only the pull requests you link here. Add it to also find each branch's.",
+        ),
+        Offer::Change { .. } | Offer::OwnGh | Offer::Nothing => None,
+    };
+    standing.about.extend(note.map(str::to_owned));
+    let shown = forge.filter(|_| !standing.checking);
+    let program = forge.map_or("", |forge| program_name(&forge.kind));
+    let icon = site_icon::outline(host).map_or_else(
         || Icon::new(Lucide::GitBranch),
         |svg| Icon::default().data(svg),
     );
-    let (mark, status, detail) = program_status(forge);
-    let about: Vec<String> = [detail, source_note(forge.source).map(str::to_owned)]
-        .into_iter()
-        .flatten()
-        .collect();
-    let host = SettingItem::new(
-        forge.host.clone(),
-        status_field(
-            format!("source-control-{}", forge.host),
-            status.clone(),
-            mark,
-            status,
-        ),
-    );
-    let host = described(host, (!about.is_empty()).then(|| about.join("\n")));
-    Section::named(forge.label.clone())
+    let label = forge.map_or(host, |forge| &forge.label);
+    let row = host_item(host, standing, offer, target);
+    Section::named(label.to_owned())
         .icon(icon)
-        .item(host.keywords(["forge", "version", program_name(&forge.kind)]))
-        .items(account_items(forge))
+        .item(row.keywords(["forge", "version", program].map(str::to_owned)))
+        .items(shown.map_or_else(Vec::new, account_items))
+}
+
+/// The row of `host`: how its forge stands, and what to change of it.
+fn host_item(host: &str, standing: Standing, offer: Offer, target: &Where) -> SettingItem {
+    let Standing {
+        mark,
+        status,
+        about,
+        ..
+    } = standing;
+    let (id, target, name) = (
+        SharedString::from(format!("source-control-{host}")),
+        target.clone(),
+        host.to_owned(),
+    );
+    let field = SettingField::render(move |options, _, cx| {
+        h_flex()
+            .min_w_0()
+            .gap(space::SIBLING)
+            .child(status_mark(
+                id.clone(),
+                status.clone(),
+                mark,
+                status.clone(),
+                cx,
+            ))
+            .children(offer.control(&name, &target, options))
+    });
+    let item = SettingItem::new(host.to_owned(), field);
+    described(item, (!about.is_empty()).then(|| about.join("\n")))
 }
 
 /// Where a forge's program is, once found, or how the config names an
@@ -182,63 +345,83 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// How `forge`'s program is, as its row says it: the mark and the words,
-/// and what more there is to know.
-fn program_status(forge: &ListedForge) -> (Mark, String, Option<String>) {
-    let missing = |mark, fix: String| (mark, "Not found".to_owned(), Some(fix));
-    match (&forge.state, &forge.kind) {
-        (
-            ForgeState::Ready { version, .. },
-            kind @ (ForgeKind::Gh { .. } | ForgeKind::Adapter { .. }),
-        ) => {
-            let name = program_name(kind);
-            let status = match version {
-                Some(version) => format!("{name} {version}"),
-                None => name.to_owned(),
-            };
-            (Mark::On, status, program_path(kind).map(str::to_owned))
+/// How a forge's program is, as its row says it: the mark and the words,
+/// and what more there is to know, a line each.
+struct Standing {
+    mark: Mark,
+    status: String,
+    about: Vec<String>,
+    /// Whether that is being found out again.
+    checking: bool,
+}
+
+impl Standing {
+    fn new(mark: Mark, status: impl Into<String>, about: Option<String>) -> Self {
+        Self {
+            mark,
+            status: status.into(),
+            about: about.into_iter().collect(),
+            checking: false,
         }
-        (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => {
-            missing(Mark::Warn, format!("Check {program} in config.toml."))
-        }
-        (ForgeState::Missing, ForgeKind::Gh { .. }) if forge.source == ForgeSource::Config => {
-            missing(
-                Mark::Warn,
-                "Install gh from cli.github.com, or check its path in config.toml.".to_owned(),
-            )
-        }
-        (ForgeState::Missing, ForgeKind::Gh { .. }) => {
-            missing(Mark::Off, "Install gh from cli.github.com.".to_owned())
-        }
-        (ForgeState::Broken { why, .. }, kind) => {
-            let detail = match program_path(kind) {
-                Some(path) => format!("{path} · {why}"),
-                None => why.clone(),
-            };
-            (Mark::Bad, "Not working".to_owned(), Some(detail))
-        }
-        _ => unknown(),
     }
-}
 
-/// What is said of a forge a newer rho describes.
-fn unknown() -> (Mark, String, Option<String>) {
-    (
-        Mark::Off,
-        "Unknown".to_owned(),
-        Some("Update rho-ui to see how it is.".to_owned()),
-    )
-}
+    fn checking() -> Self {
+        Self {
+            checking: true,
+            ..Self::new(Mark::Off, "Checking…", None)
+        }
+    }
 
-/// Why the machine has the forge, where that changes what a person does.
-fn source_note(source: ForgeSource) -> Option<&'static str> {
-    match source {
-        ForgeSource::Config => Some("Set in config.toml"),
-        ForgeSource::SignedIn => Some(
-            "Reads linked pull requests only. To find each branch's, add it to [forges] in \
-             config.toml.",
-        ),
-        _ => None,
+    /// An entry rho doesn't use, as it can't use the file that holds it.
+    fn unused() -> Self {
+        let why = "Rho can't use config.toml as it is, so it doesn't use this entry.";
+        Self::new(Mark::Warn, "Not in use", Some(why.to_owned()))
+    }
+
+    fn unknown(status: &str, about: Option<String>) -> Self {
+        Self::new(Mark::Off, status, about)
+    }
+
+    fn of(forge: &ListedForge) -> Self {
+        let missing = |mark, fix: String| Self::new(mark, "Not found", Some(fix));
+        match (&forge.state, &forge.kind) {
+            (
+                ForgeState::Ready { version, .. },
+                kind @ (ForgeKind::Gh { .. } | ForgeKind::Adapter { .. }),
+            ) => {
+                let name = program_name(kind);
+                let status = match version {
+                    Some(version) => format!("{name} {version}"),
+                    None => name.to_owned(),
+                };
+                Self::new(Mark::On, status, program_path(kind).map(str::to_owned))
+            }
+            (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => missing(
+                Mark::Warn,
+                format!("Install {program}, or edit its command."),
+            ),
+            (ForgeState::Missing, ForgeKind::Gh { .. }) if forge.source == ForgeSource::Config => {
+                missing(
+                    Mark::Warn,
+                    "Install gh from cli.github.com, or edit its path.".to_owned(),
+                )
+            }
+            (ForgeState::Missing, ForgeKind::Gh { .. }) => {
+                missing(Mark::Off, "Install gh from cli.github.com.".to_owned())
+            }
+            (ForgeState::Broken { why, .. }, kind) => {
+                let detail = match program_path(kind) {
+                    Some(path) => format!("{path} · {why}"),
+                    None => why.clone(),
+                };
+                Self::new(Mark::Bad, "Not working", Some(detail))
+            }
+            // A newer rho's.
+            _ => Self::unknown(
+                "Unknown",
+                Some("Update Rho UI to see how it is.".to_owned()),
+            ),
+        }
     }
 }
 
@@ -332,7 +515,7 @@ fn account_item(forge: &ListedForge, ix: usize, account: &GhAccount) -> SettingI
         _ => (
             Tone::Muted,
             None,
-            "Update rho-ui to see how it is.".to_owned(),
+            "Update Rho UI to see how it is.".to_owned(),
         ),
     };
     let field = account_field(&forge.host, ix, who.clone(), tone, sign_in);

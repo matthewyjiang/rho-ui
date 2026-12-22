@@ -28,6 +28,7 @@ use std::{
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     alert::Alert,
+    button::Button,
     h_flex,
     input::TextareaState,
     skeleton::Skeleton,
@@ -41,7 +42,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary};
+use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary, PullRequestTrouble};
 
 use self::{
     actions::Acting,
@@ -57,9 +58,10 @@ use crate::design::space;
 use crate::failure;
 use crate::{
     design::IconLine,
-    machines::SessionKey,
+    machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
+    settings_view::AddForge,
     time,
     updates::UpdateRho,
     web_link,
@@ -519,6 +521,23 @@ fn quiet(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Opens Settings to add a forge for `host`, which nothing on `machine`
+/// serves.
+fn add_forge_button(machine: &MachineId, host: &str) -> impl IntoElement {
+    let add = AddForge {
+        machine: machine.clone(),
+        host: host.to_owned(),
+    };
+    // A row of its own, so the column doesn't stretch the button.
+    h_flex().child(
+        Button::new("pull-request-add-forge")
+            .outline()
+            .small()
+            .label("Add forge…")
+            .on_click(move |_, window, cx| window.dispatch_action(Box::new(add.clone()), cx)),
+    )
+}
+
 /// A part of the PR: its heading, with `aside` to the right, over `body`.
 fn section(
     title: &'static str,
@@ -565,6 +584,10 @@ impl Render for PullRequestSurface {
                 .and_then(|pr| pr.unlinking.refusal())
                 .cloned()
                 .or_else(|| reading.trouble.clone()),
+        };
+        let unserved = match reading.link.and_then(|link| link.trouble.as_ref()) {
+            Some(PullRequestTrouble::NoForge { host }) => Some(host),
+            _ => None,
         };
         let content = match &reading.seen {
             Seen::Disconnected(text) => Some(message_with_action(text.clone(), None, None)),
@@ -621,10 +644,15 @@ impl Render for PullRequestSurface {
                     .py_3()
                     .when_some(trouble, |this, why| {
                         this.child(
-                            div()
+                            v_flex()
                                 .id("pull-request-trouble")
                                 .test_support()
-                                .child(Alert::warning("trouble", why).small()),
+                                .gap(space::SIBLING)
+                                .child(Alert::warning("trouble", why).small())
+                                .children(
+                                    unserved
+                                        .map(|host| add_forge_button(&self.session.machine, host)),
+                                ),
                         )
                     })
                     .children(content)

@@ -96,6 +96,7 @@ use narrow::{Front, Narrow};
 pub(crate) use providers::wizard;
 use providers::ProvidersFields;
 use rho::RhoFields;
+pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
 use worktrees::WorktreesFields;
 
@@ -120,11 +121,13 @@ const CONTROL_REMS: f32 = 14.;
 const CLOSE_ROOM_REMS: f32 = 3.;
 
 /// Where Settings opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
     FirstPage,
     /// The switch that trusts projects' hooks, on MCP & hooks.
     HookTrust,
+    /// Add forge… on Source control, over the page.
+    AddForge(AddForge),
 }
 
 /// Opens settings at `start`, unless a dialog is already open. The dialog
@@ -132,11 +135,14 @@ pub(crate) enum Start {
 /// the keyboard goes back where it was. The dialog has no title or padding:
 /// the panel fills it, and the page title heads it. `app` holds what the
 /// pages read of each machine.
-pub(crate) fn open(app: AppState, start: Start, window: &mut Window, cx: &mut App) {
+pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
     app.installs.update(cx, Installs::check_bridges);
+    if let Start::AddForge(asked) = &start {
+        app.machine = Some(asked.machine.clone());
+    }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
         if start == Start::HookTrust {
@@ -157,6 +163,9 @@ pub(crate) fn open(app: AppState, start: Start, window: &mut Window, cx: &mut Ap
     if Room::of(window) == Room::Page {
         // Kit would open it in the search box, which raises a phone's keyboard.
         shown.update(cx, |view, cx| view.focus_view(window, cx));
+    }
+    if let Start::AddForge(asked) = start {
+        shown.update(cx, |view, cx| view.add_forge(&asked.host, window, cx));
     }
 }
 
@@ -405,7 +414,7 @@ impl SettingsView {
         self.providers
             .auths
             .update(cx, |auths, cx| auths.refresh(machine, cx));
-        self.source_control.read(machine, cx);
+        self.source_control.read_afresh(machine, cx);
         self.worktrees.check(machine, cx);
         self.configured.read(machine, cx);
     }
