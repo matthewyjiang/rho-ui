@@ -1231,15 +1231,12 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let why = composer
-            .delivery
-            .clone()
-            .or_else(|| composer.update_warning())
-            .or_else(|| composer.refusal.clone());
-        let Some(why) = why else {
-            let why = alert(self.refused?.into());
+        let delivery = (composer.delivery.clone()).or_else(|| composer.update_warning());
+        if let (None, Some(why)) = (&delivery, self.refused) {
+            let why = alert(why.into());
             return Some(div().id("composer-refusal").test_support().child(why));
-        };
+        }
+        let why = delivery.or_else(|| composer.refusal.clone())?;
         let state = self.state.clone();
         // Wrapped so UI tests can find it, as the session's alerts are.
         Some(

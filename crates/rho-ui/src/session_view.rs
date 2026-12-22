@@ -572,7 +572,7 @@ impl SessionView {
             cx.observe(machines, |this, _, cx| this.machines_changed(cx)),
             cx.subscribe_in(&input, window, Self::on_composer_input),
             // Attachments added or removed.
-            cx.observe(&composer, |_, _, cx| cx.notify()),
+            cx.observe(&composer, |this, _, cx| this.message_changed(cx)),
             Self::watch_for_commands(&input, window, cx),
         ];
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
@@ -996,9 +996,15 @@ impl SessionView {
     ) {
         match event {
             InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => self.message_changed(cx),
             _ => {}
         }
+    }
+
+    /// The composer holds another message than the last send refused.
+    fn message_changed(&mut self, cx: &mut Context<'_, Self>) {
+        self.refused = None;
+        cx.notify();
     }
 
     /// The auth profile the session's model runs on, once known.
@@ -1095,6 +1101,7 @@ impl SessionView {
     ) -> Option<Entity<ComposerState>> {
         if let Some(Outgoing::Sent(prompt)) = &self.outgoing {
             self.give_back(Prompt::clone(prompt), window, cx);
+            self.warn_maybe_sent(cx);
         }
         for message in std::mem::take(&mut self.in_flight).into_iter().rev() {
             self.give_back(Rc::unwrap_or_clone(message), window, cx);
@@ -1563,6 +1570,7 @@ impl SessionView {
         let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
         let shown_again = let_go && self.link == Link::Following;
         self.link = Link::Following;
+        self.refused = None;
         cx.notify();
         if !self.follows_again() {
             return None;
@@ -1624,6 +1632,9 @@ impl SessionView {
     /// will come by itself.
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
+        if self.link == Link::Following {
+            self.refused = None;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         if self.awaiting_join() {
@@ -1824,10 +1835,15 @@ impl SessionView {
     ) {
         self.give_back(message.prompt, window, cx);
         if message.unanswered {
-            let why = "This may have been sent. Check the conversation before sending it again.";
-            self.composer
-                .update(cx, |composer, cx| composer.refuse(why.into(), cx));
+            self.warn_maybe_sent(cx);
         }
+    }
+
+    /// Warns that the message just put back in the composer may have run.
+    fn warn_maybe_sent(&self, cx: &mut Context<'_, Self>) {
+        let why = "This may have been sent. Check the conversation before sending it again.";
+        self.composer
+            .update(cx, |composer, cx| composer.refuse(why.into(), cx));
     }
 
     /// Puts the steers a turn dropped, unread, back in the composer.
@@ -2266,6 +2282,9 @@ impl SessionView {
                         }
                         // Give the prompt back so it isn't lost.
                         this.give_back(prompt, window, cx);
+                        if unanswered {
+                            this.warn_maybe_sent(cx);
+                        }
                     }
                 }
                 this.after_change(window, cx);

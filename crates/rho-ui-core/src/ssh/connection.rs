@@ -40,7 +40,7 @@ use crate::{
 /// How often to check a quiet connection is alive, and how many checks
 /// may go unanswered: a link that died, as when the laptop sleeps or
 /// changes networks, closes within 15 s × 3, and with it the daemon's
-/// channel, so the app sees the connection end and offers Retry instead of
+/// channel, so the app sees the connection end and offers Reconnect instead of
 /// TCP retrying for many minutes.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const KEEPALIVE_MAX: usize = 3;

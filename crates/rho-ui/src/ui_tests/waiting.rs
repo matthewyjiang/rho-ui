@@ -28,6 +28,10 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
         is_visible(window, "composer-refusal")
     });
     shots(&mut ui, "reconnecting");
+    ui.type_in("!");
+    ui.wait_until("the changed message not refused", |window, _, _| {
+        !is_visible(window, "composer-refusal")
+    });
 
     ui.click("take-back-waiting");
     ui.wait_until("nothing waiting", |window, _, _| {
