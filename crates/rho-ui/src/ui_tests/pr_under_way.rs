@@ -1,6 +1,8 @@
 //! What the user has under way on a pull request, and what opens one.
 
-use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+use gpui_kit::{
+    Bounds, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+};
 
 use super::*;
 use crate::desktop::Handed;
@@ -34,6 +36,17 @@ fn notices(ui: &mut Harness) -> usize {
         .expect("window is open")
 }
 
+/// Goes back to the list, and waits out the button back to the top, which
+/// fades over its first row.
+fn back(ui: &mut Harness) {
+    ui.click("pr-back");
+    ui.frame();
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the list alone", |window, _, _| {
+        is_visible(window, WIDGET) && !is_visible(window, "pull-request-to-top")
+    });
+}
+
 /// Leaving a PR keeps the comment typed on it. A merge refused once the
 /// user went back is a notification, and its reason waits on the PR.
 #[test]
@@ -59,12 +72,12 @@ fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     assert_eq!(comment(&mut ui).as_deref(), Some(""));
     ui.click("pull-request-comment-box");
     ui.act(|window, cx| window.input("A long careful review", cx));
-    ui.click("pr-back");
+    back(&mut ui);
     ui.click(OTHER);
     ui.wait_until("the other PR", |window, _, _| {
         shows_pr(window, "More widgets")
     });
-    ui.click("pr-back");
+    back(&mut ui);
     ui.click(WIDGET);
     ui.wait_until("the first PR", |window, _, _| {
         shows_pr(window, "Add widgets")
@@ -95,6 +108,17 @@ fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     );
     ui.settle();
     ui.shot("merge-refused");
+    // It covers the list's first row until it goes.
+    ui.act(|window, cx| window.clear_notifications(cx));
+    ui.poll(
+        WAIT,
+        "the notification gone",
+        |ui| {
+            ui.cx.advance_clock(Duration::from_millis(100));
+            notices(ui) == before
+        },
+        Harness::labels_seen,
+    );
     ui.click(WIDGET);
     ui.wait_until("why it wasn't merged", |window, _, _| {
         is_visible(window, "pull-request-action-note")
@@ -186,13 +210,15 @@ fn a_briefs_pr_link_opens_in_the_panel() {
         is_visible(window, "brief-text") && app.brief_text(cx).as_deref() == Some(brief)
     });
 
-    let click = |ui: &mut Harness, link: &str, modifiers: Modifiers| {
+    // Kit's `TextView` names no link, so each is found where it is drawn:
+    // the first line and the last.
+    let ours_at =
+        |text: Bounds<Pixels>| gpui_kit::point(text.left() + px(24.), text.top() + px(22.));
+    let theirs_at =
+        |text: Bounds<Pixels>| gpui_kit::point(text.left() + px(24.), text.bottom() - px(22.));
+    let click = |ui: &mut Harness, at: fn(Bounds<Pixels>) -> Point<Pixels>, modifiers| {
         ui.act(|window, cx| {
-            let position = window
-                .within("brief-text")
-                .find_by_label(link)
-                .bounds()
-                .center();
+            let position = at(window.find("brief-text").bounds());
             window.pointer_move(position, None, cx);
             let down = MouseDownEvent {
                 button: MouseButton::Left,
@@ -216,11 +242,11 @@ fn a_briefs_pr_link_opens_in_the_panel() {
         page("https://github.com/acme/widgets/pull/12/"),
         page("https://github.com/acme/tools/pull/9"),
     );
-    click(&mut ui, "Theirs", Modifiers::default());
-    click(&mut ui, "Ours", Modifiers::control());
+    click(&mut ui, theirs_at, Modifiers::default());
+    click(&mut ui, ours_at, Modifiers::control());
     assert_eq!(*ui.handed.borrow(), [theirs.clone(), ours.clone()]);
 
-    click(&mut ui, "Ours", Modifiers::default());
+    click(&mut ui, ours_at, Modifiers::default());
     ui.wait_until("the PR in the panel", |window, _, _| {
         shows_pr(window, "Add widgets")
     });
