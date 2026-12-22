@@ -76,8 +76,9 @@ fn claude_code_installs_from_the_setup() {
 }
 
 /// A failed install says why, with npm's output on request, and leaves the
-/// step usable in a small window: it tries again. An adapter that installs
-/// where Node.js is missing says so and can't be picked.
+/// step usable in the smallest window at the largest scale: it tries again
+/// there. An adapter that installs where Node.js is missing says so and
+/// can't be picked.
 #[test]
 fn a_failed_install_can_be_tried_again_from_the_setup() {
     let daemon = without_adapter(FakeInstall::Fails(DENIED.to_owned()));
@@ -89,7 +90,7 @@ fn a_failed_install_can_be_tried_again_from_the_setup() {
         is_visible(window, "onboarding-problem") && is_usable(window, "onboarding-continue")
     });
     shots(&mut ui, "failed");
-    scale_window(&mut ui, 100, (480., 640.));
+    scale_window(&mut ui, 100, (720., 480.));
     shots(&mut ui, "failed-narrow");
     ui.click("onboarding-install-output");
     ui.wait_until("npm's output", |window, _, _| {
@@ -101,6 +102,8 @@ fn a_failed_install_can_be_tried_again_from_the_setup() {
         window.try_find("onboarding-install-printed").is_none()
     });
 
+    scale_window(&mut ui, 175, (720., 480.));
+    ui.shot("failed-scaled");
     ui.fake().lose_claude_code(FakeInstall::WithoutNode);
     next(&mut ui);
     ui.wait_until("Claude Code ruled out", |window, _, _| {
@@ -108,16 +111,17 @@ fn a_failed_install_can_be_tried_again_from_the_setup() {
             && !is_usable(window, "onboarding-agent-claude-code-radio")
             && !is_usable(window, "onboarding-continue")
     });
+    scale_window(&mut ui, 100, (1200., 800.));
     shots(&mut ui, "without-node");
 }
 
 /// A remote machine's install runs there, and one a model picker started
-/// shows in its setup.
+/// shows in its setup, as does why it failed; the setup tries it again.
 #[test]
 fn a_remote_machine_installs_its_own() {
     let local = FakeDaemon::start(Script::default());
     keep(&local, &["old"]);
-    let remote = without_adapter(FakeInstall::Works);
+    let remote = without_adapter(FakeInstall::Fails(DENIED.to_owned()));
     keep(&remote, &["s1"]);
     remote.hold(Answers::RuntimeInstalls);
     let machines = with_workstation(&remote);
@@ -143,10 +147,18 @@ fn a_remote_machine_installs_its_own() {
     ui.click(CLAUDE);
     wait_for_install(&mut ui);
     shots(&mut ui, "installing");
+    scale_window(&mut ui, 100, (720., 480.));
     remote.release(Answers::RuntimeInstalls);
-    ui.wait_until("Claude Code to go on with", |window, _, _| {
-        is_usable(window, "onboarding-continue")
+    ui.wait_until("why it failed there", |window, _, _| {
+        is_visible(window, "onboarding-problem") && is_usable(window, "onboarding-continue")
     });
+    shots(&mut ui, "failed-narrow");
+    remote.lose_claude_code(FakeInstall::Works);
+    next(&mut ui);
+    ui.wait_until("Claude Code to go on with", |window, _, _| {
+        !is_visible(window, "onboarding-problem") && is_usable(window, "onboarding-continue")
+    });
+    wait_for_row(&mut ui, CLAUDE, Row::Picked);
     next(&mut ui);
     let workstation = MachineId::remote("workstation");
     wait_for_draft(&mut ui, &workstation, Runtime::ClaudeCode);

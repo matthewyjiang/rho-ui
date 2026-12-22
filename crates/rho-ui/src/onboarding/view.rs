@@ -303,11 +303,19 @@ impl Ui {
     fn providers(&self, more: bool, picked: Option<&Picked>, cx: &App) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
         let facts = onboarding.facts(&self.machine, cx);
-        let agents: Vec<AnyElement> = facts
-            .agents()
-            .iter()
-            .map(|agent| self.agent_row(agent, facts.mode, picked, cx))
-            .collect();
+        let agent = match picked {
+            Some(Picked::Agent(runtime)) => facts.agents().iter().find(|a| a.runtime == *runtime),
+            Some(Picked::Provider(_)) | None => None,
+        };
+        // Why the one picked didn't install goes under its row, where it
+        // scrolls with the list: it takes no room from the buttons.
+        let mut agents: Vec<AnyElement> = Vec::new();
+        for listed in facts.agents() {
+            agents.push(self.agent_row(listed, facts.mode, picked, cx));
+            if agent == Some(listed) {
+                agents.extend(install_failed(listed, cx));
+            }
+        }
         let title = if agents.is_empty() {
             "Choose a provider"
         } else {
@@ -338,10 +346,6 @@ impl Ui {
                 .children(retry.map(|retry| actions().child(retry.primary())))
                 .into_any_element();
         }
-        let agent = match picked {
-            Some(Picked::Agent(runtime)) => facts.agents().iter().find(|a| a.runtime == *runtime),
-            Some(Picked::Provider(_)) | None => None,
-        };
         let others = choices.iter().any(|choice| !choice.popular);
         let rows = choices
             .into_iter()
@@ -370,7 +374,6 @@ impl Ui {
             agents.into_iter().chain(rows),
         )
         .children(notice)
-        .children(agent.and_then(|agent| install_failed(agent, cx)))
         .when(others, |this| {
             this.child(
                 h_flex().child(
@@ -412,7 +415,7 @@ impl Ui {
                 Some(Attempt::Running) => {
                     busy_button(self.primary(format!("Installing {name}…"), cx))
                 }
-                Some(Attempt::Failed(_)) => self.primary("Try again", cx),
+                Some(Attempt::Failed(_)) => self.primary("Try installing again", cx),
             },
             Presence::Found | Presence::Unusable(_) => {
                 self.primary(format!("Continue with {name}"), cx)
@@ -743,7 +746,7 @@ fn problem(why: String, cx: &App) -> impl IntoElement {
 
 /// Where installing `agent` failed: why, the command that does it by hand,
 /// and what the installer printed, which opens over the step: it can be long.
-fn install_failed(agent: &Agent, cx: &App) -> Option<impl IntoElement> {
+fn install_failed(agent: &Agent, cx: &App) -> Option<AnyElement> {
     let Presence::Missing {
         command,
         attempt: Some(Attempt::Failed(failure)),
@@ -773,25 +776,30 @@ fn install_failed(agent: &Agent, cx: &App) -> Option<impl IntoElement> {
                                     .small()
                                     .label("Details"),
                             )
-                            .content(move |_, _, cx| installer_output(output.clone(), cx)),
+                            .content(move |_, window, cx| {
+                                installer_output(output.clone(), window, cx)
+                            }),
                     )
                 }),
-        );
+        )
+        .into_any_element();
     Some(step)
 }
 
-/// What an installer printed, which scrolls.
-fn installer_output(output: SharedString, cx: &App) -> impl IntoElement {
-    v_flex()
+/// What an installer printed, which scrolls, no larger than the window
+/// has room for.
+fn installer_output(output: SharedString, window: &Window, cx: &App) -> impl IntoElement {
+    let room = window.viewport_size();
+    div()
         .id("onboarding-install-printed")
         .test_support()
         .w(COLUMN)
-        .max_w_full()
-        .max_h(rems(14.))
+        .max_w(room.width * 0.85)
+        .h(rems(14.))
+        .max_h(room.height * 0.5)
         .font_family(cx.theme().mono_font_family.clone())
         .text_xs()
-        .child(output)
-        .overflow_y_scrollbar()
+        .child(v_flex().size_full().child(output).overflow_y_scrollbar())
 }
 
 /// A spinner and what is under way.
@@ -812,8 +820,8 @@ fn methods_line(provider: &Provider) -> SharedString {
 
 /// What a person should know of `agent` before picking it: only what the
 /// daemon says and where it signs in and runs, as rho can't tell whether it
-/// is signed in; for one missing, how installing it goes. Where the session would open in a `mode` it doesn't take, why
-/// it can't be picked.
+/// is signed in; for one missing, how installing it goes. Where the session
+/// would open in a `mode` it doesn't take, why it can't be picked.
 fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     let modes = agent.modes.as_deref().unwrap_or_default();
     let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
