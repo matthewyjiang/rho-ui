@@ -573,6 +573,7 @@ fn address_row(machine: &MachineId, index: usize, url: &str, cx: &App) -> AnyEle
     let theme = cx.theme();
     let address = h_flex()
         .w(rems(18.75))
+        .max_w_full()
         .gap_1()
         .px_2()
         .py_1()

@@ -47,7 +47,7 @@ impl RhoApp {
                 .id::<SettingsUnsaved>()
                 .title("Settings aren't being saved")
                 .autohide(false);
-        window.push_notification(notice, cx);
+        window.push_notification(failure::closed_by_tap(notice, |_, _| None), cx);
     }
 
     /// Says which of Rho's settings `lost` names went without an answer: one

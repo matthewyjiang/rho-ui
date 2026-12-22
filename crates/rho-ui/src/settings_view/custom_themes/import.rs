@@ -70,7 +70,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
             _edits: edits,
         }
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
         let content = view.clone();
         dialog
             .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)

@@ -144,15 +144,14 @@ pub(super) fn part_header(id: &'static str, label: &'static str, cx: &App) -> An
     header_type(header, cx).into_any_element()
 }
 
-/// A part of the surface, `id`: `header` over `rows`, which fold away and
-/// back as `shows` says, and are built only while some of them show.
-pub(super) fn part(
+/// The rows of a part, `id`, which fold away and back as `shows` says, and
+/// are built only while some of them show.
+pub(super) fn part_rows(
     id: &'static str,
-    header: AnyElement,
     shows: Disclosure,
     rows: impl FnOnce(&mut Window, &mut App) -> Vec<AnyElement> + 'static,
-) -> AnyElement {
-    let rows = Folding::new(
+) -> Folding {
+    Folding::new(
         SharedString::from(format!("{id}-rows")),
         shows,
         |window, cx| {
@@ -163,6 +162,10 @@ pub(super) fn part(
                 .children(rows)
                 .into_any_element()
         },
-    );
+    )
+}
+
+/// A part of the surface: `header` over `rows`.
+pub(super) fn part(header: AnyElement, rows: Folding) -> AnyElement {
     v_flex().child(header).child(rows).into_any_element()
 }

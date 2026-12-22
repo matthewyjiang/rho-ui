@@ -78,6 +78,7 @@ mod ask_first;
 mod back;
 mod bridge;
 mod browser;
+mod browser_notifications;
 mod cards;
 mod command_refresh;
 mod composer_footer;
@@ -87,6 +88,7 @@ mod devices;
 mod devin;
 mod diagram_viewer;
 mod dialog_enter;
+mod dialog_layers;
 mod draft_settings;
 mod ended_background;
 mod endings;
@@ -110,6 +112,7 @@ mod lead_draft;
 mod lead_order;
 mod limits;
 mod link_menu;
+mod list_keys;
 mod live;
 mod long_questions;
 mod machine_grants;
@@ -175,6 +178,7 @@ mod turn_endings;
 mod unsent;
 mod updates;
 mod uploads;
+mod views;
 mod waiting;
 mod worked_for;
 mod worktree_project;
@@ -3757,6 +3761,9 @@ fn finished_work_folds_and_opens_in_levels() {
         let up = ScrollDelta::Pixels(point(px(0.), px(400.)));
         window.within("step-5").scroll("step-line", up, cx);
     });
+    // On macOS the transcript keeps a swipe's momentum for a moment, so the
+    // next scroll is one of its own only after that.
+    ui.settle();
     let top = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
@@ -8743,7 +8750,7 @@ fn a_machine_runs_ten_terminals_at_most() {
     ui.wait_until("the new session's surfaces", |window, _, _| {
         is_visible(window, "open-surface-terminal")
     });
-    ui.click("open-surface-terminal");
+    ui.act(|window, cx| window.click("open-surface-terminal", cx));
     ui.act(|window, _| assert!(!is_visible(window, "panel-tab-terminal")));
     ui.act(|window, cx| window.hover("open-surface-terminal", cx));
     // Past the tooltip's delay, so the shot shows why.
@@ -10454,8 +10461,8 @@ fn a_typed_git_url_clones_into_the_clone_folder() {
     });
     ui.shot("offered");
     // Settings, opened while it clones, stay open as the clone lands.
+    ui.act(|window, cx| window.press("enter", cx));
     ui.act(|window, cx| {
-        window.press("enter", cx);
         window.press("escape", cx);
         window.press("secondary-,", cx);
     });

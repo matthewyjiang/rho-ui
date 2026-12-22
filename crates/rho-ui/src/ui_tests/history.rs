@@ -87,7 +87,7 @@ fn id(kind: &str, ix: usize) -> SharedString {
 }
 
 /// Taps the middle of element `id` with a finger.
-fn tap(ui: &mut Harness, id: &SharedString) {
+pub(super) fn tap(ui: &mut Harness, id: &SharedString) {
     for phase in [TouchPhase::Started, TouchPhase::Ended] {
         ui.act(|window, cx| {
             let position = window.find(id.clone()).bounds().center();

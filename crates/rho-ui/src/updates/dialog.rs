@@ -66,7 +66,7 @@ fn show(
     let installs = updates.read(cx).installs.clone();
     let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, cx));
     installs.update(cx, Installs::check_bridges);
-    window.open_dialog(cx, move |dialog, window, _| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
         let view = view.clone();
         dialog
             .entrance(DialogEntrance::Fade)

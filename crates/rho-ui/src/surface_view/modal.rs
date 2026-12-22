@@ -4,7 +4,6 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, dialog::DialogEntrance, v_flex, Disableable as _, Icon, Sizable as _,
-    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -98,7 +97,7 @@ fn open_modal(
         target,
         id,
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .entrance(DialogEntrance::Fade)
             .title(title.clone())

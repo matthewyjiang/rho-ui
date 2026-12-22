@@ -15,7 +15,8 @@
 //! sides are shut, and one the user opens lies over the page. That is kept
 //! apart from what they chose in a wider window, and never saved.
 
-use gpui_kit::{px, rems, Pixels, Rems, Window};
+use gpui_kit::component::{notification::NotificationSettings, ActiveTheme as _, Theme};
+use gpui_kit::{px, rems, App, Pixels, Rems, Window};
 
 use crate::motion::{Pace, Toward};
 use crate::right_panel::MIN_PANE_REMS;
@@ -58,6 +59,17 @@ impl Room {
 pub(crate) fn over_width(most: f32, window: &Window) -> Rems {
     let room = window.viewport_size().width - BESIDE;
     rems((room / window.rem_size()).min(most))
+}
+
+/// Keeps Kit's notices, all of them, as wide as they fit in `window`, whose
+/// width they don't follow themselves.
+pub(crate) fn fit_notices(window: &Window, cx: &mut App) {
+    let usual = NotificationSettings::default();
+    let margins = usual.margins.left + usual.margins.right;
+    let width = usual.width.min(window.viewport_size().width - margins);
+    if cx.theme().notification.width != width {
+        Theme::update(cx, |theme| theme.notification.width = width);
+    }
 }
 
 /// What the user chose of a side, as the window sees it.

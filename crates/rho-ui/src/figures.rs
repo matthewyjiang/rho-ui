@@ -20,6 +20,7 @@ use gpui_kit::component::{h_flex, ActiveTheme as _, Theme};
 use gpui_kit::{base::TestSupportExt as _, InteractiveElement as _};
 
 use crate::{
+    decoded,
     lightbox::{self, drawing::Drawing},
     pele,
 };
@@ -165,7 +166,7 @@ fn byte(channel: f32) -> u8 {
 /// column's width; `picture` wraps the figure in it.
 fn block<E: IntoElement>(
     id: SharedString,
-    drawn: Drawn,
+    drawn: &Drawn,
     picture: impl FnOnce(Div) -> E,
 ) -> AnyElement {
     let Size { width, height } = drawn.size;
@@ -180,7 +181,7 @@ fn block<E: IntoElement>(
                 div()
                     .w_full()
                     .aspect_ratio(width / height)
-                    .child(img(drawn.image).size_full()),
+                    .child(img(decoded::source(&drawn.image)).size_full()),
             )),
         )
         .into_any_element()
@@ -305,7 +306,7 @@ impl MarkdownPlugin for Diagrams {
             size: drawn.size,
             label: LABEL.into(),
         };
-        block(figure_id("diagram", node), drawn, |figure| {
+        block(figure_id("diagram", node), &drawn, |figure| {
             lightbox::opens("picture", drawing, SharedString::default(), figure)
         })
     }
@@ -501,7 +502,7 @@ impl MarkdownPlugin for DisplayMath {
         let theme = cx.theme();
         let ink = Ink::new(theme.foreground, theme.font_size * MATH_SCALE);
         match node.data::<Formula>().map(|formula| formula.draw(ink)) {
-            Some((drawn, _)) => block(figure_id("formula", node), drawn, |figure| {
+            Some((drawn, _)) => block(figure_id("formula", node), &drawn, |figure| {
                 figure.id("picture").test_support()
             }),
             None => div().into_any_element(),
@@ -546,7 +547,7 @@ impl MarkdownPlugin for InlineMath {
         let ink = Ink::new(context.text_style().color, context.font_size() * MATH_SCALE);
         let (drawn, baseline) = node.data::<Formula>()?.draw(ink);
         let Size { width, height } = drawn.size;
-        let image = img(drawn.image).w(width).h(height);
+        let image = img(decoded::source(&drawn.image)).w(width).h(height);
         Some(InlineElement::new(image).with_baseline(baseline))
     }
 }

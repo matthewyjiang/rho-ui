@@ -17,7 +17,7 @@ fn ready(ui: &mut Harness, id: &str) -> bool {
 }
 
 /// Where `daemon` listens.
-fn socket(daemon: &FakeDaemon) -> PathBuf {
+pub(super) fn socket(daemon: &FakeDaemon) -> PathBuf {
     let DaemonTarget::Socket(socket) = daemon.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -94,6 +94,17 @@ fn a_machine_out_of_reach_at_launch_connects_once_it_answers() {
     ui.wait_until("another try", |_, _, _| refusing.key_offers() > offers);
 }
 
+/// Makes `host` the ssh host of the machine `box`, open in the inspector.
+pub(super) fn type_host(ui: &mut Harness, host: &str) {
+    click_label(ui, "SSH host on box");
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.input(host, cx);
+        window.press("enter", cx);
+    });
+    ui.settle();
+}
+
 /// An ssh machine's host changes under the same ID: rho-ui reaches the
 /// new host, whose sessions are then the machine's. A host another machine
 /// has is refused, and the machine keeps its own.
@@ -124,15 +135,6 @@ fn an_ssh_machines_host_changes_under_the_same_id() {
             let settings = cx.global::<Settings>();
             settings.machine("box").map(RemoteMachine::host)
         })
-    };
-    let type_host = |ui: &mut Harness, host: &str| {
-        click_label(ui, "SSH host on box");
-        ui.act(|window, cx| {
-            window.press("secondary-a", cx);
-            window.input(host, cx);
-            window.press("enter", cx);
-        });
-        ui.settle();
     };
     type_host(&mut ui, "vps");
     ui.act(|window, _| assert!(is_visible(window, "machine-host-problem")));

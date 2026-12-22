@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use rho_protocol::{
     methods, ClientError, DaemonId, ErrorCode, LinkGrant, LinkGrantFolders, LinkState,
     LinkedMachine, MeshGrantSetParams, MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkParams,
-    MeshListParams, MeshListenParams, MeshRenameParams, MeshUnlinkParams, VouchRefusal,
+    MeshListParams, MeshListenParams, MeshListenResponse, MeshRenameParams, MeshUnlinkParams,
+    VouchRefusal,
 };
 
 pub use rho_protocol::{LinkPath, ListenRefusal};
@@ -277,13 +278,16 @@ impl MachineLink {
     }
 }
 
-/// A daemon's machines, as `rho/mesh/list` lists them: its links, whether
-/// it accepts devices they vouch for, and the machines it removed that
-/// linked machines have yet to unlink.
+/// A daemon's machines, as `rho/mesh/list` lists them: its links, where
+/// its own bridge is, whether it accepts devices they vouch for, and the
+/// machines it removed that linked machines have yet to unlink.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mesh {
     /// The machines it is linked with.
     pub links: Vec<MachineLink>,
+    /// Where others reach its bridge, as set up there, whether or not the
+    /// bridge runs now; `None` while none is set up.
+    pub url: Option<String>,
     /// Whether it accepts devices its linked machines vouch for (rho 3.19
     /// on); `None` from an older daemon.
     pub vouch_accepted: Option<bool>,
@@ -323,6 +327,7 @@ impl Daemon {
                 .into_iter()
                 .map(MachineLink::from_wire)
                 .collect(),
+            url: list.url,
             vouch_accepted: list.vouch_accepted,
             removals: list.removals,
         })
@@ -396,12 +401,22 @@ impl Daemon {
         Ok(renamed.this_machine.name)
     }
 
-    /// Turns this machine's bridge on, unless it listens already.
-    async fn listen(&self) -> Result<(), MeshError> {
-        self.client
+    /// Turns this machine's bridge on, unless it listens already: a
+    /// network listener that stays on across reboots, so ask a person
+    /// first. It listens where [`Mesh::url`] says it was set up, or else on
+    /// the machine's Tailscale or `NetBird` address, port 8766. Answers where
+    /// others reach it, and `notes` to show the person. Rho has no call to
+    /// turn it off: `rho daemon bridge remove` there does.
+    ///
+    /// # Errors
+    ///
+    /// [`MeshError::CannotListen`] when a person must enable something on
+    /// the machine first, else as [`MeshError`] says.
+    pub async fn listen(&self) -> Result<MeshListenResponse, MeshError> {
+        Ok(self
+            .client
             .request::<methods::MeshListen>(&MeshListenParams::default())
-            .await?;
-        Ok(())
+            .await?)
     }
 }
 

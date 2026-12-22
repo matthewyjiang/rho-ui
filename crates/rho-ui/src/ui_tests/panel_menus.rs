@@ -90,7 +90,15 @@ fn a_file_in_the_tree_has_its_links_menu() {
     click_menu_item(&mut ui, "Copy path");
     assert_eq!(copied(&mut ui), Some(slashed(&repo.join("app/notes.txt"))));
 
-    ui.click("files-entry-notes.txt");
+    // The tree's highlight starts at its first row, the folder.
+    tab_to(&mut ui, "files-tree");
+    ui.act(|window, cx| window.press("shift-f10", cx));
+    ui.frame();
+    ui.act(|window, cx| {
+        let items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+        assert!(items.is_empty(), "a folder has no menu");
+        window.press("down", cx);
+    });
     ui.act(|window, cx| window.press("shift-f10", cx));
     click_menu_item(&mut ui, "Copy relative path");
     assert_eq!(copied(&mut ui).as_deref(), Some("notes.txt"));

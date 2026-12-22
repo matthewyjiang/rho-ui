@@ -21,14 +21,14 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
-    setting::{SettingGroup, SettingItem, SettingPage},
+    setting::{SettingItem, SettingPage},
     v_flex, ActiveTheme as _, Selectable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, point, rems, size, AnyElement, App, AppContext as _, BorrowAppContext as _, ClickEvent,
-    Context, Div, Entity, Focusable as _, FontWeight, Global, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Stateful,
+    Context, Div, Entity, FontWeight, Global, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_widgets::graph::{GraphModel, GraphState};
@@ -486,7 +486,7 @@ impl SettingsView {
     /// The Machines page: one item, the toolbar above the view and the
     /// inspector, drawn by [`Self::machines_shell`] as Kit draws it. Its
     /// keywords keep it in a search for what the inspector holds.
-    pub(super) fn machines_page(cx: &mut Context<'_, Self>) -> SettingPage {
+    pub(super) fn machines_page(front: super::Front, cx: &mut Context<'_, Self>) -> SettingPage {
         let view = cx.entity().downgrade();
         let scope = view.clone();
         let shell = SettingItem::render(move |_, window, cx| {
@@ -516,7 +516,7 @@ impl SettingsView {
                         move |id, window, cx| {
                             let _ = target.update(cx, |this, cx| {
                                 this.inspect(Some(Inspected::Machine(id)), cx);
-                                window.focus(&this.panel.focus_handle(cx), cx);
+                                this.focus_view(window, cx);
                             });
                         },
                     );
@@ -568,9 +568,7 @@ impl SettingsView {
             })
             .group(
                 // Unboxed: the view and the inspector draw their own.
-                SettingGroup::new()
-                    .variant(GroupBoxVariant::Normal)
-                    .item(shell),
+                front.group().variant(GroupBoxVariant::Normal).item(shell),
             )
     }
 
@@ -589,7 +587,11 @@ impl SettingsView {
         // What the graph fills: the dialog, less the page's title, the
         // toolbar and the space around them, and beside the page list.
         let fill = rems(dialog.height / rem - AROUND_VIEW.0);
-        let across = rems(dialog.width / rem - BESIDE_VIEW.0);
+        let beside_view = match self.front(window) {
+            super::Front::Both => BESIDE_VIEW.0,
+            super::Front::List | super::Front::Page => PAGE_PADDING.0 * 2.,
+        };
+        let across = rems(dialog.width / rem - beside_view);
         let inspector = inspected
             .clone()
             .and_then(|inspected| self.inspector(inspected, &entity, cx));

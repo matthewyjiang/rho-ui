@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::Lightbox;
+use crate::decoded;
 
 /// How large a drawing is drawn, in the screen's pixels.
 struct Limits {
@@ -92,7 +93,7 @@ impl Lightbox {
         self.draw_again(&svg, shown, window, cx);
         match &self.sharp.picture {
             Some(picture) => Arc::clone(picture).into(),
-            None => svg.into(),
+            None => decoded::source(&svg),
         }
     }
 

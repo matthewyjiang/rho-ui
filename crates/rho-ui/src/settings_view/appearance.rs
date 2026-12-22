@@ -1,9 +1,12 @@
 //! The active theme rendered with the live UI and code fonts beside its controls.
 
 use gpui_kit::component::{
-    button::Button, h_flex, setting::SettingItem, v_flex, ActiveTheme as _, Icon, Sizable as _,
-    Size, ThemeMode,
+    button::Button,
+    h_flex,
+    setting::{RenderOptions, SettingItem},
+    v_flex, ActiveTheme as _, Icon, Sizable as _, Size, ThemeMode,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rems, App, Div, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _,
 };
@@ -13,6 +16,7 @@ use crate::design::space;
 use crate::{
     settings::{update, Appearance, Settings},
     themes::{default_name, Look, Themes},
+    window_fit::Room,
 };
 use gpui_kit::assets::IconName as Lucide;
 
@@ -21,7 +25,7 @@ use gpui_kit::assets::IconName as Lucide;
 pub(super) fn theme_item(cx: &App) -> SettingItem {
     let settings = cx.global::<Settings>();
     let themes = cx.global::<Themes>();
-    SettingItem::render(|options, window, cx| controls(options.size(), window, cx))
+    SettingItem::render(controls)
         .keywords([
             "theme",
             "mode",
@@ -53,7 +57,11 @@ pub(super) fn theme_item(cx: &App) -> SettingItem {
         )
 }
 
-fn controls(size: Size, window: &mut gpui_kit::Window, cx: &mut App) -> impl IntoElement {
+fn controls(
+    options: &RenderOptions,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let current = cx.global::<Settings>().appearance;
     let modes = crate::segmented::group(
         "appearance",
@@ -86,21 +94,35 @@ fn controls(size: Size, window: &mut gpui_kit::Window, cx: &mut App) -> impl Int
                     .small()
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(theme_button(mode, offered.name().clone(), size)),
-            )
+            .child(div().flex_1().min_w_0().child(theme_button(
+                mode,
+                offered.name().clone(),
+                options.size(),
+            )))
     };
+    let stacked = Room::of(window) == Room::Page;
     let choices = v_flex()
         .gap_3()
-        .w(rems(super::CONTROL_REMS))
+        .map(|this| {
+            if stacked {
+                this.w_full()
+            } else {
+                this.w(rems(super::CONTROL_REMS))
+            }
+        })
         .min_w_0()
         .child(modes)
         .child(control(ThemeMode::Light, Lucide::Sun))
         .child(control(ThemeMode::Dark, Lucide::Moon));
-    h_flex().w_full().gap_4().child(session(cx)).child(choices)
+    if stacked {
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(div().w_full().child(session(cx)))
+            .child(choices)
+    } else {
+        h_flex().w_full().gap_4().child(session(cx)).child(choices)
+    }
 }
 
 fn session(cx: &App) -> Div {

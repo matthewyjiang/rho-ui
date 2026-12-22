@@ -3,6 +3,8 @@
 //! - `web [--dev]`: the web build, in `target/web`: rho-ui built for
 //!   `wasm32-unknown-unknown`, its JS glue, the page, and the fonts it
 //!   loads. `rho-ui serve` built without one serves this.
+//! - `web --test`: the page the browser test opens (`tests/browser`), in
+//!   `target/web-test`; see [`observe_elements`].
 //! - `dist`: a release `rho-ui` with the web build in it, gzipped, for
 //!   `rho-ui serve` to serve from anywhere. On Windows, where there is no
 //!   `rho-ui serve`, just the release `rho-ui`.
@@ -35,13 +37,15 @@ use std::{
 
 mod test_timing;
 
-use anyhow::{bail, ensure, Context as _, Result};
+use anyhow::{ensure, Context as _, Result};
 use sha2::{Digest as _, Sha256};
 
 const USAGE: &str = "usage: cargo xtask TASK
 
   web [--dev]   build the web build into target/web (--dev: unoptimized,
                 quicker to build); `cargo run -p rho-ui -- serve` serves it
+  web --test    build the page the browser test opens into target/web-test
+                (tests/browser)
   dist          build target/release/rho-ui with the web build in it
                 (on Windows, which has no `rho-ui serve`, without)
   dist-web      build target/web-gz for embedding in a release
@@ -76,14 +80,21 @@ const MONO: &str = "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.
 enum Profile {
     Release,
     Dev,
+    /// For the browser test: CI's profile, and a page that says where its
+    /// elements are.
+    Test,
 }
 
 fn main() -> ExitCode {
+    if std::env::var_os(OBSERVE).is_some() {
+        return observe_elements();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ran = match args.as_slice() {
         ["web"] => web(Profile::Release),
         ["web", "--dev"] => web(Profile::Dev),
+        ["web", "--test"] => web(Profile::Test),
         ["dist"] => dist(),
         ["dist-web"] => dist_web(),
         ["clippy-web"] => clippy_web(),
@@ -189,31 +200,118 @@ fn run(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// Builds the web build into `target/web`.
-fn web(profile: Profile) -> Result<()> {
-    let mut build = wasm_cargo("build", &["-p", "rho-ui"])?;
-    match profile {
-        Profile::Release => {
-            build.arg("--release");
-        }
-        // Ghostty's Zig, built for Debug, logs through a JS import the
-        // page doesn't have; its other modes log nothing. ReleaseSafe
-        // keeps its checks.
-        Profile::Dev => {
-            build.env("LIBGHOSTTY_VT_SYS_OPTIMIZE", "ReleaseSafe");
+/// Set for the `rustc` calls of `web --test`, which run through this
+/// program ([`observe_elements`]).
+const OBSERVE: &str = "RHO_UI_XTASK_OBSERVE";
+
+/// Runs `rustc` as cargo's `RUSTC_WRAPPER`, turning on `test-support` in
+/// Kit's own crates alone. With it, Kit's controls and every
+/// `.test_support()` element record where they are drawn, as the headless
+/// UI tests read them, and the page tells the browser test
+/// (`crates/rho-ui/src/web/seen.rs`).
+///
+/// Asking cargo for the feature would turn it on in GPUI too, whose
+/// `proptest` doesn't build for a browser, and the page would run on
+/// another GPUI than the one that ships. Of what the feature brings, Kit's
+/// crates need only `image`, which GPUI has built by then.
+fn observe_elements() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let rustc = args.next().expect("cargo names rustc first");
+    let args: Vec<_> = args.collect();
+    let mut command = Command::new(rustc);
+    command.args(&args);
+    let builds = |name| args.windows(2).any(|pair| pair == ["--crate-name", name]);
+    if builds("gpui_base") || builds("gpui_component") {
+        command.args(["--cfg", "feature=\"test-support\""]);
+    }
+    if builds("gpui_base") {
+        match built_image(&args) {
+            Ok(image) => {
+                command.arg("--extern");
+                command.arg(format!("image={}", image.display()));
+            }
+            Err(error) => {
+                eprintln!("xtask: {error:#}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("xtask: couldn't run {command:?}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The `image` crate among the dependencies that the rustc call `args`
+/// searches: the newest, as an older build's may lie beside it.
+fn built_image(args: &[std::ffi::OsString]) -> Result<PathBuf> {
+    let dirs = args
+        .iter()
+        .filter_map(|arg| arg.to_str()?.strip_prefix("dependency="));
+    let mut newest = None;
+    for dir in dirs {
+        // Cargo also names folders it made nothing in.
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("libimage-") && name.ends_with(".rmeta") {
+                newest = newest.max(Some((entry.metadata()?.modified()?, entry.path())));
+            }
+        }
+    }
+    let (_, path) = newest
+        .context("gpui-base's `test-support` needs the `image` crate, which GPUI hadn't built")?;
+    Ok(path)
+}
+
+/// Builds the web build into `target/web`, or `target/web-test` for the
+/// browser test.
+fn web(profile: Profile) -> Result<()> {
+    let mut build = wasm_cargo("build", &["-p", "rho-ui"])?;
+    // Ghostty's Zig, built for Debug, logs through a JS import the page
+    // doesn't have; its other modes log nothing. ReleaseSafe keeps its
+    // checks.
+    let checked = |build: &mut Command| {
+        build.env("LIBGHOSTTY_VT_SYS_OPTIMIZE", "ReleaseSafe");
+    };
+    let (target, profile_dir, out) = match profile {
+        Profile::Release => {
+            build.arg("--release");
+            (wasm_target_dir(), "release", "target/web")
+        }
+        Profile::Dev => {
+            checked(&mut build);
+            (wasm_target_dir(), "debug", "target/web")
+        }
+        Profile::Test => {
+            checked(&mut build);
+            // Apart from the other web builds: cargo doesn't know that
+            // this one's Kit differs.
+            let target = target_dir().join("wasm-test");
+            build
+                .args(["--profile", "ci", "--features", "browser-test"])
+                .env("CARGO_TARGET_DIR", &target)
+                .env("CARGO_BUILD_BUILD_DIR", &target)
+                .env("RUSTC_WRAPPER", std::env::current_exe()?)
+                .env(OBSERVE, "1");
+            (target, "ci", "target/web-test")
+        }
+    };
     run(&mut build)?;
 
-    let out = root().join("target/web");
+    let out = root().join(out);
     if out.exists() {
         fs::remove_dir_all(&out).with_context(|| format!("couldn't clear {}", out.display()))?;
     }
-    let profile_dir = match profile {
-        Profile::Release => "release",
-        Profile::Dev => "debug",
-    };
-    let wasm = wasm_target_dir()
+    let wasm = target
         .join(WASM_TARGET)
         .join(profile_dir)
         .join("rho-ui.wasm");
@@ -232,8 +330,12 @@ fn web(profile: Profile) -> Result<()> {
         .with_context(|| format!("wasm-bindgen couldn't make glue for {}", wasm.display()))?;
     fs::write(out.join("index.html"), page()?).context("couldn't write the page")?;
     fonts(&out.join("fonts"))?;
+    let web = match profile {
+        Profile::Release | Profile::Dev => "",
+        Profile::Test => " --web target/web-test",
+    };
     println!(
-        "built {}; serve it with `cargo run -p rho-ui -- serve`",
+        "built {}; serve it with `cargo run -p rho-ui -- serve{web}`",
         out.display()
     );
     Ok(())
@@ -271,21 +373,23 @@ fn fonts(dir: &Path) -> Result<()> {
     for (base, pinned) in FONTS {
         let (sum, name) = pinned.split_once(' ').expect("each font is `HASH NAME`");
         let file = cache.join(name);
-        if !file.is_file() {
+        // A pin may have changed since the file was kept.
+        if !fs::read(&file).is_ok_and(|kept| sha256(&kept) == sum) {
             run(Command::new("curl")
-                .args(["-sSLf", "-o"])
+                .args(["-sSLf", "--retry", "5", "--retry-all-errors", "-o"])
                 .arg(&file)
                 .arg(format!("{base}/{name}")))?;
         }
         let bytes = fs::read(&file)?;
-        let got = format!("{:x}", Sha256::digest(&bytes));
-        if got != sum {
-            fs::remove_file(&file)?;
-            bail!("{name} has SHA-256 {got}, not the pinned {sum}");
-        }
+        let got = sha256(&bytes);
+        ensure!(got == sum, "{name} has SHA-256 {got}, not the pinned {sum}");
         fs::write(dir.join(name), bytes)?;
     }
     Ok(())
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Release builds on Linux and macOS embed the same files.
