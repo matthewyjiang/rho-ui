@@ -228,13 +228,7 @@ impl InputCard {
         let body = match request.form() {
             Form::Choices { choices, text } => {
                 let text = text.as_ref().map(|text| {
-                    let state = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder(text.hint)
-                            .autocorrect(true)
-                            .autocapitalize(Autocapitalize::Sentences)
-                            .input_action(TextInputAction::Send)
-                    });
+                    let state = cx.new(|cx| own_text(text.hint, window, cx));
                     subscriptions.push(cx.subscribe_in(
                         &state,
                         window,
@@ -989,6 +983,19 @@ impl InputCard {
 fn folder(request: &InputRequest, home: Option<&Path>) -> Option<SharedString> {
     let folder = request.subject()?.folder.as_deref()?;
     Some(tilde(folder, home).into())
+}
+
+/// The box for the user's own words in place of a choice, which Enter sends.
+fn own_text(
+    hint: &'static str,
+    window: &mut Window,
+    cx: &mut Context<'_, InputState>,
+) -> InputState {
+    InputState::new(window, cx)
+        .placeholder(hint)
+        .autocorrect(true)
+        .autocapitalize(Autocapitalize::Sentences)
+        .input_action(TextInputAction::Send)
 }
 
 /// The Markdown the user reads to answer `request`: why the agent asks, or

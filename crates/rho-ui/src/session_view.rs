@@ -1369,6 +1369,10 @@ impl SessionView {
         self.focus_handle.clone()
     }
 
+    pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.composer.focus_handle(cx)
+    }
+
     /// Where the keyboard goes when the session is shown, or what had it is
     /// done: its composer, unless that is no place for it
     /// ([`keys::field_or_view`]), or for a subagent's that takes no messages,
@@ -4033,11 +4037,6 @@ impl SessionView {
     /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()
-    }
-
-    /// The composer's focus, for UI tests.
-    pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
     }
 
     /// The session state behind this view, for UI tests.
