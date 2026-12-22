@@ -1284,6 +1284,8 @@ impl SidebarView {
                         cx.stop_propagation();
                     }
                 }))
+                // As heavy as the title it stands in for.
+                .font_medium()
                 .child(Input::new(&renaming.input).xsmall())
                 .into_any_element(),
         )
@@ -2627,16 +2629,12 @@ struct RowState {
     hovered: bool,
 }
 
-/// Lights a row as `state` says.
+/// Lights a row as `state` says, by its background alone: brighter text
+/// would read as bolder.
 fn lit<E: Styled>(row: E, state: RowState, theme: &Theme) -> E {
-    let row = match row_bg(state, theme) {
+    match row_bg(state, theme) {
         Some(bg) => row.bg(bg),
         None => row,
-    };
-    if state.active {
-        row.text_color(theme.sidebar_accent_foreground)
-    } else {
-        row
     }
 }
 

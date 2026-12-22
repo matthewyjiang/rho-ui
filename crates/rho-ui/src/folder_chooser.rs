@@ -740,7 +740,6 @@ impl FolderChooser {
                 &name,
                 narrowest,
             )
-            .font_weight(FontWeight::MEDIUM)
         }));
         if !items.is_empty() {
             // Kit's Breadcrumb ids its items by index: an id of their own
@@ -841,10 +840,7 @@ impl FolderChooser {
                 let theme = cx.theme();
                 let whole = SharedString::from(self.shown(path));
                 row_item(SharedString::from(id.clone()), cx)
-                    .when(here, |item| {
-                        item.bg(theme.secondary_active)
-                            .font_weight(FontWeight::MEDIUM)
-                    })
+                    .when(here, |item| item.bg(theme.secondary_active))
                     // Read out with its path, which tells two of a name
                     // apart as the tooltip does.
                     .accessibility_label(if *label == *whole {
