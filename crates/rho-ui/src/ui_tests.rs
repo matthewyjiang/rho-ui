@@ -237,21 +237,12 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// `/bin/sh` as dash runs it, whatever shell it is: prompting `$ `, where
 /// bash, as on Arch and macOS, prompts `sh-5.3$ `, and without line editing, so the
-/// terminal echoes a control key such as Ctrl+B as `^B`. Kept
-/// in `target/`, beside the screenshots, as a static is never dropped to
-/// clean up a temporary folder.
+/// terminal echoes a control key such as Ctrl+B as `^B`. A file in the
+/// repository, not one each run writes: a shell another test process starts
+/// while it is written reads an empty script and exits, closing its pane.
 #[cfg(unix)]
-static TEST_SHELL: LazyLock<PathBuf> = LazyLock::new(|| {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-shell");
-    std::fs::create_dir_all(&dir).expect("make the test shell's folder");
-    let path = dir.join("sh");
-    let script = "#!/bin/sh\n\
-        export PS1='$ '\n\
-        if [ -n \"$BASH_VERSION\" ]; then exec /bin/sh --noediting; fi\n\
-        exec /bin/sh\n";
-    write_program(&path, script);
-    path
-});
+static TEST_SHELL: LazyLock<PathBuf> =
+    LazyLock::new(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sh"));
 
 /// `cmd.exe`, the shell a Windows terminal runs; the tests that script a
 /// shell's output speak POSIX `sh` and are ignored there.

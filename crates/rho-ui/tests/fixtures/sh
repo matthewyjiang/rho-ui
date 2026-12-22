@@ -1,0 +1,5 @@
+#!/bin/sh
+# The shell the UI tests' terminals run (`TEST_SHELL` in `ui_tests.rs`).
+export PS1='$ '
+if [ -n "$BASH_VERSION" ]; then exec /bin/sh --noediting; fi
+exec /bin/sh
