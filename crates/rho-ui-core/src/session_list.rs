@@ -1570,21 +1570,13 @@ impl SessionList {
                 || item.client.is_some_and(matches))
     }
 
-    /// Sessions on the active shelf the filter shows, including children:
-    /// what they watch ranks their family. `named` is [`Self::rebuild`]'s.
-    pub fn on_active_shelf<'a>(
-        &self,
-        named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
-    ) -> Vec<SessionKey> {
+    /// Sessions on the active shelf, including children, whether or not the
+    /// filter shows them: what they watch ranks their family, and says when
+    /// its main session's work is finished ([`Row::audience`]).
+    pub fn on_active_shelf(&self) -> Vec<SessionKey> {
         self.rows()
-            .filter(|row| {
-                let named = named(row.kind, Some(row.workspace), &row.added);
-                let roots = named.iter().map(|&(_, root)| root);
-                // A subagent links no pull request of its own.
-                row.shelf == Shelf::Active
-                    && !row.is_delegated()
-                    && self.filter.shows(&row.id.machine, roots)
-            })
+            // A subagent links no pull request of its own.
+            .filter(|row| row.shelf == Shelf::Active && !row.is_delegated())
             .map(|row| row.id.clone())
             .collect()
     }

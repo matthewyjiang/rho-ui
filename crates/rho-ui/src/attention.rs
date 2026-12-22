@@ -135,7 +135,8 @@ pub(crate) struct News {
 /// Whose turn a [`News`] is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Turn {
-    /// One a person is behind: its end is news though another turn follows.
+    /// One a person is behind, which left no work running: its end is news
+    /// though another turn follows.
     Persons,
     /// Any other: the next one makes its end old.
     Other,
@@ -164,6 +165,9 @@ pub(crate) struct Watch {
 #[derive(Clone, Copy, Debug)]
 struct Known {
     look: Look,
+    /// The last turn's end that left work of the session's own running, by
+    /// when it was: the turn that gives its result is the one to hear of.
+    left_work: Option<u64>,
     /// The last turn's end that called, or was another's to hear of, by
     /// when it was: it doesn't call again, as when what is under a main
     /// session starts and stops, or a session loses its starter.
@@ -171,13 +175,29 @@ struct Known {
 }
 
 impl Known {
+    /// Takes `look`, after `before` if it was listed.
     fn new(look: Look, before: Option<&Self>) -> Self {
         Self {
             look,
-            dealt_with: look
-                .end_dealt_with()
-                .or_else(|| before.and_then(|before| before.dealt_with)),
+            left_work: (look.background)
+                .then_some(look.turn.seen.turn_ended_at_ms)
+                .flatten()
+                .or_else(|| before.and_then(|before| before.left_work)),
+            dealt_with: before.and_then(|before| before.dealt_with),
         }
+    }
+
+    /// Notes that the end its row says, if any, is dealt with.
+    fn dealt(self) -> Self {
+        Self {
+            dealt_with: self.look.end_dealt_with().or(self.dealt_with),
+            ..self
+        }
+    }
+
+    /// Whether the turn's end `look` says left work running.
+    fn left_work(&self, look: Look) -> bool {
+        self.left_work.is_some() && self.left_work == look.turn.seen.turn_ended_at_ms
     }
 
     /// Whether a person waits on its turn, which runs, or ended and no row
@@ -188,7 +208,7 @@ impl Known {
         let untold = seen.ended_unseen() && seen.turn_ended_at_ms != self.dealt_with;
         self.look.turn.is_persons()
             && !self.look.background
-            && (seen.turn_ended_at_ms.is_none() || untold)
+            && (seen.turn_ended_at_ms.is_none() || untold && !self.left_work(self.look))
     }
 }
 
@@ -210,14 +230,12 @@ impl Watch {
             {
                 calls.push((id.clone(), news));
             }
+            let known = Known::new(look, before);
+            // What a lost connection leaves of its rows deals with nothing.
             let known = if self.primed.contains(&id.machine) {
-                Known::new(look, before)
+                known.dealt()
             } else {
-                // What a lost connection leaves of its rows deals with nothing.
-                Known {
-                    look,
-                    dealt_with: before.and_then(|before| before.dealt_with),
-                }
+                known
             };
             next.insert(id.clone(), known);
         }
@@ -239,7 +257,8 @@ impl Watch {
             None => false,
         };
         if let Some(call) = wants.filter(|_| started) {
-            let persons = look.turn.is_persons();
+            let persons =
+                look.turn.is_persons() && !before.is_some_and(|before| before.left_work(look));
             let turn = if persons && call != Call::NeedsYou {
                 Turn::Persons
             } else {
@@ -282,7 +301,7 @@ impl Watch {
     ) {
         for (id, look) in now {
             if id.machine == *machine {
-                let known = Known::new(look, self.last.get(id));
+                let known = Known::new(look, self.last.get(id)).dealt();
                 self.last.insert(id.clone(), known);
             }
         }
@@ -546,6 +565,13 @@ mod tests {
     fn a_turns_end_calls_once_it_is_news_to_the_user() {
         use Audience::{Person, PersonLater, Starter};
         let by = PromptedBy::Agent;
+        // The person's turn ended, and an open session's row says the next
+        // before the jobs do.
+        let next_begins = look(None, Some(PromptedBy::Person), Some(1), Person);
+        let left_work = Look {
+            background: true,
+            ..next_begins
+        };
         let cases: &[Case<'_>] = &[
             (
                 "Done once its agents rest, and not again as they work and rest",
@@ -584,15 +610,23 @@ mod tests {
                 "an open session works on the next turn before the jobs say so",
                 &[
                     &[("local", "a", works(PromptedBy::Person))],
-                    &[(
-                        "local",
-                        "a",
-                        look(None, Some(PromptedBy::Person), Some(1), Person),
-                    )],
+                    &[("local", "a", next_begins)],
                     &[("local", "a", works(PromptedBy::Unknown))],
                 ],
                 0,
                 &[&[], &[], &["a Done"]],
+            ),
+            (
+                "a turn that left work running, then the one that gives its result",
+                &[
+                    &[("local", "a", works(PromptedBy::Person))],
+                    &[("local", "a", left_work)],
+                    &[("local", "a", next_begins)],
+                    &[("local", "a", works(PromptedBy::Rho))],
+                    &[("local", "a", done(PromptedBy::Person, 2, Person))],
+                ],
+                0,
+                &[&[], &[], &[], &[], &["a Done"]],
             ),
             (
                 "a report's turn starts after the person's ended",
@@ -622,6 +656,30 @@ mod tests {
         assert_eq!(calls(&mut watch, ended(Audience::PersonLater)), 0);
         watch.not_told(&id);
         assert_eq!(calls(&mut watch, ended(Audience::Person)), 1);
+    }
+
+    /// The end of a person's turn is news though another turn follows, unless
+    /// it left work running, whose result that turn gives.
+    #[test]
+    fn a_persons_end_outlasts_the_next_turn_unless_it_left_work() {
+        let id = key("local", "a");
+        let ended = done(PromptedBy::Person, 1, Audience::Person);
+        for left_work in [false, true] {
+            let mut watch = Watch::default();
+            watch.prime(&id.machine, []);
+            let ends = Look {
+                says: None,
+                background: left_work,
+                ..ended
+            };
+            assert!(watch.update([(&id, ends)]).is_empty());
+            let calls = watch.update([(&id, ended)]);
+            let [(_, news)] = calls.as_slice() else {
+                panic!("one call: {calls:?}");
+            };
+            let stands = news.stands(works(PromptedBy::Rho));
+            assert_eq!(stands, !left_work, "left work: {left_work}");
+        }
     }
 
     /// A burst is one notification: it opens the first session that needs
