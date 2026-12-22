@@ -440,7 +440,7 @@ impl HostService for Fake {
         status
     }
 
-    async fn runtime_login(
+    async fn login_runtime(
         &self,
         _: Caller,
         params: rho_protocol::RuntimeLoginParams,
