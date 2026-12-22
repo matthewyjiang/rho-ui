@@ -27,6 +27,7 @@ use rho_ui_core::{BridgeAddress, LocalNetwork};
 use crate::{
     attention::Call,
     forge::{CliPaths, ForgeCli},
+    keys::mac_keys,
     machine_icon::MachineIcon,
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
     themes,
@@ -235,6 +236,44 @@ impl SmoothScroll {
     }
 }
 
+/// Which Enter sends the composer's message ([`crate::composer`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SendKey {
+    /// Enter sends, and Shift+Enter or Alt+Enter starts a line.
+    #[default]
+    Enter,
+    /// Cmd+Enter or Ctrl+Enter, by the computer ([`mac_keys`]), sends, and
+    /// Enter starts a line.
+    ModEnter,
+}
+
+impl SendKey {
+    pub(crate) const CHOICES: [SendKey; 2] = [SendKey::Enter, SendKey::ModEnter];
+
+    /// What the settings file calls it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            SendKey::Enter => "enter",
+            SendKey::ModEnter => "mod_enter",
+        }
+    }
+
+    /// Its keys, as the computer the keyboard is on names them.
+    pub(crate) fn label(self, cx: &App) -> &'static str {
+        match self {
+            SendKey::Enter => "Enter",
+            SendKey::ModEnter if mac_keys(cx) => "⌘Enter",
+            SendKey::ModEnter => "Ctrl+Enter",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::CHOICES
+            .into_iter()
+            .find(|choice| choice.name() == name)
+    }
+}
+
 /// Which sessions send a desktop notification while rho-ui is in the
 /// background ([`crate::attention`]). The window's title counts them all
 /// whatever this says.
@@ -329,6 +368,7 @@ pub(crate) struct Settings {
     pub(crate) dark_theme: SharedString,
     pub(crate) ui_scale: UiScale,
     pub(crate) smooth_scroll: SmoothScroll,
+    pub(crate) send_key: SendKey,
     pub(crate) notifications: Notifications,
     pub(crate) ui_font: SharedString,
     pub(crate) code_font: SharedString,
@@ -383,6 +423,7 @@ impl Default for Settings {
             streaming: Streaming::default(),
             temporary_streaming: None,
             smooth_scroll: SmoothScroll::default(),
+            send_key: SendKey::default(),
             notifications: Notifications::default(),
             ui_font: DEFAULT_UI_FONT.into(),
             code_font: DEFAULT_CODE_FONT.into(),
@@ -612,6 +653,7 @@ impl Settings {
         line("dark_theme", &self.dark_theme);
         line("ui_scale", &self.ui_scale.percent());
         line("smooth_scroll", &self.smooth_scroll.name());
+        line("send_key", &self.send_key.name());
         line("output_streaming", &self.streaming.name());
         line("notifications", &self.notifications.name());
         line("ui_font", &self.ui_font);
@@ -828,6 +870,11 @@ fn parse(text: &str) -> Settings {
                     settings.smooth_scroll = smooth_scroll;
                 }
             }
+            "send_key" => {
+                if let Some(send_key) = SendKey::from_name(value) {
+                    settings.send_key = send_key;
+                }
+            }
             "notifications" => {
                 if let Some(notifications) = Notifications::from_name(value) {
                     settings.notifications = notifications;
@@ -988,6 +1035,7 @@ mod tests {
         let mut settings = Settings {
             light_theme: "Ayu Light".into(),
             smooth_scroll: SmoothScroll::On,
+            send_key: SendKey::ModEnter,
             notifications: Notifications::NeedsYou,
             warn_other_builds: false,
             local_label: "laptop".into(),
@@ -1029,6 +1077,7 @@ mod tests {
         assert_eq!(read.machines, settings.machines);
         assert_eq!(read.light_theme, "Ayu Light");
         assert_eq!(read.smooth_scroll, SmoothScroll::On);
+        assert_eq!(read.send_key, SendKey::ModEnter);
         assert_eq!(read.notifications, Notifications::NeedsYou);
         assert!(!read.warn_other_builds);
         assert_eq!(read.local_label, "laptop");

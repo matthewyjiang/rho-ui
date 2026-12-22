@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::DateTime;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use rho_ui_core::{
-    sync::{self, Diff, Failure, GroupKind, Pass, Plan, RevertReview, RowKey, Snapshot, Written},
+    sync::{
+        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, RevertReview, RowKey, Snapshot,
+        Written,
+    },
     AgentSettingsChanged, Daemon, SyncId,
 };
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +93,9 @@ pub(crate) enum Ran {
         failed: Vec<Failure>,
         /// The landed rows that apply once the target's rho restarts.
         restart: Vec<String>,
+        /// The stored secrets the landed MCP servers read that didn't come
+        /// with them.
+        left: Vec<LeftSecrets>,
         /// The target changed since it was read, so the run stopped there:
         /// what landed before stays, and nothing after it was written.
         stale: bool,
@@ -119,6 +125,7 @@ impl Outcome {
             landed,
             failed,
             restart,
+            left,
             ..
         } = &mut self.ran
         else {
@@ -127,6 +134,7 @@ impl Outcome {
         self.owns |= written.wrote();
         *landed += written.whole().count();
         restart.extend(restarts(&written));
+        left.extend(left_secrets(&written));
         let Some(at) = failed.iter().position(|f| f.item.key() == key) else {
             return;
         };
@@ -147,6 +155,15 @@ fn restarts(written: &Written) -> Vec<String> {
         .whole()
         .filter(|item| item.needs_restart())
         .map(|item| item.label().to_owned())
+        .collect()
+}
+
+/// The stored secrets that didn't come with the rows of `written` that
+/// landed whole.
+fn left_secrets(written: &Written) -> Vec<LeftSecrets> {
+    written
+        .whole()
+        .filter_map(|item| item.left_secrets().cloned())
         .collect()
 }
 
@@ -194,10 +211,12 @@ enum Checks {
     /// outcome.
     AfterRun,
     /// After a run stopped as stale: the user's checks of the rows still
-    /// listed, `checked` of those it `listed`; a new row starts as it
-    /// would.
+    /// listed, `checked` of those it `listed`, `started` checked; a new row
+    /// starts as it would, and so does one that no longer starts checked,
+    /// as when it would now send a secret somewhere else.
     Kept {
         listed: BTreeSet<RowKey>,
+        started: BTreeSet<RowKey>,
         checked: BTreeSet<RowKey>,
     },
 }
@@ -458,17 +477,8 @@ impl SettingsSync {
         cx.notify();
         let pair = (self.from.clone(), to);
         self.read_task = cx.spawn(async move |this, cx| {
-            let (from, to) = futures::join!(
-                sync::read(source_label, &source),
-                sync::read(target_label, &target)
-            );
-            let compared = match (from, to) {
-                (Ok(from), Ok(to)) => {
-                    let secrets = sync::compare(&source, &from, &target, &to).await;
-                    Ok(sync::diff(&from, &to, &secrets))
-                }
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
+            let from = (source_label.as_str(), &source);
+            let compared = sync::differences(from, (&target_label, &target)).await;
             let _ = this.update(cx, |this, cx| {
                 // The user picked another pair since.
                 if (this.from.clone(), this.to.clone()) != (pair.0, Some(pair.1)) {
@@ -479,12 +489,18 @@ impl SettingsSync {
                         let checked = match checks {
                             Checks::Fresh => diff.initially_checked(),
                             Checks::AfterRun => BTreeSet::new(),
-                            Checks::Kept { listed, checked } => {
+                            Checks::Kept {
+                                listed,
+                                started,
+                                checked,
+                            } => {
                                 let fresh = diff.initially_checked();
                                 diff.rows()
                                     .map(|row| &row.key)
                                     .filter(|key| {
-                                        if listed.contains(*key) {
+                                        let withdrawn =
+                                            started.contains(*key) && !fresh.contains(*key);
+                                        if listed.contains(*key) && !withdrawn {
                                             checked.contains(*key)
                                         } else {
                                             fresh.contains(*key)
@@ -549,7 +565,7 @@ impl SettingsSync {
             return;
         };
         let pass = match SyncSnapshots::get(&to, cx) {
-            Some(kept) if kept.stopped => Pass::More,
+            Some(kept) if kept.is_unfinished() => Pass::More,
             _ => Pass::Sync,
         };
         self.run(pass, to, Job::Plan(plan), cx);
@@ -631,6 +647,7 @@ impl SettingsSync {
         match &self.compare {
             Compare::Ready { diff, checked } => Checks::Kept {
                 listed: diff.rows().map(|row| row.key.clone()).collect(),
+                started: diff.initially_checked(),
                 checked: checked.clone(),
             },
             Compare::Idle | Compare::Reading | Compare::Failed(_) => Checks::Fresh,
@@ -672,6 +689,7 @@ impl SettingsSync {
                 landed: written.whole().count(),
                 total,
                 restart: restarts(&written),
+                left: left_secrets(&written),
                 stale: written.stale,
                 failed: written.failed,
             };

@@ -73,7 +73,7 @@ fn a_change_undoes_nothing_another_app_saved() {
     let path = dir.path().join("settings");
     std::fs::write(&path, "ui_scale = 100\nappearance = dark\n").expect("a settings file");
     let mut ui = open_on_file("settings-shared", &path);
-    let elsewhere = "ui_scale = 100\nappearance = light\nfrom_later = yes\nmachine.box.ssh = box\n";
+    let elsewhere = "ui_scale = 100\nappearance = light\nsend_key = mod_enter\nfrom_later = yes\nmachine.box.ssh = box\n";
     std::fs::write(&path, elsewhere).expect("another app's change");
     let blocked = path.with_extension("tmp");
     std::fs::create_dir(&blocked).expect("a folder in the way");
@@ -99,7 +99,8 @@ fn settings_changed_by_another_app_show() {
     let path = dir.path().join("settings");
     std::fs::write(&path, "ui_scale = 100\n").expect("a settings file");
     let mut ui = open_on_file("settings-taken-over", &path);
-    let elsewhere = "ui_scale = 110\nmachine.box.label = Box\nmachine.box.ssh = box\n";
+    let elsewhere =
+        "ui_scale = 110\nsend_key = mod_enter\nmachine.box.label = Box\nmachine.box.ssh = box\n";
     let streaming = ui.cx.update(|cx| {
         let mut settings = cx.global::<Settings>().clone();
         let streaming = settings.cycle_streaming();
@@ -108,6 +109,7 @@ fn settings_changed_by_another_app_show() {
         Settings::take_over(elsewhere.to_owned(), cx);
         let settings = cx.global::<Settings>();
         assert_eq!(settings.ui_scale.percent(), 110);
+        assert_eq!(settings.send_key, SendKey::ModEnter);
         assert_eq!(settings.machines.len(), 1);
         streaming
     });
