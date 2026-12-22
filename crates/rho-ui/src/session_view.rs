@@ -71,7 +71,7 @@ mod unsent;
 mod uploads;
 mod waiting;
 
-use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use web_time::Instant;
 
@@ -84,6 +84,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
     input::{InputEvent, Search, TextareaState},
+    menu::PopupMenu,
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
@@ -1384,7 +1385,8 @@ impl SessionView {
         self.takes_messages() && self.composer_mode().takes_input()
     }
 
-    fn is_busy(&self) -> bool {
+    /// Whether a turn runs, or a prompt is on its way to start one.
+    pub(crate) fn is_busy(&self) -> bool {
         self.outgoing.is_some() || self.session.state().is_busy()
     }
 
@@ -3019,15 +3021,37 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let (entries, on_pick) = self.link_entries(link, cx);
+        self.link_menu
+            .update(cx, |menu, cx| menu.show(entries, at, on_pick, window, cx));
+    }
+
+    /// What `link`'s menu offers, and what does what is picked.
+    fn link_entries(
+        &self,
+        link: &MenuLink,
+        cx: &Context<'_, Self>,
+    ) -> (Vec<link_menu::Entry>, link_menu::PickHandler) {
         let mut here = self.link_here(cx);
         here.browser &= !self.awaiting_join();
-        let entries = link_menu::entries(link, here);
         let view = cx.entity().downgrade();
         let on_pick: link_menu::PickHandler = Rc::new(move |pick, window, cx| {
             let _ = view.update(cx, |this, cx| this.pick(pick, window, cx));
         });
-        self.link_menu
-            .update(cx, |menu, cx| menu.show(entries, at, on_pick, window, cx));
+        (link_menu::entries(link, here), on_pick)
+    }
+
+    /// `menu` with what a link to the file at `path` in `folder` offers.
+    pub(crate) fn file_menu(
+        &self,
+        folder: &Path,
+        path: &str,
+        menu: PopupMenu,
+        cx: &Context<'_, Self>,
+    ) -> PopupMenu {
+        let file = self.transcript.links().read(cx).file_in(folder, path);
+        let (entries, on_pick) = self.link_entries(&MenuLink::File(file), cx);
+        link_menu::fill(menu, entries, &on_pick)
     }
 
     /// Does what a link's click, or its menu, picked.

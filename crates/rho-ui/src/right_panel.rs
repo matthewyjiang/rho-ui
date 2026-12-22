@@ -48,6 +48,7 @@ mod follow;
 mod history;
 mod hooks;
 mod links;
+mod owner;
 mod pull_request;
 mod report_read;
 mod tab_mark;
@@ -75,8 +76,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity,
     FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{BrowserState, Capability, Daemon, Kind, PullRequestId, SessionId};
 
@@ -95,6 +95,7 @@ use self::history::HistorySurface;
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
 use self::links::TabLinks;
+use self::owner::Owner;
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
@@ -1214,12 +1215,13 @@ impl RightPanel {
     ) -> Tab {
         let workspaces = self.workspaces.clone();
         let place = place.clone();
+        let owner = Owner::new(cx.weak_entity(), session.clone());
         match key.surface {
             Surface::Background => Tab::Background,
-            Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, cx))),
+            Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, owner, cx))),
             Surface::Files => {
                 let links = TabLinks::new(cx.weak_entity(), session.clone());
-                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, cx)))
+                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, owner, cx)))
             }
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
@@ -1266,7 +1268,7 @@ impl RightPanel {
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Context => {
-                let context = cx.new(|_| ContextSurface::new(place.machine.clone()));
+                let context = cx.new(|_| ContextSurface::new(place.machine.clone(), owner));
                 if let Some(set) = self.sets.get(session) {
                     read_context(&set.view, &context, cx);
                 }
@@ -1537,9 +1539,6 @@ impl RightPanel {
             Step::Previous => (at + count - 1) % count,
         };
         let key = terminals[next];
-        if let Some(index) = set.position(key) {
-            set.scroll.scroll_to_item(index);
-        }
         self.show(key, cx);
         self.focus_terminal(key, window, cx);
     }
@@ -1883,7 +1882,6 @@ impl RightPanel {
                     .and_then(|(_, refused)| refused.clone())
             })
             .flatten();
-        let scroll = set.map_or_else(ScrollHandle::new, |set| set.scroll.clone());
         h_flex()
             .flex_shrink_0()
             .h(rems(TOP_ROW_REMS))
@@ -1897,16 +1895,7 @@ impl RightPanel {
                     .min_w_0()
                     .h_full()
                     .gap_1()
-                    .child(
-                        h_flex()
-                            .id("panel-tabs")
-                            .relative()
-                            .min_w_0()
-                            .overflow_x_scroll()
-                            .track_scroll(&scroll)
-                            .gap_1()
-                            .children(tabs),
-                    )
+                    .children(set.map(|set| set.scroller(tabs, cx)))
                     // A surface shows, so the list doesn't, and there is
                     // a surface to open.
                     .children(offers_more.then(|| {

@@ -9,7 +9,8 @@
 //! on this machine ([`act`]). [`LinkMenu`] shows the menu at the
 //! pointer: a file link draws itself, but Kit's `TextView` draws a web link
 //! and only tells of its right click, so no element can carry Kit's
-//! `ContextMenuExt`.
+//! `ContextMenuExt`. The right panel's files are elements of their own,
+//! whose menus take the same entries ([`fill`]).
 
 pub(crate) mod copy;
 
@@ -336,6 +337,21 @@ pub(crate) fn on_url_click(
     }
 }
 
+/// `menu` with `entries` added, handing what is picked to `on_pick`.
+pub(crate) fn fill(menu: PopupMenu, entries: Vec<Entry>, on_pick: &PickHandler) -> PopupMenu {
+    entries.into_iter().fold(menu, |menu, entry| match entry {
+        Entry::Separator => menu.separator(),
+        Entry::Item { label, icon, pick } => {
+            let on_pick = Rc::clone(on_pick);
+            menu.item(
+                PopupMenuItem::new(label)
+                    .icon(Icon::new(icon))
+                    .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx)),
+            )
+        }
+    })
+}
+
 /// The menu open at the pointer.
 struct Open {
     menu: Entity<PopupMenu>,
@@ -361,19 +377,7 @@ impl LinkMenu {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            entries.into_iter().fold(menu, |menu, entry| match entry {
-                Entry::Separator => menu.separator(),
-                Entry::Item { label, icon, pick } => {
-                    let on_pick = Rc::clone(&on_pick);
-                    menu.item(
-                        PopupMenuItem::new(label)
-                            .icon(Icon::new(icon))
-                            .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx)),
-                    )
-                }
-            })
-        });
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| fill(menu, entries, &on_pick));
         let before: Option<FocusHandle> = window.focused(cx);
         let dismissed = cx.subscribe_in(
             &menu,

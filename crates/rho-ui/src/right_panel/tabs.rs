@@ -2,12 +2,19 @@
 //! in what order, which one shows, and the numbers new ones get. Each
 //! session has a [`TabSet`] of its own.
 
-use gpui_kit::{App, Entity, ScrollHandle, SharedString, Subscription, WeakEntity};
+use std::{cell::Cell, rc::Rc};
+
+use gpui_kit::component::{attachment::AttachmentGroup, ActiveTheme as _, ElementExt as _};
+use gpui_kit::{
+    div, point, App, Context, Entity, IntoElement, ParentElement as _, Pixels, ScrollHandle,
+    SharedString, Styled as _, Subscription, WeakEntity,
+};
 
 use super::{
     agents::AgentsSurface, brief::BriefSurface, browser::BrowserSurface, context::ContextSurface,
     diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
-    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, Surface,
+    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, RightPanel,
+    Surface,
 };
 use rho_ui_core::Kind;
 
@@ -142,7 +149,9 @@ pub(super) struct TabSet {
     /// One of `tabs`, or `None` for the list of surfaces when none is open.
     pub(super) active: Option<TabKey>,
     /// Scrolls the header's tabs when more are open than fit.
-    pub(super) scroll: ScrollHandle,
+    scroll: ScrollHandle,
+    /// Where the selected tab was last scrolled into view.
+    in_view: Rc<Cell<Option<InView>>>,
     /// Where the header drew its tabs, which the selected tab's mark slides
     /// between.
     pub(super) spots: TabSpots,
@@ -165,6 +174,46 @@ pub(super) struct TabSet {
     pub(super) browser_offered: bool,
 }
 
+/// How wide Kit's fade over a cut edge is, in rems (its private
+/// `AttachmentGroup` one, `w(rems(1.5))`).
+const EDGE_FADE_REMS: f32 = 1.5;
+
+/// Where the selected tab is in the header's row, and how wide the row
+/// shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InView {
+    key: TabKey,
+    /// From the row's start, however far it is scrolled.
+    left: Pixels,
+    right: Pixels,
+    room: Pixels,
+}
+
+impl InView {
+    /// Tab `key`, `index` in the row `scroll` scrolls, as last laid out.
+    fn of(key: TabKey, index: usize, scroll: &ScrollHandle) -> Option<Self> {
+        let (tab, row) = (scroll.bounds_for_item(index)?, scroll.bounds());
+        Some(Self {
+            key,
+            left: tab.left() - row.left(),
+            right: tab.right() - row.left(),
+            room: row.size.width,
+        })
+    }
+
+    /// The offset nearest the one `scroll` has that shows the tab whole,
+    /// clear of the edges' fades, `fade` wide; its start, if it is wider
+    /// than that leaves.
+    fn offset(&self, scroll: &ScrollHandle, fade: Pixels) -> Pixels {
+        let scrolled = -scroll.offset().x;
+        let last = scroll.max_offset().x;
+        let scrolled = scrolled
+            .max(self.right + fade - self.room)
+            .min(self.left - fade);
+        -scrolled.min(last).max(Pixels::ZERO)
+    }
+}
+
 impl TabSet {
     pub(super) fn new(view: &Entity<SessionView>, turns: Subscription, cx: &App) -> Self {
         let live = view.read(cx).live();
@@ -176,6 +225,7 @@ impl TabSet {
             tabs: Vec::new(),
             active: None,
             scroll: ScrollHandle::new(),
+            in_view: Rc::default(),
             spots: TabSpots::new(SharedString::from(mark)),
             next_terminal: 1,
             next_side_chat: 1,
@@ -320,12 +370,51 @@ impl TabSet {
         TabKey { surface, number }
     }
 
-    /// Adds `tab` at the end, scrolled into view.
+    /// Adds `tab` at the end.
     pub(super) fn push(&mut self, tab: Tab) {
         self.agents_offered |= tab.key().surface == Surface::Agents;
         self.browser_offered |= tab.key().surface == Surface::Browser;
         self.tabs.push(tab);
-        self.scroll.scroll_to_item(self.tabs.len() - 1);
+    }
+
+    /// The header's `tabs`, one for each of [`Self::tabs`], in a row that
+    /// scrolls when they don't fit, fading at an edge that cuts them off.
+    /// The selected one scrolls into view as it is picked, moves, or gets
+    /// less room, however that comes about; between, the user scrolls.
+    pub(super) fn scroller(
+        &self,
+        tabs: Vec<impl IntoElement>,
+        cx: &Context<'_, RightPanel>,
+    ) -> impl IntoElement {
+        let panel = cx.entity_id();
+        let selected = self.active.and_then(|key| Some((key, self.position(key)?)));
+        let (scroll, in_view) = (self.scroll.clone(), Rc::clone(&self.in_view));
+        div()
+            .min_w_0()
+            // Kit's only row that fades where it is cut off.
+            .child(
+                AttachmentGroup::new("panel-tabs")
+                    .track_scroll(&self.scroll)
+                    .with_edge_fade(cx.theme().background)
+                    .gap_1()
+                    .py_0()
+                    .children(tabs),
+            )
+            // After the row, so it reads where this frame laid the tabs out.
+            .on_prepaint(move |_, window, _| {
+                let now = selected.and_then(|(key, index)| InView::of(key, index, &scroll));
+                if in_view.replace(now) == now {
+                    return;
+                }
+                let room = window.rem_size() * EDGE_FADE_REMS;
+                let Some(offset) = now.map(|now| now.offset(&scroll, room)) else {
+                    return;
+                };
+                if offset != scroll.offset().x {
+                    scroll.set_offset(point(offset, Pixels::ZERO));
+                    window.on_next_frame(move |_, cx| cx.notify(panel));
+                }
+            })
     }
 
     /// Takes the tabs whose keys `remove` picks out. If one was showing,

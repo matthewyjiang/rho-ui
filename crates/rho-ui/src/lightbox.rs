@@ -1,8 +1,11 @@
-//! A picture at full size in a dialog over the window, its caption under
+//! A picture, or a drawing such as a diagram ([`drawing`]), at full size in
+//! a dialog over the window, its caption under
 //! it. It opens fitted to the dialog, never larger than its own pixels.
 //! The buttons, the mouse wheel, a pinch, a double click, and the keys
 //! `+`, `-`, `0` (fit) and `1` (full size) zoom it, around the pointer
 //! where there is one; a trackpad's scroll and a drag move it.
+
+pub(crate) mod drawing;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -11,17 +14,18 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
-    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, img, point, px, size, App, AppContext as _, Bounds, Context, ElementId,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window,
+    canvas, div, img, point, px, size, AnyElement, App, AppContext as _, Bounds, Context,
+    ElementId, FocusHandle, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels,
+    Point, Render, RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 
+use self::drawing::{Drawing, Sharp};
 use crate::attachments::ImagePreview;
 use crate::design::{space, TOOL};
 use crate::keys::main_modifier;
@@ -55,14 +59,38 @@ const WHEEL_STEP: f32 = 1.2;
 const PAD_REMS: f32 = 1.;
 const CLOSE_ROOM_REMS: f32 = 3.;
 
+/// What the lightbox shows.
+#[derive(Clone)]
+pub(crate) enum Picture {
+    Image(ImagePreview),
+    Drawing(Drawing),
+}
+
+impl From<&ImagePreview> for Picture {
+    fn from(image: &ImagePreview) -> Self {
+        Self::Image(image.clone())
+    }
+}
+
+impl From<Drawing> for Picture {
+    fn from(drawing: Drawing) -> Self {
+        Self::Drawing(drawing)
+    }
+}
+
+impl Picture {
+    /// What it is, such as "PNG image, 1920 × 1080".
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Image(image) => image.label(),
+            Self::Drawing(drawing) => drawing.label.clone(),
+        }
+    }
+}
+
 /// Opens `picture` in the lightbox, with `caption` under it. Escape, the
 /// close button, or a click outside closes it.
-pub(crate) fn open(
-    picture: ImagePreview,
-    caption: SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn open(picture: Picture, caption: SharedString, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
@@ -113,7 +141,9 @@ enum Zoom {
 /// The lightbox's view: the picture, how it is zoomed and moved, and the
 /// bar and caption around it.
 pub(crate) struct Lightbox {
-    picture: ImagePreview,
+    picture: Picture,
+    /// The picture of a drawing at the size it shows.
+    sharp: Sharp,
     caption: SharedString,
     zoom: Zoom,
     /// The picture's center from the stage's, while zoomed.
@@ -126,9 +156,11 @@ pub(crate) struct Lightbox {
 }
 
 impl Lightbox {
-    fn new(picture: ImagePreview, caption: SharedString, cx: &mut Context<'_, Self>) -> Self {
+    fn new(picture: Picture, caption: SharedString, cx: &mut Context<'_, Self>) -> Self {
+        cx.on_release(|this, cx| this.sharp.release(cx)).detach();
         Self {
             picture,
+            sharp: Sharp::default(),
             caption,
             zoom: Zoom::Fit,
             offset: Point::default(),
@@ -140,7 +172,10 @@ impl Lightbox {
 
     /// The picture's size in its own pixels.
     fn natural(&self) -> Size<f32> {
-        let (width, height) = self.picture.pixels();
+        let (width, height) = match &self.picture {
+            Picture::Image(image) => image.pixels(),
+            Picture::Drawing(drawing) => return drawing.size.map(f32::from),
+        };
         #[expect(
             clippy::as_conversions,
             clippy::cast_precision_loss,
@@ -286,7 +321,12 @@ impl Lightbox {
         clippy::disallowed_methods,
         reason = "a picture is panned and scaled in its own pixels"
     )]
-    fn picture(&self, stage: Size<Pixels>) -> impl IntoElement {
+    fn picture(
+        &mut self,
+        stage: Size<Pixels>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
         let natural = self.natural();
         let scale = self.scale(stage);
         let shown = size(px(natural.width * scale), px(natural.height * scale));
@@ -294,6 +334,13 @@ impl Lightbox {
             (stage.width - shown.width) / 2. + self.offset.x,
             (stage.height - shown.height) / 2. + self.offset.y,
         );
+        let source: ImageSource = match self.picture.clone() {
+            Picture::Image(image) => image.image().into(),
+            Picture::Drawing(drawing) => {
+                self.sharpen(&drawing, shown, window, cx);
+                self.sharp.source(&drawing)
+            }
+        };
         div()
             .id("lightbox-picture")
             .test_support()
@@ -302,11 +349,7 @@ impl Lightbox {
             .top(origin.y)
             .w(shown.width)
             .h(shown.height)
-            .child(
-                img(self.picture.image())
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
+            .child(img(source).size_full().object_fit(ObjectFit::Fill))
     }
 
     /// The bar above the stage: the picture's size and format, how far it
@@ -423,7 +466,7 @@ impl Render for Lightbox {
                             .absolute()
                             .size_full(),
                     )
-                    .child(self.picture(stage)),
+                    .child(self.picture(stage, window, cx)),
             )
             .when(!self.caption.is_empty(), |this| {
                 this.child(
@@ -441,27 +484,65 @@ impl Render for Lightbox {
     }
 }
 
-/// `child`, an image's thumbnail, with `id`, opening `picture` in the
-/// lightbox with `caption` when clicked. Screen readers name it as the
-/// image it is, such as "PNG image, 1920 × 1080".
+/// `child`, a picture's thumbnail, with `id`, opening `picture` in the
+/// lightbox with `caption` when clicked, or on Enter or Space at its Tab
+/// stop. Screen readers name it as what it is, such as "PNG image,
+/// 1920 × 1080".
 pub(crate) fn opens(
     id: impl Into<ElementId>,
-    picture: &ImagePreview,
+    picture: impl Into<Picture>,
     caption: SharedString,
     child: impl IntoElement,
 ) -> impl IntoElement {
-    let picture = picture.clone();
-    div()
-        .id(id)
-        .aria_label(picture.label())
-        .test_support()
-        .cursor_pointer()
-        // A press on a picture in a message starts no text selection,
-        // which would take the keyboard back from the lightbox.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            open(picture.clone(), caption.clone(), window, cx);
-        })
-        .child(child)
+    Thumbnail {
+        id: id.into(),
+        picture: picture.into(),
+        caption,
+        child: child.into_any_element(),
+    }
+}
+
+#[derive(IntoElement)]
+struct Thumbnail {
+    id: ElementId,
+    picture: Picture,
+    caption: SharedString,
+    child: AnyElement,
+}
+
+impl RenderOnce for Thumbnail {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            picture,
+            caption,
+            child,
+        } = self;
+        let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(picture.label())
+            .test_support()
+            .track_focus(&focus)
+            .tab_index(0)
+            .rounded(cx.theme().radius)
+            .when(focus.is_focused(window), |this| {
+                this.focus_ring_style(window, cx)
+            })
+            .cursor_pointer()
+            // A press on a picture in a message starts no text selection,
+            // which would take the keyboard back from the lightbox, and
+            // leaves the keyboard where it was, to return to.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open(picture.clone(), caption.clone(), window, cx);
+            })
+            .child(child)
+    }
 }

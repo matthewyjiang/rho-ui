@@ -18,10 +18,13 @@ use gpui_kit::component::text::{
 use gpui_kit::component::{h_flex, ActiveTheme as _, Theme};
 use gpui_kit::{base::TestSupportExt as _, InteractiveElement as _};
 
-use crate::pele;
+use crate::{
+    lightbox::{self, drawing::Drawing},
+    pele,
+};
 use gpui_kit::{
-    div, img, px, size, AnyElement, App, Hsla, Image, ImageFormat, IntoElement, ParentElement as _,
-    Pixels, Rgba, SharedString, Size, Styled as _, Window,
+    div, img, px, size, AnyElement, App, Div, Hsla, Image, ImageFormat, IntoElement,
+    ParentElement as _, Pixels, Rgba, SharedString, Size, Styled as _, Window,
 };
 use ratex_layout::{layout, to_display_list, validate_layout, LayoutOptions};
 use ratex_svg::{SvgColorSyntax, SvgOptions};
@@ -158,8 +161,12 @@ fn byte(channel: f32) -> u8 {
 
 /// A block figure, centered, at its own size or scaled down to fit its
 /// text's column, keeping its proportions. `id` names its row, the
-/// column's width; the figure in it is `picture`.
-fn block(id: SharedString, drawn: Drawn) -> AnyElement {
+/// column's width; `picture` wraps the figure in it.
+fn block<E: IntoElement>(
+    id: SharedString,
+    drawn: Drawn,
+    picture: impl FnOnce(Div) -> E,
+) -> AnyElement {
     let Size { width, height } = drawn.size;
     h_flex()
         .id(id)
@@ -168,13 +175,12 @@ fn block(id: SharedString, drawn: Drawn) -> AnyElement {
         .justify_center()
         .my_2()
         .child(
-            div()
-                .id("picture")
-                .test_support()
-                .w_full()
-                .max_w(width)
-                .aspect_ratio(width / height)
-                .child(img(drawn.image).size_full()),
+            div().w_full().max_w(width).child(picture(
+                div()
+                    .w_full()
+                    .aspect_ratio(width / height)
+                    .child(img(drawn.image).size_full()),
+            )),
         )
         .into_any_element()
 }
@@ -199,6 +205,9 @@ fn is_closed(fence: &str) -> bool {
     let last = last.trim();
     last.len() >= opening && last.chars().all(|c| c == mark)
 }
+
+/// What a diagram is called.
+const LABEL: &str = "Mermaid diagram";
 
 /// ` ```mermaid ` fences, drawn as diagrams by [`pele`].
 enum Diagrams {
@@ -256,7 +265,7 @@ impl MarkdownPlugin for Diagrams {
             MarkdownNode::new("mermaid", data)
                 .text(code.value.clone())
                 .markdown(fence.to_owned())
-                .accessibility_label("Mermaid diagram"),
+                .accessibility_label(LABEL),
         )
     }
 
@@ -279,7 +288,18 @@ impl MarkdownPlugin for Diagrams {
             })
         });
         match drawn {
-            Some(drawn) => block(figure_id("diagram", node), drawn),
+            Some(drawn) => {
+                // Scaled down to the column, a wide one's labels are too
+                // small to read: it opens larger.
+                let drawing = Drawing {
+                    svg: Arc::clone(&drawn.image),
+                    size: drawn.size,
+                    label: LABEL.into(),
+                };
+                block(figure_id("diagram", node), drawn, |figure| {
+                    lightbox::opens("picture", drawing, SharedString::default(), figure)
+                })
+            }
             None => div().into_any_element(),
         }
     }
@@ -475,7 +495,9 @@ impl MarkdownPlugin for DisplayMath {
         let theme = cx.theme();
         let ink = Ink::new(theme.foreground, theme.font_size * MATH_SCALE);
         match node.data::<Formula>().and_then(|formula| formula.draw(ink)) {
-            Some((drawn, _)) => block(figure_id("formula", node), drawn),
+            Some((drawn, _)) => block(figure_id("formula", node), drawn, |figure| {
+                figure.id("picture").test_support()
+            }),
             None => div().into_any_element(),
         }
     }

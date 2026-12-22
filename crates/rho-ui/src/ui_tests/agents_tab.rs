@@ -447,7 +447,7 @@ fn lead_filters_follow_workers_between_layouts() {
     ui.wait_for_label("pull-request-title", "lexer");
 }
 
-fn tab_to(ui: &mut Harness, id: &'static str) {
+pub(super) fn tab_to(ui: &mut Harness, id: &'static str) {
     for _ in 0..40 {
         if ui
             .cx

@@ -132,6 +132,7 @@ mod onboarding;
 mod origins;
 mod outputs;
 mod panel_focus;
+mod panel_menus;
 mod panel_room;
 mod path_links;
 mod plugins;
@@ -164,6 +165,7 @@ mod started_reasoning;
 mod streaming;
 mod surfaces;
 mod sync;
+mod tab_row;
 mod terminal;
 mod themes;
 mod title_bar;
@@ -6370,7 +6372,8 @@ fn a_scaled_reply_table_fits_its_text() {
 
 /// A reply's Mermaid diagram and `$$` formula draw as pictures inside the
 /// reply's measure, in the theme's colors, and redraw when it changes. The
-/// reply's text stays as the model wrote it.
+/// reply's text stays as the model wrote it. A diagram scaled down to fit
+/// opens in the lightbox, by a click or the keyboard, where it zooms.
 #[test]
 fn a_reply_draws_its_diagram_and_formula_in_the_theme() {
     use crate::settings::Appearance;
@@ -6468,6 +6471,46 @@ fn a_reply_draws_its_diagram_and_formula_in_the_theme() {
         );
         ui.shot(appearance.name());
     }
+
+    ui.act(|window, cx| window.within(wide).click("picture", cx));
+    ui.wait_until("the lightbox", |window, _, _| {
+        is_visible(window, "lightbox-picture")
+    });
+    // The dialog fades in.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    let column = ui.bounds_of(wide).size.width;
+    shots(&mut ui, "opened");
+    ui.act(|window, cx| window.press("1", cx));
+    assert!(ui.bounds_of("lightbox-picture").size.width > column);
+    shots(&mut ui, "full-size");
+    ui.act(|window, cx| window.press("+", cx));
+    ui.act(|window, cx| window.press("+", cx));
+    shots(&mut ui, "zoomed");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the lightbox closed", |window, _, _| {
+        !is_visible(window, "lightbox")
+    });
+    let on_picture = |ui: &mut Harness| {
+        let read = ui.cx.update_window(ui.window, |_, window, _| {
+            window.within(wide).find("picture").focused()
+        });
+        read.expect("window is open") == Some(true)
+    };
+    assert!(
+        !on_picture(&mut ui),
+        "a click leaves the keyboard where it was"
+    );
+    let reached = (0..60).any(|_| {
+        ui.act(|window, cx| window.press("shift-tab", cx));
+        on_picture(&mut ui)
+    });
+    assert!(reached, "Tab reaches the diagram");
+    ui.shot("focused");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the lightbox again", |window, _, _| {
+        is_visible(window, "lightbox-picture")
+    });
 }
 
 /// A reply's images by path come from the session's folder, at their own
@@ -9007,6 +9050,9 @@ fn the_context_ring_opens_what_fills_the_context() {
     ui.wait_until("the second approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+    // Asked or not, it says they are from before the turn.
+    ui.act(|window, _| assert!(is_visible(window, "context-previous")));
+    shots(&mut ui, "previous");
     ui.click("composer-usage");
     ui.wait_until("the busy read", |window, cx, app| {
         matches!(app.context_read(cx), Some((Some(ReportError::Busy), Some(tokens), _)) if tokens == before)
@@ -9015,10 +9061,10 @@ fn the_context_ring_opens_what_fills_the_context() {
 
     // The turn's end reads it again, grown by its conversation.
     ui.click("approval-allow-once");
-    ui.wait_until(
-        "the context after the turn",
-        |_, cx, app| matches!(app.context_read(cx), Some((None, Some(after), _)) if after > before),
-    );
+    ui.wait_until("the context after the turn", |window, cx, app| {
+        matches!(app.context_read(cx), Some((None, Some(after), _)) if after > before)
+            && !is_visible(window, "context-previous")
+    });
 
     // The app lets the session go while another shows, so the daemon can
     // unload it. Back on screen, the panel reads before the session is

@@ -14,6 +14,8 @@ use super::{host_path, Host, HostError, Streamed};
 /// new one, as one unified patch of whole files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Patch {
+    /// The top folder of the repository, which the patch's paths are from.
+    pub top: PathBuf,
     /// The patch, as git wrote it.
     pub bytes: Vec<u8>,
     /// It stopped at the limit asked, with more files left.
@@ -62,9 +64,13 @@ impl Host {
             .await?;
         match diffed {
             GitDiff::NotRepo => Ok(None),
-            GitDiff::Patch { stream, .. } => {
+            GitDiff::Patch { top, stream } => {
                 let Streamed { bytes, truncated } = self.read_stream(stream).await?;
-                Ok(Some(Patch { bytes, truncated }))
+                Ok(Some(Patch {
+                    top: PathBuf::from(top.as_str()),
+                    bytes,
+                    truncated,
+                }))
             }
             _ => Err(HostError::Unknown),
         }

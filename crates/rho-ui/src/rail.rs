@@ -918,7 +918,7 @@ pub(crate) fn clock(
         .ml_auto()
         .pl_2()
         .text_xs()
-        .text_color(faint(cx))
+        .text_color(cx.theme().muted_foreground)
         .children(at.map(time::clock))
         .when_some(at, |clock, at| {
             let stamp = SharedString::from(time::stamp(at));
@@ -928,7 +928,7 @@ pub(crate) fn clock(
         })
 }
 
-/// The faint color of the rail's times and quiet marks: the muted text
+/// The faint color of the rail's quiet marks and fold rows: the muted text
 /// color, fainter.
 fn faint(cx: &App) -> Hsla {
     cx.theme().muted_foreground.opacity(0.7)
