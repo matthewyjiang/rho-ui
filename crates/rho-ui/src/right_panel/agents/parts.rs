@@ -103,7 +103,7 @@ pub(super) fn ask_row(
 }
 
 /// `question` as element `id`, on up to three lines, and whole in a tooltip
-/// that cuts only a script ([`QUESTION_LINES`]).
+/// that cuts only a script ([`tooltip_lines`]).
 pub(super) fn question_text(id: SharedString, question: SharedString) -> impl IntoElement {
     let whole = question.clone();
     div()
@@ -113,7 +113,7 @@ pub(super) fn question_text(id: SharedString, question: SharedString) -> impl In
         .tooltip(move |window, cx| {
             Tooltip::new(whole.clone())
                 .max_w(QUESTION_WIDTH)
-                .line_clamp(QUESTION_LINES)
+                .line_clamp(tooltip_lines(window))
                 .text_ellipsis()
                 .build(window, cx)
         })
@@ -128,10 +128,15 @@ pub(super) fn question_text(id: SharedString, question: SharedString) -> impl In
 /// The widest a question's tooltip gets before it wraps.
 const QUESTION_WIDTH: Rems = Rems(24.);
 
-/// The most lines of it the tooltip shows, as an approval asks with its whole
-/// script and a tooltip doesn't scroll: 18 lines of 22.5 px fit the
-/// window at its least height, 480 px.
-const QUESTION_LINES: usize = 18;
+/// How many lines of a question a tooltip has room for in `window`, as an
+/// approval asks with its whole script and a tooltip doesn't scroll. A line of
+/// `text_sm` is 1.41 rem (measured); counting 1.5 and leaving two out makes
+/// room for the tooltip's frame.
+fn tooltip_lines(window: &Window) -> usize {
+    let room = usize::from(window.viewport_size().height);
+    let line = usize::from(window.rem_size() * 1.5);
+    (room / line).saturating_sub(2).max(3)
+}
 
 /// A part's plain header, `label`, as element `id`.
 pub(super) fn part_header(id: &'static str, label: &'static str, cx: &App) -> AnyElement {
