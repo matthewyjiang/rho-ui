@@ -3,7 +3,7 @@
 
 use rho_ui_core::fake_daemon::Pose;
 
-use super::*;
+use super::{panel_focus::composer_focused, *};
 
 /// A script of `lines` lines, run through a heredoc.
 fn script(lines: usize) -> String {
@@ -126,7 +126,7 @@ fn esc_leaves_a_card_before_it_stops_the_turn() {
         window.input("Zig", cx);
         window.press("escape", cx);
     });
-    assert!(composer_has_keyboard(&mut ui));
+    assert!(composer_focused(&mut ui));
     ui.shot("left");
     ui.click("questions-next");
     ui.click("questions-submit");
@@ -138,7 +138,7 @@ fn esc_leaves_a_card_before_it_stops_the_turn() {
     ui.send("list files");
     ui.wait_until("the approval", |window, _, _| focused(window, "input-card"));
     ui.act(|window, cx| window.press("escape", cx));
-    assert!(composer_has_keyboard(&mut ui));
+    assert!(composer_focused(&mut ui));
     assert_eq!(ui.session().state(), &RunState::NeedsAction);
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_session("the stopped turn", |session| {
@@ -146,13 +146,21 @@ fn esc_leaves_a_card_before_it_stops_the_turn() {
     });
 }
 
-fn composer_has_keyboard(ui: &mut Harness) -> bool {
-    let app = ui.app.clone();
-    ui.cx
-        .update_window(ui.window, |_, window, cx| {
-            let view = app.read(cx).active_session().expect("a session shows");
-            let composer = view.read(cx).composer_focus_handle(cx);
-            composer.is_focused(window)
-        })
-        .expect("window is open")
+/// A plan shows all that approving it approves: what reads as HTML, such
+/// as a type's parameters or a comment, too.
+#[test]
+fn a_plan_hides_nothing_that_reads_as_html() {
+    let mut ui = Harness::start("plan-html", Script::default());
+    new_session_with(&mut ui, "plan");
+    ui.wait_until("the plan", |window, _, _| {
+        is_visible(window, "approval-plan-text")
+    });
+    let mut last = ui.bounds_of("approval-plan-text");
+    last.origin.y = last.bottom() - px(16.);
+    last.size.height = px(12.);
+    let copied = ui.select_and_copy(last).unwrap_or_default();
+    assert!(
+        copied.ends_with("Return Vec<Rule> <!-- and nothing else -->"),
+        "{copied:?}"
+    );
 }

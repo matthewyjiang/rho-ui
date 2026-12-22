@@ -982,6 +982,48 @@ mod tests {
         assert_eq!(allow.answer("ignored").0, InputAnswer::AllowOnce);
     }
 
+    /// What an agent writes at any length is apart from the question, for a
+    /// card, and whole in the title, for a list.
+    #[test]
+    fn an_approval_sets_its_subject_apart_from_its_question() {
+        let long = |question, text: &str, folder: Option<&str>| {
+            Some(Subject {
+                question,
+                text: text.to_owned(),
+                folder: folder.map(PathBuf::from),
+            })
+        };
+        for (operation, title, subject) in [
+            (
+                json!({"kind": "run_process", "program": "ls", "args": ["-a", "src"], "cwd": "/w"}),
+                "Run `ls -a src`?",
+                long("Run this command?", "ls -a src", Some("/w")),
+            ),
+            (
+                json!({"kind": "run_process", "program": "bash", "args": ["-c", "a\nb"],
+                    "shell_command": "a\nb", "cwd": "/w"}),
+                "Run `a\nb`?",
+                long("Run this command?", "a\nb", Some("/w")),
+            ),
+            (
+                json!({"kind": "agent_tool", "title": "make all"}),
+                "Allow `make all`?",
+                long("Allow this?", "make all", None),
+            ),
+            (
+                json!({"kind": "network", "url": "https://rho.dev"}),
+                "Connect to https://rho.dev?",
+                long("Connect to this address?", "https://rho.dev", None),
+            ),
+            (json!({"kind": "network"}), "Use the network?", None),
+        ] {
+            let request = ask(&json!({"kind": "approval", "operation": operation,
+                "source": {"kind": "built_in_tool", "name": "bash"}, "reason": "asks"}));
+            assert_eq!(request.title(), title);
+            assert_eq!(request.subject().cloned(), subject, "{title}");
+        }
+    }
+
     #[test]
     fn a_plan_approval_offers_each_mode_and_carries_feedback() {
         let request = ask(&json!({"kind": "plan_approval", "plan": "1. Refactor",

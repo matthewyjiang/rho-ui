@@ -56,7 +56,7 @@ use gpui_kit::component::{
     },
     scroll::ScrollableElement as _,
     tag::Tag,
-    text::{TextView, TextViewState, TextViewStyle},
+    text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
     Size, ThemeStyled as _,
@@ -65,7 +65,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
@@ -492,7 +492,8 @@ impl InputCard {
     }
 
     /// Declines the secret, as Esc in its card does: Esc would otherwise
-    /// stop the turn, which withdraws the ask without an answer.
+    /// move the keyboard to the composer, and the rest of a secret typed
+    /// there could reach the agent.
     fn decline_secret(&mut self, cx: &mut Context<'_, Self>) {
         if let Body::Secret { decline, .. } = &self.body {
             let decline = decline.clone();
@@ -605,8 +606,16 @@ impl InputCard {
             .child(button)
     }
 
-    /// The title, or the question alone where the middle shows what it is
-    /// about, then icons for who asks and what waits behind it, each named
+    /// The request's title, or its question alone where the middle shows
+    /// what it is about.
+    fn question(&self) -> &str {
+        match self.request.subject() {
+            Some(subject) => subject.question,
+            None => self.request.title(),
+        }
+    }
+
+    /// The question, then icons for who asks and what waits behind it, each named
     /// by its tooltip. Questions are no warning, and their title only
     /// names the subject of the question under it, so both are quiet; of
     /// several, it says which one shows.
@@ -653,10 +662,6 @@ impl InputCard {
             ),
         };
         let toggle = questions.map(|_| self.question_toggle(cx));
-        let words = match self.request.subject() {
-            Some(subject) => subject.question,
-            None => self.request.title(),
-        };
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
             .map(|state| {
@@ -679,7 +684,7 @@ impl InputCard {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title)
                     .when(self.minimized(), gpui_kit::Styled::truncate)
-                    .child(words.to_owned()),
+                    .child(self.question().to_owned()),
             )
             .children(progress)
             .when(self.request.from_subagent(), |this| {
@@ -813,6 +818,9 @@ impl InputCard {
         let text = div().id(text_id).test_support().text_sm().child(
             TextView::new(prose)
                 .style(style)
+                // A plan is approved as it is written: `Vec<Rule>` and a
+                // comment show, where HTML would drop them.
+                .markdown_extensions(MarkdownExtensions::default().raw_html(false))
                 .on_link_click(crate::web_link::open)
                 .selectable(true),
         );
@@ -1256,9 +1264,13 @@ impl Render for InputCard {
         v_flex()
             .id("input-card")
             .test_support()
+            // Named, so a screen reader reads the question as the card takes
+            // the keyboard.
+            .role(Role::Group)
+            .aria_label(self.question().to_owned())
             .track_focus(&self.focus_handle)
             // Esc anywhere in a secret's card declines, before the session
-            // view takes it to stop the turn.
+            // view takes it to leave the card.
             .when(self.asks_secret(), |this| {
                 this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
             })
