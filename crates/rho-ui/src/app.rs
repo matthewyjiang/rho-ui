@@ -4152,6 +4152,11 @@ impl RhoApp {
                     this.terminal_shortcut(*shortcut, window, cx);
                 }),
             )
+            // Here, as GPUI tells only the focused element and those around it.
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                this.panel
+                    .update(cx, |panel, cx| panel.follow_modifiers(cx));
+            }))
     }
 }
 
