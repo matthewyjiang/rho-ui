@@ -45,8 +45,9 @@ use crate::sign_in::{browser_elsewhere, prompt_details};
 const COLUMN: gpui_kit::Rems = gpui_kit::Rems(28.);
 
 /// The window height under which the provider step scrolls whole: its title,
-/// machine chip, buttons and dots take about 22rem, and a row 4rem.
-const SHORT: gpui_kit::Rems = gpui_kit::Rems(26.);
+/// machine chip, buttons and dots take up to 25.5rem, with the title on two
+/// lines, and a row 4.4rem. The smallest window is 30rem tall unscaled.
+const SHORT: gpui_kit::Rems = gpui_kit::Rems(30.);
 
 /// `machine`'s onboarding, filling its parent; nothing once it has none.
 /// `chip` names a remote machine above the step.
