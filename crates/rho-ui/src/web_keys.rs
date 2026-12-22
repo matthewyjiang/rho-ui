@@ -75,8 +75,11 @@ pub(crate) fn write_as_mac(cx: &mut App) {
             _ => None,
         };
         // `->` names the text a key types, which is no more typed; without
-        // it, GPUI makes the key lowercase.
-        let named = name.map(|name| rebound(&binding, &format!("{name}->{name}"), cx));
+        // it, GPUI makes the key lowercase. A space would end the key, so
+        // Page Up and Page Down keep what Kit writes.
+        let named = name
+            .filter(|name| !name.contains(' '))
+            .map(|name| rebound(&binding, &format!("{name}->{name}"), cx));
         bindings.push(binding);
         bindings.extend(named);
     }
