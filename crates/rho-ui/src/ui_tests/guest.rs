@@ -65,6 +65,80 @@ fn guest_sharing_survives_closing_the_dialog() {
     assert_eq!(grant.access, GuestAccess::View);
 }
 
+/// Tabs until `id` has the keyboard.
+fn tab_to(ui: &mut Harness, id: &'static str) {
+    // The dialog has five stops at most; the bound only ends a loop that never would.
+    let reached = (0..10).any(|_| {
+        ui.act(|window, cx| window.press("tab", cx));
+        let focused = ui
+            .cx
+            .update_window(ui.window, |_, window, _| window.find(id).focused());
+        focused.expect("window is open") == Some(true)
+    });
+    assert!(reached, "Tab reaches {id}");
+}
+
+/// A key that only closed the dialog would look like a revoke while guests keep
+/// access, or lose the only copy of a new link.
+#[test]
+fn guest_dialog_keys_act_on_the_focused_control() {
+    for (name, key) in [("guest-enter", "enter"), ("guest-space", "space")] {
+        let mut ui = open(name, Some(Ok(())));
+        let press = |ui: &mut Harness| {
+            ui.act(|window, cx| window.press(key, cx));
+            ui.settle();
+        };
+        wait(&mut ui, "share-create");
+        ui.act(|window, cx| window.input(ORIGIN, cx));
+        press(&mut ui);
+        ui.act(|window, _| assert!(is_visible(window, "share-create")));
+        assert!(ui.fake().guest_grant().is_none());
+
+        tab_to(&mut ui, "share-create");
+        press(&mut ui);
+        wait(&mut ui, "share-copy");
+        let grant = ui.fake().guest_grant();
+        assert!(grant.is_some());
+
+        // The button that had the keyboard is gone, so no action has it.
+        press(&mut ui);
+        ui.act(|window, _| assert!(is_visible(window, "share-copy")));
+        assert_eq!(ui.fake().guest_grant(), grant);
+
+        tab_to(&mut ui, "share-copy");
+        press(&mut ui);
+        ui.wait_until("the link is copied", |window, _, _| {
+            is_visible(window, "share-revoke") && !is_visible(window, "share-copy")
+        });
+        let link = ui
+            .cx
+            .update(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(link, format!("{ORIGIN}/guest#test"));
+        assert_eq!(ui.fake().guest_grant(), grant);
+
+        // Opening the dialog must not hand the keyboard to Revoke or Close.
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.settle();
+        ui.act(|window, _| assert!(!is_visible(window, "share-revoke")));
+        open_from_menu(&mut ui, "Share session…");
+        ui.settle();
+        wait(&mut ui, "share-revoke");
+        press(&mut ui);
+        ui.act(|window, _| assert!(is_visible(window, "share-revoke")));
+        assert_eq!(ui.fake().guest_grant(), grant);
+
+        tab_to(&mut ui, "share-revoke");
+        ui.shot("revoke-focus");
+        press(&mut ui);
+        wait(&mut ui, "share-create");
+        assert!(ui.fake().guest_grant().is_none());
+
+        tab_to(&mut ui, "close");
+        press(&mut ui);
+        ui.act(|window, _| assert!(!is_visible(window, "share-create")));
+    }
+}
+
 /// The owner of a stale dialog must not copy an invalid link or revoke a successor.
 #[test]
 fn guest_copy_checks_the_current_grant() {

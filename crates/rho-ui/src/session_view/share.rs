@@ -11,8 +11,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, Styled as _, WeakEntity, Window,
+    div, AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 
 use chrono::{DateTime, Local};
@@ -114,6 +115,7 @@ impl Request {
 }
 
 struct Form {
+    title: SharedString,
     view: WeakEntity<SessionView>,
     daemon: Daemon,
     session: SessionId,
@@ -121,6 +123,8 @@ struct Form {
     origin: Entity<InputState>,
     access: Access,
     panel: Panel,
+    /// The dialog's keyboard focus until the user moves it to a control.
+    focus: FocusHandle,
     focus_origin: bool,
     _watch: Subscription,
 }
@@ -146,6 +150,7 @@ impl SessionView {
         });
         let view = cx.entity();
         let content = cx.new(|cx| Form {
+            title: title.clone(),
             view: view.downgrade(),
             daemon: self.daemon.clone(),
             session: self.session.id().clone(),
@@ -153,6 +158,7 @@ impl SessionView {
             origin,
             access: Access::View,
             panel: Panel::Pending,
+            focus: cx.focus_handle(),
             focus_origin: true,
             _watch: cx.observe(&view, |form: &mut Form, _, cx| {
                 if !form.connected(cx) {
@@ -162,6 +168,7 @@ impl SessionView {
             }),
         });
         content.update(cx, |form, cx| form.request(Request::Status, cx));
+        let focus = content.read(cx).focus.clone();
         window.open_dialog(cx, move |dialog, window, _| {
             let content = content.clone();
             let closing = content.clone();
@@ -169,12 +176,21 @@ impl SessionView {
                 .on_close(move |_, _, cx| {
                     closing.update(cx, |form, _| form.panel = Panel::Invalidated);
                 })
+                // Kit's dialog takes Enter to confirm and close. Pass it on to
+                // the focused control instead, so Enter on Revoke revokes.
+                .on_ok(|_, _, cx| {
+                    cx.propagate();
+                    false
+                })
                 .entrance(DialogEntrance::Fade)
                 .centered()
                 .title(title.clone())
                 .w(window.rem_size() * 34.)
                 .content(move |body, _, _| body.child(content.clone()))
         });
+        // Else Kit focuses the first control, which is Revoke if the status
+        // arrives before the first frame.
+        window.focus(&focus, cx);
     }
 }
 
@@ -186,6 +202,13 @@ impl Form {
                 && view.daemon.is_same_connection(&self.daemon)
                 && *view.session.id() == self.session
         })
+    }
+
+    /// Whether loading the session could make it [`Self::ready`].
+    fn shareable(&self, cx: &App) -> bool {
+        self.view
+            .upgrade()
+            .is_some_and(|view| view.read(cx).is_listed())
     }
 
     fn ready(&self, cx: &App) -> bool {
@@ -266,11 +289,11 @@ impl Form {
         let create = Button::new("share-create")
             .primary()
             .icon(Lucide::Link)
-            .accessibility_label("Create 1-hour link")
-            .tooltip("Create 1-hour link")
+            .accessibility_label("Create link for up to 1 hour")
+            .tooltip("Create link for up to 1 hour")
             .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
         let hint =
-            "Forward a dedicated site to 127.0.0.1:8788 on the session host. Links last 1 hour, even if you quit Rho UI.";
+            "Forward a dedicated site to 127.0.0.1:8788 on the session host. Links last up to 1 hour, even if you quit Rho UI.";
         let origin = v_flex()
             .gap(space::PART)
             .child("HTTPS origin")
@@ -393,7 +416,11 @@ impl Render for Form {
                     .into_any_element(),
                 Panel::Active(grant, copy) => self.active(grant, copy, cx),
                 Panel::Setup if !self.ready(cx) => div()
-                    .child("Load this session before sharing it.")
+                    .child(if self.shareable(cx) {
+                        "Select this session in the sidebar and let it load before sharing it."
+                    } else {
+                        "Subagent sessions can’t be shared."
+                    })
                     .into_any_element(),
                 Panel::Setup => {
                     if self.focus_origin {
@@ -406,7 +433,13 @@ impl Render for Form {
         } else {
             offline()
         };
-        v_flex().text_sm().child(body)
+        v_flex()
+            .id("share-form")
+            .role(Role::Group)
+            .aria_label(self.title.clone())
+            .track_focus(&self.focus)
+            .text_sm()
+            .child(body)
     }
 }
 
