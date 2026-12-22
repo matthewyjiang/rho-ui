@@ -44,6 +44,7 @@ mod bypass;
 mod changes;
 mod groups;
 mod install;
+mod install_notice;
 mod model_list;
 mod panel;
 mod providers;
@@ -97,6 +98,9 @@ pub(crate) use groups::ModelGroups;
 #[cfg(test)]
 pub(crate) use install::Failure;
 pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
+use install::{InstallFocus, Offer};
+use install_notice::InstallRow;
+pub(crate) use install_notice::{failure_buttons, way_on, InstallNotice, Installed};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -242,6 +246,9 @@ pub(crate) struct SessionSettings {
     /// The installs of runtimes' programs, every connection's.
     installs: Entity<RuntimeInstalls>,
     _installs: Subscription,
+    /// The keyboard's places in the row that installs the runtime of the
+    /// sessions it starts.
+    started_install: InstallFocus,
     /// The panel's own focus, which tells whether one of its controls had
     /// the keyboard ([`Self::keep_keyboard`]).
     panel_focus: FocusHandle,
@@ -385,6 +392,7 @@ impl SessionSettings {
             list_again: false,
             installs,
             _installs: changed,
+            started_install: InstallFocus::new(cx),
             panel_focus: cx.focus_handle(),
             _focus_lost: cx.on_focus_lost(window, Self::keep_keyboard),
             asked_models: ModelAsk::Unasked,
@@ -450,6 +458,10 @@ impl SessionSettings {
             self.show_runtimes(listed.clone(), window, cx);
             self.ask_models(window, cx);
         }
+        let started = (self.started_controls()).and_then(StartedSessionDefaults::runtime);
+        let attempt =
+            started.and_then(|runtime| self.installs.read(cx).attempt(&self.daemon, runtime));
+        self.started_install.keep(attempt.as_ref(), window, cx);
         self.show_catalog(window, cx);
     }
 
@@ -803,6 +815,16 @@ impl SessionSettings {
         }
     }
 
+    /// rho's own models: those the session's options offer while it runs on
+    /// rho, else those the daemon lists, none until it has.
+    fn rho_models(&self) -> &[ModelChoice] {
+        match (self.runtime(), &self.shown, &self.runtimes) {
+            (Runtime::Rho, Some(shown), _) => shown.model().available(),
+            (_, _, RuntimeList::Listed(listed)) => &listed.rho_models,
+            _ => &[],
+        }
+    }
+
     /// The session's runtime: as its engine says, else the one it was
     /// opened on.
     pub(crate) fn runtime(&self) -> Runtime {
@@ -831,8 +853,7 @@ impl SessionSettings {
     }
 
     /// What the sessions this one starts open with, as the controls show
-    /// it, while the session can start any: an agent of another runtime
-    /// starts none of rho's sessions.
+    /// it, while the session can start any, which its engine says.
     fn started_controls(&self) -> Option<&StartedSessionDefaults> {
         self.started_shown
             .as_ref()
@@ -840,17 +861,46 @@ impl SessionSettings {
     }
 
     /// What the panel shows of `started`: why the runtime it runs on can't
-    /// run here, if it can't, and the levels they can reason at.
+    /// run here, if it can't, with the install that changes that, the
+    /// levels they can reason at, and the modes they can open in.
     fn started_view(&self, started: &StartedSessionDefaults, cx: &App) -> started::Shown {
+        let info = (started.runtime()).and_then(|runtime| self.runtime_info(runtime));
         started::Shown {
             defaults: started.clone(),
-            unavailable: started
-                .runtime()
-                .and_then(|runtime| self.runtime_info(runtime))
+            unavailable: info
                 .and_then(RuntimeInfo::unavailable)
                 .map(|why| why.to_owned().into()),
+            install: info.and_then(|info| {
+                Some(InstallRow {
+                    place: "config-started",
+                    offer: Offer {
+                        runtime: info.runtime(),
+                        command: info.install()?.to_owned().into(),
+                        attempt: (self.installs.read(cx)).attempt(&self.daemon, info.runtime()),
+                    },
+                    machine: self.config.as_ref().map(|config| config.machine.clone()),
+                    availability: self.allowed,
+                    focus: self.started_install.clone(),
+                })
+            }),
             levels: self.started_levels(started, cx),
+            modes: self.started_modes(started),
         }
+    }
+
+    /// The modes the sessions it starts can be chosen to open in: those
+    /// their runtime takes. On the session's own runtime these are the
+    /// session's, which leave out a mode the config can't run, and so they
+    /// are where the daemon doesn't say.
+    fn started_modes(&self, started: &StartedSessionDefaults) -> Vec<PermissionMode> {
+        let own = (self.shown.as_ref())
+            .and_then(SessionOptions::permission_mode)
+            .map_or(&[][..], Choices::available);
+        (started.runtime())
+            .filter(|runtime| *runtime != self.runtime())
+            .and_then(|runtime| self.runtime_info(runtime)?.permission_modes())
+            .unwrap_or(own)
+            .to_vec()
     }
 
     /// The levels the sessions it starts can be chosen to reason at: those
@@ -873,9 +923,12 @@ impl SessionSettings {
             Some(model) => Some(model.clone()),
             None => self.config.as_ref().and_then(|config| config.model(cx)),
         };
-        let offered = self.shown.as_ref()?.model().available();
         let levels = model
-            .and_then(|model| offered.iter().find(|choice| *choice.model() == model))
+            .and_then(|model| {
+                self.rho_models()
+                    .iter()
+                    .find(|choice| *choice.model() == model)
+            })
             .and_then(ModelChoice::reasoning)
             .map_or(&ReasoningLevel::ALL[..], |levels| levels);
         (!levels.is_empty()).then(|| levels.to_vec())
@@ -932,7 +985,8 @@ impl SessionSettings {
                     .config
                     .as_ref()
                     .and_then(|config| config.model(cx))
-                    .map(|config| started::model_name(&config, model.available())),
+                    .map(|config| started::model_name(&config, self.rho_models())),
+                rho_models: self.rho_models().to_vec(),
             },
             None => Target::Session,
         };

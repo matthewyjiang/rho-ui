@@ -3035,13 +3035,12 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let DraftSettings { options, started } = settings.as_ref().clone();
         let cwd = draft.read(cx).cwd().clone();
         let machine = cwd.machine.clone();
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             draft.update(cx, |draft, cx| {
-                draft.launch_failed("Reconnect and send again.".to_owned().into(), cx);
+                draft.launch_failed("Reconnect and send again.".to_owned(), window, cx);
             });
             return;
         };
@@ -3053,25 +3052,8 @@ impl RhoApp {
                 let id = session.id().clone();
                 // Nothing follows the session yet, so its events about these
                 // changes go nowhere; the answers carry the settings.
-                let matched = match (options, session.options().cloned()) {
-                    (Some(wanted), Some(current)) => daemon
-                        .match_options(session.id(), &wanted, current)
-                        .await
-                        .map(Some),
-                    _ => Ok(None),
-                };
-                let matched = match (matched, &started) {
-                    (Ok(options), Some(wanted)) => daemon
-                        .match_started_session_defaults(session.id(), wanted)
-                        .await
-                        .map(|()| options),
-                    (matched, _) => matched,
-                };
-                let attached = match matched {
-                    Ok(options) => {
-                        if let Some(options) = options {
-                            session.set_options(options);
-                        }
+                let attached = match settings.give(&daemon, &mut session).await {
+                    Ok(()) => {
                         // Held first: the replay may beat the attach's answer.
                         // With no connection to hold it, there is none to use.
                         let held = this.update(cx, |this, _| {
@@ -3098,7 +3080,9 @@ impl RhoApp {
                     .filter(|draft| {
                         this.is_current(&machine, epoch) && draft.read(cx).launching(&settings)
                     })
-                    .filter(|draft| draft.update(cx, |draft, cx| draft.keep_launch(&prompt, cx)));
+                    .filter(|draft| {
+                        draft.update(cx, |draft, cx| draft.keep_launch(&prompt, window, cx))
+                    });
                 let opened = opened.map(|(id, dir, attached)| {
                     let held = this
                         .connection_mut(&machine)
@@ -3122,12 +3106,12 @@ impl RhoApp {
                         })
                         .detach();
                         if let (Err(error), Some(draft)) = (attached, draft) {
-                            draft.update(cx, |draft, cx| draft.launch_failed(error.into(), cx));
+                            draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
                         }
                         Some(dir)
                     }
                     (Err(error), Some(draft)) => {
-                        draft.update(cx, |draft, cx| draft.launch_failed(error, cx));
+                        draft.update(cx, |draft, cx| draft.launch_failed(error, window, cx));
                         None
                     }
                     (Err(_), None) => None,

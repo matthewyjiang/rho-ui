@@ -169,8 +169,7 @@ pub struct Rollup {
 impl Row {
     /// Whether it runs as an orchestrator.
     fn runs_orchestrator(&self) -> bool {
-        let child = self.parent.as_ref().map(|parent| &parent.child);
-        child.and_then(|child| child.label(self.runtime)) == Some(ORCHESTRATOR)
+        (self.parent.as_ref()).is_some_and(|parent| parent.child.runs(ORCHESTRATOR))
     }
 
     /// What it comes to as a worker, by its pull request `pr`: on its own

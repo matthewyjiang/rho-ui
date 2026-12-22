@@ -42,7 +42,7 @@ fn wait_for_draft_on(ui: &mut Harness, runtime: Runtime, model: Option<&ModelRef
 
 /// Opens a new session's draft, and from its picker moves it to Claude
 /// Code's model `name`, found by searching for it.
-fn draft_on_claude(ui: &mut Harness, name: &str) {
+pub(super) fn draft_on_claude(ui: &mut Harness, name: &str) {
     ui.open_draft();
     ui.click("config-panel");
     ui.wait_until("the runtimes", |window, _, _| {
@@ -423,7 +423,7 @@ fn a_draft_moved_to_another_machine_opens_on_rho() {
 
 /// Opens "old"'s settings panel on the sessions it starts, once the
 /// daemon has listed its runtimes: the session's own list folds the others.
-fn open_started_tab(ui: &mut Harness) {
+pub(super) fn open_started_tab(ui: &mut Harness) {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-old")
     });

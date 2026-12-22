@@ -21,7 +21,7 @@
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
 //!   [`DEVIN_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
-//!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
+//!   ([`SessionCapability::ModelSettings`]), the modes it takes, and no
 //!   fast mode or commands. It offers only the model it runs, named by its
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
 //!   Devin runs in Bypass alone, and Antigravity in Plan or Bypass: a
@@ -32,7 +32,9 @@
 //!   `devin` is signed out.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
-//!   says it can't, from one table, so the two cannot disagree.
+//!   says it can't, from one table, so the two cannot disagree. With
+//!   [`RuntimeMethods::ClaudeDelegates`], a session on Claude Code can start
+//!   sessions as well.
 
 use std::path::{Path, PathBuf};
 
@@ -59,6 +61,9 @@ pub enum RuntimeMethods {
     /// each session's engine.
     #[default]
     Listed,
+    /// As rho 3.30: as [`Self::Listed`], and a session on Claude Code can
+    /// start sessions, so it takes what they open with too.
+    ClaudeDelegates,
     /// As rho 3.10 to 3.16: as [`Self::Listed`], but no session can
     /// switch runtime, Rho's loop included ([`BEFORE_SWITCH`]).
     BeforeSwitch,
@@ -67,6 +72,16 @@ pub enum RuntimeMethods {
     /// `rho/session/new` ignores the runtime it names, as an older rho
     /// reads no such field, and opens on rho's own loop.
     Absent,
+}
+
+impl RuntimeMethods {
+    /// Whether a session `engine` runs can do `capability`, which
+    /// [`unavailable`] says it can't, on this daemon.
+    fn adds(self, engine: AgentRuntime, capability: SessionCapability) -> bool {
+        self == Self::ClaudeDelegates
+            && engine == AgentRuntime::ClaudeCli
+            && capability == SessionCapability::Delegation
+    }
 }
 
 /// Whether the fake daemon's machine has agy ([`super::Script::antigravity`]).
@@ -322,8 +337,11 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
 }
 
 /// The permission modes a session on `runtime` takes, strictest first, as
-/// rho 3.27 lists them.
-fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
+/// rho 3.27 lists them: Devin's Bypass alone, as it asks no permission;
+/// Antigravity's Plan or Bypass, as rho can't put a person in front of its
+/// requests; and none of Claude Code's that let it act unasked, as rho
+/// can't fence those.
+pub(super) fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
     use PermissionMode::{AllowEdits, Auto, Bypass, Plan, Supervised};
     match runtime {
         AgentRuntime::ClaudeCli => vec![Plan, Supervised, Bypass],
@@ -523,6 +541,13 @@ pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> Op
     let mut capabilities = capabilities(engine);
     match runtimes {
         RuntimeMethods::Listed => {}
+        RuntimeMethods::ClaudeDelegates => {
+            for status in &mut capabilities {
+                if runtimes.adds(engine, status.capability) {
+                    status.unavailable = None;
+                }
+            }
+        }
         RuntimeMethods::BeforeSwitch => {
             for status in &mut capabilities {
                 if status.capability == SessionCapability::SwitchRuntime {
@@ -578,12 +603,18 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
 /// before its agent answers, if it is one that does: [`LOST_PROMPT`]'s as
 /// its agent could not resume its conversation, and on Devin
 /// [`DEVIN_SIGNED_OUT_PROMPT`]'s as rho fails a turn whose `devin` is
-/// signed out.
-pub(super) fn fails_at_once(prompt: &str, engine: AgentRuntime) -> Option<TurnOutcome> {
+/// signed out; on Claude Code any does, for the reason `claude_lacks`
+/// gives ([`State::claude_lacks`]).
+pub(super) fn fails_at_once(
+    prompt: &str,
+    engine: AgentRuntime,
+    claude_lacks: Option<&'static str>,
+) -> Option<TurnOutcome> {
     let (kind, message) = match (prompt, engine) {
         (LOST_PROMPT, _) => (TurnErrorKind::ConversationNotRestored, LOST_CONVERSATION),
         // rho fails an agent's run as `Other` unless it lost its conversation.
         (DEVIN_SIGNED_OUT_PROMPT, AgentRuntime::Devin) => (TurnErrorKind::Other, DEVIN_SIGNED_OUT),
+        (_, AgentRuntime::ClaudeCli) => (TurnErrorKind::Other, claude_lacks?),
         _ => return None,
     };
     Some(TurnOutcome::Failed {
@@ -596,7 +627,7 @@ pub(super) fn fails_at_once(prompt: &str, engine: AgentRuntime) -> Option<TurnOu
 
 /// The options of a session on an agent's runtime, as rho reports one: its
 /// runtime's models, signed in as their provider, the reasoning it runs at
-/// alone, rho's permission modes, and no fast mode or commands.
+/// alone, the permission modes it [`takes`], and no fast mode or commands.
 pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
     SessionOptions {
         model: ModelOptions {
@@ -614,27 +645,10 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
         fast_mode: None,
         permission_mode: PermissionModeOptions {
             current: settings.mode,
-            available: agent_modes(settings.engine),
+            available: takes(settings.engine),
         },
         commands: Vec::new(),
         added_dirs: settings.added_dirs.clone(),
-    }
-}
-
-/// The permission modes a session `engine`, an agent's, runs in: Devin's
-/// Bypass alone, as it asks no permission; Antigravity's Plan or Bypass, as
-/// rho can't put a person in front of its requests; else rho's stricter
-/// ones.
-pub(super) fn agent_modes(engine: AgentRuntime) -> Vec<PermissionMode> {
-    match engine {
-        AgentRuntime::Devin => vec![PermissionMode::Bypass],
-        AgentRuntime::Antigravity => vec![PermissionMode::Plan, PermissionMode::Bypass],
-        _ => vec![
-            PermissionMode::Auto,
-            PermissionMode::Plan,
-            PermissionMode::AllowEdits,
-            PermissionMode::Supervised,
-        ],
     }
 }
 
@@ -731,9 +745,17 @@ impl State {
     /// Why a client of `environment` can't run Claude Code, if it can't.
     pub(super) fn claude_missing(&self, environment: &ClientEnvironment) -> Option<&'static str> {
         match &self.claude_adapter {
-            ClaudeAdapter::Found => None,
-            ClaudeAdapter::In(folder) if on_path(environment, folder) => None,
-            ClaudeAdapter::In(_) | ClaudeAdapter::Missing(_) => Some(CLAUDE_UNAVAILABLE),
+            ClaudeAdapter::In(folder) if !on_path(environment, folder) => Some(CLAUDE_UNAVAILABLE),
+            _ => self.claude_lacks(),
+        }
+    }
+
+    /// Why a turn on Claude Code fails, if it does. `None` for an adapter in
+    /// one folder: a prompt brings no environment to look for it in.
+    pub(super) fn claude_lacks(&self) -> Option<&'static str> {
+        match &self.claude_adapter {
+            ClaudeAdapter::Found | ClaudeAdapter::In(_) => None,
+            ClaudeAdapter::Missing(_) => Some(CLAUDE_UNAVAILABLE),
             ClaudeAdapter::WithoutNode => Some(CLAUDE_NEEDS_NODE),
         }
     }
@@ -824,7 +846,10 @@ impl State {
         let Some(engine) = self.sessions.get(id.as_str()).map(FakeSession::engine) else {
             return Ok(());
         };
-        change_needs(engine, change).map_or(Ok(()), |needs| require(engine, needs))
+        match change_needs(engine, change) {
+            Some(needs) if !self.runtimes.adds(engine, needs) => require(engine, needs),
+            _ => Ok(()),
+        }
     }
 }
 

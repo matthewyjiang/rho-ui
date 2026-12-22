@@ -13,14 +13,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, Anchor, AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
-    Choices, ModelChoice, ModelRef, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
+    ModelChoice, ModelRef, PermissionMode, ReasoningLevel, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults,
 };
 
+use super::install_notice::InstallRow;
 use super::model_list::{lane, ROW_INSET};
 use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
@@ -46,9 +48,13 @@ pub(super) struct Shown {
     /// Why their runtime can't run on the session's machine, in the
     /// daemon's words: each of them fails to start.
     pub(super) unavailable: Option<SharedString>,
+    /// What makes their runtime run, where the daemon can install it.
+    pub(super) install: Option<InstallRow>,
     /// The levels their model takes, which they can be chosen to reason
     /// at; `None` where no level can be chosen for them.
     pub(super) levels: Option<Vec<ReasoningLevel>>,
+    /// The modes they can be chosen to open in.
+    pub(super) modes: Vec<PermissionMode>,
 }
 
 /// The scope switch's name for them.
@@ -70,7 +76,6 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
 pub(super) fn render_band(
     shown: &Shown,
     panel: &Panel,
-    options: &SessionOptions,
     settings: &WeakEntity<SessionSettings>,
     width: Pixels,
     window: &mut Window,
@@ -96,7 +101,7 @@ pub(super) fn render_band(
         .children(levels)
         .child(band(
             "Permission mode",
-            mode_menu(started, options, availability, settings),
+            mode_menu(started, &shown.modes, availability, settings),
             cx,
         ))
         // The daemon says `unknown` for a saved choice it can't read, under
@@ -112,6 +117,17 @@ pub(super) fn render_band(
         .when_some(shown.unavailable.clone(), |this, why| {
             this.child(note("config-started-unavailable", why, theme.warning))
         })
+        .children(shown.install.as_ref().map(|row| {
+            let runtime = row.offer.runtime;
+            let settings = settings.clone();
+            let install = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = settings.update(cx, |settings, cx| settings.install(runtime, cx));
+            };
+            div()
+                .px(space::SIBLING)
+                .pb(space::SIBLING)
+                .child(row.render(Vec::new(), install, cx))
+        }))
         .when(applies == Applies::WhenTurnEnds, |this| {
             this.child(note(
                 "config-started-waiting",
@@ -202,11 +218,11 @@ pub(super) fn note(
 }
 
 /// The button naming the mode the sessions this one starts open in, with a
-/// menu of `Default` and the session's own modes. An unknown mode checks
-/// none.
+/// menu of `Default` and `modes`. An unknown mode checks none, and so does
+/// one that isn't among them.
 fn mode_menu(
     started: &StartedSessionDefaults,
-    options: &SessionOptions,
+    modes: &[PermissionMode],
     availability: Availability,
     settings: &WeakEntity<SessionSettings>,
 ) -> AnyElement {
@@ -215,9 +231,6 @@ fn mode_menu(
         StartedMode::Chosen(mode) => mode.label().into(),
         StartedMode::Unknown => "Choose a mode".into(),
     };
-    let modes = options
-        .permission_mode()
-        .map_or(&[][..], Choices::available);
     let entries = std::iter::once((SharedString::from(DEFAULT), None))
         .chain(
             modes

@@ -133,7 +133,7 @@ pub(super) fn refuses_mode(engine: AgentRuntime, mode: PermissionMode) -> Option
         AgentRuntime::Antigravity => "Rho cannot ask a human to approve Antigravity tool calls",
         _ => return None,
     };
-    let available = super::runtimes::agent_modes(engine);
+    let available = super::runtimes::takes(engine);
     if available.contains(&mode) {
         return None;
     }

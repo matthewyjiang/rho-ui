@@ -153,7 +153,7 @@ impl FakeSession {
     }
 
     /// Sets the runtime the sessions it starts run on, and its model, one
-    /// the session lists on rho's loop; another runtime's was checked
+    /// of rho's own on rho's loop; another runtime's was checked
     /// against its list already. Refuses any while it keeps a saved choice
     /// it can't read.
     fn choose_started_model(
@@ -169,15 +169,11 @@ impl FakeSession {
             );
         };
         let offered = |model: &ModelRef| {
-            let options = self.settings.options();
-            options
-                .model
-                .available
-                .iter()
-                .any(|choice| choice.model == *model)
+            let models = self.settings.rho_models();
+            models.iter().any(|choice| choice.model == *model)
         };
         if runtime == AgentRuntime::Rho && model.as_ref().is_some_and(|model| !offered(model)) {
-            return refuse("the session does not offer that model");
+            return refuse("rho does not offer that model");
         }
         let chosen = StartedSessionDefaults {
             // rho reports its own loop as no runtime.
