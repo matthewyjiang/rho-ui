@@ -55,7 +55,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     input::{Copy, Paste},
     scroll::ScrollableElement as _,
-    ActiveTheme as _,
+    ActiveTheme as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -64,8 +64,8 @@ use gpui_kit::{
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, PlatformTarget, Point, Render, RenderImage, ScrollEvent, SharedString, Size, Styled,
-    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
+    Pixels, Point, Render, RenderImage, ScrollEvent, SharedString, Size, Styled, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
 };
 use libghostty_vt::{
     color::Rgb,
@@ -83,7 +83,7 @@ use rho_ui_core::{HostShell, ShellControl, ShellInput, ShellOutput};
 
 use self::emoji::EmojiImages;
 use self::link::{underline, Link};
-use self::mouse::{Mouse, Pressed, Released};
+use self::mouse::{Mouse, Pressed, RectangleKeys, Released};
 use self::pane::{ShellExited, TerminalPane};
 use self::program::{OUTPUT_QUEUE, TERM};
 use self::scrollback::Scrollback;
@@ -94,7 +94,7 @@ pub(crate) use self::symbols::SYMBOLS_FONT;
 use self::symbols::{IconFont, Symbol};
 pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
-use crate::keys::browser_types;
+use crate::keys::{browser_keeps, browser_types, couldnt_paste, in_page, Panel};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal
 /// counts as hidden: 8 ticks of 15 ms is 120 ms, where a shown terminal,
@@ -232,7 +232,7 @@ impl TerminalView {
             keys: Keys::new().map_err(ghostty)?,
             input,
             control: Some(control),
-            mouse: Mouse::new().map_err(ghostty)?,
+            mouse: Mouse::new(RectangleKeys::of(cx)).map_err(ghostty)?,
             layout: None,
             cursor: None,
             marked: None,
@@ -459,7 +459,10 @@ impl TerminalView {
             cx.notify();
             return;
         }
-        if self.is_stopped() || browser_types(keystroke, cx) {
+        if self.is_stopped()
+            || browser_keeps(keystroke, Panel::Terminal, cx)
+            || browser_types(keystroke, cx)
+        {
             return;
         }
         if keystroke.key_char.is_some() {
@@ -474,7 +477,7 @@ impl TerminalView {
             key::Action::Press
         };
         let mut encoded = keystroke.clone();
-        if keystroke.key == "enter" && cx.platform_info().target == PlatformTarget::Web {
+        if keystroke.key == "enter" && in_page(cx) {
             // The text `web/typing.rs` gives a page's Enter would hide its
             // Shift from a program that asks for modifiers.
             encoded.key_char = None;
@@ -547,11 +550,29 @@ impl TerminalView {
         }
     }
 
-    /// Pastes the clipboard's text, as the paste key does.
-    fn paste_clipboard(&mut self, cx: &mut App) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.paste(text);
+    /// Pastes the clipboard's text, as the paste key does. A browser reads
+    /// it only later, once the user allows it.
+    fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !in_page(cx) {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.paste(text);
+            }
+            return;
         }
+        let read = cx.read_from_clipboard_async();
+        cx.spawn_in(window, async move |view, cx| {
+            let read = read.await;
+            let _ = view.update_in(cx, |view, window, cx| match read {
+                Ok(item) => {
+                    if let Some(text) = item.and_then(|item| item.text()) {
+                        view.paste(text);
+                        cx.notify();
+                    }
+                }
+                Err(_) => window.push_notification(couldnt_paste(), cx),
+            });
+        })
+        .detach();
     }
 
     /// Pastes `text`, bracketed if the program asked.
@@ -1038,6 +1059,15 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
+    /// What a browser pastes, in a page ([`browser_keeps`]).
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(text) = item.text() {
+            self.marked = None;
+            self.paste(text);
+            cx.notify();
+        }
+    }
+
     /// The cursor's cell, where the input method's window goes.
     fn bounds_for_range(
         &mut self,
@@ -1248,7 +1278,9 @@ impl Render for TerminalView {
             })
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste_clipboard(cx)))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                this.paste_clipboard(window, cx);
+            }))
             .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
             .on_scroll(cx.listener(move |this, event, _, cx| {
                 this.scroll(event, line_height, cx);

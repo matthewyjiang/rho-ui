@@ -22,7 +22,7 @@ use super::{list, CONTROL_REMS};
 use crate::{
     design::space,
     machines::{MachineId, MachineStatus, Machines, Serves},
-    rho_install::{last_lines, render_command, Change, Installs, Offer, Progress},
+    rho_install::{last_lines, render_by_hand, Change, Installs, Offer, Progress},
     updates::tasks,
 };
 
@@ -253,27 +253,10 @@ fn render(
             let text = format!("{version} · restarts when {} end", tasks(*n)).into();
             status(Some(Lucide::Clock), text, muted).into_any_element()
         }
-        Shown::InTerminal { command } => {
-            in_terminal(machine, command, names.copy.clone(), cx).into_any_element()
-        }
+        Shown::InTerminal { command } => render_by_hand(machine, command, names.copy.clone(), cx)
+            .w(rems(CONTROL_REMS))
+            .into_any_element(),
     }
-}
-
-/// `command`, which updates rho on `machine` in a terminal there, as the
-/// Updates dialog shows it, with Copy, named `copy`.
-fn in_terminal(
-    machine: &MachineId,
-    command: &SharedString,
-    copy: SharedString,
-    cx: &App,
-) -> impl IntoElement {
-    v_flex()
-        .w(rems(CONTROL_REMS))
-        .gap_1()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child("Update it in a terminal there:")
-        .child(render_command(machine, command, copy, cx))
 }
 
 /// The updater's newest line, `said`, on one line under Updating.

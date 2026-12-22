@@ -3428,7 +3428,8 @@ impl SessionView {
                     .trailing(SessionSettings::render_panel_button(&self.settings, cx))
                     .status(self.mcp.clone())
                     .usage(Some(self.usage_ring(cx)))
-                    .refused(self.send_refusal(cx)),
+                    .refused(self.send_refusal(cx))
+                    .on_machine(&self.cwd.machine),
                 ),
         )
     }

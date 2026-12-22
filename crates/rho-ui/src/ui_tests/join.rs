@@ -163,7 +163,7 @@ fn pairing_with_one_machine_adds_the_others() {
         says("workstation", "Added")
             && says(&mac_id, "Added")
             && says(&lab_id, "Asleep. Adds when it wakes")
-            && says(&vps_id, "Needs Rho 3.19. Update Rho on vps")
+            && says(&vps_id, "Needs Rho 3.19. Run rho update on vps")
             && says(&nas_id, "Auto-pairing blocked")
     });
     ui.act(|window, _| {

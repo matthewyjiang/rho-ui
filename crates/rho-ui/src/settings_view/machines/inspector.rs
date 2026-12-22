@@ -35,6 +35,7 @@ use crate::{
     machine_icon::{MachineIcon, GROUPS},
     machines::{self, DaemonAction, KnownDaemons, MachineId, Machines, Unreached},
     settings::{update, Settings},
+    updates::UpdateRho,
 };
 
 /// The machine the inspector shows, with the fields the page keeps for it.
@@ -67,7 +68,7 @@ impl SettingsView {
                 .map_or(Shown::Unknown, Shown::Remote)
         };
         let field = |field, state| field_row(field, id, state, cx);
-        let (rows, removable): (Vec<AnyElement>, bool) = match shown {
+        let (mut rows, removable): (Vec<AnyElement>, bool) = match shown {
             Shown::Unknown => return vec![head],
             Shown::Local => (
                 vec![
@@ -108,6 +109,8 @@ impl SettingsView {
                 (rows, removable)
             }
         };
+        // First, as its card in the graph says so.
+        rows.splice(0..0, self.outdated_link_row(id, cx));
         let settings = section(
             SharedString::from(format!("machine-settings-{id}")),
             None,
@@ -137,6 +140,22 @@ impl SettingsView {
             .chain([settings])
             .chain(remove)
             .collect()
+    }
+}
+
+impl SettingsView {
+    /// What updates `id`'s Rho where its card says it is too old to link:
+    /// the card is a drag's target, with no room for a button.
+    fn outdated_link_row(&self, id: &MachineId, cx: &App) -> Option<AnyElement> {
+        let links = &self.machines.links;
+        let outdated = list::state(self.machine_list.read(cx), id, cx).online()
+            && !links.links_machines(id, cx)
+            && links.any_links_machines(cx);
+        outdated.then(|| {
+            Row::new("Links", UpdateRho::new("machine-links", id))
+                .description(Some("Update Rho to link"))
+                .into_any_element()
+        })
     }
 }
 

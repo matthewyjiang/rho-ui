@@ -30,7 +30,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{link_machines, Grant, LinkError, LinkSide, MeshError};
+use rho_ui_core::{link_machines, Daemon, Grant, LinkError, LinkSide, MeshError};
 
 use super::graph::Item;
 use super::link_inspector::grant_words;
@@ -38,6 +38,7 @@ use super::links::{machine_ids, Mesh};
 use super::{list, Inspected, SettingsView};
 use crate::confirm::opened_on;
 use crate::machines::MachineId;
+use crate::updates::UpdateRho;
 
 /// The dialog's width, 30 rems: two columns of what the link allows.
 const WIDTH_REMS: f32 = 30.;
@@ -71,8 +72,9 @@ struct Pickers {
 enum Phase {
     Ready,
     Linking,
-    /// It failed: what to say, and the daemon's words under it.
-    Failed(SharedString, Option<SharedString>),
+    /// It failed: what to say, the daemon's words under it, and the machine
+    /// whose Rho was too old, if that is why.
+    Failed(SharedString, Option<SharedString>, Option<MachineId>),
 }
 
 /// Opens the Link dialog on `from` and `to`; with either missing, it has
@@ -242,10 +244,12 @@ impl LinkDialog {
         let (Some(from_daemon), Some(to_daemon)) = (links.daemon(&from, cx), links.daemon(&to, cx))
         else {
             let words = "Both machines must be connected to link them.";
-            self.phase = Phase::Failed(words.into(), None);
+            self.phase = Phase::Failed(words.into(), None, None);
             cx.notify();
             return;
         };
+        let version = |daemon: &Daemon| semver::Version::parse(daemon.info().version()).ok();
+        let from_is_older = version(&from_daemon) < version(&to_daemon);
         self.phase = Phase::Linking;
         cx.notify();
         let labels = (list::label(&from, cx), list::label(&to, cx));
@@ -265,7 +269,15 @@ impl LinkDialog {
                     }
                     Err(error) => {
                         let (said, details) = problem(&error, &labels.0, &labels.1);
-                        this.phase = Phase::Failed(said.into(), details.map(Into::into));
+                        let outdated =
+                            matches!(error.error, MeshError::NeedsUpdate(_)).then(|| {
+                                match error.side {
+                                    LinkSide::From => from,
+                                    LinkSide::Either if from_is_older => from,
+                                    LinkSide::To | LinkSide::Either => to,
+                                }
+                            });
+                        this.phase = Phase::Failed(said.into(), details.map(Into::into), outdated);
                         cx.notify();
                     }
                 }
@@ -341,7 +353,8 @@ impl Render for LinkDialog {
             .and_then(|((from, to), view)| also::Join::of(view.read(cx), &from, &to, cx))
             .map(|join| join.render(&self.unticked, cx));
         let problem = match &self.phase {
-            Phase::Failed(said, details) => {
+            Phase::Failed(said, details, outdated) => {
+                let update = (outdated.as_ref()).map(|machine| UpdateRho::new("link", machine));
                 let details = details.clone().unwrap_or_default();
                 let heard = format!("{said} {details}");
                 let alert = Alert::error("link-problem-alert", details).title(said.clone());
@@ -352,6 +365,7 @@ impl Render for LinkDialog {
                     .aria_label(heard)
                     .child(alert)
                     .test_support();
+                let problem = v_flex().gap_2().child(problem).children(update);
                 Some(problem)
             }
             Phase::Ready | Phase::Linking => None,

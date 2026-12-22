@@ -108,7 +108,7 @@ pub(super) fn hooks_groups(
     cx: &App,
 ) -> Vec<Section> {
     let group = Section::named("Hooks");
-    if let Some(item) = unlisted(listed, "hooks", page.shown.label) {
+    if let Some(item) = unlisted(listed, "hooks", page.shown) {
         return vec![group.item(item)];
     }
     let Answer::Listed(list) = listed else {

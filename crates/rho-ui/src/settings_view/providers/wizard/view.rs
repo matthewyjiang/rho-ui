@@ -2,6 +2,7 @@ use gpui_kit::StatefulInteractiveElement as _;
 use std::cell::{Cell, RefCell};
 
 use super::*;
+use crate::updates::UpdateRho;
 use gpui_kit::component::input::Input;
 
 const SCOPE: &str = "All eligible accounts, now and in the future. Paired users who can use these models can see and refresh anonymous quotas.";
@@ -109,6 +110,8 @@ pub(super) enum Prompt {
     Recovery(String),
     Problem(String),
     Message(String),
+    /// A message that asks to update Rho there.
+    OlderRho(String),
     Busy(&'static str),
 }
 
@@ -266,6 +269,14 @@ impl Form {
                 fields.push(summary(text, ""));
                 "Done"
             }
+            Prompt::OlderRho(text) => {
+                let machine = visit.machine.clone();
+                fields.push(summary(text, ""));
+                fields.push(SettingItem::render(move |_, _, _| {
+                    UpdateRho::new("cp", &machine)
+                }));
+                "Done"
+            }
             Prompt::Address(_) => {
                 fields.push(self.editor("Base URL", ""));
                 fields.push(self.api_choice(visit, submit.clone()));
@@ -396,7 +407,7 @@ impl Form {
 
     fn actions(&self, submit: Submit, action: &'static str) -> SettingItem {
         let cancel = match self.prompt {
-            Prompt::Message(_) => None,
+            Prompt::Message(_) | Prompt::OlderRho(_) => None,
             Prompt::Address(_) | Prompt::Key(..) => Some("Cancel"),
             Prompt::RetryDiscovery(_) => Some("Done"),
             _ => Some("Skip"),

@@ -1238,7 +1238,7 @@ impl RightPanel {
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Context => {
-                let context = cx.new(|_| ContextSurface::new());
+                let context = cx.new(|_| ContextSurface::new(place.machine.clone()));
                 if let Some(set) = self.sets.get(session) {
                     read_context(&set.view, &context, cx);
                 }

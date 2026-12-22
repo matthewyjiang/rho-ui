@@ -21,7 +21,7 @@ use libghostty_vt::{
 };
 
 use super::{mouse, Grid, TerminalView};
-use crate::web_link;
+use crate::{keys::main_modifier, web_link};
 
 /// The longest address found, in cells or bytes: what RFC 9110 (section
 /// 4.1) asks every program to take at least. It bounds the search in a line
@@ -292,7 +292,7 @@ impl TerminalView {
     ) -> Option<Link> {
         let grid = self
             .layout
-            .filter(|grid| modifiers.secondary(cx) && grid.has_cell(position))?;
+            .filter(|grid| main_modifier(modifiers, cx) && grid.has_cell(position))?;
         if mouse::tracking(&self.terminal) && !modifiers.shift {
             return None;
         }
@@ -343,7 +343,7 @@ impl TerminalView {
         cx: &mut Context<'_, Self>,
     ) {
         self.pointer = pointer;
-        if modifiers.secondary(cx) || self.link.is_some() {
+        if main_modifier(modifiers, cx) || self.link.is_some() {
             cx.notify();
         }
     }
