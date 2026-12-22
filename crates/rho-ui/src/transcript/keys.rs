@@ -222,6 +222,7 @@ impl Transcript {
     pub(crate) fn follow_keyboard(&mut self, entries: &[Entry], window: &Window, cx: &mut App) {
         let arrived = self.keys.cursor.follow_keyboard(None, window);
         if !self.keys.cursor.has_keyboard() {
+            self.let_scroll();
             return;
         }
         if let Some(&at) = self.keys.cursor.at() {
@@ -235,6 +236,22 @@ impl Transcript {
         if arrived {
             self.stay_on_screen(entries, cx);
         }
+        self.follow_opening(entries, window, cx);
+    }
+
+    /// Checks each frame, while the line the keyboard opened is kept in
+    /// view, that it is drawn: what it opened at once, with reduced motion,
+    /// can push it out in one frame.
+    fn follow_opening(&self, entries: &[Entry], window: &Window, cx: &mut App) {
+        let Reveal::Until(end) = self.keys.reveal.get() else {
+            return;
+        };
+        if cx.background_executor().now() >= end {
+            self.let_scroll();
+            return;
+        }
+        window.request_animation_frame();
+        self.bring_item(entries, cx);
     }
 
     /// Goes to the last line on screen, nearest the prompt, unless the
@@ -314,11 +331,16 @@ impl Transcript {
     /// Scrolls the highlighted line into view: to its item first, if that
     /// isn't drawn.
     fn reveal_line(&self, reveal: Reveal, entries: &[Entry], cx: &mut App) {
-        let Some(&line) = self.keys.cursor.at() else {
-            return;
-        };
-        self.keys.reveal.set(reveal);
-        let item = self.line_item(line, entries);
+        if self.keys.cursor.at().is_some() {
+            self.keys.reveal.set(reveal);
+            self.bring_item(entries, cx);
+        }
+    }
+
+    /// Scrolls to the highlighted line's item, if that isn't drawn.
+    fn bring_item(&self, entries: &[Entry], cx: &mut App) {
+        let at = self.keys.cursor.at();
+        let item = at.and_then(|&line| self.line_item(line, entries));
         if let Some(item) = item.filter(|&item| !self.scroll.on_screen(item)) {
             self.scroll.to_item(item, cx);
         }

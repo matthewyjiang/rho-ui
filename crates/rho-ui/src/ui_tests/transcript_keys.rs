@@ -206,3 +206,54 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
     assert_in_view(&mut ui, "the nearest header");
     ui.act(|window, _| assert!(!is_visible(window, "work-summary"), "nothing opens"));
 }
+
+/// With reduced motion a turn opens in one frame, which pushes its header
+/// out of the view that follows the end; the header comes back.
+#[test]
+fn a_header_stays_in_view_as_its_turn_opens_at_once() {
+    let script = Script {
+        replay_turns: 3,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("transcript-keys-still", script);
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    ui.open_old_session();
+    // Every step's details open, more than the list draws out of view.
+    tab_to(&mut ui, "transcript");
+    for key in ["enter", "down", "enter"] {
+        press(&mut ui, key);
+        ui.settle();
+    }
+    for _ in 0..5 {
+        press(&mut ui, "down");
+        press(&mut ui, "enter");
+        ui.settle();
+    }
+    for _ in 0..6 {
+        press(&mut ui, "up");
+    }
+    assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-2"));
+    press(&mut ui, "enter");
+    ui.settle();
+    for _ in 0..3 {
+        press(&mut ui, "pagedown");
+        ui.settle();
+    }
+    // The last header right at the top.
+    let above = ui.bounds_of("worked-2").top() - ui.bounds_of("transcript").top();
+    ui.act(|window, cx| {
+        let mut fits = window.viewport_size();
+        fits.height -= above - px(8.);
+        window.resize(fits);
+        window.bounds_changed(cx);
+    });
+    ui.settle();
+    tab_to(&mut ui, "transcript");
+    assert_in_view(&mut ui, "the shut turn's header");
+    press(&mut ui, "enter");
+    for _ in 0..3 {
+        ui.frame();
+    }
+    assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-2"));
+    assert_in_view(&mut ui, "the open turn's header");
+}
