@@ -118,12 +118,17 @@ pub enum Answers {
     /// `rho/config/get`, read and answered once released, as over a slow
     /// link: changes of the settings read before still arrive meanwhile.
     ConfigReads,
+    /// `rho/daemon/status`, read as it is asked but answered once released,
+    /// as over a slow link: it names the credential store of when it was
+    /// asked.
+    Statuses,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 33]);
+pub(super) struct Holds([Hold; 34]);
 
+// Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
     fn default() -> Self {
         Self(std::array::from_fn(|_| Hold::default()))
@@ -163,6 +168,7 @@ impl Holds {
             Answers::PullRequestShows => 29,
             Answers::Cancels => 30,
             Answers::NewSessions => 31,
+            Answers::Statuses => 33,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,
