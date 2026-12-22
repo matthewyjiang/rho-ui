@@ -437,11 +437,13 @@ fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
     // Cancel puts the box away, and what was pasted in it.
     ui.click("machine-token-replace-devbox");
     paste_into(&mut ui, "machine-token-devbox", "not a token");
+    ui.act(|window, _| assert!(is_visible(window, "machine-token-note-devbox")));
     ui.shot("replacing");
     ui.click("machine-token-cancel-devbox");
     ui.click("machine-token-replace-devbox");
     ui.act(|window, _| {
-        assert_eq!(window.find("machine-token-devbox").value(), Some(""));
+        assert!(is_visible(window, "machine-token-devbox"));
+        assert!(window.try_find("machine-token-note-devbox").is_none());
     });
     paste_into(&mut ui, "machine-token-devbox", &pairing(&bridge.address()));
     let moves = format!("Moves to {}", bridge.address().authority());

@@ -19,7 +19,7 @@ use rho_ui_core::{Daemon, DaemonId};
 use super::rows::section;
 use super::words::listed;
 use super::{list, SettingsView};
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::machines::{KnownDaemons, MachineId};
 
 /// Removing one machine everywhere, through another.
@@ -173,7 +173,7 @@ fn confirm(
     let (removal, view) = (removal.clone(), view.clone());
     Confirmation {
         icon: Lucide::Unlink,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Remove {label} from all machines?").into(),
         consequence: format!(
             "{} unlink it. A machine that's asleep unlinks it as soon as it wakes.",

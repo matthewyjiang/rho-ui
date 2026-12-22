@@ -15,7 +15,7 @@ mod add;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -614,7 +614,7 @@ fn confirm_removal(
     let (configured, row) = (configured.clone(), row.clone());
     Confirmation {
         icon: Lucide::Trash,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Remove {}?", removal.name).into(),
         consequence: format!(
             "{} Sessions opened afterwards won't load it.",

@@ -74,7 +74,7 @@ use rho_ui_core::{
     SessionMark, SessionSeen,
 };
 
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
@@ -3102,7 +3102,7 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
             let (view, id) = (view.clone(), id.clone());
             Confirmation {
                 icon: Lucide::Trash,
-                tone: Tone::Danger,
+                stakes: Stakes::Loss,
                 title: format!("Delete “{title}”?").into(),
                 consequence: "This can't be undone.".into(),
                 confirm: "Delete".into(),

@@ -40,7 +40,7 @@ use super::links::{Kept, Linked, Mesh, MODES};
 use super::list;
 use super::rows::{section, Row};
 use super::{SettingsView, HIDE_ROOM};
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Presence};
 use crate::settings::Settings;
@@ -701,7 +701,7 @@ fn confirm_unlink(
     let (ends, view) = (ends.clone(), view.clone());
     Confirmation {
         icon: Lucide::Unlink,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Unlink {} and {}?", labels[0], labels[1]).into(),
         consequence: "Agents on each stop reaching the other.".into(),
         confirm: "Unlink".into(),

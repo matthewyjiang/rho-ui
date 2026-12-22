@@ -28,7 +28,7 @@ use super::{
     declared, file, file_title, keyword, model_line, model_text, reasoning, runtime_name, source,
     ShownAgent,
 };
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::previews::Previews;
 use crate::{
     configured::{AgentChange, ChangeState, Configured, Outcome},
@@ -327,7 +327,7 @@ fn confirm_deletion(row: &Row, deletion: &Deletion, window: &mut Window, cx: &mu
     let row = row.clone();
     Confirmation {
         icon: Lucide::Trash,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Delete {}?", deletion.name).into(),
         consequence: deletion.effect.clone().into(),
         confirm: "Delete".into(),

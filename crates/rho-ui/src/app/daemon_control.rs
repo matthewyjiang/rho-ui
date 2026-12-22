@@ -8,11 +8,11 @@ use gpui_kit::component::{notification::Notification, WindowExt as _};
 use std::{pin::pin, time::Duration};
 
 use futures::future::{self, Either};
-use gpui_kit::{assets::IconName as Lucide, Context, Styled as _, Window};
+use gpui_kit::{assets::IconName as Lucide, Context, Window};
 use rho_ui_core::{Daemon, DaemonError, RestartCost, RhoInstall};
 
 use super::{Ending, RhoApp};
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::machines::{DaemonAction, MachineId, MachineStatus};
 
 /// How long Restart and Stop wait for the daemon's status, to say what
@@ -168,7 +168,7 @@ impl RhoApp {
         let (view, machine) = (cx.entity().downgrade(), machine.clone());
         Confirmation {
             icon,
-            tone: Tone::Danger,
+            stakes: Stakes::Loss,
             title: title.into(),
             consequence: description(control, cut).into(),
             confirm: ok.into(),

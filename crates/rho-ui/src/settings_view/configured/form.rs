@@ -15,7 +15,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::problem_line;
 
 /// Whether the user tried to save (or, in the MCP dialog, to test), after
@@ -118,7 +118,7 @@ pub(super) fn confirm_removal(
 ) {
     Confirmation {
         icon: Lucide::Trash,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Remove {name}?").into(),
         consequence: effect.clone(),
         confirm: "Remove".into(),

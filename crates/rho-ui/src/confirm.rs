@@ -20,11 +20,11 @@ use gpui_kit::{
 
 /// What confirming does, which its icon's and its button's colors say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tone {
+pub(crate) enum Stakes {
     /// Something is lost.
-    Danger,
+    Loss,
     /// Something changes, and nothing is lost.
-    Primary,
+    Change,
 }
 
 /// A question asked before something happens. It opens on Cancel, so Enter
@@ -33,7 +33,7 @@ pub(crate) enum Tone {
 /// ```ignore
 /// Confirmation {
 ///     icon: Lucide::Trash,
-///     tone: Tone::Danger,
+///     stakes: Stakes::Loss,
 ///     title: format!("Delete “{title}”?").into(),
 ///     consequence: "This can't be undone.".into(),
 ///     confirm: "Delete".into(),
@@ -42,7 +42,7 @@ pub(crate) enum Tone {
 /// ```
 pub(crate) struct Confirmation {
     pub(crate) icon: Lucide,
-    pub(crate) tone: Tone,
+    pub(crate) stakes: Stakes,
     pub(crate) title: SharedString,
     /// What is lost, or what happens.
     pub(crate) consequence: SharedString,
@@ -65,9 +65,9 @@ impl Confirmation {
         window.open_alert_dialog(cx, move |alert, window, cx| {
             let confirmed = Rc::clone(&confirmed);
             let (color, ok) = (cx.theme(), Button::new("confirm-ok"));
-            let (color, ok) = match self.tone {
-                Tone::Danger => (color.danger, ok.danger()),
-                Tone::Primary => (color.primary, ok.primary()),
+            let (color, ok) = match self.stakes {
+                Stakes::Loss => (color.danger, ok.danger()),
+                Stakes::Change => (color.primary, ok.primary()),
             };
             let ok = ok
                 .label(self.confirm.clone())

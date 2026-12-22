@@ -22,7 +22,7 @@ use rho_ui_core::{
 };
 
 use super::{confirm_unpair, daemon_label, DeviceFields, Doing, Unpair};
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Machines, Presence};
 use crate::settings_view::machines::words::{self, listed};
@@ -180,7 +180,7 @@ fn confirm_everywhere(
     let (everywhere, view) = (everywhere.clone(), view.clone());
     Confirmation {
         icon: Lucide::Unlink,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Revoke {} everywhere?", everywhere.device).into(),
         consequence: everywhere.effect().into(),
         confirm: "Revoke everywhere".into(),

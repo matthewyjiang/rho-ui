@@ -32,7 +32,7 @@ use rho_ui_core::{Daemon, Device, DeviceError, DeviceKind, PairedDevice, Pending
 use self::pairing::Pairing;
 use super::rows::section;
 use super::{list, SettingsView};
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::{
     design::space,
     machines::{MachineId, Machines},
@@ -662,7 +662,7 @@ fn confirm_unpair(
     let view = view.clone();
     Confirmation {
         icon: Lucide::Unlink,
-        tone: Tone::Danger,
+        stakes: Stakes::Loss,
         title: format!("Revoke {name}?").into(),
         consequence: unpair.effect().into(),
         confirm: "Revoke".into(),

@@ -76,7 +76,7 @@ use rho_ui_core::{
 };
 
 use crate::auths::{Auths, Read};
-use crate::confirm::{Confirmation, Tone};
+use crate::confirm::{Confirmation, Stakes};
 use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
 use crate::logos;
 use crate::machines::MachineId;
@@ -576,7 +576,7 @@ impl SessionSettings {
         let weak = cx.entity().downgrade();
         Confirmation {
             icon: Lucide::ArrowRightLeft,
-            tone: Tone::Primary,
+            stakes: Stakes::Change,
             title: title.into(),
             consequence: description.into(),
             confirm: "Switch".into(),
