@@ -82,7 +82,7 @@ pub(super) struct DiffSurface {
     /// drawn, which may be several reads ago behind another tab.
     unshown: Option<Vec<DiffFile>>,
     status: Status,
-    /// The patch on screen, so a read that finds the same changes leaves
+    /// The last patch read, so a read that finds the same changes leaves
     /// the view, and its scroll position, alone.
     patch: Patch,
     /// The read under way; a newer one replaces it.

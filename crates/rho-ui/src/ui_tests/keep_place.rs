@@ -117,7 +117,8 @@ fn top_line(ui: &mut Harness) -> String {
 /// A turn that changes files leaves the reader of Changes at the line they
 /// were at, however far it moved, with the files they folded still folded;
 /// once that line is gone, at the nearest one, and once the file is, at the
-/// next, even if turns ended while another tab showed.
+/// next, even if turns ended while another tab showed. One at the very top
+/// stays there.
 #[test]
 fn changes_keep_the_readers_place() {
     let (_dir, repo, mut ui) = open("keep-place-changes");
@@ -201,6 +202,26 @@ fn changes_keep_the_readers_place() {
     ui.settle();
     let next = (Some("zz.rs".to_owned()), vec!["m.rs".to_owned()]);
     assert_eq!(changes_at(&mut ui), next);
+
+    // At the very top, nothing scrolls past, with a file folded further down.
+    wheel(&mut ui, -100_000.);
+    let headers = |ui: &mut Harness| {
+        let mut tops = Vec::new();
+        ui.act(|window, _| {
+            let folds = window.find_all("collapse-file");
+            tops = folds.iter().map(|fold| fold.bounds().top()).collect();
+        });
+        tops
+    };
+    let before = headers(&mut ui);
+    std::fs::write(repo.join("zz.rs"), steps("later")).unwrap();
+    std::fs::write(repo.join("zzz.rs"), "fn z() {}\n").unwrap();
+    ui.send("background");
+    ui.wait_until("the changes with zzz.rs", |_, cx, app| {
+        app.diff_paths(cx).is_some_and(|paths| paths.len() == 5)
+    });
+    ui.settle();
+    assert_eq!(headers(&mut ui), before);
 }
 
 /// A turn that changes the file open in Files leaves its reader at the line

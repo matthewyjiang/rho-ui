@@ -90,6 +90,9 @@ struct Spot {
     offset: usize,
     affinity: CaretAffinity,
     below: Pixels,
+    /// Where the list was scrolled to. Kit places no text of an HTML block,
+    /// so inside a tall one this is an earlier place than the list's.
+    scrolled: ListOffset,
 }
 
 /// The preview of one Markdown file.
@@ -143,7 +146,7 @@ impl MarkdownPreview {
         let list = view.list_state().clone();
         let at = list.logical_scroll_top();
         let old = std::mem::replace(&mut self.shown, Arc::clone(&text));
-        let top = self.top.take();
+        let top = self.top.take().filter(|top| top.scrolled == at);
         // At the start of the file, the reader stays there.
         if self.settled && at.item_ix == 0 && at.offset_in_item <= Pixels::ZERO {
             return;
@@ -176,6 +179,7 @@ impl MarkdownPreview {
                 Pixels::ZERO
             },
         });
+        let scrolled = list.logical_scroll_top();
         // Lines may have come or gone inside the block, above the reader's.
         self.top = top.map(|top| Spot {
             offset: place.at(),
@@ -183,6 +187,7 @@ impl MarkdownPreview {
                 Followed::Same(_) => top.affinity,
                 Followed::Near(_) => CaretAffinity::Downstream,
             },
+            scrolled,
             ..top
         });
         self.settled = false;
@@ -195,10 +200,15 @@ impl MarkdownPreview {
         let view = self.view.read(cx);
         let list = view.list_state();
         let corner = list.viewport_bounds().origin;
+        let at = list.logical_scroll_top();
         let drawn = |offset, affinity| {
             let drawn = view.bounds_for_source_offset(offset, affinity)?;
             Some(drawn.top() - corner.y)
         };
+        // The view's text is about to change, and with it what is there.
+        if self.pending.is_some() {
+            return;
+        }
         // There is none once the view has left the window.
         let Some(hit) = view.source_offset_for_point(corner) else {
             return;
@@ -217,6 +227,7 @@ impl MarkdownPreview {
             offset: hit.offset(),
             affinity: hit.affinity(),
             below,
+            scrolled: at,
         });
     }
 
