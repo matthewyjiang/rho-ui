@@ -232,15 +232,22 @@ fn a_rename_being_typed_outlasts_a_list_read_again() {
     });
 }
 
-/// A rename an open session heard, and whose undoing nothing here followed,
-/// goes with the next list, though that says what the last one did.
+/// A rename an open session heard while a list without it was being read,
+/// and whose undoing nothing here followed, goes with the next list, though
+/// that says what the last one did.
 #[test]
 fn a_rename_undone_unheard_goes_with_the_next_list() {
     let mut ui = at_rest("rename-undone");
     ui.click("session-local-older");
     ui.wait_for_daemon("the session open", |fake| fake.followers("older") == 1);
+    ui.fake().hold(Answers::SessionLists);
+    advance_until(&mut ui, RELIST, "a list asked for", |ui| {
+        ui.fake().waiting(Answers::SessionLists) > 0
+    });
     ui.fake().retitle("older", "Renamed elsewhere");
     ui.wait_for_label("session-local-older", "Renamed elsewhere");
+    ui.fake().release(Answers::SessionLists);
+    ui.wait_until("that list read", |_, _, app| !app.reads_sessions());
     ui.click("session-local-newest");
     ui.wait_for_daemon("it let go", |fake| fake.followers("older") == 0);
     ui.fake().retitle("older", "older");

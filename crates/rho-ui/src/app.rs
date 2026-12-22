@@ -3409,6 +3409,8 @@ impl RhoApp {
                     .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
             }
             open.view.update(cx, SessionView::let_go);
+            // A list asked for before its last title may have landed since.
+            self.list_outdated(&id.machine);
             self.sessions[ix].let_go = Some(cx.spawn(async move |_, _| {
                 let _ = daemon.detach(&id.id).await;
             }));
