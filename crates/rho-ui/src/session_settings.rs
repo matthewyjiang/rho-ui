@@ -67,9 +67,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task,
-    WeakEntity, Window,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
@@ -240,6 +240,10 @@ pub(crate) struct SessionSettings {
     /// The installs of runtimes' programs, every connection's.
     installs: Entity<RuntimeInstalls>,
     _installs: Subscription,
+    /// The panel's own focus, which tells whether one of its controls had
+    /// the keyboard ([`Self::keep_keyboard`]).
+    panel_focus: FocusHandle,
+    _focus_lost: Subscription,
     /// Asking for the models of the runtimes that list none yet, since the
     /// panel last opened.
     asked_models: ModelAsk,
@@ -379,6 +383,8 @@ impl SessionSettings {
             list_again: false,
             installs,
             _installs: changed,
+            panel_focus: cx.focus_handle(),
+            _focus_lost: cx.on_focus_lost(window, Self::keep_keyboard),
             asked_models: ModelAsk::Unasked,
             picking: Picking::Own,
             config: None,
@@ -973,14 +979,20 @@ impl SessionSettings {
         }
     }
 
-    /// Hands the search the keyboard while the panel is open; `false` if it
-    /// isn't.
-    pub(crate) fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        let open = self.open && self.models.is_some();
-        if open {
+    /// Hands the search the keyboard as a control of the open panel that
+    /// had it leaves the screen, as a button of the list does scrolled out.
+    /// The app's own listener, there before this one and so run before it,
+    /// gave it to the session's view, where Escape stops the turn.
+    fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let in_panel = window
+            .focus_lost_restore_target(cx)
+            .is_some_and(|left| self.panel_focus.contains(&left, window));
+        if in_panel {
             self.focus_search(window, cx);
+            // GPUI draws nothing for focus moved as focus is lost, and the
+            // search takes text only once drawn with it.
+            window.defer(cx, |window, _| window.refresh());
         }
-        open
     }
 
     /// Takes a key typed on another control of the panel: one that types
@@ -1472,6 +1484,7 @@ impl SessionSettings {
                 .is_some(),
             runtime_options: settings.options_view(),
             room: Rc::clone(&settings.room),
+            focus: settings.panel_focus.clone(),
         };
         let fast = options.fast_mode() == Some(true);
         let tooltip = match (settings.name_cut.get(), fast) {

@@ -1369,10 +1369,6 @@ impl SessionView {
         self.focus_handle.clone()
     }
 
-    pub(crate) fn settings(&self) -> &Entity<SessionSettings> {
-        &self.settings
-    }
-
     /// Where the keyboard goes when the session is shown: its composer, or
     /// for a subagent's that takes no messages, which has none, the view.
     pub(crate) fn focus_target(&self, cx: &App) -> FocusHandle {

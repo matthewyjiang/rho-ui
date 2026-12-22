@@ -61,6 +61,11 @@ fn without_adapter(name: &'static str, install: FakeInstall) -> Harness {
 /// Code, whose section is below the fold.
 fn search_claude(ui: &mut Harness) {
     ui.click("config-panel");
+    search_open_panel(ui);
+}
+
+/// Searches the panel opening for Claude Code.
+fn search_open_panel(ui: &mut Harness) {
     ui.wait_until("the panel", |window, _, _| {
         is_visible(window, "config-panel-content")
     });
@@ -226,33 +231,6 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     });
     shoot_sizes(&mut ui, "failed-details");
 
-    // Reading on scrolls the button out, and Escape is the panel's still.
-    tab_to(&mut ui, "runtime-install-output-claude-code");
-    for _ in 0..30 {
-        ui.act(|window, cx| {
-            if is_visible(window, INSTALL) {
-                window.press("down", cx);
-            }
-        });
-        ui.frame();
-    }
-    ui.act(|window, cx| {
-        assert!(!is_visible(window, INSTALL), "the row scrolled out");
-        window.press("escape", cx);
-    });
-    ui.wait_until("the panel closed", |window, _, _| {
-        !is_visible(window, "config-panel-content")
-    });
-    ui.click("config-panel");
-    for _ in 0..30 {
-        ui.act(|window, cx| {
-            if !is_visible(window, INSTALL) {
-                window.press("up", cx);
-            }
-        });
-        ui.frame();
-    }
-
     // The keyboard stays in the row as the button it was on goes.
     tab_to(&mut ui, "runtime-install-output-claude-code");
     ui.fake().hold(Answers::RuntimeInstalls);
@@ -295,6 +273,59 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     assert_eq!(model(&mut ui), before);
 }
 
+/// Reading on through npm's output scrolls out the button that has the
+/// keyboard, here in a side chat's picker: that picker's search takes it,
+/// not the session beside it, where Escape would stop the turn.
+#[test]
+fn a_button_scrolled_out_leaves_the_keyboard_in_its_picker() {
+    let mut ui = without_adapter(
+        "runtime-install-side",
+        FakeInstall::Fails(DENIED.to_owned()),
+    );
+    open_session(&mut ui);
+    ui.toggle_panel_key();
+    ui.wait_for_panel();
+    ui.click("open-surface-side-chat");
+    ui.wait_until(
+        "the side chat's settings, open to change",
+        |window, _, _| {
+            let panel = window.find("right-panel").bounds().left();
+            window
+                .find_all("config-panel")
+                .iter()
+                .any(|button| button.bounds().left() >= panel && button.disabled() != Some(true))
+        },
+    );
+    ui.act(|window, cx| window.within("right-panel").click("config-panel", cx));
+    search_open_panel(&mut ui);
+    ui.click(INSTALL);
+    ui.wait_until("npm's output, on request", |window, _, _| {
+        is_visible(window, "runtime-install-output-claude-code")
+    });
+    ui.click("runtime-install-output-claude-code");
+    tab_to(&mut ui, "runtime-install-output-claude-code");
+    for _ in 0..30 {
+        ui.act(|window, cx| {
+            if is_visible(window, INSTALL) {
+                window.press("down", cx);
+            }
+        });
+        ui.frame();
+    }
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, INSTALL), "the row scrolled out");
+        window.press("secondary-a", cx);
+        window.input("fake small", cx);
+    });
+    ui.wait_until("what was typed, searched", |window, _, _| {
+        is_visible(window, "model-fake/small") && !is_visible(window, REASON)
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("the panel closed", |window, _, _| {
+        !is_visible(window, "config-panel-content")
+    });
+}
+
 /// Why an install failed takes rows over the button that tries again: it
 /// stays in view, with the keyboard, in a list too short for both.
 #[test]
@@ -314,6 +345,7 @@ fn a_long_reason_leaves_try_again_in_reach() {
         window.find(INSTALL).label() == Some("Try to install Claude Code again")
             && window.find(INSTALL).focused() == Some(true)
     });
+    ui.cx.advance_clock(Duration::from_millis(200));
     ui.shot("in-reach");
 }
 
