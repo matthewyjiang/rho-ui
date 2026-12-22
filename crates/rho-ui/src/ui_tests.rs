@@ -38,13 +38,13 @@ use rho_ui_core::{
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgePullRequestAction, Form,
-    GhAccount, GhAuth, GhFoundBy, GhState, GhStatus, GhTokenSource, HostPath, InputRequest,
-    Keychain, Kind, LinkedPullRequest, ModelRef, NewSessionMark, PermissionMode, ProcessStream,
-    PromptKey, PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod, PullRequestRead,
-    PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble, ReasoningLevel,
-    ReportError, RestartCost, RetryReason, RhoInstall, RunState, Session, SessionId, SessionMark,
-    SessionOptions, SessionPullRequests, SessionSeen, StartedMode, StartedSessionDefaults,
-    ToolStatus, WorktreeVerdict, LEAD_AGENT,
+    GhAccount, GhAuth, GhFoundBy, GhState, GhStatus, GhTokenSource, HeartbeatClock, HostPath,
+    InputRequest, Keychain, Kind, LinkedPullRequest, ModelRef, NewSessionMark, PermissionMode,
+    ProcessStream, PromptKey, PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod,
+    PullRequestRead, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble,
+    ReasoningLevel, ReportError, RestartCost, RetryReason, RhoInstall, RunState, Session,
+    SessionId, SessionMark, SessionOptions, SessionPullRequests, SessionSeen, StartedMode,
+    StartedSessionDefaults, ToolStatus, WorktreeVerdict, LEAD_AGENT,
 };
 
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
@@ -309,13 +309,13 @@ struct Harness {
 }
 
 /// How a test's app reaches a remote machine: a bridge machine the fake
-/// bridge its address names, with the test's keychain, stalled after
-/// `bridge_stall_after`; an ssh machine the
-/// fake ssh server `remote_ssh` lists for it, or else the fake daemon
-/// `remote_sockets` lists, or a socket that isn't there. Never ssh.
+/// bridge its address names, with the test's keychain, its heartbeat on
+/// `bridge_clock`; an ssh machine the fake ssh server `remote_ssh` lists
+/// for it, or else the fake daemon `remote_sockets` lists, or a socket that
+/// isn't there. Never ssh.
 fn fake_remote(
     keychain: Keychain,
-    bridge_stall_after: Option<Duration>,
+    bridge_clock: HeartbeatClock,
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
     remote_sockets: Vec<(String, PathBuf)>,
     rho: Option<PathBuf>,
@@ -325,9 +325,7 @@ fn fake_remote(
         if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
             let mut targets = remote.targets(&keychain);
             if let DaemonTarget::Bridge(target) = &mut targets.daemon {
-                if let Some(stall_after) = bridge_stall_after {
-                    *target = target.clone().with_stall_after(stall_after);
-                }
+                *target = target.clone().with_heartbeat_clock(bridge_clock.clone());
             }
             return Some(targets);
         }
@@ -429,7 +427,7 @@ impl Harness {
             remote_sockets,
             remote_ssh,
             keychain: TestKeychain(keychain),
-            bridge_stall_after,
+            bridge_clock,
             dir,
             rho,
             rho_home,
@@ -486,7 +484,7 @@ impl Harness {
             },
             remote: fake_remote(
                 keychain.clone(),
-                bridge_stall_after,
+                bridge_clock,
                 remote_ssh,
                 remote_sockets,
                 rho,
@@ -1194,10 +1192,10 @@ struct Machines {
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
     /// Where bridge machines' tokens are kept: never the user's keychain.
     keychain: TestKeychain,
-    /// How long a bridge machine's connection goes with nothing before it
-    /// counts as stalled, as an ssh one's `quick_target` sets; the app's
-    /// when `None`.
-    bridge_stall_after: Option<Duration>,
+    /// What bridge machines' heartbeats run on: their fake bridge's clock,
+    /// for a test that stalls it; else one that stands still, so none
+    /// stalls.
+    bridge_clock: HeartbeatClock,
     /// Where new sessions start on this machine; `rho-ui` given the
     /// temporary directory when `None`.
     dir: Option<LaunchDir>,

@@ -34,43 +34,177 @@ use tokio::{
 
 use crate::exec::io;
 
-/// When the daemon's connection counts as stalled: rho-ui asks the host
-/// for an answer (a keepalive, or a ping) once nothing has moved for
-/// `probe_after`, and a connection with nothing for `stall_after` is
-/// stalled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Heartbeat {
-    pub(crate) probe_after: Duration,
-    pub(crate) stall_after: Duration,
+/// How long nothing may move before rho-ui asks the host for an answer (a
+/// keepalive, or a ping). See [`STALL_AFTER`].
+const PROBE_AFTER: Duration = Duration::from_secs(2);
+
+/// How long nothing may move before the connection counts as stalled: a
+/// keepalive unanswered for 3 s. Of 150 small round trips over ssh on
+/// emulated plane wifi (GEO, 3 % bursty loss), one took over 2 s; with the
+/// same loss spread evenly, none took over 2.8 s. A false alarm costs a
+/// connection opened beside the old one, which lets it go if the old one
+/// speaks first. The idle cost is a keepalive and its answer about every
+/// 2.8 s there: 0.74 and 0.78 kbit/s both ways over 60 s, against 0.14 and
+/// 0.15 without the heartbeat.
+const STALL_AFTER: Duration = Duration::from_secs(5);
+
+/// The clock a connection's heartbeat counts its quiet time on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Clock {
+    /// Wall time: a laptop's sleep counts, which `Instant` leaves out on
+    /// Linux and macOS.
+    Wall,
+    /// Time that passes only when a test says so.
+    #[cfg(feature = "test-support")]
+    Test(HeartbeatClock),
 }
 
-impl Heartbeat {
-    /// 2 s, then 5 s: a stall is a keepalive unanswered for 3 s. Of 150
-    /// small round trips over ssh on emulated plane wifi (GEO, 3 % bursty
-    /// loss), one took over 2 s; with the same loss spread evenly, none
-    /// took over 2.8 s. A false alarm costs a connection opened beside
-    /// the old one, which lets it go if the old one speaks first. The
-    /// idle cost is a keepalive and its answer about every 2.8 s there:
-    /// 0.74 and 0.78 kbit/s both ways over 60 s, against 0.14 and 0.15
-    /// without the heartbeat.
-    pub(crate) const DEFAULT: Self = Self {
-        probe_after: Duration::from_secs(2),
-        stall_after: Duration::from_secs(5),
-    };
+impl Clock {
+    /// Now, in milliseconds.
+    fn now(&self) -> u64 {
+        match self {
+            Self::Wall => wall_millis(),
+            #[cfg(feature = "test-support")]
+            Self::Test(clock) => clock.0.borrow().now,
+        }
+    }
 
-    /// How often the heartbeat looks at the connection: a stall is seen
-    /// within a quarter of `probe_after` of its time, 0.5 s by default.
-    fn tick(self) -> Duration {
-        self.probe_after / 4
+    /// When what a connection just read, or found room for, counts as
+    /// heard, given that it last heard something at `last`; `None` if it
+    /// doesn't count.
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(
+            unused_variables,
+            clippy::unnecessary_wraps,
+            reason = "only a test's clock silences connections"
+        )
+    )]
+    fn heard(&self, last: u64) -> Option<u64> {
+        match self {
+            Self::Wall => Some(wall_millis()),
+            #[cfg(feature = "test-support")]
+            Self::Test(clock) => {
+                // One borrow, so a test silencing the connection now comes
+                // wholly before this or wholly after it.
+                let time = *clock.0.borrow();
+                (last >= time.silent_before).then_some(time.now)
+            }
+        }
+    }
+
+    /// When a heartbeat on this clock looks at its connection.
+    fn ticks(&self) -> Ticks {
+        match self {
+            Self::Wall => Ticks::Wall,
+            #[cfg(feature = "test-support")]
+            Self::Test(clock) => {
+                let mut changes = clock.0.subscribe();
+                // Look once at the start: the clock may have moved since
+                // the connection opened.
+                changes.mark_changed();
+                Ticks::Test(changes)
+            }
+        }
     }
 }
+
+/// See [`Clock::ticks`].
+enum Ticks {
+    Wall,
+    #[cfg(feature = "test-support")]
+    Test(watch::Receiver<TestTime>),
+}
+
+impl Ticks {
+    /// Waits for the next look: on wall time every quarter of
+    /// [`PROBE_AFTER`], so a stall is seen within 0.5 s of its time; on a
+    /// test's clock whenever the test moves it. `false` once that clock is
+    /// gone.
+    async fn next(&mut self) -> bool {
+        match self {
+            Self::Wall => {
+                tokio::time::sleep(PROBE_AFTER / 4).await;
+                true
+            }
+            #[cfg(feature = "test-support")]
+            Self::Test(changes) => changes.changed().await.is_ok(),
+        }
+    }
+}
+
+/// A clock for tests, in place of wall time, for the heartbeats of the
+/// connections given it: it stands still until the test calls
+/// [`Self::silence`], so none stalls because this machine is slow.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug)]
+pub struct HeartbeatClock(Arc<watch::Sender<TestTime>>);
+
+/// What a [`HeartbeatClock`] says.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, Debug)]
+struct TestTime {
+    /// Now, in milliseconds.
+    now: u64,
+    /// Connections that last heard something before this hear nothing: 0
+    /// for none.
+    silent_before: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl HeartbeatClock {
+    /// Has every connection open on it now hear nothing for as long as it
+    /// takes to stall, and nothing more until [`Self::resume`]: bytes that
+    /// were on their way before their link went dark, which a slow machine
+    /// may read only later, don't count. Connections opened after this are
+    /// as any other. The test makes the link dark itself, first.
+    ///
+    /// # Panics
+    ///
+    /// Never: the time to stall fits in 64 bits of milliseconds.
+    pub fn silence(&self) {
+        let stall = u64::try_from(STALL_AFTER.as_millis()).expect("5 s fits");
+        self.0.send_modify(|time| {
+            time.now += stall;
+            time.silent_before = time.now;
+        });
+    }
+
+    /// Has the connections [`Self::silence`] silenced hear again what
+    /// comes. To call before their links are back, or the first word over
+    /// them may go unheard.
+    pub fn resume(&self) {
+        self.0.send_modify(|time| time.silent_before = 0);
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Default for HeartbeatClock {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(TestTime {
+            now: 0,
+            silent_before: 0,
+        })))
+    }
+}
+
+/// Whether both are the same clock, as clones are.
+#[cfg(feature = "test-support")]
+impl PartialEq for HeartbeatClock {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Eq for HeartbeatClock {}
 
 /// When anything last moved over a connection's stream, whether it has
 /// stalled, and a switch that cuts the stream.
 #[derive(Debug)]
 pub(crate) struct Pulse {
-    /// When something last moved, in milliseconds of wall time: a laptop's
-    /// sleep counts, which `Instant` leaves out on Linux and macOS.
+    clock: Clock,
+    /// When something last moved, in the clock's milliseconds.
     last: AtomicU64,
     /// How long nothing had moved when it stalled; `None` while it flows.
     stalled: watch::Sender<Option<Duration>>,
@@ -80,9 +214,10 @@ pub(crate) struct Pulse {
 }
 
 impl Pulse {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(clock: Clock) -> Self {
         Self {
-            last: AtomicU64::new(wall_millis()),
+            last: AtomicU64::new(clock.now()),
+            clock,
             stalled: watch::Sender::new(None),
             cut: AtomicBool::new(false),
             reader: AtomicWaker::new(),
@@ -92,7 +227,10 @@ impl Pulse {
 
     /// Something moved: the connection flows again if it had stalled.
     pub(crate) fn hear(&self) {
-        self.last.store(wall_millis(), Ordering::Relaxed);
+        let Some(now) = self.clock.heard(self.last.load(Ordering::Relaxed)) else {
+            return;
+        };
+        self.last.store(now, Ordering::Relaxed);
         self.stalled
             .send_if_modified(|stalled| stalled.take().is_some());
     }
@@ -100,7 +238,7 @@ impl Pulse {
     /// How long nothing has moved.
     fn quiet(&self) -> Duration {
         let last = self.last.load(Ordering::Relaxed);
-        Duration::from_millis(wall_millis().saturating_sub(last))
+        Duration::from_millis(self.clock.now().saturating_sub(last))
     }
 
     /// Nothing has moved for `quiet`: the connection stalls, unless it
@@ -270,14 +408,15 @@ pub(crate) trait Beating: Send + Sync + 'static {
     fn probe(self: Arc<Self>) -> impl Future<Output = ()> + Send;
 }
 
-/// Keeps `connection`'s [`Pulse`] as `heartbeat` says, on the I/O
-/// runtime, while it is in use, until it closes or nothing holds it.
-pub(crate) fn beat<C: Beating>(connection: &Arc<C>, heartbeat: Heartbeat) {
+/// Keeps `connection`'s [`Pulse`] on its clock, on the I/O runtime, while
+/// it is in use, until it closes or nothing holds it: probes the host
+/// after [`PROBE_AFTER`] with nothing, and stalls after [`STALL_AFTER`].
+pub(crate) fn beat<C: Beating>(connection: &Arc<C>) {
+    let mut ticks = connection.pulse().clock.ticks();
     let weak: Weak<C> = Arc::downgrade(connection);
     io().spawn(async move {
         let mut probe: Option<tokio::task::JoinHandle<()>> = None;
-        loop {
-            tokio::time::sleep(heartbeat.tick()).await;
+        while ticks.next().await {
             let Some(connection) = weak.upgrade() else {
                 return;
             };
@@ -289,11 +428,11 @@ pub(crate) fn beat<C: Beating>(connection: &Arc<C>, heartbeat: Heartbeat) {
             }
             let pulse = connection.pulse();
             let quiet = pulse.quiet();
-            if quiet >= heartbeat.stall_after {
+            if quiet >= STALL_AFTER {
                 pulse.stall(quiet);
             }
             let probing = probe.as_ref().is_some_and(|probe| !probe.is_finished());
-            if quiet >= heartbeat.probe_after && !probing {
+            if quiet >= PROBE_AFTER && !probing {
                 // Its own task, as the answer may never come.
                 probe = Some(io().spawn(connection.probe()));
             }
@@ -318,7 +457,7 @@ mod tests {
             .expect("a runtime")
             .block_on(async {
                 let (near, mut far) = tokio::io::duplex(64);
-                let pulse = Arc::new(Pulse::new());
+                let pulse = Arc::new(Pulse::new(Clock::Wall));
                 let mut stream = Monitored::new(near, Arc::clone(&pulse));
                 let heard = || pulse.last.load(Ordering::Relaxed);
                 // Heard last at the epoch, so a write heard now says so.
@@ -338,5 +477,40 @@ mod tests {
                 writing.await.expect("room once read");
                 assert_ne!(heard(), opened, "it went on");
             });
+    }
+    /// A connection that is only its pulse, whose host never answers.
+    struct Quiet(Pulse);
+
+    impl Beating for Quiet {
+        fn pulse(&self) -> &Pulse {
+            &self.0
+        }
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+
+        fn is_in_use(&self) -> bool {
+            true
+        }
+
+        async fn probe(self: Arc<Self>) {}
+    }
+
+    /// The heartbeat the app runs, on wall time, stalls a connection whose
+    /// last word is long past, as after a laptop's sleep. The other tests
+    /// of a stall run on a [`HeartbeatClock`].
+    #[test]
+    fn a_long_quiet_connection_stalls_on_wall_time() {
+        let quiet = Arc::new(Quiet(Pulse::new(Clock::Wall)));
+        // Heard last at the epoch.
+        quiet.0.last.store(0, Ordering::Relaxed);
+        let mut stalls = quiet.0.watch();
+        beat(&quiet);
+        let stalled = io().block_on(crate::exec::within(
+            Duration::from_secs(10),
+            stalls.wait_for(Option::is_some),
+        ));
+        assert!(matches!(stalled, Ok(Ok(_))), "no stall within 10 s");
     }
 }

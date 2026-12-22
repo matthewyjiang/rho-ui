@@ -360,6 +360,41 @@ fn a_shell_runs_through_the_daemon() {
     }
 }
 
+/// A shell's last words come before its end, though the daemon took none
+/// of them until the shell exited, and a job it left in the background,
+/// which its exit doesn't stop, holds the terminal open.
+#[cfg(unix)]
+#[test]
+fn a_shells_last_words_come_before_its_end() {
+    let work = tempfile::tempdir().expect("a temporary folder");
+    // The job ends once the folder goes, with the test.
+    std::fs::write(work.path().join("held"), "").expect("the folder takes a file");
+    let program = work.path().join("shell");
+    rho_ui_core::fake_daemon::write_program(
+        &program,
+        "#!/bin/sh\ntrap '' HUP\nwhile [ -e held ]; do sleep 1; done &\nprintf 'last words'\n",
+    );
+    let fake = FakeDaemon::start(Script::default());
+    fake.set_shell(&program);
+    fake.take_shell_output_after_exit();
+    block_on(async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
+        let printed = within(SHELL_WAIT, "the end of its output", async {
+            let mut printed = Vec::new();
+            while let Some(bytes) = shell.output.recv().await {
+                printed.extend(bytes);
+            }
+            printed
+        })
+        .await;
+        within(SHELL_WAIT, "the shell's end", shell.ended.wait())
+            .await
+            .expect("the shell exits");
+        assert_eq!(String::from_utf8_lossy(&printed), "last words");
+    });
+}
+
 /// Input the daemon refuses as full, as while a shell hasn't read 12 MiB
 /// of it, goes again, in order with the rest it refused and before
 /// anything typed after: none is lost.

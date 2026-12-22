@@ -98,6 +98,8 @@ pub use daemon::{
     SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
     Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
+#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+pub use heartbeat::HeartbeatClock;
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };

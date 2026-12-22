@@ -5,7 +5,7 @@
 use std::{
     net::SocketAddr,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(feature = "keychain")]
@@ -515,13 +515,11 @@ fn the_machine_comes_with_the_hello() {
 fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
-    // 1.5 s, as `FakeSshd::quick_target`: still the real clock, so a CI
-    // pause that long would stall it too, but 400 ms was within reach.
-    let quick = DaemonTarget::Bridge(
-        given(bridge.address(), TOKEN).with_stall_after(Duration::from_millis(1500)),
+    let target = DaemonTarget::Bridge(
+        given(bridge.address(), TOKEN).with_heartbeat_clock(bridge.heartbeat_clock()),
     );
     block_on(async {
-        let (daemon, mut events) = Daemon::connect(quick.clone())
+        let (daemon, mut events) = Daemon::connect(target.clone())
             .await
             .expect("the fake daemon answers through the bridge");
 
@@ -548,7 +546,7 @@ fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
         let (fresh, _fresh_events) = within(
             WAIT,
             "a fresh WebSocket",
-            Box::pin(Daemon::connect_running(quick)),
+            Box::pin(Daemon::connect_running(target)),
         )
         .await
         .expect("a fresh WebSocket reaches the daemon");

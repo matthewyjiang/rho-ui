@@ -47,7 +47,7 @@ use std::{
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::heartbeat::Heartbeat;
+use crate::heartbeat::Clock;
 pub(crate) use config::Resolved;
 #[cfg(feature = "test-support")]
 pub(crate) use config::{AgentKeys, IdentityAgent};
@@ -69,8 +69,8 @@ pub struct SshTarget {
     /// How to reach the host, when not as the user's ssh config says: a
     /// test's own server.
     route: Option<Box<Resolved>>,
-    /// When its connection counts as stalled.
-    heartbeat: Heartbeat,
+    /// What its connection's heartbeat runs on.
+    clock: Clock,
 }
 
 impl SshTarget {
@@ -82,19 +82,20 @@ impl SshTarget {
             host: host.into(),
             rho: "rho".to_owned(),
             route: None,
-            heartbeat: Heartbeat::DEFAULT,
+            clock: Clock::Wall,
         }
     }
 
     /// The daemon on `host`, reached as `route` says rather than as the
-    /// user's ssh config does, with `heartbeat`: `fake_sshd`'s server.
+    /// user's ssh config does, its heartbeat on `clock`: `fake_sshd`'s
+    /// server.
     #[cfg(feature = "test-support")]
-    pub(crate) fn routed(host: String, route: Resolved, heartbeat: Heartbeat) -> Self {
+    pub(crate) fn routed(host: String, route: Resolved, clock: Clock) -> Self {
         Self {
             host,
             rho: "rho".to_owned(),
             route: Some(Box::new(route)),
-            heartbeat,
+            clock,
         }
     }
 
@@ -131,7 +132,7 @@ impl SshTarget {
                 "{host:?} is not an ssh destination"
             )));
         }
-        let lease = connection::shared(host, self.route.as_deref(), Some(self.heartbeat)).await?;
+        let lease = connection::shared(host, self.route.as_deref(), &self.clock).await?;
         Ok(SshLink {
             lease: Arc::new(lease),
         })

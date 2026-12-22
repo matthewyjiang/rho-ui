@@ -12,15 +12,17 @@
 //! the local socket it names, such as a [`FakeDaemon`](crate::fake_daemon::FakeDaemon)'s.
 //!
 //! [`FakeSshd::stall`] makes every connection open then go quiet both
-//! ways, as a link that went dark does, while new ones work, as after a
-//! wifi handoff; [`FakeSshd::resume`] brings them back, and
+//! ways and count as stalled, as a link that went dark for a while does,
+//! while new ones work, as after a wifi handoff; [`FakeSshd::resume`] brings them back, and
 //! [`FakeSshd::cut`] drops them. [`FakeSshd::unreachable`] drops each new
 //! connection at once, as a host the network can't reach, until
 //! [`FakeSshd::reachable`].
 //!
 //! [`FakeSshd::target`] reaches it with a client set up as the test asks:
 //! which `known_hosts` file vouches for the host, and which key files it
-//! signs in with. The client uses no key agent.
+//! signs in with. The client uses no key agent. Its heartbeat runs on the
+//! server's own clock, which moves only as [`FakeSshd::stall`] says, so no
+//! connection stalls because this machine is slow.
 
 use std::{
     ffi::OsString,
@@ -31,10 +33,11 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc,
     },
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::Duration,
 };
 
+use futures::task::AtomicWaker;
 use russh::{
     keys::{key::safe_rng, ssh_key::LineEnding, Algorithm, PrivateKey, PublicKey},
     server::{self, Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Session, VerifiedPublicKey},
@@ -49,7 +52,7 @@ use tokio::{
 };
 
 use crate::{
-    heartbeat::Heartbeat,
+    heartbeat::{Clock, HeartbeatClock},
     hold::{Hold, Wake},
     platform,
     ssh::{AgentKeys, IdentityAgent, Resolved, SshTarget},
@@ -113,6 +116,8 @@ pub struct FakeSshd {
     links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>>,
     /// Whether it drops each new connection at once.
     unreachable: Arc<AtomicBool>,
+    /// What its clients' heartbeats run on.
+    clock: HeartbeatClock,
     _runtime: Runtime,
 }
 
@@ -214,19 +219,22 @@ impl FakeSshd {
             targets: AtomicUsize::new(0),
             links,
             unreachable,
+            clock: HeartbeatClock::default(),
             _runtime: runtime,
         }
     }
 
     /// Makes every connection open now pass nothing either way, as a link
-    /// that went dark, until [`Self::resume`]; connections made after
-    /// work.
+    /// that went dark, for long enough that their clients count them
+    /// stalled, until [`Self::resume`]; connections made after work.
     pub fn stall(&self) {
         self.set_links(LinkState::DARK);
+        self.clock.silence();
     }
 
     /// Lets every connection [`Self::stall`] darkened pass bytes again.
     pub fn resume(&self) {
+        self.clock.resume();
         self.set_links(LinkState::UP);
     }
 
@@ -255,22 +263,6 @@ impl FakeSshd {
         }
     }
 
-    /// As [`Self::target`], with a heartbeat that calls a connection
-    /// stalled after 1.5 s with nothing from the server, not 5 s, for a
-    /// test of a stall that doesn't wait out the real one. It asks for an
-    /// answer after 250 ms, so a false stall needs a round trip on this
-    /// machine of over a second.
-    pub fn quick_target(&self) -> SshTarget {
-        self.target_with_heartbeat(
-            HostKey::Known,
-            &[ClientKey::Accepted],
-            Heartbeat {
-                probe_after: Duration::from_millis(250),
-                stall_after: Duration::from_millis(1500),
-            },
-        )
-    }
-
     /// Reaches this server as a user whose `known_hosts` lists its key,
     /// signing in with the key it accepts.
     pub fn target(&self) -> SshTarget {
@@ -281,15 +273,6 @@ impl FakeSshd {
     /// key files `keys`, in that order. Each target gets a host name, and
     /// so a connection, of its own.
     pub fn target_with(&self, host_key: HostKey, keys: &[ClientKey]) -> SshTarget {
-        self.target_with_heartbeat(host_key, keys, Heartbeat::DEFAULT)
-    }
-
-    fn target_with_heartbeat(
-        &self,
-        host_key: HostKey,
-        keys: &[ClientKey],
-        heartbeat: Heartbeat,
-    ) -> SshTarget {
         let number = self.targets.fetch_add(1, Ordering::Relaxed);
         let route = Resolved {
             hostname: "127.0.0.1".to_owned(),
@@ -307,7 +290,7 @@ impl FakeSshd {
         SshTarget::routed(
             format!("fake-sshd-{}-{number}", self.port),
             route,
-            heartbeat,
+            Clock::Test(self.clock.clone()),
         )
     }
 
@@ -669,8 +652,10 @@ async fn piped(
 #[derive(Debug, Default)]
 struct LinkState {
     state: AtomicU8,
-    /// The reads and writes waiting for a dark link to come back.
-    waiting: std::sync::Mutex<Vec<Waker>>,
+    /// The task reading the stream, and the one writing to it, woken as the
+    /// link changes: a read waiting on a quiet client sees a cut at once.
+    reader: AtomicWaker,
+    writer: AtomicWaker,
 }
 
 impl LinkState {
@@ -683,31 +668,18 @@ impl LinkState {
         if self.state.load(Ordering::Relaxed) == Self::CUT {
             return;
         }
-        self.state.store(state, Ordering::Relaxed);
-        let waiting = std::mem::take(
-            &mut *self
-                .waiting
-                .lock()
-                .expect("the link's mutex is never held across a panic"),
-        );
-        for waker in waiting {
-            waker.wake();
-        }
+        self.state.store(state, Ordering::Release);
+        self.reader.wake();
+        self.writer.wake();
     }
 
     /// `Ready` with what to do now, or `Pending` until the link is up
-    /// again.
-    fn poll(&self, cx: &Context<'_>) -> Poll<std::io::Result<()>> {
-        let mut waiting = self
-            .waiting
-            .lock()
-            .expect("the link's mutex is never held across a panic");
-        match self.state.load(Ordering::Relaxed) {
+    /// again. `side` is the [`Self::reader`] or the [`Self::writer`].
+    fn poll(&self, side: &AtomicWaker, cx: &Context<'_>) -> Poll<std::io::Result<()>> {
+        side.register(cx.waker());
+        match self.state.load(Ordering::Acquire) {
             Self::UP => Poll::Ready(Ok(())),
-            Self::DARK => {
-                waiting.push(cx.waker().clone());
-                Poll::Pending
-            }
+            Self::DARK => Poll::Pending,
             _ => Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into())),
         }
     }
@@ -725,7 +697,7 @@ impl AsyncRead for FakeLink {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        std::task::ready!(self.link.poll(cx))?;
+        std::task::ready!(self.link.poll(&self.link.reader, cx))?;
         Pin::new(&mut self.stream).poll_read(cx, buf)
     }
 }
@@ -736,12 +708,12 @@ impl AsyncWrite for FakeLink {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        std::task::ready!(self.link.poll(cx))?;
+        std::task::ready!(self.link.poll(&self.link.writer, cx))?;
         Pin::new(&mut self.stream).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        std::task::ready!(self.link.poll(cx))?;
+        std::task::ready!(self.link.poll(&self.link.writer, cx))?;
         Pin::new(&mut self.stream).poll_flush(cx)
     }
 
