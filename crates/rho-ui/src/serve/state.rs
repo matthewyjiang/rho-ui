@@ -12,6 +12,7 @@ use std::{
 };
 
 use axum::{
+    body::Bytes,
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -19,7 +20,7 @@ use axum::{
 use futures::{SinkExt as _, StreamExt as _};
 use rho_ui_core::server::{
     settings::{trust_lines, turns_trust_off, with_changes, without_late_trust, without_trust},
-    wire::{themes_digest, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+    wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
 };
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -133,14 +134,14 @@ impl Joined {
 }
 
 /// What a page opens `wire::STATE` with.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Resumed {
     /// The page's number, if it comes back.
     page: Option<u64>,
-    /// The [`themes_digest`] of the theme files it has. One of 0.27 or older
-    /// says none: it connects again at news it doesn't know, as
-    /// [`StateNews::Themes`].
-    themes: Option<u64>,
+    /// The digests of the theme files it has, with commas between. One of
+    /// 0.27 or older says none: it connects again at news it doesn't know,
+    /// as [`StateNews::Theme`].
+    themes: Option<String>,
 }
 
 impl Shared {
@@ -173,7 +174,7 @@ pub(crate) fn open(
     match shared {
         Ok(shared) => {
             let shared = Arc::clone(shared);
-            let resumed = *resumed;
+            let resumed = resumed.clone();
             upgrade.on_upgrade(move |socket| share(shared, resumed, socket))
         }
         Err(why) => (
@@ -247,8 +248,16 @@ async fn serve(shared: &Shared, joined: Joined, resumed: Resumed, socket: &mut W
         let Some(Ok(message)) = message else {
             break;
         };
-        let Message::Text(text) = message else {
-            continue;
+        let text = match message {
+            Message::Text(text) => text,
+            Message::Pong(_) => {
+                heard.theme_on_the_way = false;
+                if heard.tell_themes(socket).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            _ => continue,
         };
         let (mut wrote_settings, mut adds_theme) = (false, false);
         let applied = match serde_json::from_str(&text) {
@@ -325,8 +334,12 @@ fn database(shared: &Shared) -> Option<Vec<u8>> {
 struct Heard {
     /// The settings file's text.
     settings: Option<String>,
-    /// The theme files' digest, but `None` is never told ([`Resumed::themes`]).
-    themes: Option<u64>,
+    /// The theme files' digests, but `None` is never told ([`Resumed::themes`]).
+    themes: Option<Vec<u64>>,
+    /// Whether the last theme sent has yet to arrive.
+    theme_on_the_way: bool,
+    /// Whether some it has are gone or changed, and it wasn't told.
+    themes_left: bool,
     /// How often others turned trust off ([`trust_now`]).
     trust_offs: Option<u64>,
 }
@@ -336,7 +349,10 @@ impl Heard {
     /// to send it with them. One that came back may have missed a change.
     fn opened(joined: Joined, resumed: Resumed, settings: &SettingsFile) -> (Self, Vec<ThemeFile>) {
         let mut heard = Self {
-            themes: resumed.themes,
+            themes: resumed.themes.map(|digests| {
+                let digests = digests.split(',').map(str::parse);
+                digests.filter_map(Result::ok).collect()
+            }),
             ..Self::default()
         };
         if joined.came_back() {
@@ -347,7 +363,7 @@ impl Heard {
         }
         let mut themes = themes::folder::served::files();
         match &mut heard.themes {
-            Some(known) => *known = themes_digest(&themes),
+            Some(known) => *known = themes.iter().map(ThemeFile::digest).collect(),
             // It would read one that can't be read as empty.
             None => themes.retain(|file| file.unreadable.is_none()),
         }
@@ -370,17 +386,33 @@ impl Heard {
         self.tell_themes(socket).await
     }
 
-    /// Says what the themes folder has now, if it changed.
+    /// Says the smallest custom theme the page lacks. The next follows once
+    /// the page's browser has it, as its answer to a ping says: anything else
+    /// to say then waits for one theme at most, and one too large for the
+    /// link holds up none before it. Then says if some are gone, so that a
+    /// renamed one is never missing.
     async fn tell_themes(&mut self, socket: &mut WebSocket) -> Result<(), axum::Error> {
-        let Some(known) = &mut self.themes else {
+        let Some(known) = self.themes.as_mut().filter(|_| !self.theme_on_the_way) else {
             return Ok(());
         };
-        let themes = themes::folder::served::files();
-        let now = themes_digest(&themes);
-        if std::mem::replace(known, now) == now {
-            return Ok(());
+        let files = themes::folder::served::files();
+        let digests: Vec<u64> = files.iter().map(ThemeFile::digest).collect();
+        let told = known.len();
+        known.retain(|digest| digests.contains(digest));
+        self.themes_left |= known.len() < told;
+        let lacks = files.iter().zip(digests);
+        let lacks = lacks.filter(|(_, digest)| !known.contains(digest));
+        if let Some((file, digest)) = lacks.min_by_key(|(file, _)| file.text.len()) {
+            known.push(digest);
+            self.theme_on_the_way = true;
+            let file = file.clone();
+            say(socket, &StateNews::Theme { file }).await?;
+            socket.send(Message::Ping(Bytes::new())).await?;
+        } else if std::mem::take(&mut self.themes_left) {
+            let names = files.into_iter().map(|file| file.name).collect();
+            say(socket, &StateNews::ThemesLeft { names }).await?;
         }
-        say(socket, &StateNews::Themes { themes }).await
+        Ok(())
     }
 
     /// Says what [`trust_now`] found, if any machine's Rho trusts, or
