@@ -273,7 +273,7 @@ impl Render for ContextSurface {
             let body = self.reads.placeholder(Placeholder {
                 reading: "Reading the session's context…",
                 busy: "Waiting for turn to end…",
-                unserved: "This machine's rho is too old to report context.".to_owned(),
+                unserved: "Rho on the session's machine is too old to report context.".to_owned(),
                 machine: self.machine.clone(),
             });
             return div()

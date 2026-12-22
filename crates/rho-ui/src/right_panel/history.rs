@@ -213,7 +213,7 @@ impl Render for HistorySurface {
                     UpdateRho::new("history", &machine).into_any_element()
                 });
                 empty(message_with_action(
-                    "This machine's Rho is too old for a session's history. Update Rho to 3.9 or \
+                    "Rho on the session's machine is too old for a session's history. Update Rho to 3.9 or \
                      newer.",
                     icon(),
                     update,

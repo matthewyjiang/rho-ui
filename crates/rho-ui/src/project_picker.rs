@@ -938,7 +938,9 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
     let picks = choice.picks.clone();
     let (icon, presence) = (choice.icon, choice.presence);
     let says: Option<SharedString> = match presence {
-        Presence::Online if choice.id.is_local() => Some("This machine".into()),
+        Presence::Online if choice.id.is_local() => {
+            crate::machines::THIS_MACHINE_TAG.map(Into::into)
+        }
         _ => presence.words().map(Into::into),
     };
     PopupMenuItem::element(move |_, cx| {

@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 use gpui_kit::test::{
     ClickOptions, ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _,
 };
-use gpui_kit::Window;
+use gpui_kit::{point, px, MouseButton, Window};
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script},
     platform, Entry, RunState,
@@ -161,6 +161,62 @@ fn paths_link_to_the_files_they_name() {
         is_visible(window, "files-entry-src/transcript.rs")
     });
     ui.shot("revealed");
+}
+
+/// Clicks the text whose first line is `down` pixels below the top of
+/// element `id`: Kit's `TextView` names no link.
+fn click_start(ui: &mut Harness, id: String, down: f32) {
+    let start = ui.bounds_of(gpui_kit::SharedString::from(id)).origin;
+    let at = start + point(px(48.), px(down));
+    ui.act(|window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+}
+
+/// A reply's Markdown link to a file, from the session's folder, opens it
+/// in the Files surface; and a link in that file, from its own folder,
+/// opens the next one, at its line.
+#[test]
+fn a_markdown_link_opens_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = platform::canonicalize(dir.path()).unwrap();
+    write_files(&repo);
+    let notes = "[The fold that jumped as the window resized](../src/fold.rs#L42)\n";
+    std::fs::write(repo.join("docs/my notes.md"), notes).unwrap();
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open_with(
+        "markdown-file-links",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            dir: Some(LaunchDir::Given(repo)),
+            ..Machines::default()
+        },
+    );
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send("file link");
+    ui.wait_for_session("the reply", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    ui.settle();
+    let text = format!("reply-{}-text", ui.session().entries().len() - 1);
+    click_start(&mut ui, text, 8.);
+    ui.wait_for_panel();
+    ui.wait_until("the notes", |window, cx, app| {
+        app.open_file(cx).map(|(path, _)| path).as_deref() == Some("docs/my notes.md")
+            && is_visible(window, "files-markdown")
+    });
+    ui.settle();
+    ui.shot("notes");
+    click_start(&mut ui, "files-markdown".to_owned(), 24.);
+    ui.wait_until("fold.rs at line 42", |_, cx, app| {
+        app.file_caret(cx) == Some((41, 0, Some("src/fold.rs".to_owned())))
+    });
 }
 
 /// A lead's paths link to files in its projects, its added directories,

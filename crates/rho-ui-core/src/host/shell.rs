@@ -381,7 +381,7 @@ impl Shells {
 
 /// Why [`Shells::open`] refuses a shell past [`MAX_SHELLS`].
 fn at_limit() -> String {
-    format!("{MAX_SHELLS} terminals open on this machine")
+    format!("{MAX_SHELLS} terminals are open there already")
 }
 
 /// One of [`MAX_SHELLS`], held by a shell's [`ShellControl`].

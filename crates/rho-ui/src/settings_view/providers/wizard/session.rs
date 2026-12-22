@@ -11,7 +11,7 @@ use rho_ui_core::{
 use super::*;
 
 const CHANGED: &str = "Provider changed. Review its current address and API before trying again.";
-pub(super) const UPDATE: &str = "Update Rho on this machine to set up CLIProxyAPI.";
+pub(super) const UPDATE: &str = "Update Rho there to set up CLIProxyAPI.";
 const UNCONFIRMED: &str = "Change not confirmed. Check the current provider before trying again.";
 
 fn guidance(error: Error) -> &'static str {

@@ -101,6 +101,9 @@ struct Spot {
 /// The preview of one Markdown file.
 pub(super) struct MarkdownPreview {
     view: Entity<TextViewState>,
+    /// The file's folder, which its links are from: from the session's
+    /// folder, or absolute.
+    folder: String,
     links: TabLinks,
     /// The text the view shows.
     shown: Arc<Markdown>,
@@ -116,11 +119,17 @@ pub(super) struct MarkdownPreview {
 }
 
 impl MarkdownPreview {
-    pub(super) fn new(text: Arc<Markdown>, links: TabLinks, cx: &mut Context<'_, Self>) -> Self {
+    pub(super) fn new(
+        text: Arc<Markdown>,
+        folder: String,
+        links: TabLinks,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let view = cx.new(|cx| TextViewState::markdown(&text.source, cx).hit_testable(true));
         let parsed = cx.observe(&view, |this, _, cx| this.parsed(cx));
         Self {
             view,
+            folder,
             links,
             shown: text,
             pending: None,
@@ -267,11 +276,11 @@ impl Render for MarkdownPreview {
         cx.defer(move |cx| {
             let _ = this.update(cx, Self::painted);
         });
-        let links = self.links.clone();
+        let (folder, links) = (self.folder.clone(), self.links.clone());
         TextView::new(&self.view)
             .scrollable(true)
             .on_link_click(move |url, event, window, cx| {
-                links.open(url, event, window, cx);
+                links.open_from(&folder, url, event, window, cx);
             })
             .selectable(true)
     }

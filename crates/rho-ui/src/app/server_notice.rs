@@ -34,24 +34,17 @@ impl Notice {
     /// can't reach it.
     fn of(machines: &Machines) -> Option<Self> {
         let machine = MachineId::local();
-        let name = if machines.in_page() {
-            "the server".into()
-        } else {
-            machines.label(&machine)
-        };
-        let away = |title: String, text: Option<String>, retry| Self {
+        let name = machines.label(&machine);
+        let away = |title: String, text: Option<String>| Self {
             icon: Lucide::Unplug,
             title,
             text,
-            retry,
+            retry: true,
         };
         if let Some(outage) = machines.outage(&machine) {
             return Some(match outage.down() {
-                Down::Stalled | Down::Dropped => {
-                    away(format!("Reconnecting to {name}…"), None, false)
-                }
-                // Nothing dials it again by itself.
-                Down::Silent => away(format!("Waiting on {name}…"), None, true),
+                Down::Stalled | Down::Dropped => away(format!("Reconnecting to {name}…"), None),
+                Down::Silent => away(format!("Waiting on {name}…"), None),
             });
         }
         Some(match machines.status(&machine)? {
@@ -65,9 +58,14 @@ impl Notice {
                 }
             }
             MachineStatus::Offline(why) | MachineStatus::Failed(why) => {
-                away(format!("Can't reach {name}"), Some(why.to_string()), true)
+                away(format!("Can't reach {name}"), Some(why.to_string()))
             }
-            MachineStatus::Stopped => away("Rho is stopped".to_owned(), None, true),
+            MachineStatus::Stopped => {
+                let on = machines
+                    .tag(&machine)
+                    .map_or_default(|_| format!(" on {name}"));
+                away(format!("Rho{on} is stopped"), None)
+            }
             _ => return None,
         })
     }
@@ -122,7 +120,7 @@ mod tests {
         let mut machines = Machines::default();
         machines.set(vec![Machine {
             id: id.clone(),
-            label: id.to_string().into(),
+            label: "devbox".into(),
             icon: MachineIcon::Server,
             target: DaemonTarget::Server(ServerTarget::new("http://127.0.0.1:8765", "")),
             rho: None,
@@ -147,6 +145,7 @@ mod tests {
         machines.set_status(&id, MachineStatus::Connecting);
         machines.link_down(&id, Down::Dropped, Instant::now(), Duration::ZERO);
         let notice = Notice::of(&machines).expect("an outage");
-        assert_eq!(notice.title, "Reconnecting to the server…");
+        assert_eq!(notice.title, "Reconnecting to devbox…");
+        assert!(notice.retry, "at once, rather than at the next try");
     }
 }

@@ -132,7 +132,7 @@ impl Daemon {
             Ok(page) => page,
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
                 return Err(DaemonError::Refused(
-                    "this machine's rho is from before session search".to_owned(),
+                    "its machine's rho is from before session search".to_owned(),
                 ));
             }
             Err(error) => return Err(error.into()),
