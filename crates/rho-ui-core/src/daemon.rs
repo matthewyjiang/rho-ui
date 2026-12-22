@@ -1822,17 +1822,19 @@ impl Daemon {
 
     /// Whether a new lead can run on Claude Code: the daemon runs agents on
     /// other runtimes, and lists it for the [`LEAD_AGENT`] a lead's folder
-    /// loads, which may be the user's own. `false` where it can't be read.
-    pub async fn leads_run_on_claude_code(&self) -> bool {
+    /// loads, which may be the user's own.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't list its agents or the connection is gone.
+    pub async fn leads_run_on_claude_code(&self) -> Result<bool, DaemonError> {
         if !self.info().runs_agents_on_runtimes() {
-            return false;
+            return Ok(false);
         }
-        let Ok(Some(listed)) = self.agents(None).await else {
-            return false;
-        };
-        (listed.agents.iter())
+        let listed = self.agents(None).await?;
+        Ok((listed.iter().flat_map(|listed| &listed.agents))
             .find(|agent| agent.id == LEAD_AGENT)
-            .is_some_and(|lead| lead.runtimes.contains(&Runtime::ClaudeCode.to_wire()))
+            .is_some_and(|lead| lead.runtimes.contains(&Runtime::ClaudeCode.to_wire())))
     }
 
     /// Sends `rho/session/new` as `agent`, or the default agent with `None`,

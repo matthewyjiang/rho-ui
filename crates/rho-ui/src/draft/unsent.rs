@@ -144,7 +144,7 @@ impl DraftView {
                     .update(cx, |picker, cx| picker.set_current(start, window, cx));
             }
             (Kind::Lead, Some(folder)) => {
-                self.continue_lead(folder.path(), projects, window, cx);
+                self.continue_lead(folder.path(), projects, None, window, cx);
             }
             (Kind::Lead, None) => self
                 .picker

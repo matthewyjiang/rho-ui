@@ -109,9 +109,9 @@ use rho_ui_core::{
     surface::SurfaceAction, Answer, Answered, Attached, Attachment, BackgroundId, BackgroundKind,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
     DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
-    ModelRef, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId,
-    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId,
-    TurnInstant, TurnState, Unsteered,
+    ModelRef, PermissionMode, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
+    SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange,
+    TurnId, TurnInstant, TurnState, Unsteered,
 };
 
 use self::back::Back;
@@ -1313,6 +1313,11 @@ impl SessionView {
     /// The directory the session works in.
     pub(crate) fn cwd(&self) -> &Place {
         &self.cwd
+    }
+
+    /// The permission mode its controls show, once it is loaded.
+    pub(crate) fn permission_mode(&self, cx: &App) -> Option<PermissionMode> {
+        self.settings.read(cx).shown_mode()
     }
 
     /// The other directories its tools reach, once it is loaded.

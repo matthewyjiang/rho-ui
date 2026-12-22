@@ -2457,7 +2457,8 @@ impl RhoApp {
 
     /// Shows a draft on `runtime` for what goes on from `lost`, whose
     /// conversation it lost: a session in the same project, or for a lead, a
-    /// lead in the same folder, where its brief is, with the same projects.
+    /// lead in the same folder, where its brief is, with the same projects
+    /// and in the same mode.
     fn start_fresh(
         &mut self,
         lost: &Entity<SessionView>,
@@ -2469,9 +2470,10 @@ impl RhoApp {
             self.new_draft(Kind::Session, Some(runtime), None, window, cx);
             return;
         }
-        let (cwd, projects) = {
+        let (cwd, projects, mode) = {
             let lost = lost.read(cx);
-            (lost.cwd().clone(), lost.added_dirs().to_vec())
+            let mode = lost.permission_mode(cx);
+            (lost.cwd().clone(), lost.added_dirs().to_vec(), mode)
         };
         let Place { machine, path } = cwd;
         let projects = projects
@@ -2483,8 +2485,9 @@ impl RhoApp {
             .collect();
         let start = Pick::NoProject(machine);
         let view = self.register_draft(Kind::Lead, Some(runtime), start, None, window, cx);
+        // Before its session opens, which opens in the mode.
         view.update(cx, |draft, cx| {
-            draft.continue_lead(path, projects, window, cx);
+            draft.continue_lead(path, projects, mode, window, cx);
         });
         self.open_draft_session(&view, window, cx);
         self.show(Pane::Draft(view), window, cx);
@@ -2549,7 +2552,7 @@ impl RhoApp {
                         let (machine, stuck) = {
                             let draft = draft.read(cx);
                             let stuck = Stuck {
-                                needs_rho: draft.needs_rho(cx),
+                                agents: draft.agents(cx),
                                 mode: draft.own_mode(cx),
                             };
                             (draft.cwd().machine.clone(), stuck)

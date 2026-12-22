@@ -7,8 +7,9 @@ use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, ClaudeCode, FakeInstall, R
 use rho_ui_core::{Runtime, LEAD_AGENT};
 
 use super::onboarding::{next, unset};
-use super::setup_agents::{open_in, wait_for_draft, wait_for_row, Row};
+use super::setup_agents::{open_in, wait_for_draft, wait_for_row, with_agents, Row};
 use super::*;
+use crate::session_settings::runtime_id;
 
 const OPUS: &str = "model-claude-code/opus";
 
@@ -142,6 +143,7 @@ fn a_lead_starts_on_the_claude_code_model_picked() {
     let row = SharedString::from(format!("session-local-{id}"));
     ui.act(|window, cx| window.right_click(row.clone(), cx));
     click_menu_item(&mut ui, "Open Agents");
+    ui.wait_for_panel();
     ui.wait_until("its tree", |window, _, _| {
         is_visible(window, "agents-item-local-orch")
     });
@@ -185,6 +187,68 @@ fn a_lead_starts_on_the_agent_of_the_setup() {
     ui.send("Fix the parser!");
     ui.wait_for_session("the lead", |session| session.agent() == Some(LEAD_AGENT));
     assert_eq!(ui.session().engine().runtime(), Some(Runtime::ClaudeCode));
+}
+
+/// Opens the setup from a new lead's draft that Rho refuses for want of a
+/// model, on a machine set up with `agent` alone, whose Rho runs agents on
+/// Claude Code.
+fn stuck_lead(daemon: FakeDaemon, agent: Runtime, rho_home: &Path) -> Harness {
+    open_in(&daemon, "bypass");
+    let mut ui = open_at("claude-lead-stuck", daemon, rho_home, Machines::default());
+    next(&mut ui);
+    let row = format!("onboarding-agent-{}", runtime_id(agent));
+    ui.act(|window, cx| window.click(SharedString::from(row.clone()), cx));
+    wait_for_row(&mut ui, &row, Row::Picked);
+    next(&mut ui);
+    wait_for_draft(&mut ui, &MachineId::local(), agent);
+    close_project_window(&mut ui);
+    ui.click("new-lead");
+    close_project_window(&mut ui);
+    ui.wait_until("the lead refused", |window, _, _| {
+        is_visible(window, "draft-open-setup")
+    });
+    ui.click("draft-open-setup");
+    ui.wait_until("the providers", |window, _, _| {
+        is_visible(window, "onboarding-provider-0")
+    });
+    ui
+}
+
+/// A stuck lead's setup offers Claude Code and no other agent, and the lead
+/// starts there once it is picked.
+#[test]
+fn a_stuck_leads_setup_offers_claude_code_alone() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(Script {
+        runtimes: RuntimeMethods::ClaudeDelegates,
+        ..with_agents()
+    });
+    let mut ui = stuck_lead(daemon, Runtime::Antigravity, rho_home.path());
+    wait_for_row(&mut ui, "onboarding-agent-claude-code", Row::Picked);
+    ui.act(|window, _| {
+        for other in ["onboarding-agent-antigravity", "onboarding-agent-devin"] {
+            assert!(!is_visible(window, other), "{other} runs no lead");
+        }
+    });
+    next(&mut ui);
+    wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
+    let app = ui.app.clone();
+    let kind = (ui.cx).update(|cx| app.read(cx).draft().map(|draft| draft.read(cx).kind()));
+    assert_eq!(kind, Some(Kind::Lead));
+}
+
+/// The user's own lead that can't run on Claude Code starts on Rho whatever
+/// the machine was set up with, and its setup offers no agent.
+#[test]
+fn a_lead_of_the_users_own_keeps_to_rho_after_the_setup() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(Script {
+        runtimes: RuntimeMethods::ClaudeDelegates,
+        ..with_agents()
+    });
+    daemon.keep_leads_on_rho();
+    let mut ui = stuck_lead(daemon, Runtime::ClaudeCode, rho_home.path());
+    ui.act(|window, _| assert!(!is_visible(window, "onboarding-agent-claude-code")));
 }
 
 /// A lead's draft on Claude Code moved to another machine stays on it, on
@@ -258,8 +322,9 @@ fn a_leads_draft_installs_the_adapter() {
 }
 
 /// A lead whose conversation Claude Code lost goes on as a new lead in the
-/// same folder, where its brief is, with the same projects, though one is
-/// none of the user's: through a quit with the message unsent, and a start
+/// same folder, where its brief is, in the same mode, which isn't the one
+/// Rho opens sessions in, with the same projects, though one is none of the
+/// user's: through a quit with the message unsent, and a start
 /// the daemon refuses, which removes no folder, even an empty one. New lead
 /// doesn't go on from it.
 #[test]
@@ -302,6 +367,11 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
     ui.wait_for_session("the lead, loaded", |session| {
         session.id().as_str() == "lead" && !session.is_replaying()
     });
+    ui.click("config-mode");
+    click_label(&mut ui, "Supervised");
+    ui.wait_for_session("Supervised", |session| {
+        permission_mode(session) == Some(PermissionMode::Supervised)
+    });
     ui.send(LOST_PROMPT);
     lose(&mut ui);
     shots(&mut ui, "lost");
@@ -340,6 +410,10 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
     assert_eq!(ui.fake().engine(&id), Some(Runtime::ClaudeCode));
     assert_eq!(ui.fake().cwd(&id), Some(folder));
     assert_eq!(ui.fake().added_dirs(&id), Some(projects.to_vec()));
+    assert_eq!(
+        permission_mode(&ui.session()),
+        Some(PermissionMode::Supervised)
+    );
 }
 
 /// Child Sessions set back to Default in a lead's draft on Claude Code stays
