@@ -9,8 +9,10 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     input::{Input, InputGroup, InputState},
+    popover::Popover,
     radio::Radio,
     scroll::ScrollableElement as _,
     spinner::Spinner,
@@ -28,14 +30,14 @@ use std::rc::Rc;
 use rho_ui_core::{provider_mark, Mark as Logo, ModelRef, PermissionMode, Runtime};
 
 use super::machine::{
-    Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Provider,
-    Save, Scope, SignIn, Step,
+    Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Presence,
+    Provider, Save, Scope, SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
-use crate::session_settings::runtime_id;
+use crate::session_settings::{runtime_id, Attempt};
 use crate::sign_in::{browser_elsewhere, prompt_details};
 
 /// The column every step's content sits in.
@@ -336,9 +338,9 @@ impl Ui {
                 .children(retry.map(|retry| actions().child(retry.primary())))
                 .into_any_element();
         }
-        let proceed = match picked {
-            Some(Picked::Agent(runtime)) => format!("Continue with {}", runtime.name()),
-            Some(Picked::Provider(_)) | None => "Continue".to_owned(),
+        let agent = match picked {
+            Some(Picked::Agent(runtime)) => facts.agents().iter().find(|a| a.runtime == *runtime),
+            Some(Picked::Provider(_)) | None => None,
         };
         let others = choices.iter().any(|choice| !choice.popular);
         let rows = choices
@@ -368,6 +370,7 @@ impl Ui {
             agents.into_iter().chain(rows),
         )
         .children(notice)
+        .children(agent.and_then(|agent| install_failed(agent, cx)))
         .when(others, |this| {
             this.child(
                 h_flex().child(
@@ -391,9 +394,30 @@ impl Ui {
         .child(
             actions()
                 .children(retry.map(Button::outline))
-                .child(self.primary(proceed, cx)),
+                .child(self.proceed(agent, cx)),
         )
         .into_any_element()
+    }
+
+    /// The provider step's primary button, for the `agent` picked, if one
+    /// is: installs it where it is missing.
+    fn proceed(&self, agent: Option<&Agent>, cx: &App) -> Button {
+        let Some(agent) = agent else {
+            return self.primary("Continue", cx);
+        };
+        let name = agent.runtime.name();
+        match &agent.presence {
+            Presence::Missing { attempt, .. } => match attempt {
+                None => self.primary(format!("Install {name}"), cx),
+                Some(Attempt::Running) => {
+                    busy_button(self.primary(format!("Installing {name}…"), cx))
+                }
+                Some(Attempt::Failed(_)) => self.primary("Try again", cx),
+            },
+            Presence::Found | Presence::Unusable(_) => {
+                self.primary(format!("Continue with {name}"), cx)
+            }
+        }
     }
 
     /// Reads the providers again, after a list that failed.
@@ -406,8 +430,8 @@ impl Ui {
             })
     }
 
-    /// The row of an agent found on the machine, which can't be picked
-    /// where new sessions open in a `mode` it doesn't take.
+    /// The row of an agent, which can't be picked where it can't run or new
+    /// sessions open in a `mode` it doesn't take.
     fn agent_row(
         &self,
         agent: &Agent,
@@ -417,7 +441,7 @@ impl Ui {
     ) -> AnyElement {
         let runtime = agent.runtime;
         let mark = match picked {
-            _ if !agent.takes(mode) => Mark::Blocked,
+            _ if !agent.is_pickable(mode) => Mark::Blocked,
             Some(Picked::Agent(picked)) if *picked == runtime => Mark::Picked,
             _ => Mark::Unpicked,
         };
@@ -717,6 +741,59 @@ fn problem(why: String, cx: &App) -> impl IntoElement {
         .child(div().min_w_0().child(why))
 }
 
+/// Where installing `agent` failed: why, the command that does it by hand,
+/// and what the installer printed, which opens over the step: it can be long.
+fn install_failed(agent: &Agent, cx: &App) -> Option<impl IntoElement> {
+    let Presence::Missing {
+        command,
+        attempt: Some(Attempt::Failed(failure)),
+    } = &agent.presence
+    else {
+        return None;
+    };
+    let step = v_flex()
+        .flex_shrink_0()
+        .gap(space::SIBLING)
+        .child(problem(failure.why.to_string(), cx))
+        .child(
+            h_flex()
+                .gap(space::SIBLING)
+                .child(
+                    Clipboard::new("onboarding-install-copy")
+                        .small()
+                        .label("Copy command")
+                        .value(SharedString::from(command.clone())),
+                )
+                .when_some(failure.output.clone(), |this, output| {
+                    this.child(
+                        Popover::new("onboarding-install-details")
+                            .trigger(
+                                Button::new("onboarding-install-output")
+                                    .ghost()
+                                    .small()
+                                    .label("Details"),
+                            )
+                            .content(move |_, _, cx| installer_output(output.clone(), cx)),
+                    )
+                }),
+        );
+    Some(step)
+}
+
+/// What an installer printed, which scrolls.
+fn installer_output(output: SharedString, cx: &App) -> impl IntoElement {
+    v_flex()
+        .id("onboarding-install-printed")
+        .test_support()
+        .w(COLUMN)
+        .max_w_full()
+        .max_h(rems(14.))
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .child(output)
+        .overflow_y_scrollbar()
+}
+
 /// A spinner and what is under way.
 fn waiting(text: &'static str, cx: &App) -> impl IntoElement {
     h_flex()
@@ -735,7 +812,7 @@ fn methods_line(provider: &Provider) -> SharedString {
 
 /// What a person should know of `agent` before picking it: only what the
 /// daemon says and where it signs in and runs, as rho can't tell whether it
-/// is signed in. Where the session would open in a `mode` it doesn't take, why
+/// is signed in; for one missing, how installing it goes. Where the session would open in a `mode` it doesn't take, why
 /// it can't be picked.
 fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     let modes = agent.modes.as_deref().unwrap_or_default();
@@ -747,6 +824,18 @@ fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     if let (false, Some(mode)) = (agent.takes(mode), mode) {
         let mode = mode.label();
         return format!("Runs only in {named}; the session would open in {mode}").into();
+    }
+    match &agent.presence {
+        Presence::Found => {}
+        Presence::Missing { attempt, .. } => {
+            return match attempt {
+                None => "Not installed",
+                Some(Attempt::Running) => "Installing…",
+                Some(Attempt::Failed(_)) => "Couldn't install",
+            }
+            .into()
+        }
+        Presence::Unusable(why) => return why.clone().into(),
     }
     let devin = agent.runtime == Runtime::Devin;
     let facts = [

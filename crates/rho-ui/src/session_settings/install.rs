@@ -46,22 +46,22 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 /// How an install goes, from its start until a list shows what came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Attempt {
+pub(crate) enum Attempt {
     Running,
     Failed(Failure),
 }
 
 /// Why an install failed, in the daemon's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Failure {
+pub(crate) struct Failure {
     /// Its first line, for people.
-    pub(super) why: SharedString,
+    pub(crate) why: SharedString,
     /// The end of what the installer printed, if anything.
-    pub(super) output: Option<SharedString>,
+    pub(crate) output: Option<SharedString>,
 }
 
 impl Failure {
-    fn new(message: &str) -> Self {
+    pub(crate) fn new(message: &str) -> Self {
         let message = message.trim();
         let (why, output) = message.split_once('\n').unwrap_or((message, ""));
         let output = output.trim();
@@ -81,24 +81,24 @@ struct Install {
 /// The installs on every connection. One is gone once it worked, or lost
 /// its connection.
 #[derive(Default)]
-pub(super) struct RuntimeInstalls(Vec<Install>);
+pub(crate) struct RuntimeInstalls(Vec<Install>);
 
 struct Shared(Entity<RuntimeInstalls>);
 
 impl Global for Shared {}
 
 /// An install on `on` started or ended.
-pub(super) struct InstallChanged {
-    pub(super) on: Connection,
+pub(crate) struct InstallChanged {
+    pub(crate) on: Connection,
     /// The runtimes as listed after an install that worked.
-    pub(super) listed: Option<Fetched>,
+    pub(crate) listed: Option<Fetched>,
 }
 
 impl EventEmitter<InstallChanged> for RuntimeInstalls {}
 
 impl RuntimeInstalls {
     /// The app's.
-    pub(super) fn shared(cx: &mut App) -> Entity<Self> {
+    pub(crate) fn shared(cx: &mut App) -> Entity<Self> {
         if let Some(Shared(installs)) = cx.try_global() {
             return installs.clone();
         }
@@ -108,7 +108,7 @@ impl RuntimeInstalls {
     }
 
     /// The installs on `daemon`'s connection.
-    pub(super) fn attempts(&self, daemon: &Daemon) -> Vec<(Runtime, Attempt)> {
+    pub(crate) fn attempts(&self, daemon: &Daemon) -> Vec<(Runtime, Attempt)> {
         self.0
             .iter()
             .filter(|install| install.on.is_of(daemon))
@@ -124,7 +124,7 @@ impl RuntimeInstalls {
     }
 
     /// Has `daemon` install `runtime`'s program, unless it is at it.
-    pub(super) fn start(&mut self, runtime: Runtime, daemon: Daemon, cx: &mut Context<'_, Self>) {
+    pub(crate) fn start(&mut self, runtime: Runtime, daemon: Daemon, cx: &mut Context<'_, Self>) {
         self.0.retain(|install| !install.on.is_gone());
         match self.attempt_mut(&daemon, runtime) {
             Some(Attempt::Running) => return,
