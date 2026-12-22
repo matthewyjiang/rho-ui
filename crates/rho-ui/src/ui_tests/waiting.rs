@@ -2,6 +2,8 @@
 //! its text: while reconnecting, behind a settings change, once the
 //! connection is lost, and in a session that failed to open.
 
+use rho_ui_core::Prompt;
+
 use super::*;
 
 /// A message sent while the machine reconnects shows as waiting. It can be
@@ -67,6 +69,181 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
     );
 }
 
+/// Sends `text` with the message before it yet to be answered, unlike
+/// [`Harness::send`], and checks that it leaves the box to wait.
+fn send_behind(ui: &mut Harness, text: &str) {
+    ui.type_in(text);
+    ui.act(|window, cx| window.press("enter", cx));
+    assert_eq!(ui.composer_text(), "", "it left the box");
+    assert!(ui.session().held().is_some(), "it waits");
+}
+
+/// Messages sent before the daemon answered the last one wait together,
+/// in view only once that takes a while, then steer the turn it began, as
+/// they would have sent then. A side question can't wait, and stays.
+#[test]
+fn messages_behind_an_unanswered_one_join_its_turn_once_it_is_answered() {
+    let mut ui = open_old("waiting-behind");
+    ui.fake().hold(Answers::PromptAnswers);
+    ui.send("list files");
+    ui.wait_for_session("its turn", |session| session.state().is_busy());
+    send_behind(&mut ui, "and sort them");
+    send_behind(&mut ui, "by size");
+    assert!(ui.label("held").is_none(), "no row for a moment's wait");
+    ui.type_in("/side why?");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.poll(
+        WAIT,
+        "the messages in view",
+        |ui| {
+            ui.cx.advance_clock(Duration::from_millis(500));
+            ui.frame();
+            ui.label("held").is_some()
+        },
+        Harness::labels_seen,
+    );
+    ui.act(|window, _| assert!(is_visible(window, "composer-refusal")));
+    shots(&mut ui, "behind");
+    assert_eq!(ui.fake().steers("old"), []);
+
+    ui.fake().release(Answers::PromptAnswers);
+    ui.wait_for_daemon("the steer", |fake| {
+        fake.steers("old") == [Prompt::from("and sort them\nby size")]
+    });
+    assert_eq!(ui.fake().prompts("old"), 1);
+    assert_eq!(ui.composer_text(), "/side why?");
+}
+
+/// The last message's turn can end before its answer comes. No later turn
+/// ends for the message behind it, which goes as a prompt of its own.
+#[test]
+fn a_message_behind_one_whose_turn_already_ended_goes_as_a_prompt() {
+    let mut ui = open_old("waiting-behind-ended");
+    ui.fake().hold(Answers::PromptAnswers);
+    ui.send("report");
+    ui.wait_for_session("its turn's end", |session| {
+        session.ended_turn().is_some() && !session.state().is_busy()
+    });
+    send_behind(&mut ui, "list files");
+    ui.fake().release(Answers::PromptAnswers);
+    ui.wait_for_daemon("the second prompt", |fake| fake.prompts("old") == 2);
+}
+
+/// A message the daemon refuses brings back the one behind it: both in the
+/// order they were sent, above what was typed since.
+#[test]
+fn a_refused_message_brings_back_the_one_behind_it() {
+    let mut ui = open_old("waiting-behind-refused");
+    ui.fake().hold(Answers::Prompts);
+    ui.send("fail");
+    ui.wait_for_daemon("the prompt", |fake| fake.waiting(Answers::Prompts) == 1);
+    send_behind(&mut ui, "then this");
+    ui.type_in("typed since");
+    ui.fake().release(Answers::Prompts);
+    ui.wait_until("the refusal", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).awaits_answer())
+    });
+    assert_eq!(ui.composer_text(), "fail\nthen this\n\ntyped since");
+    assert_eq!(ui.session().held(), None);
+}
+
+/// With the link dropped before the last message is confirmed, the one
+/// behind it waits too, and goes once, after the daemon says that it had
+/// the first.
+#[cfg(unix)]
+#[test]
+fn nothing_goes_twice_when_the_link_drops_with_a_message_behind() {
+    use rho_ui_core::REDIAL_WAIT;
+
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-behind-dropped", Script::default());
+    remote.hold(Answers::PromptAnswers);
+    ui.send("list files");
+    ui.wait_for_session("its turn", |session| session.state().is_busy());
+    send_behind(&mut ui, "and sort them");
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the first waiting", |window, _, _| {
+        is_visible(window, "take-back-waiting")
+    });
+    assert!(ui.session().held().is_some(), "the second waits behind it");
+    remote.release(Answers::PromptAnswers);
+    assert_eq!(remote.steers("old"), []);
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "the second to go",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            !remote.steers("old").is_empty()
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(remote.steers("old"), [Prompt::from("and sort them")]);
+    assert_eq!(remote.prompts("old"), 1);
+    assert_eq!(ui.composer_text(), "");
+}
+
+/// The last message can be answered while its link still counts as
+/// stalled. The one behind it then waits for the link too: a steer has no
+/// key, so one lost with the link could not go again without the risk of
+/// going twice.
+#[cfg(unix)]
+#[test]
+fn a_message_behind_one_answered_during_a_stall_goes_once() {
+    use rho_ui_core::REDIAL_WAIT;
+
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-behind-stalled", Script::default());
+    remote.hold(Answers::PromptAnswers);
+    ui.send("list files");
+    ui.wait_until("its turn's question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    send_behind(&mut ui, "and sort them");
+    sshd.unreachable();
+    sshd.seem_stalled();
+    ui.wait_until("the stall", |window, _, _| {
+        is_visible(window, "link-notice")
+    });
+    remote.release(Answers::PromptAnswers);
+    ui.wait_until("the second waiting for the link", |window, _, _| {
+        is_visible(window, "take-back-waiting")
+    });
+    assert!(ui.session().held().is_none(), "the first was answered");
+
+    sshd.cut();
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "the second held for the turn",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            ui.session().held().is_some()
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(remote.steers("old"), []);
+    ui.click("approval-allow-once");
+    ui.wait_for_daemon("the second's turn", |_| remote.prompts("old") == 2);
+    ui.wait_for_session("it in the transcript", |session| {
+        sent(session, "and sort them") == 1
+    });
+    assert_eq!(sent(&ui.session(), "list files"), 1);
+    assert_eq!(ui.composer_text(), "");
+}
+
+/// How many times the transcript has the message `text`.
+#[cfg(unix)]
+fn sent(session: &Session, text: &str) -> usize {
+    (session.entries().iter())
+        .filter(|entry| matches!(entry, Entry::User(user) if user.text() == text))
+        .count()
+}
+
 /// Opens saved session `old` of a daemon on this machine.
 fn open_old(name: &'static str) -> Harness {
     let mut ui = Harness::start(name, Script::default());
@@ -121,6 +298,7 @@ fn a_message_that_may_have_run_says_so_when_taken_back() {
     ui.wait_until("the prompt with the daemon", |_, _, _| {
         remote.waiting(Answers::Prompts) == 1
     });
+    send_behind(&mut ui, "then tell me");
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("it waiting", |window, _, _| {
@@ -128,7 +306,7 @@ fn a_message_that_may_have_run_says_so_when_taken_back() {
     });
     shots(&mut ui, "unanswered");
     ui.click("take-back-waiting");
-    assert_eq!(ui.composer_text(), "deploy it");
+    assert_eq!(ui.composer_text(), "deploy it\nthen tell me");
     ui.wait_until("the warning", |window, _, _| {
         is_visible(window, "composer-refusal")
     });
@@ -146,22 +324,25 @@ fn a_stopped_message_does_not_wait_for_the_connection() {
     ui.wait_until("the prompt with the daemon", |_, _, _| {
         remote.waiting(Answers::Prompts) == 1
     });
+    send_behind(&mut ui, "then tell me");
     ui.act(|window, cx| window.press("escape", cx));
+    assert_eq!(ui.composer_text(), "then tell me", "the stop returns it");
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("the warning", |window, _, _| {
         is_visible(window, "composer-refusal")
     });
-    assert_eq!(ui.composer_text(), "deploy it");
+    assert_eq!(ui.composer_text(), "deploy it\n\nthen tell me");
     assert!(ui.label("waiting").is_none(), "nothing waits to go");
 }
 
 /// Sent again once reconnected, such a message may be refused as busy, as
 /// when the daemon restarted and runs another turn: it comes back with
-/// the warning rather than wait to go a second time.
+/// the warning rather than wait to go a second time. The message sent
+/// behind it comes back after it, above what was typed since.
 #[cfg(unix)]
 #[test]
-fn a_message_that_may_have_run_is_not_queued_when_refused_as_busy() {
+fn neither_a_message_that_may_have_run_nor_the_one_behind_it_goes_by_itself() {
     use rho_ui_core::{fake_daemon::Pose, REDIAL_WAIT};
 
     let (_dir, remote, sshd, mut ui) =
@@ -171,6 +352,8 @@ fn a_message_that_may_have_run_is_not_queued_when_refused_as_busy() {
     ui.wait_until("the prompt with the daemon", |_, _, _| {
         remote.waiting(Answers::Prompts) == 1
     });
+    send_behind(&mut ui, "then tell me");
+    ui.type_in("typed since");
     sshd.unreachable();
     sshd.cut();
     ui.wait_until("it waiting", |window, _, _| {
@@ -185,12 +368,14 @@ fn a_message_that_may_have_run_is_not_queued_when_refused_as_busy() {
         |ui| {
             ui.cx.advance_clock(REDIAL_WAIT);
             ui.frame();
-            ui.composer_text() == "deploy it"
+            ui.composer_text() == "deploy it\nthen tell me\n\ntyped since"
         },
         Harness::labels_seen,
     );
     assert!(ui.composer_refusal().is_some(), "it warns");
     assert_eq!(ui.session().held(), None);
+    assert_eq!(remote.prompts("old"), 0);
+    assert_eq!(remote.steers("old"), []);
 }
 
 /// A message sent behind a settings change the daemon is slow to answer

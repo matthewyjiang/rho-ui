@@ -91,6 +91,9 @@ pub enum Answers {
     /// `rho/session/prompt`, taken once released, as by a daemon slow to
     /// get to it: no turn starts meanwhile.
     Prompts,
+    /// `rho/session/prompt`, taken at once and answered once released, as
+    /// over a slow link: its turn shows before the answer comes.
+    PromptAnswers,
     /// `rho/session/cancel`, carried out once released, as by a daemon slow
     /// to stop a turn's work.
     Cancels,
@@ -146,7 +149,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 40]);
+pub(super) struct Holds([Hold; 41]);
 
 // Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
@@ -198,6 +201,7 @@ impl Holds {
             Answers::ConfigReads => 32,
             Answers::ForgeLists => 36,
             Answers::GlobalFileWrites => 37,
+            Answers::PromptAnswers => 40,
         };
         &self.0[index]
     }

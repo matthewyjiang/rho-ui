@@ -1951,6 +1951,8 @@ impl Session {
     /// turn refused, or that a steer can't carry (attachments, for a daemon
     /// that steers with text alone), or that would overtake one already
     /// held. It goes as a prompt once that turn ends; see [`Self::take_due`].
+    /// One sent before the daemon answered the prompt before it is held too,
+    /// until its sender takes it to send on ([`Self::take_held`]).
     /// `sent_after` is [`Self::ended_turn`] as it was when `prompt` was
     /// sent: the refusing turn is a later one, which may have ended already,
     /// or whose events may not have arrived yet. A second message joins the

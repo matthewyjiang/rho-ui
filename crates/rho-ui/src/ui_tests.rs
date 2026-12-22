@@ -1100,8 +1100,8 @@ impl Harness {
 
     /// Types `text` in the composer and presses Enter. In a session, it
     /// first waits for the daemon's answer to the prompt sent last, as until
-    /// then Enter sends no other, and moves the keyboard to the composer, as
-    /// a click in it would.
+    /// then the message would only wait, and moves the keyboard to the
+    /// composer, as a click in it would.
     fn send(&mut self, text: &str) {
         self.wait_until("the answer to the last prompt", |_, cx, app| {
             app.active_session()
