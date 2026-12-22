@@ -243,7 +243,7 @@ impl HooksSurface {
             // It reads again once the session is loaded.
             ReportError::NotLoaded => return None,
             ReportError::Unserved => format!(
-                "This machine's rho is too old to report hooks without reloading them. {}",
+                "Rho on the session's machine is too old to report hooks without reloading them. {}",
                 update_rho()
             ),
             ReportError::Daemon(error) => format!("Couldn't read the hooks again: {error}"),
@@ -295,7 +295,7 @@ impl HooksSurface {
             Err(ReportError::Unserved) => line(
                 Lucide::TriangleAlert,
                 &format!(
-                    "This machine's rho is too old to reload hooks. {}",
+                    "Rho on the session's machine is too old to reload hooks. {}",
                     update_rho()
                 ),
                 theme.warning,
@@ -419,7 +419,7 @@ impl Render for HooksSurface {
                 reading: "Reading the session's hooks…",
                 busy: "Waiting for turn to end…",
                 unserved: format!(
-                    "This machine's rho is too old to report hooks without reloading them. {}",
+                    "Rho on the session's machine is too old to report hooks without reloading them. {}",
                     update_rho()
                 ),
             });

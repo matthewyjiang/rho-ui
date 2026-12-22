@@ -367,8 +367,9 @@ impl FilesSurface {
                 Some(preview)
             }
             (Ok(Read::Markdown(text)), None) => {
-                let links = self.links.clone();
-                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), links, cx)))
+                let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+                let (folder, links) = (folder.to_owned(), self.links.clone());
+                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), folder, links, cx)))
             }
             _ => None,
         };

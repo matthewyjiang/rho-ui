@@ -52,7 +52,7 @@ use super::mcp::{
 use super::places::{Laid, Places};
 use super::spread::{spread, Spread, PIXEL};
 use super::{link_dialog, Inspected, SettingsView};
-use crate::machines::{MachineId, Machines, Presence};
+use crate::machines::{MachineId, Machines, Presence, THIS_MACHINE_TAG};
 use crate::settings::Settings;
 use crate::status_mark::{Mark, StatusMark};
 use crate::time;
@@ -887,7 +887,7 @@ impl Card<'_> {
             }
             _ if too_old => (Some("Update Rho to link".into()), theme.warning),
             _ if state.online() && id.is_local() => {
-                (Some("This machine".into()), state.text_color(cx))
+                (THIS_MACHINE_TAG.map(Into::into), state.text_color(cx))
             }
             _ => (state.words().map(Into::into), state.text_color(cx)),
         };

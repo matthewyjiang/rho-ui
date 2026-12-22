@@ -13,7 +13,7 @@ impl Daemon {
             Ok(())
         } else {
             Err(DaemonError::Refused(
-                "Update Rho on this machine and reconnect to share sessions.".into(),
+                "Update Rho on the session's machine and reconnect to share sessions.".into(),
             ))
         }
     }

@@ -122,6 +122,7 @@ use crate::{
     },
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
+    failure,
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
@@ -151,6 +152,7 @@ use crate::{
         Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
+    web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
     CycleStreaming, FindInTranscript, StopTurn,
@@ -2956,11 +2958,28 @@ impl SessionView {
             }
             LinksEvent::Url(url) => {
                 let pr = self.linked_pull_request(url, cx);
-                if let Some(pick) = link_menu::left_click(url, pr.as_ref(), self.link_here(cx)) {
-                    self.pick(pick, window, cx);
+                match link_menu::left_click(url, pr.as_ref(), self.link_here(cx)) {
+                    Some(pick) => self.pick(pick, window, cx),
+                    None => self
+                        .transcript
+                        .links()
+                        .update(cx, |links, cx| links.follow(None, url, None, cx)),
                 }
             }
-            LinksEvent::UrlMenu { url, at } => {
+            LinksEvent::UrlMenu { url, at } if web_link::web_url(url).is_none() => self
+                .transcript
+                .links()
+                .update(cx, |links, cx| links.follow(None, url, Some(*at), cx)),
+            LinksEvent::NoFile {
+                at: None,
+                why: Some(why),
+                ..
+            } => failure::tell("Couldn't open the link", why.clone(), window, cx),
+            LinksEvent::NoFile { at: None, .. } => {}
+            LinksEvent::UrlMenu { url, at }
+            | LinksEvent::NoFile {
+                url, at: Some(at), ..
+            } => {
                 let link = MenuLink::Url {
                     url: url.clone(),
                     pull_request: self.linked_pull_request(url, cx),
@@ -3041,7 +3060,8 @@ impl SessionView {
             Pick::Desktop(act) => link_menu::act(act, self.transcript.links(), window, cx),
             Pick::Elsewhere { url, panel } => {
                 let host = link_menu::host_of(&url);
-                let says = format!("{host} is on the session's machine, not on this computer.");
+                let label = self.machines.read(cx).label(&self.cwd.machine);
+                let says = format!("{host} is on {label}, not on this computer.");
                 let mut notice =
                     Notification::warning(says).id1::<Pick>(("elsewhere", cx.entity_id()));
                 if panel {

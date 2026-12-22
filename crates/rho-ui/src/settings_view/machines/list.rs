@@ -26,7 +26,8 @@ use gpui_kit::{
 use super::{devices, Inspected, SettingsView};
 use crate::design::space;
 use crate::machines::{
-    Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence, Reach, RemoteMachine,
+    local_label, Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence, Reach,
+    RemoteMachine, THIS_MACHINE_TAG,
 };
 use crate::settings::Settings;
 
@@ -94,11 +95,10 @@ impl SettingsView {
 
 /// What machine `id` is called, as the settings name it.
 pub(super) fn label(id: &MachineId, cx: &App) -> SharedString {
-    let settings = cx.global::<Settings>();
     if id.is_local() {
-        return settings.local_label.clone();
+        return local_label(cx);
     }
-    settings.machine(id.as_str()).map_or_else(
+    cx.global::<Settings>().machine(id.as_str()).map_or_else(
         || id.as_str().into(),
         |machine| machine.shown_label().into(),
     )
@@ -124,12 +124,11 @@ fn row(
                 .font_weight(FontWeight::MEDIUM)
                 .child(title.clone()),
         )
-        .children(id.is_local().then(|| {
-            Tag::secondary()
-                .small()
-                .flex_shrink_0()
-                .child("This machine")
-        }));
+        .children(
+            THIS_MACHINE_TAG
+                .filter(|_| id.is_local())
+                .map(|tag| Tag::secondary().small().flex_shrink_0().child(tag)),
+        );
     let (picked, view) = (id.clone(), view.clone());
     Button::new(SharedString::from(format!("machine-row-{id}")))
         .ghost()
@@ -242,8 +241,7 @@ pub(super) fn state_line(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
     Is(Presence),
-    /// The app doesn't reach it, as a browser reaches no bridge machine:
-    /// nothing to say.
+    /// The app doesn't reach it, as a browser reaches no bridge machine.
     NotReached,
 }
 
@@ -264,7 +262,7 @@ impl State {
     /// What the page says of it, if anything.
     pub(super) fn words(self) -> Option<String> {
         let Self::Is(presence) = self else {
-            return None;
+            return Some("Only in the desktop app".to_owned());
         };
         Some(match presence {
             Presence::Online | Presence::Down(Connection::Connected) => "Online".to_owned(),

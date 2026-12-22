@@ -24,6 +24,7 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
 - The composer has no attach button, but takes a pasted image.
+- Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app. Those over ssh work in both.
 - Scrolling follows your browser and system, so Settings has no **Smooth scrolling**.
 - In a window narrower than 720 px, as on a phone, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.
 - On a Linux server without a desktop, `rho-ui` still needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries installed to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora.

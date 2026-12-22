@@ -523,13 +523,13 @@ fn web_address(src: &str) -> Result<String, String> {
     }
 }
 
-/// The path of the file a picture's `src` names: itself, or a `file://`
+/// The path of the file a link or a picture's `src` names: itself, or a `file://`
 /// URL's path, with `%` escapes decoded.
 ///
 /// # Errors
 ///
 /// Says why when `src` is a link of another kind.
-fn file_path(src: &str) -> Result<String, String> {
+pub(crate) fn file_path(src: &str) -> Result<String, String> {
     let path = match src.strip_prefix("file://") {
         // `file://localhost/x` is `/x` on this host, as `file:///x` is,
         // and `file:///C:/x` is Windows' `C:/x`.

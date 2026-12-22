@@ -262,7 +262,7 @@ fn said(
                 Some(grant) if matches!(grant.folders, Folders::Only(_)) => {
                     format!("{label} has limited folder access here")
                 }
-                _ => format!("This machine won’t accept devices through {label}"),
+                _ => format!("Devices through {label} aren’t accepted here"),
             };
             (
                 Some(why.into()),

@@ -91,8 +91,8 @@ use crate::{
     forge::Forges,
     kinetic::Kinetic,
     machines::{
-        DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId, MachineStatus,
-        Machines, Place, Serves, SessionKey, Targets,
+        local_label, DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId,
+        MachineStatus, Machines, Place, ServerName, Serves, SessionKey, Targets,
     },
     motion::{self, Anchor, Pace},
     no_project::Root,
@@ -201,11 +201,12 @@ pub(crate) struct LaunchConfig {
 }
 
 impl LaunchConfig {
-    /// Every machine `settings` asks for, this one first.
-    fn machines(&self, settings: &Settings) -> Vec<Machine> {
+    /// Every machine the settings ask for, this one first.
+    fn machines(&self, cx: &App) -> Vec<Machine> {
+        let settings = cx.global::<Settings>();
         let local = Machine {
             id: MachineId::local(),
-            label: settings.local_label.clone(),
+            label: local_label(cx),
             icon: settings.icon(&MachineId::local()),
             target: self.local.daemon.clone(),
             rho: self.local.rho.clone(),
@@ -793,7 +794,11 @@ impl RhoApp {
     /// to ones whose address changed, and drops the sessions of ones that
     /// are gone.
     fn sync_machines(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let wanted = self.launch.machines(cx.global::<Settings>());
+        let in_page = matches!(self.launch.local.daemon, DaemonTarget::Server(_));
+        if in_page && !cx.has_global::<ServerName>() {
+            ServerName::set(None, cx);
+        }
+        let wanted = self.launch.machines(cx);
         let known = self.machines.read(cx);
         if known.iter().eq(wanted.iter()) {
             return;
@@ -1100,6 +1105,10 @@ impl RhoApp {
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));
+        if machine.is_local() && self.machines.read(cx).in_page() {
+            ServerName::set(daemon.info().identity(), cx);
+            self.sync_machines(window, cx);
+        }
         let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
             workspaces.set_host(machine, &label, epoch, daemon, cx);
@@ -3354,6 +3363,30 @@ impl RhoApp {
         cx.notify();
     }
 
+    /// Whether `view` is the session on screen, or a side chat beside it.
+    fn is_on_screen(&self, view: &Entity<SessionView>, cx: &App) -> bool {
+        let Pane::Session(shown) = &self.pane else {
+            return false;
+        };
+        let read = view.read(cx);
+        shown == view || (read.is_side() && read.parent().as_ref() == Some(shown))
+    }
+
+    /// Shows the tab `view` asks for. A file link waits for its machine, so
+    /// another session may be on screen by now, whose panel isn't its own.
+    fn show_panel_from(
+        &mut self,
+        view: &Entity<SessionView>,
+        request: &PanelRequest,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if matches!(request, PanelRequest::File(_)) && !self.is_on_screen(view, cx) {
+            return;
+        }
+        self.show_panel(request, window, cx);
+    }
+
     /// Shows the requested tab of the session on screen, opening it if closed.
     fn show_panel(&self, request: &PanelRequest, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.reveal_panel(window, cx);
@@ -3829,8 +3862,7 @@ impl RhoApp {
                     this.reattach(&id, window, cx);
                 }
                 SessionEvent::OpenAgain => this.open_again(view, window, cx),
-                // And so the panel shows this session's tabs.
-                SessionEvent::Panel(request) => this.show_panel(request, window, cx),
+                SessionEvent::Panel(request) => this.show_panel_from(view, request, window, cx),
                 SessionEvent::SideChat(prompt) => {
                     this.start_side_chat(view, prompt.clone(), window, cx);
                 }

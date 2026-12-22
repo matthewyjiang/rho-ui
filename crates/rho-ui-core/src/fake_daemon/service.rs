@@ -490,7 +490,7 @@ type Call = fn(&mut FakeSession, &str);
 /// browser ([`super::browser`]), "move" moves a file, "sessions" works with
 /// another session ([`super::sessions`]), and a prompt starting "paths"
 /// reads and edits files its reply names in many ways ([`PATHS`]), or
-/// names links ([`LINKS`]).
+/// names links ([`LINKS`]), or links one file ([`FILE_LINK`]).
 fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
     match prompt {
         "pictures" => Some((FakeSession::read_image, PICTURES)),
@@ -498,6 +498,7 @@ fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
         "move" => Some((FakeSession::move_file, "Moved.")),
         "sessions" => Some((FakeSession::sessions_calls, "Fix fold jump is done.")),
         paths if paths.starts_with("paths") => Some((FakeSession::read_and_edit, PATHS)),
+        "file link" => Some((FakeSession::read_and_edit, FILE_LINK)),
         links if links.starts_with("links") => Some((FakeSession::read_and_edit, LINKS)),
         _ => None,
     }
@@ -648,6 +649,10 @@ const LINKS: &str = "Fixed in src/fold.rs:42; the numbers are in docs/report.pdf
     - [Kit's menu docs](https://gpui-kit.com/docs/components/menu)\n\
     - [The dev server](http://localhost:5173/) • [GitHub](https://github.com/o/rho) • [GitLab](https://gitlab.com/o/rho)\n\
     - [Merged PR #12](https://github.com/o/rho/pull/12) fixes [#9](https://github.com/o/rho/issues/9) in [a1bc234](https://github.com/o/rho/commit/a1bc234). See the [docs](https://gpui-kit.com/docs).\n";
+
+/// The reply to the prompt "file link": a Markdown link to a file in the
+/// session's folder, whose name has a space.
+const FILE_LINK: &str = "[Notes on the fold fix, and where it landed](docs/my%20notes.md)";
 
 /// The reply to the prompt "pictures": an image in the session's folder,
 /// and one that isn't there.

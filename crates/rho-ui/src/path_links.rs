@@ -20,6 +20,7 @@ pub(crate) mod mention;
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    num::NonZeroU32,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -36,9 +37,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, AppContext as _, Context, ElementId, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
+use mention::FileUrl;
 pub(crate) use mention::{Mention, Target, Written};
 use rho_ui_core::{Host, ToolCall};
 
@@ -75,6 +77,14 @@ pub(crate) enum LinksEvent {
     UrlMenu { url: String, at: Point<Pixels> },
     /// A file link was right-clicked at `at`: show its menu.
     FileMenu { file: FileLink, at: Point<Pixels> },
+    /// Link `url` was clicked, or right-clicked at `at`, and opens no file
+    /// ([`PathLinks::follow`]), or may not from where it is written: `why`,
+    /// if it is for the user to know.
+    NoFile {
+        url: String,
+        at: Option<Point<Pixels>>,
+        why: Option<String>,
+    },
 }
 
 /// A file a link opens, as [`PathLinks::resolve`] finds it, and where in
@@ -126,6 +136,8 @@ pub(crate) struct PathLinks {
     /// is an ssh session on the shared connection, which runs only a few
     /// scripts at once, as [`crate::pictures::Pictures`] says.
     checking: bool,
+    /// The file link clicked last, until the machine says it is a file.
+    following: Task<()>,
 }
 
 impl EventEmitter<LinksEvent> for PathLinks {}
@@ -144,6 +156,7 @@ impl PathLinks {
             known: HashMap::new(),
             queue: Vec::new(),
             checking: false,
+            following: Task::ready(()),
         }
     }
 
@@ -211,14 +224,64 @@ impl PathLinks {
     /// `None` until it is known to be a file.
     pub(crate) fn resolve(&self, target: &Target) -> Option<Located> {
         let file = self.file(&target.path)?;
-        let path = match within(&self.roots[0], &file) {
-            Some(relative) => relative.to_owned(),
-            None => file,
+        Some(self.located(&file, target.line, target.column))
+    }
+
+    /// `file`, by absolute path, at a line and column of it.
+    fn located(&self, file: &str, line: Option<NonZeroU32>, column: Option<NonZeroU32>) -> Located {
+        let path = within(&self.roots[0], file).unwrap_or(file).to_owned();
+        Located(Target { path, line, column })
+    }
+
+    /// Opens the file link `url` goes to, or with `at` shows its menu
+    /// there, once the machine says it is one; [`LinksEvent::NoFile`] if
+    /// it isn't. `folder` is that of the file the link is in, as
+    /// [`Target::path`] writes it; a message has none. A link followed
+    /// since takes its place.
+    pub(crate) fn follow(
+        &mut self,
+        folder: Option<&str>,
+        url: &str,
+        at: Option<Point<Pixels>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.following = Task::ready(());
+        let url = url.to_owned();
+        let Some(link) = FileUrl::parse(&url) else {
+            return cx.emit(LinksEvent::NoFile { url, at, why: None });
         };
-        Some(Located(Target {
-            path,
-            ..target.clone()
-        }))
+        let shown = url.split('#').next().unwrap_or(&url).to_owned();
+        let tried = linked(&self.roots, folder, &link);
+        if tried.is_empty() {
+            let why = Some(format!("{shown} is outside this session's folders."));
+            return cx.emit(LinksEvent::NoFile { url, at, why });
+        }
+        let host = self.host(cx);
+        self.following = cx.spawn(async move |this, cx| {
+            let found = check(host, &tried).await;
+            let _ = this.update(cx, |this, cx| {
+                let file = found.map(|files| tried.into_iter().find(|file| files.contains(file)));
+                let located =
+                    file.map(|file| file.map(|file| this.located(&file, link.line, link.column)));
+                cx.emit(match (located, at) {
+                    (Ok(Some(file)), None) => LinksEvent::Open(file),
+                    (Ok(Some(file)), Some(at)) => LinksEvent::FileMenu {
+                        file: this.file_link(&file),
+                        at,
+                    },
+                    (Ok(None), at) => LinksEvent::NoFile {
+                        url,
+                        at,
+                        why: Some(format!("{shown} isn't a file in this session's folders.")),
+                    },
+                    (Err(why), at) => LinksEvent::NoFile {
+                        url,
+                        at,
+                        why: Some(format!("Can't open {shown}: {why}")),
+                    },
+                });
+            });
+        });
     }
 
     /// Checks the files those of `paths`, as written, may name that
@@ -439,6 +502,29 @@ fn candidates<'a>(roots: &'a [String], path: &'a str) -> impl Iterator<Item = St
         });
     // An absolute path is itself however many roots hold it.
     tried.take(if absolute { 1 } else { usize::MAX })
+}
+
+/// The files Markdown link `link` may name, by absolute path, in the order
+/// they are tried: from `folder`, that of the file it is in, or for a
+/// message from each of `roots` in turn; only those one of `roots` holds.
+fn linked(roots: &[String], folder: Option<&str>, link: &FileUrl) -> Vec<String> {
+    let from = match folder {
+        Some(folder) if is_absolute(folder) => vec![folder.to_owned()],
+        Some(folder) => vec![format!("{}/{folder}", roots[0])],
+        None => roots.to_vec(),
+    };
+    let held = |file: &String| {
+        let mut roots = roots.iter();
+        roots.any(|root| root == file || within(root, file).is_some())
+    };
+    let mut files: Vec<String> = from
+        .iter()
+        .filter_map(|from| link.path_from(from))
+        .filter(held)
+        .collect();
+    // An absolute path is itself however many roots there are.
+    files.dedup();
+    files
 }
 
 /// Which of `paths`, absolute, are files, through `host`.
@@ -727,6 +813,94 @@ mod tests {
         let shown = scanned.shown(&[text], file);
         assert!(shown[0].contains("](rho-ui-path:src/a.rs"), "{shown:?}");
         assert_eq!(scanned.shown(&["See"], file), ["See"]);
+    }
+
+    /// A Markdown link goes to a file by its path, escaped or not, at the
+    /// line written after it either way: from the folder of the file it is
+    /// in, or in a message from each of the session's folders. One that
+    /// leaves them all, or names no file, goes nowhere.
+    #[test]
+    fn a_link_goes_to_a_file() {
+        type Case = (
+            Option<&'static str>,
+            &'static str,
+            &'static [&'static str],
+            (u32, u32),
+        );
+        let message = None;
+        let docs = Some("docs");
+        let unix: &[Case] = &[
+            (
+                message,
+                "src/a.rs",
+                &["/w/app/src/a.rs", "/w/lib/src/a.rs"],
+                (0, 0),
+            ),
+            (
+                message,
+                "a.rs#L12",
+                &["/w/app/a.rs", "/w/lib/a.rs"],
+                (12, 0),
+            ),
+            (message, "../lib/a.rs", &["/w/lib/a.rs"], (0, 0)),
+            (message, ".", &["/w/app", "/w/lib"], (0, 0)),
+            (message, "../a.rs", &[], (0, 0)),
+            (message, "%2e%2e/%2e%2e/etc/passwd", &[], (0, 0)),
+            (message, "/etc/passwd", &[], (0, 0)),
+            (message, "/w/app/a.rs#L12-L20", &["/w/app/a.rs"], (12, 0)),
+            (message, "/w/app/a.rs#L12C3", &["/w/app/a.rs"], (12, 3)),
+            (
+                message,
+                "/w/app/../lib/a.rs:12:3",
+                &["/w/lib/a.rs"],
+                (12, 3),
+            ),
+            (message, "file:///w/app/a%23.rs", &["/w/app/a#.rs"], (0, 0)),
+            (docs, "a.md#setup", &["/w/app/docs/a.md"], (0, 0)),
+            (docs, "my%20notes.md", &["/w/app/docs/my notes.md"], (0, 0)),
+            (docs, "my notes.md", &["/w/app/docs/my notes.md"], (0, 0)),
+            (docs, "../src/a.rs#L3", &["/w/app/src/a.rs"], (3, 0)),
+            (docs, "../../../a.rs", &[], (0, 0)),
+            (Some(""), "a.md", &["/w/app/a.md"], (0, 0)),
+            (Some("100%:v1"), "a.md", &["/w/app/100%:v1/a.md"], (0, 0)),
+            (Some("/w/lib/docs"), "../b.md", &["/w/lib/b.md"], (0, 0)),
+        ];
+        let windows: &[Case] = &[
+            (message, r"C:\w\a.rs:4", &["C:/w/a.rs"], (4, 0)),
+            (message, "file:///c:/w/a.rs", &["C:/w/a.rs"], (0, 0)),
+            (
+                Some("//srv/share/x"),
+                "../b.md",
+                &["//srv/share/b.md"],
+                (0, 0),
+            ),
+            (Some("//srv/share/x"), "../../b.md", &[], (0, 0)),
+            (Some("//srv/share/x"), "C:/w/b.md", &["C:/w/b.md"], (0, 0)),
+        ];
+        for (roots, cases) in [
+            (["/w/app", "/w/lib"], unix),
+            (["C:/w", "//srv/share"], windows),
+        ] {
+            let roots = roots.map(str::to_owned);
+            for &(folder, url, files, at) in cases {
+                let link = FileUrl::parse(url).expect(url);
+                assert_eq!(linked(&roots, folder, &link), files, "{url} in {folder:?}");
+                let number = |place: Option<NonZeroU32>| place.map_or(0, NonZeroU32::get);
+                assert_eq!((number(link.line), number(link.column)), at, "{url}");
+            }
+        }
+        for url in [
+            "#setup",
+            "https://example.com/a.rs",
+            "mailto:me@example.com",
+            "tel:5551234",
+            "localhost:3000",
+            "//example.com/a.rs",
+            r"\\host\share\a.rs",
+            "file://host/share/a.rs",
+        ] {
+            assert_eq!(FileUrl::parse(url), None, "{url}");
+        }
     }
 
     /// A relative path is tried from the session's folder, then from each

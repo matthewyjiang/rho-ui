@@ -27,7 +27,7 @@ pub enum TreeError {
     /// The daemon is from before rho 3.9 (`MethodNotFound`): it lists no
     /// tree, previews no rewind, and rewinds nothing as previewed until its
     /// rho is updated.
-    #[error("this machine's rho is too old for a session's history and rewinds")]
+    #[error("its machine's rho is too old for a session's history and rewinds")]
     Unserved,
     /// The conversation moved on since the preview the rewind was held to
     /// (`ConversationMoved`), so nothing changed. Preview it again.

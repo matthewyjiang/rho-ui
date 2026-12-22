@@ -14,22 +14,22 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, ParentElement as _, Rems,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, App, Div, Entity, EventEmitter, Global, Hsla, InteractiveElement as _, ParentElement as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
 #[cfg(target_family = "wasm")]
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
-    presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork,
-    RestartCost, RhoInstall,
+    presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonIdentity, DaemonTarget,
+    LocalNetwork, RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
-use crate::{forge::CliPaths, machine_icon::MachineIcon};
+use crate::{forge::CliPaths, machine_icon::MachineIcon, settings::Settings};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
@@ -194,7 +194,7 @@ pub(crate) fn host_problem(host: &str) -> Option<&'static str> {
     if host.is_empty() {
         Some("Enter the SSH host.")
     } else if host == LOCAL {
-        Some("\"local\" names this machine.")
+        Some("\"local\" is taken.")
     } else if host.starts_with('-') || host.contains(|c: char| c.is_whitespace() || c == '=') {
         Some("An SSH host has no spaces or =, and doesn't start with -.")
     } else {
@@ -351,6 +351,64 @@ impl Serves {
         } else {
             Self::SessionsOnly
         }
+    }
+}
+
+/// How a sentence names the machine whose daemon rho-ui follows, where it
+/// can't say its label: a page's is its server's, as another computer
+/// shows it.
+pub(crate) const THIS_MACHINE: &str = if cfg!(target_family = "wasm") {
+    THE_SERVER
+} else {
+    "this machine"
+};
+
+/// What tells that machine from the others in a list of them; `None` in a
+/// page, where none is this one.
+pub(crate) const THIS_MACHINE_TAG: Option<&str> = if cfg!(target_family = "wasm") {
+    None
+} else {
+    Some("This machine")
+};
+
+/// What a page calls its server's machine until its Rho names it, as one
+/// before 3.16 never does.
+const THE_SERVER: &str = "the server";
+
+/// What the Rho of a page's server calls its machine, once connected. Only
+/// a page has this global.
+pub(crate) struct ServerName(Option<SharedString>);
+
+impl Global for ServerName {}
+
+impl ServerName {
+    /// Notes that the machine of the page's server runs `daemon`, as its
+    /// hello named it.
+    pub(crate) fn set(daemon: Option<&DaemonIdentity>, cx: &mut App) {
+        let name = daemon.map(|daemon| daemon.name.trim());
+        let name = name.filter(|name| !name.is_empty());
+        cx.set_global(Self(name.map(|name| name.to_owned().into())));
+    }
+}
+
+/// What the machine whose daemon rho-ui follows is called: as the settings
+/// name it, or [`unnamed_label`].
+pub(crate) fn local_label(cx: &App) -> SharedString {
+    let set = &cx.global::<Settings>().local_label;
+    if set == LOCAL {
+        unnamed_label(cx)
+    } else {
+        set.clone()
+    }
+}
+
+/// What that machine is called while the settings don't name it: [`LOCAL`],
+/// or in a page, where that would be the computer it shows on, what its
+/// server's Rho calls it.
+pub(crate) fn unnamed_label(cx: &App) -> SharedString {
+    match cx.try_global::<ServerName>() {
+        Some(ServerName(name)) => name.clone().unwrap_or_else(|| THE_SERVER.into()),
+        None => LOCAL.into(),
     }
 }
 
@@ -748,7 +806,7 @@ pub(crate) const OLDER_DAEMON: &str = "Daemon is out of date. Restart it to use 
 
 /// What the views say of a machine whose daemon still refused rho-ui after
 /// a restart ([`MachineStatus::OlderRho`]).
-pub(crate) const OLDER_RHO: &str = "Rho on this machine is too old. Update it to connect.";
+pub(crate) const OLDER_RHO: &str = "Rho there is too old. Update it to connect.";
 
 /// What the views say of a daemon that refused rho-ui for its newer
 /// protocol ([`MachineStatus::NewerDaemon`]).
@@ -1019,10 +1077,14 @@ impl Machines {
     }
 
     /// What `id` is reached over, as its row says while it is connected:
-    /// "this machine", "ssh" or "bridge".
+    /// "this machine", or in a page "server", "ssh" or "bridge".
     pub(crate) fn reached_over(&self, id: &MachineId) -> &'static str {
         if id.is_local() {
-            return "this machine";
+            return if self.in_page() {
+                "server"
+            } else {
+                "this machine"
+            };
         }
         match self.get(id).map(|machine| &machine.target) {
             #[cfg(not(target_family = "wasm"))]
@@ -1319,6 +1381,26 @@ mod tests {
         assert_eq!(machines.listings(), Listings::Missing);
         machines.set_status(&id, ready());
         assert_eq!(machines.listings(), Listings::Loading);
+    }
+
+    /// A page calls its server's machine what its Rho does, "the server"
+    /// while that isn't known, and what the settings do over both; the
+    /// desktop app has only the settings.
+    #[test]
+    fn a_page_calls_its_server_by_name() {
+        let cx = gpui_kit::TestAppContext::single();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            assert_eq!(local_label(cx), LOCAL, "on the desktop");
+            ServerName::set(None, cx);
+            assert_eq!(local_label(cx), THE_SERVER);
+            let id =
+                rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a UUID");
+            ServerName::set(Some(&DaemonIdentity::new(id, "devbox")), cx);
+            assert_eq!(local_label(cx), "devbox");
+            cx.global_mut::<Settings>().local_label = "studio".into();
+            assert_eq!(local_label(cx), "studio");
+        });
     }
 
     /// A new machine's ID is its host, made one the settings file keeps,

@@ -97,9 +97,9 @@ impl Daemon {
             .request::<methods::ModelRefresh>(&params)
             .await
             .map_err(|error| match error.error_code() {
-                Some(ErrorCode::MethodNotFound) => DaemonError::Refused(
-                    "Rho on this machine is too old to refresh model lists.".to_owned(),
-                ),
+                Some(ErrorCode::MethodNotFound) => {
+                    DaemonError::Refused("Rho there is too old to refresh model lists.".to_owned())
+                }
                 _ => error.into(),
             })
     }

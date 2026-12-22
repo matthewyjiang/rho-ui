@@ -43,8 +43,8 @@ impl Diagnosis {
     fn guidance(&self) -> String {
         match self {
             Self::Address => "Use the dashboard or v8 management URL. HTTP requires a literal loopback address.",
-            Self::Trust => "Certificate not trusted. Check the hostname, validity, full certificate chain and issuing CA trust on this machine.",
-            Self::Network => "Can’t reach the proxy. Check the address, port, service and network from this machine.",
+            Self::Trust => "Certificate not trusted. Check the hostname, validity, full certificate chain and issuing CA trust on the machine Rho runs on.",
+            Self::Network => "Can’t reach the proxy. Check the address, port, service and network from the machine Rho runs on.",
             Self::Refused => "Access denied. Check the management key and server access rules.",
             Self::Plugin => "Check the v8 management URL and that an eligible account advertises a quota plugin.",
             Self::Redirect => "Use the final management URL. Redirects aren’t followed.",
@@ -223,7 +223,7 @@ impl Visit {
                 return None;
             }
             Availability::Inapplicable => "Monitoring requires a current local inference profile.",
-            Availability::UpdateRequired => "Update Rho on this machine to set up quotas.",
+            Availability::UpdateRequired => "Update Rho there to set up quotas.",
             Availability::Unavailable => {
                 "Can’t check monitoring. Check the connection and try again."
             }

@@ -74,16 +74,7 @@ impl Target {
             return None;
         }
         let (root, rest) = split_root(path);
-        let mut names: Vec<&str> = Vec::new();
-        for name in rest.split(['/', '\\']) {
-            match name {
-                "" | "." => {}
-                ".." => {
-                    names.pop()?;
-                }
-                name => names.push(name),
-            }
-        }
+        let names = names(rest)?;
         let name = *names.last()?;
         let extension = name
             .rsplit_once('.')
@@ -146,6 +137,82 @@ impl Target {
         }
         (!target.path.is_empty()).then_some(target)
     }
+}
+
+/// Where a Markdown link to a file goes, by its destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileUrl {
+    /// As written, but for its `%` escapes.
+    pub(crate) path: String,
+    pub(crate) line: Option<NonZeroU32>,
+    pub(crate) column: Option<NonZeroU32>,
+}
+
+impl FileUrl {
+    /// The file link destination `url` names, its line after it as `:12` or
+    /// a forge's `#L12`; `None` for one that names none: a web page, a
+    /// heading of the text itself, or a file on another host.
+    pub(crate) fn parse(url: &str) -> Option<Self> {
+        let (path, fragment) = url.split_once('#').unwrap_or((url, ""));
+        let elsewhere = path
+            .strip_prefix("file://")
+            .is_some_and(|rest| !rest.starts_with('/') && !rest.starts_with("localhost/"));
+        // A number after these isn't a line's.
+        let no_file = |head: &str| ["tel", "sms", "localhost"].contains(&head);
+        if elsewhere || path.split_once(':').is_some_and(|(head, _)| no_file(head)) {
+            return None;
+        }
+        let (path, line, column) = split_position(path);
+        let path = crate::pictures::file_path(path).ok()?;
+        if path.starts_with("//") || path.starts_with(r"\\") {
+            return None;
+        }
+        let (line, column) = split_fragment(fragment).unwrap_or((line, column));
+        Some(Self { path, line, column })
+    }
+
+    /// Its path from folder `from`, absolute, as [`Target::path`] writes an
+    /// absolute one; `None` if it climbs past the top.
+    pub(super) fn path_from(&self, from: &str) -> Option<String> {
+        if !split_root(&self.path).0.is_empty() {
+            return normal(&self.path);
+        }
+        normal(&format!("{from}/{}", self.path))
+    }
+}
+
+/// Absolute `path` with no `.` or `..`; `None` if it climbs past the top.
+fn normal(path: &str) -> Option<String> {
+    let (root, rest) = match path.strip_prefix("//") {
+        // A Windows share.
+        Some(rest) => ("//".to_owned(), rest),
+        None => split_root(path),
+    };
+    Some(format!("{root}{}", names(rest)?.join("/")))
+}
+
+/// The line and column a forge's `#L12`, `#L12C3` or `#L12-L20` starts at.
+fn split_fragment(fragment: &str) -> Option<(Option<NonZeroU32>, Option<NonZeroU32>)> {
+    let start = fragment.strip_prefix('L')?;
+    let start = start.split('-').next().unwrap_or(start);
+    let (line, column) = start.split_once('C').unwrap_or((start, ""));
+    Some((Some(line.parse().ok()?), column.parse().ok()))
+}
+
+/// The names of `path`, `/` or `\` between them, with no `.` or `..`;
+/// `None` if it climbs out of where it starts.
+fn names(path: &str) -> Option<Vec<&str>> {
+    let mut names = Vec::new();
+    for name in path.split(['/', '\\']) {
+        match name {
+            "" | "." => {}
+            ".." => {
+                names.pop()?;
+            }
+            name => names.push(name),
+        }
+    }
+    Some(names)
 }
 
 /// The root `path` is absolute from, as [`Target::path`] writes it, `/`

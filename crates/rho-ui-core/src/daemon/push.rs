@@ -17,7 +17,7 @@ use super::{Daemon, DaemonError, DaemonInfo};
 pub enum PushError {
     /// The daemon is from before push (`MethodNotFound`): it sends none
     /// until its rho is updated.
-    #[error("this machine's rho is too old to send push notifications")]
+    #[error("its rho is too old to send push notifications")]
     Unserved,
     /// The connection is no paired device's own (`NotABridgeDevice`): it
     /// didn't come through the bridge on a device's token, as over ssh or
