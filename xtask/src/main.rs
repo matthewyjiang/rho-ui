@@ -230,17 +230,36 @@ fn web(profile: Profile) -> Result<()> {
         .remove_name_section(profile == Profile::Release)
         .generate(&out)
         .with_context(|| format!("wasm-bindgen couldn't make glue for {}", wasm.display()))?;
-    fs::copy(
-        root().join("crates/rho-ui/web/index.html"),
-        out.join("index.html"),
-    )
-    .context("couldn't copy the page")?;
+    fs::write(out.join("index.html"), page()?).context("couldn't write the page")?;
     fonts(&out.join("fonts"))?;
     println!(
         "built {}; serve it with `cargo run -p rho-ui -- serve`",
         out.display()
     );
     Ok(())
+}
+
+/// The page, with the icon it links to inside it.
+fn page() -> Result<String> {
+    const ICON: &str = "assets/icon-small.svg";
+    let page = fs::read_to_string(root().join("crates/rho-ui/web/index.html"))
+        .context("couldn't read the page")?;
+    let icon =
+        fs::read_to_string(root().join(ICON)).with_context(|| format!("couldn't read {ICON}"))?;
+    let link = format!("../../../{ICON}");
+    ensure!(page.contains(&link), "the page doesn't link to {link}");
+    Ok(page.replace(&link, &svg_url(&icon)))
+}
+
+/// `svg` as a `data:` URL that fits in a double-quoted attribute.
+fn svg_url(svg: &str) -> String {
+    let words: Vec<&str> = svg.split_whitespace().collect();
+    let escaped = words
+        .join(" ")
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('"', "'");
+    format!("data:image/svg+xml,{escaped}")
 }
 
 /// Puts [`FONTS`] in `dir`, each downloaded once into `target/web-fonts`
