@@ -52,8 +52,8 @@ use gpui_kit::component::{
     tag::Tag,
     text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Size,
-    ThemeStyled as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
+    Size, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -126,7 +126,8 @@ enum Body {
     Questions {
         state: Entity<QuestionnaireState>,
         minimized: bool,
-        last_answer: Option<FocusHandle>,
+        /// The answer that last had the keyboard.
+        last_answer: Option<(Control, FocusHandle)>,
         decline: InputChoice,
     },
     Secret {
@@ -182,6 +183,8 @@ pub(crate) struct InputCard {
     folder: Option<SharedString>,
     /// The card's middle, which scrolls between its header and its answers.
     middle: InView<Control>,
+    /// The middle's height in the last frame.
+    middle_height: Pixels,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
     /// An approval takes the keyboard here.
     focus_handle: FocusHandle,
@@ -248,14 +251,7 @@ impl InputCard {
                         _ => {}
                     },
                 ));
-                for (control, focus) in answer_focus(&state, questions, cx) {
-                    subscriptions.push(cx.on_focus(&focus, window, move |this, window, cx| {
-                        this.remember_answer(window.focused(cx));
-                        if this.middle.reveal(&control) {
-                            cx.notify();
-                        }
-                    }));
-                }
+                subscriptions.extend(follow_answers(&state, questions, window, cx));
                 Body::Questions {
                     state,
                     minimized: false,
@@ -299,6 +295,7 @@ impl InputCard {
             links,
             folder,
             middle: InView::default(),
+            middle_height: Pixels::ZERO,
             focus_handle: cx.focus_handle(),
             toggle_focus: cx.focus_handle(),
             sending: false,
@@ -526,9 +523,25 @@ impl InputCard {
         }
     }
 
-    fn remember_answer(&mut self, focus: Option<FocusHandle>) {
+    fn remember_answer(&mut self, answer: Option<(Control, FocusHandle)>) {
         if let Body::Questions { last_answer, .. } = &mut self.body {
-            *last_answer = focus;
+            *last_answer = answer;
+        }
+    }
+
+    /// Keeps the answer with the keyboard in view as the middle loses
+    /// height, as when a phone's own keyboard rises over the page.
+    fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
+        let before = std::mem::replace(&mut self.middle_height, height);
+        let Body::Questions {
+            last_answer: Some((control, focus)),
+            ..
+        } = &self.body
+        else {
+            return;
+        };
+        if height < before && focus.is_focused(window) && self.middle.reveal(control) {
+            cx.notify();
         }
     }
 
@@ -544,7 +557,7 @@ impl InputCard {
         *minimized = !*minimized;
         if *minimized {
             window.focus(&self.toggle_focus, cx);
-        } else if let Some(answer) = last_answer {
+        } else if let Some((_, answer)) = last_answer {
             window.focus(answer, cx);
         } else {
             self.focus(window, cx);
@@ -931,7 +944,11 @@ impl InputCard {
     /// its scroll handle to itself, and [`InView::reveal`] needs it. The
     /// scrollbar rides on a wrapper: on the scrolled part, it would scroll
     /// away.
-    fn render_middle(&self, parts: Vec<AnyElement>) -> Option<AnyElement> {
+    fn render_middle(
+        &self,
+        parts: Vec<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
         if parts.is_empty() {
             return None;
         }
@@ -944,8 +961,20 @@ impl InputCard {
             .px_3()
             .gap(space::SIBLING)
             .children(parts);
+        let (card, height) = (cx.entity().downgrade(), self.middle_height);
         Some(
             div()
+                .on_prepaint(move |bounds, window, cx| {
+                    if bounds.size.height != height {
+                        // Once the frame is drawn, so where each answer is
+                        // now is known.
+                        window.defer(cx, move |window, cx| {
+                            let _ = card.update(cx, |this, cx| {
+                                this.middle_resized(bounds.size.height, window, cx);
+                            });
+                        });
+                    }
+                })
                 .id("input-card-body")
                 .relative()
                 .flex()
@@ -994,6 +1023,27 @@ impl Control {
             Self::Other(question) => format!("question-{question}-other").into(),
         }
     }
+}
+
+/// Remembers and shows whichever answer to `questions` takes the keyboard.
+fn follow_answers(
+    state: &Entity<QuestionnaireState>,
+    questions: &Questions,
+    window: &mut Window,
+    cx: &mut Context<'_, InputCard>,
+) -> Vec<Subscription> {
+    answer_focus(state, questions, cx)
+        .into_iter()
+        .map(|(control, focus)| {
+            let answer = focus.clone();
+            cx.on_focus(&focus, window, move |this, _, cx| {
+                this.remember_answer(Some((control.clone(), answer.clone())));
+                if this.middle.reveal(&control) {
+                    cx.notify();
+                }
+            })
+        })
+        .collect()
 }
 
 /// Each control that answers `questions`, a choice or a box for the
@@ -1237,7 +1287,7 @@ impl Render for InputCard {
             .capture_key_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .child(pinned(self.render_header(cx).into_any_element()))
-            .children(self.render_middle(parts))
+            .children(self.render_middle(parts, cx))
             .children(self.render_timeout(cx).map(pinned))
             .children(actions.map(pinned))
     }

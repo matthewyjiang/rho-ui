@@ -628,7 +628,7 @@ pub(crate) struct RhoApp {
     over_focus: FocusHandle,
     _subscriptions: [Subscription; 5],
     _onboarding: [Subscription; 2],
-    _window: [Subscription; 6],
+    _window: [Subscription; 7],
 }
 
 /// Acts on what `machines` asks of a daemon, returning that subscription
@@ -762,7 +762,10 @@ impl RhoApp {
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
         };
-        Self::answer_notifications(window, cx);
+        app.answer_notifications(window, cx);
+        // A page can open behind another, and nothing says so later.
+        #[cfg(target_family = "wasm")]
+        app.focus_changed(Focus::of(window), cx);
         app.sync_machines(window, cx);
         app.resume(window, cx);
         app
@@ -3937,10 +3940,14 @@ impl RhoApp {
     }
 
     /// What the app follows of its window and the global settings.
-    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 6] {
+    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 7] {
         // What the settings said at start, once the window can show it.
         cx.defer_in(window, Self::tell_unsaved);
+        window_fit::fit_notices(window, cx);
         [
+            cx.observe_window_bounds(window, |_, window, cx| {
+                window_fit::fit_notices(window, cx);
+            }),
             // With the system appearance, follow the desktop from light
             // to dark and back.
             cx.observe_window_appearance(window, |_, _, cx| {
