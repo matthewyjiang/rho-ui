@@ -91,6 +91,11 @@ impl AgentSettings {
         &self.models
     }
 
+    /// Takes in the models [`crate::Daemon::setting_models`] listed.
+    pub fn set_models(&mut self, models: ListedModels) {
+        self.models = models;
+    }
+
     /// The pages the settings sit on, in the daemon's order.
     pub fn categories(&self) -> &[ConfigCategory] {
         &self.schema.categories

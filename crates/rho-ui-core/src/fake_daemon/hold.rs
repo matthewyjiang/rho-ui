@@ -139,6 +139,9 @@ pub enum Answers {
     /// The writes of the global instructions and prompt templates, made and
     /// answered once released, as over a slow link.
     GlobalFileWrites,
+    /// `rho/model/list`, read and answered once released, as when a
+    /// provider is slow to answer.
+    ModelLists,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
@@ -189,6 +192,7 @@ impl Holds {
             Answers::RuntimeLists => 34,
             Answers::RuntimeInstalls => 35,
             Answers::SessionChanges => 39,
+            Answers::ModelLists => 38,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,

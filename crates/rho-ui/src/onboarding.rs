@@ -313,7 +313,11 @@ impl Onboarding {
     /// The models `machine`'s daemon lists, each with its label, in its
     /// order: each provider's default first among its own.
     fn listed(&self, machine: &MachineId, cx: &App) -> Listing<(ModelRef, String)> {
-        let settings = match self.rho_settings.read(cx).loaded(machine) {
+        let rho_settings = self.rho_settings.read(cx);
+        if rho_settings.is_relisting(machine) {
+            return Listing::Reading;
+        }
+        let settings = match rho_settings.loaded(machine) {
             None | Some(Loaded::Reading) => return Listing::Reading,
             Some(Loaded::Failed(why)) => return Listing::Failed(why.clone()),
             Some(Loaded::Ready(settings)) => settings,
@@ -698,7 +702,7 @@ impl Onboarding {
             Effect::SetEndpoint(setup) => self.set_endpoint(machine, setup, window, cx),
             Effect::ReadModels => {
                 self.rho_settings
-                    .update(cx, |settings, cx| settings.read_again(machine, cx));
+                    .update(cx, |settings, cx| settings.list_models_again(machine, cx));
             }
             Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
             Effect::InstallAgent(agent) => {
