@@ -3169,7 +3169,10 @@ impl SessionView {
                             let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
                         },
                     )
-                    .leading(SessionSettings::render_mode(&self.settings, cx))
+                    .leading({
+                        let settings = self.settings.clone();
+                        move |fit, cx| SessionSettings::render_mode(&settings, fit, cx)
+                    })
                     .trailing(SessionSettings::render_panel_button(&self.settings, cx))
                     .status(self.mcp.clone())
                     .usage(Some(self.usage_ring(cx))),

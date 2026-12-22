@@ -49,10 +49,10 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
-    deferred, div, relative, rems, Action, AnyElement, App, AppContext as _, ClipboardEntry,
-    ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    container_query, deferred, div, relative, rems, Action, AnyElement, App, AppContext as _,
+    ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Rems, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
     check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
@@ -976,20 +976,36 @@ impl ComposerMode {
     }
 }
 
-/// The narrowest the footer's trailing controls (the MCP mark, the context
-/// ring and the model) get, in rems: 176px at the default scale, a few
-/// letters of the model before "· Medium ⌄" beside the ring. In a pane at
-/// its narrowest ([`crate::right_panel::MIN_PANE_REMS`]) the footer has
-/// 422px; attach, "Supervised", Stop and the gaps take 227px of it, so this
-/// floor is only reached in a pane squeezed below that.
-const TRAILING_LEAST_REMS: f32 = 11.;
+/// The footer's height, a [`CHROME`] button's.
+const FOOTER_HEIGHT: Rems = Rems(2.);
+
+/// The narrowest footer that names the mode: 403px at the default scale.
+/// Attach, "Supervised", Stop and the gaps take 227px of it, and leave
+/// 176px for the MCP mark, the context ring and a few letters of the model
+/// before "· Medium ⌄". The main pane at its narrowest
+/// ([`crate::right_panel::MIN_PANE_REMS`]) leaves the footer 422px, a side
+/// chat in the right panel at its default width 325px.
+const LABELED_LEAST: Rems = Rems(403. / 16.);
+
+/// How much the footer's controls say, by its width. The model's name gives
+/// way in either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FooterFit {
+    Labeled,
+    /// Under [`LABELED_LEAST`]: the mode is its icon alone, and the controls
+    /// sit closer.
+    Compact,
+}
+
+/// Draws the footer's leading controls to fit it.
+type Leading = Box<dyn FnOnce(FooterFit, &App) -> AnyElement>;
 
 #[derive(IntoElement)]
 pub(crate) struct Composer {
     state: Entity<ComposerState>,
     mode: ComposerMode,
     /// Session settings at the left of the footer.
-    leading: Option<AnyElement>,
+    leading: Option<Leading>,
     /// Session settings just before Send.
     trailing: Option<AnyElement>,
     /// Marks of what needs the user's eye, before the context ring.
@@ -1019,8 +1035,11 @@ impl Composer {
         }
     }
 
-    pub(crate) fn leading(mut self, controls: impl IntoElement) -> Self {
-        self.leading = Some(controls.into_any_element());
+    pub(crate) fn leading<E: IntoElement>(
+        mut self,
+        controls: impl FnOnce(FooterFit, &App) -> E + 'static,
+    ) -> Self {
+        self.leading = Some(Box::new(|fit, cx| controls(fit, cx).into_any_element()));
         self
     }
 
@@ -1037,6 +1056,41 @@ impl Composer {
     pub(crate) fn usage(mut self, usage: Option<UsageRing>) -> Self {
         self.usage = usage;
         self
+    }
+
+    /// Send, or Stop while a turn runs, which ends the footer.
+    fn render_action(&self, cx: &App) -> Button {
+        if self.mode == ComposerMode::Stop {
+            let on_stop = Rc::clone(&self.on_stop);
+            Button::new("composer-stop")
+                .danger()
+                .with_size(CHROME)
+                .icon(IconName::Square)
+                .rounded(ButtonRounded::Large)
+                .accessibility_label("Stop")
+                .tooltip("Stop (Esc)")
+                .on_click(move |_, window, cx| on_stop(window, cx))
+        } else {
+            let on_send = Rc::clone(&self.on_send);
+            let refuses = !self.state.read(cx).can_send(cx) || self.mode != ComposerMode::Send;
+            // Kit fades a disabled button's own color, which turns the
+            // primary's peach to brown on the composer: fade a neutral.
+            let variant = if refuses {
+                ButtonVariant::Custom(ghost_on_secondary(cx).color(cx.theme().foreground))
+            } else {
+                ButtonVariant::Primary
+            };
+            Button::new("composer-send")
+                .with_variant(variant)
+                .with_size(CHROME)
+                .icon(IconName::ArrowUp)
+                .rounded(ButtonRounded::Large)
+                .accessibility_label("Send")
+                .tooltip(self.mode.send_refusal().unwrap_or("Send (Enter)"))
+                .disabled(refuses)
+                .loading(self.mode == ComposerMode::Starting)
+                .on_click(move |_, window, cx| on_send(window, cx))
+        }
     }
 
     /// The attachments as cards of one height, each with its remove
@@ -1341,42 +1395,10 @@ impl RenderOnce for Composer {
         let attachments = self.render_attachments(cx);
         let refusal = self.render_refusal(cx);
         let menu = self.render_menu(cx);
-        let unsendable = !self.state.read(cx).can_send(cx);
-        let starting = self.mode == ComposerMode::Starting;
         let takes_input = self.mode.takes_input();
         let text_box = self.render_text_box(cx);
         let attach = self.render_attach(cx);
-        let action = if self.mode == ComposerMode::Stop {
-            let on_stop = self.on_stop;
-            Button::new("composer-stop")
-                .danger()
-                .with_size(CHROME)
-                .icon(IconName::Square)
-                .rounded(ButtonRounded::Large)
-                .accessibility_label("Stop")
-                .tooltip("Stop (Esc)")
-                .on_click(move |_, window, cx| on_stop(window, cx))
-        } else {
-            let on_send = self.on_send;
-            let refuses = unsendable || self.mode != ComposerMode::Send;
-            // Kit fades a disabled button's own color, which turns the
-            // primary's peach to brown on the composer: fade a neutral.
-            let variant = if refuses {
-                ButtonVariant::Custom(ghost_on_secondary(cx).color(cx.theme().foreground))
-            } else {
-                ButtonVariant::Primary
-            };
-            Button::new("composer-send")
-                .with_variant(variant)
-                .with_size(CHROME)
-                .icon(IconName::ArrowUp)
-                .rounded(ButtonRounded::Large)
-                .accessibility_label("Send")
-                .tooltip(self.mode.send_refusal().unwrap_or("Send (Enter)"))
-                .disabled(refuses)
-                .loading(starting)
-                .on_click(move |_, window, cx| on_send(window, cx))
-        };
+        let action = self.render_action(cx);
         let drop_into = self.state.clone();
         // Kit's remove control rides 6px, 0.375 rem at the default rem,
         // above and right of each card, in room the card keeps for it. When
@@ -1387,6 +1409,38 @@ impl RenderOnce for Composer {
         } else {
             rems(0.75)
         };
+        let (leading, trailing) = (self.leading, self.trailing);
+        let (status, usage) = (self.status, self.usage);
+        let footer = container_query(move |size, window, cx| {
+            let (fit, gap) = if size.width < LABELED_LEAST.to_pixels(window.rem_size()) {
+                (FooterFit::Compact, space::PART)
+            } else {
+                (FooterFit::Labeled, space::SIBLING)
+            };
+            h_flex()
+                .size_full()
+                .gap(gap)
+                // A browser's file chooser gives the page's files, not
+                // the machine's paths a prompt names; paste still works.
+                .children(cfg!(not(target_family = "wasm")).then_some(attach))
+                // Never narrower than the leading controls: the trailing
+                // ones give way instead.
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .children(leading.map(|draw| draw(fit, cx))),
+                )
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(gap)
+                        .children(status)
+                        .children(usage)
+                        .children(trailing),
+                )
+                .child(action)
+        })
+        .h(FOOTER_HEIGHT);
         let theme = cx.theme();
         let input_box = v_flex()
             .id("composer")
@@ -1418,28 +1472,7 @@ impl RenderOnce for Composer {
             .children(quotes)
             .children(attachments)
             .child(text_box)
-            .child(
-                h_flex()
-                    .gap(space::SIBLING)
-                    // A browser's file chooser gives the page's files, not
-                    // the machine's paths a prompt names; paste still works.
-                    .children(cfg!(not(target_family = "wasm")).then_some(attach))
-                    // Never narrower than the leading controls: in a narrow
-                    // pane the trailing ones give way instead.
-                    .child(h_flex().flex_1().children(self.leading))
-                    .child(
-                        // Right-aligned, so the room the floor adds to short
-                        // settings sits against the spacer, unseen.
-                        h_flex()
-                            .justify_end()
-                            .gap(space::SIBLING)
-                            .min_w(rems(TRAILING_LEAST_REMS))
-                            .children(self.status)
-                            .children(self.usage)
-                            .children(self.trailing),
-                    )
-                    .child(action),
-            );
+            .child(footer);
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }
 }

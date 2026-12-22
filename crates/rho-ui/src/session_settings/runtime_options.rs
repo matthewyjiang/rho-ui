@@ -177,7 +177,8 @@ fn value_control(
         .ghost()
         .with_size(CHROME)
         .label(SharedString::from(option.value_name(current).to_owned()))
-        .accessibility_label(label);
+        .accessibility_label(label)
+        .dropdown_caret(true);
     choice_menu(
         button,
         view.availability,

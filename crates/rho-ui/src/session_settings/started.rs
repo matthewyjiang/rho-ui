@@ -234,7 +234,8 @@ fn mode_menu(
         Button::new("config-started-mode")
             .ghost()
             .with_size(CHROME)
-            .label(label),
+            .label(label)
+            .dropdown_caret(true),
         availability,
         Anchor::BottomRight,
         entries,

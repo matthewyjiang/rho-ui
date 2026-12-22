@@ -1,5 +1,6 @@
-//! The composer's footer in a pane too narrow for it at its ease, and the
-//! sidebar and right panel giving way to that pane in a narrow window.
+//! The composer's footer in a pane too narrow for it at its ease, a side
+//! chat's in the right panel, and the sidebar and right panel giving way to
+//! the main pane in a narrow window.
 
 use rho_ui_core::fake_daemon::McpStartup;
 
@@ -12,26 +13,18 @@ const LONG_MODEL: &str = "inkling-2-mini-uncensored:latest";
 /// [`LONG_MODEL`]'s row in the model list.
 const LONG_MODEL_ROW: &str = "model-fake/inkling-2-mini-uncensored:latest";
 
-/// The footer's controls, left to right: none hides or overlaps the next,
-/// and the last ends inside the composer.
-const FOOTER: [&str; 4] = [
-    "composer-attach",
-    "config-mode",
-    "config-panel",
-    "composer-stop",
-];
+/// The footer's controls before its last, left to right: none hides or
+/// overlaps the next.
+const FOOTER: [&str; 3] = ["composer-attach", "config-mode", "config-panel"];
 
-/// Beside the right panel, at its default width and dragged as wide as it
-/// goes, the composer's footer stays in the box during a turn, with its
-/// widest mode, the MCP mark and the context ring: the model's long name
-/// gives way, and attach, the mode and Stop keep their place.
-#[test]
-fn the_composer_footer_fits_a_narrow_pane() {
+/// A session whose footer holds all it can: the widest mode, a long model
+/// name, the MCP mark and the context ring.
+fn full_footer(name: &'static str) -> Harness {
     let script = Script {
         mcp: McpStartup::Connecting,
         ..Script::default()
     };
-    let mut ui = Harness::start("composer-footer", script);
+    let mut ui = Harness::start(name, script);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-old")
     });
@@ -65,6 +58,16 @@ fn the_composer_footer_fits_a_narrow_pane() {
     ui.wait_until("the context ring and the MCP mark", |window, _, _| {
         is_visible(window, "composer-usage") && is_visible(window, "mcp-status-button")
     });
+    ui
+}
+
+/// Beside the right panel, at its default width and dragged as wide as it
+/// goes, the composer's footer stays in the box during a turn, with its
+/// widest mode, the MCP mark and the context ring: the model's long name
+/// gives way, and attach, the mode and Stop keep their place.
+#[test]
+fn the_composer_footer_fits_a_narrow_pane() {
+    let mut ui = full_footer("composer-footer");
     ui.send("list files");
     ui.wait_until("the turn, which Stop ends", |window, _, _| {
         is_visible(window, "approval-allow-once") && is_visible(window, "composer-stop")
@@ -75,7 +78,7 @@ fn the_composer_footer_fits_a_narrow_pane() {
     });
     ui.shot("wide");
     let wide = ui.bounds_of("composer").size.width;
-    ui.act(|window, _| footer_fits(window));
+    ui.act(|window, _| footer_fits(window, px(0.), "composer-stop"));
 
     // The panel dragged as wide as it goes leaves the pane its narrowest.
     ui.act(|window, cx| {
@@ -88,7 +91,68 @@ fn the_composer_footer_fits_a_narrow_pane() {
         ui.bounds_of("composer").size.width < wide,
         "a narrower pane"
     );
-    ui.act(|window, _| footer_fits(window));
+    ui.act(|window, _| footer_fits(window, px(0.), "composer-stop"));
+}
+
+/// A side chat's footer stays in its box with all it can hold, at the
+/// panel's default width, its narrowest and its widest: Stop during a turn,
+/// and Send after it.
+#[test]
+fn a_side_chats_footer_fits_the_panel() {
+    let mut ui = full_footer("side-chat-footer");
+    ui.send("/side list files");
+    ui.wait_for_panel();
+    ui.wait_until("the side chat's turn and marks", |window, _, _| {
+        let panel = window.find("right-panel").bounds().left();
+        [
+            "approval-allow-once",
+            "composer-stop",
+            "composer-usage",
+            "mcp-status-button",
+        ]
+        .iter()
+        .all(|&id| right_of(window, panel, id).is_some())
+    });
+    side_footer_fits(&mut ui, "composer-stop");
+
+    ui.act(|window, cx| {
+        window
+            .within("right-panel")
+            .click("approval-allow-once", cx);
+    });
+    ui.wait_until("the side chat's answer", |_, cx, app| {
+        app.side_chat(cx)
+            .is_some_and(|view| view.read(cx).session().state() == &RunState::Idle)
+    });
+    side_footer_fits(&mut ui, "composer-send");
+}
+
+/// Asserts the side chat's footer, which `last` ends, fits at the panel's
+/// default width, dragged as narrow as it goes, and as wide; then puts the
+/// panel back.
+fn side_footer_fits(ui: &mut Harness, last: &str) {
+    let window = ui.bounds_of("right-panel").right();
+    let default = ui.bounds_of("right-panel").left();
+    let mut check = |edge: Pixels, step: &str| {
+        ui.act(|window, cx| {
+            let panel = window.find("right-panel").bounds();
+            let grip = panel.left() + px(2.);
+            let from = gpui_kit::point(grip, panel.center().y);
+            window.drag(from, gpui_kit::point(edge + px(2.), from.y), cx);
+        });
+        ui.settle();
+        shots(ui, &format!("{last}-{step}"));
+        let panel = ui.bounds_of("right-panel");
+        ui.act(|window, _| footer_fits(window, panel.left(), last));
+        panel.size.width
+    };
+    let narrowest = check(window, "narrowest");
+    let widest = check(px(0.), "widest");
+    let default = check(default, "default");
+    assert!(
+        narrowest < default && default < widest,
+        "checked at {narrowest:?}, {default:?} and {widest:?}"
+    );
 }
 
 /// In windows too narrow for the open sidebar, the right panel and the main
@@ -187,14 +251,17 @@ fn assert_pane_fits(window: &Window) {
         pane >= window.rem_size() * MIN_PANE_REMS,
         "the pane is {pane:?}"
     );
-    footer_fits(window);
+    footer_fits(window, px(0.), "composer-stop");
 }
 
-/// Asserts the [`FOOTER`] controls sit in order inside the composer, none
-/// over the next.
-fn footer_fits(window: &Window) {
-    let composer = window.find("composer").bounds();
-    let shown = FOOTER.map(|id| (id, window.find(id).bounds()));
+/// Asserts the controls of the composer right of `from` sit in order inside
+/// it, none over the next: [`FOOTER`], then `last`.
+fn footer_fits(window: &Window, from: Pixels, last: &str) {
+    let find = |id: &str| {
+        right_of(window, from, id).unwrap_or_else(|| panic!("no {id} right of {from:?}"))
+    };
+    let composer = find("composer");
+    let shown = FOOTER.into_iter().chain([last]).map(|id| (id, find(id)));
     let mut left = composer.left();
     for (id, bounds) in shown {
         assert!(
@@ -203,5 +270,14 @@ fn footer_fits(window: &Window) {
         );
         left = bounds.right();
     }
-    assert!(left <= composer.right(), "{shown:?} past {composer:?}");
+    assert!(left <= composer.right(), "{last} past {composer:?}");
+}
+
+/// Where the first `id` that starts right of `from` is drawn.
+fn right_of(window: &Window, from: Pixels, id: &str) -> Option<Bounds<Pixels>> {
+    window
+        .find_all(SharedString::from(id.to_owned()))
+        .iter()
+        .map(gpui_kit::test::ElementSnapshot::bounds)
+        .find(|bounds| bounds.left() >= from)
 }

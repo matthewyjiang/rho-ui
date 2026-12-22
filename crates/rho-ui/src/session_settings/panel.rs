@@ -438,7 +438,8 @@ pub(super) fn reasoning_row<T: PartialEq + Copy>(
                 .ghost()
                 .with_size(CHROME)
                 .label(label)
-                .accessibility_label(format!("Reasoning, {label}")),
+                .accessibility_label(format!("Reasoning, {label}"))
+                .dropdown_caret(true),
             availability,
             Anchor::BottomLeft,
             entries,
