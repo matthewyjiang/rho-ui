@@ -332,6 +332,10 @@ pub(crate) struct Settings {
     pub(crate) machines: Vec<RemoteMachine>,
     /// Where [`Self::save`] writes.
     saved: Saved,
+    /// Why changes last only until rho-ui closes, as "couldn't read …",
+    /// while they do: the settings file can't be read, or the last write
+    /// of it failed. The app says so.
+    pub(crate) unsaved: Option<SharedString>,
 }
 
 /// Where [`Settings::save`] writes.
@@ -375,6 +379,7 @@ impl Default for Settings {
             local_cli: CliPaths::default(),
             machines: Vec::new(),
             saved: Saved::Nowhere,
+            unsaved: None,
         }
     }
 }
@@ -403,19 +408,21 @@ impl Settings {
 }
 
 impl Settings {
-    /// Reads the settings file. A missing file, or a value it doesn't
-    /// understand, keeps the defaults. A file that exists but can't be read
-    /// keeps them too, and is never written over: changes then last only
-    /// until the app quits.
+    /// Reads the settings file; see [`Self::load_from`].
     #[cfg(not(target_family = "wasm"))]
-    #[expect(
-        clippy::print_stderr,
-        reason = "rho-ui has no log; stderr reaches the terminal or the journal"
-    )]
     pub(crate) fn load() -> Self {
-        let Some(path) = Self::file() else {
-            return Self::default();
-        };
+        Self::file().map_or_else(
+            || Self::unreadable("found no config folder (set HOME)"),
+            Self::load_from,
+        )
+    }
+
+    /// Reads the settings file at `path`. A missing file, or a value it
+    /// doesn't understand, keeps the defaults. A file that exists but can't
+    /// be read keeps them too, and is never written over: changes then last
+    /// only until the app quits.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn load_from(path: PathBuf) -> Self {
         match read(&path) {
             SettingsFile::Missing => Self {
                 saved: Saved::File(path),
@@ -425,26 +432,28 @@ impl Settings {
                 saved: Saved::File(path),
                 ..parse(&text)
             },
-            SettingsFile::Unreadable { why } => {
-                eprintln!("rho-ui: {why}; using the defaults, and not saving over it");
-                Self::default()
-            }
+            SettingsFile::Unreadable { why } => Self::unreadable(why),
         }
     }
 
-    /// Writes the settings file. Best effort: a failed write says why on
-    /// stderr and only loses the change at the next start.
-    #[expect(
-        clippy::print_stderr,
-        reason = "rho-ui has no log; stderr reaches the terminal or the journal"
-    )]
-    pub(crate) fn save(&self) {
+    /// The defaults, in place of settings that can't be read, because of
+    /// `why`, and aren't written over.
+    fn unreadable(why: impl Into<SharedString>) -> Self {
+        Self {
+            unsaved: Some(why.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Writes the settings file. A write that fails leaves why in
+    /// [`Self::unsaved`], until one lands.
+    fn save(&mut self) {
         match &self.saved {
             Saved::Nowhere => {}
             Saved::File(path) => {
-                if let Err(error) = store::write_atomic(path, &self.to_text()) {
-                    eprintln!("rho-ui: couldn't save {}: {error}", path.display());
-                }
+                self.unsaved = store::write_atomic(path, &self.to_text())
+                    .err()
+                    .map(|error| format!("couldn't write {}: {error}", path.display()).into());
             }
             Saved::Server(writer) => writer.write(StateWrite::Settings {
                 text: self.to_text(),
@@ -454,7 +463,7 @@ impl Settings {
 
     /// The settings the server's machine keeps, `file`, saved back through
     /// `writer`: a browser's. One that couldn't be read there keeps the
-    /// defaults, as [`Self::load`] does, and the console says why.
+    /// defaults, as [`Self::load`] does.
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
         match file {
@@ -466,10 +475,7 @@ impl Settings {
                 saved: Saved::Server(writer),
                 ..parse(&text)
             },
-            SettingsFile::Unreadable { why } => {
-                log::error!("rho-ui: {why}; using the defaults, and not saving over it");
-                Self::default()
-            }
+            SettingsFile::Unreadable { why } => Self::unreadable(why),
         }
     }
 
@@ -678,7 +684,9 @@ pub(crate) fn font_families(cx: &App) -> Vec<String> {
     families
 }
 
-/// Applies and saves a change to the current settings.
+/// Applies and saves a change to the current settings. One that can't be
+/// saved applies all the same, and the app says why; see
+/// [`Settings::unsaved`].
 pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let mut settings = cx.global::<Settings>().clone();
     change(&mut settings);

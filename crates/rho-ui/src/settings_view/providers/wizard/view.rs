@@ -116,17 +116,27 @@ impl Prompt {
     pub(super) fn message(text: &str) -> Self {
         Self::Message(text.into())
     }
+    /// What its box holds at first, and again on Escape.
+    fn opened_on(&self) -> &str {
+        match self {
+            Self::Address(address) => &address.base,
+            Self::Url(url) => url,
+            _ => "",
+        }
+    }
     fn input(&self, window: &mut Window, cx: &mut App) -> Option<Entity<InputState>> {
         let hint = match self {
-            Self::Address(a) => {
-                return Some(cx.new(|cx| InputState::new(window, cx).default_value(a.base.clone())))
+            Self::Address(_) => {
+                let text = self.opened_on().to_owned();
+                return Some(cx.new(|cx| InputState::new(window, cx).default_value(text)));
             }
-            Self::Url(url) => {
+            Self::Url(_) => {
+                let text = self.opened_on().to_owned();
                 return Some(cx.new(|cx| {
                     InputState::new(window, cx)
-                        .default_value(url.clone())
+                        .default_value(text)
                         .placeholder("https://gateway.example/team/management.html")
-                }))
+                }));
             }
             Self::Key(_, KeyPrompt::Optional) => "Leave blank to use no key",
             Self::Key(_, KeyPrompt::Keep) => "Leave blank to keep the saved key",
@@ -452,11 +462,14 @@ impl Form {
     fn editor(&self, title: &'static str, hint: &'static str) -> SettingItem {
         let input = self.input.clone().expect("editor step");
         let masked = matches!(self.prompt, Prompt::Key(..) | Prompt::Management { .. });
+        let opened_on = SharedString::from(self.prompt.opened_on().to_owned());
         let field = SettingField::render(move |o, _, _| {
-            Input::new(&input)
+            let opened_on = opened_on.clone();
+            let editor = Input::new(&input)
                 .id("cp-input")
                 .with_size(o.size())
-                .when(masked, Input::mask_toggle)
+                .when(masked, Input::mask_toggle);
+            reverting(&input, move |_| opened_on.clone(), editor)
         });
         let item = SettingItem::new(title, field)
             .layout(Axis::Vertical)

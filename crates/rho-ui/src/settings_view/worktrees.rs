@@ -5,8 +5,8 @@
 //! or picking a machine, checks them afresh; the refresh beside the title
 //! checks again.
 //!
-//! Every machine's Rho keeps its own worktrees. With more than one
-//! machine, a picker heads the page; this machine shows first.
+//! Every machine's Rho keeps its own worktrees: the page shows those of
+//! the machine picked for all of Settings.
 
 use std::{path::Path, rc::Rc};
 
@@ -21,9 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, App, Context, Entity, ParentElement as _, SharedString, Subscription};
 use rho_ui_core::{ReportedWorktree, WorktreeVerdict};
 
-use super::{
-    described, machine_picker, status_field, value, Mark, PickedMachine, SettingsView, Tone,
-};
+use super::{described, machine_picker, status_field, value, Mark, SettingsView, Tone};
 use crate::{
     machines::{unreachable_note, MachineId, Machines, SessionKey},
     repo::folder_name,
@@ -31,33 +29,28 @@ use crate::{
     worktrees::{Listing, Pass, Worktrees},
 };
 
-/// The page's own state: which machine it shows.
+/// What the page reads.
 pub(super) struct WorktreesFields {
     worktrees: Entity<Worktrees>,
     /// The listed sessions, whose titles name their worktrees.
     sidebar: Entity<SidebarView>,
-    machine: PickedMachine,
     _subscriptions: [Subscription; 3],
 }
 
 impl WorktreesFields {
-    /// Checks this machine's worktrees afresh.
     pub(super) fn new(
         machines: &Entity<Machines>,
         worktrees: Entity<Worktrees>,
         sidebar: Entity<SidebarView>,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        worktrees.update(cx, |worktrees, cx| {
-            worktrees.run(&MachineId::local(), Pass::Check, cx);
-        });
         let subscriptions = [
             cx.observe(&worktrees, |_, _, cx| cx.notify()),
             // A session's title arriving.
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
             // A machine connecting: check it, if it is the one shown.
             cx.observe(machines, |this, _, cx| {
-                let machine = this.worktrees_machine(cx);
+                let machine = this.machine(cx);
                 this.worktrees
                     .worktrees
                     .update(cx, |worktrees, cx| worktrees.ensure_checked(&machine, cx));
@@ -67,9 +60,14 @@ impl WorktreesFields {
         Self {
             worktrees,
             sidebar,
-            machine: PickedMachine::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Checks `machine`'s worktrees afresh.
+    pub(super) fn check(&self, machine: &MachineId, cx: &mut App) {
+        self.worktrees
+            .update(cx, |worktrees, cx| worktrees.run(machine, Pass::Check, cx));
     }
 }
 
@@ -82,27 +80,12 @@ struct Summary {
 }
 
 impl SettingsView {
-    /// The machine the page shows.
-    fn worktrees_machine(&self, cx: &App) -> MachineId {
-        self.worktrees.machine.shown(self.machine_list.read(cx))
-    }
-
-    /// Shows `machine`'s worktrees, checked afresh.
-    fn pick_worktrees_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
-        self.worktrees
-            .worktrees
-            .update(cx, |worktrees, cx| worktrees.run(&machine, Pass::Check, cx));
-        if self.worktrees.machine.pick(machine) {
-            cx.notify();
-        }
-    }
-
     pub(super) fn worktrees_page(&self, cx: &mut Context<'_, Self>) -> Destination {
-        let machine = self.worktrees_machine(cx);
+        let machine = self.machine(cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let mut page = Destination::new("Worktrees", Lucide::FolderGit2);
-        let scope = machine_picker(machines, &machine, view, Self::pick_worktrees_machine);
+        let scope = machine_picker(machines, &machine, view);
         if let Some(why) = unreachable_note(machines, &machine) {
             return page
                 .tools(scope)

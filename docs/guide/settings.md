@@ -4,14 +4,14 @@ title: Settings
 
 Rho UI keeps two kinds of settings:
 
-- **Its own**, such as theme, scale, fonts and machines, in a file on this computer (see [Where things are kept](./files)). They apply before any daemon answers.
-- **Rho's**, in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own `gh`, sign-ins, worktrees and Rho config.
+- **Its own**, such as theme, scale, fonts and machines, in a file on this computer (see [Where things are kept](./files)). They apply before any daemon answers. If the file can't be written, Rho UI says why, and changes last only until it closes. A file it can't read is never written over.
+- **Rho's**, in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own `gh`, sign-ins, worktrees and Rho config. They all show the same machine, at first that of the session on screen.
 
 <a id="rho"></a>
 
 ## Rho's settings
 
-Rho's own settings, as each machine's daemon describes them. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the page shows the settings as they are now.
+Rho's own settings, as each machine's daemon describes them. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the setting says so. Text you typed stays in its box: <kbd>Enter</kbd> tries again, and <kbd>Escape</kbd> drops it. A change made as a machine's connection drops may not be saved: Rho UI says which.
 
 A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
 

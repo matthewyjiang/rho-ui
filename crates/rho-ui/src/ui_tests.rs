@@ -150,6 +150,7 @@ mod runtime_switch;
 mod runtimes;
 mod secret_ask;
 mod sessions_steps;
+mod settings_stick;
 mod setup_agents;
 mod sign_ins;
 mod stale_lists;
