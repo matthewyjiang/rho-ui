@@ -484,7 +484,7 @@ mod tests {
     use crate::{
         session_list::{
             tests::{ended, here, id, job, mark, rebuild, saved, shown},
-            Filter, JobSession, SavedSession,
+            Filter, JobSession, SavedSession, Section,
         },
         Child, JobActivity, MachineId, Place, RunEnd, SessionMark,
     };
@@ -866,8 +866,9 @@ mod tests {
 
     /// A lead another session started heads a family of its own, from the
     /// first word of its job on. Neither its starter's counts nor its
-    /// moves take it in, nor its own the starter. A subagent stays its
-    /// parent's whatever agent it runs.
+    /// moves take it in, nor its own the starter, and the folded headers
+    /// count each family once. A subagent stays its parent's whatever agent
+    /// it runs.
     #[test]
     fn a_lead_heads_its_own_family_whoever_started_it() {
         let lead = |session: SavedSession| SavedSession {
@@ -923,6 +924,20 @@ mod tests {
         };
         assert_eq!(children("first"), [id("w1")]);
         assert_eq!(children("second"), [id("w2")]);
+
+        // Folded, each family counts once, under one header.
+        for section in Section::ALL {
+            list.toggle_section(section);
+        }
+        rebuild(&mut list, 10);
+        let folded = [
+            "[Leads › 3, 2 waiting, 0 done]",
+            "[Sessions › 1, 1 waiting, 0 done]",
+        ];
+        assert_eq!(shown(&list), folded);
+        for section in Section::ALL {
+            list.toggle_section(section);
+        }
 
         list.set_jobs(&here(), Vec::new(), Instant::now(), 11);
         list.set_saved(
