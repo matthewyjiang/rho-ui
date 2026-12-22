@@ -128,7 +128,8 @@ impl Agent {
 
     /// Waiting for the user comes first; then a subagent whose run is
     /// over, a session whose PR merged or closed, or an agent at rest is
-    /// finished, unless its PR is still open; anything else is in progress.
+    /// finished, unless its PR is still open; anything else is in progress,
+    /// a session whose last turn failed among them, as its work isn't done.
     fn stage(&self) -> Stage {
         let pr_ended = || self.pr.is_some_and(|pr| ended(pr.state));
         match self.status {

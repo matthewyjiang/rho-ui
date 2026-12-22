@@ -9,7 +9,7 @@ use crate::{Kind, SessionKey};
 
 use super::{
     shelf::{self, Shelf},
-    Activity, Attention, Item, Row, SessionList,
+    Activity, Attention, Item, Row, SessionList, Status,
 };
 
 /// Sort keys for a session, alone or representing its family.
@@ -65,6 +65,8 @@ pub struct Counts {
     pub agents: usize,
     /// Those that wait for the user.
     pub waiting: usize,
+    /// Those whose turn failed since a person last saw them.
+    pub failed: usize,
     /// Those that are Done.
     pub done: usize,
     /// Those that work.
@@ -86,7 +88,9 @@ impl Agents {
                 self.counts.waiting += 1;
                 self.only_request = (self.counts.waiting == 1).then(|| row.id.clone());
             }
-            Attention::Done if !row.away() => self.counts.done += 1,
+            Attention::Done if row.away() => {}
+            Attention::Done if row.status() == Some(Status::Failed) => self.counts.failed += 1,
+            Attention::Done => self.counts.done += 1,
             Attention::Runs
                 if matches!(
                     row.activity,
@@ -95,7 +99,7 @@ impl Agents {
             {
                 self.counts.working += 1;
             }
-            Attention::Rests | Attention::Done | Attention::Runs => {}
+            Attention::Rests | Attention::Runs => {}
         }
     }
 }
@@ -666,7 +670,7 @@ mod tests {
                 agents: 3,
                 waiting: 1,
                 working: 1,
-                done: 0
+                ..Counts::default()
             })
         );
         assert_eq!(list.only_request(&id("lead")), Some(&id("w3")));
@@ -674,7 +678,7 @@ mod tests {
         // Write's turn ends off screen while Test works: the line counts
         // both, and Done ranks the family over Other at rest.
         let testing = || job("w2", JobActivity::Working, None);
-        list.set_seen(&here(), ended(&["w1"]));
+        list.set_last_turns(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![testing()], Instant::now(), 12);
         rebuild(&mut list, 12);
         assert_eq!(shown(&list)[..2], ["Lead", "Other"]);
@@ -684,7 +688,7 @@ mod tests {
                 agents: 2,
                 working: 1,
                 done: 1,
-                waiting: 0
+                ..Counts::default()
             })
         );
         assert_eq!(list.only_request(&id("lead")), None);
@@ -721,7 +725,7 @@ mod tests {
         // Test's turn ends off screen, then its pull request merges.
         let testing = || job("w2", JobActivity::Working, None);
         list.set_jobs(&here(), vec![testing()], Instant::now(), 60);
-        list.set_seen(&here(), ended(&["w2"]));
+        list.set_last_turns(&here(), ended(&["w2"]));
         list.set_jobs(&here(), Vec::new(), Instant::now(), 60);
         mark(&mut list, "w2", SessionMark::Done { at: 70 });
         rebuild(&mut list, 100);
@@ -776,7 +780,7 @@ mod tests {
                 agents: 3,
                 done: 1,
                 working: 1,
-                waiting: 0
+                ..Counts::default()
             })
         );
     }
@@ -829,7 +833,7 @@ mod tests {
             parent: Some(id("lead")),
             ..job("w2", JobActivity::Waiting, None)
         };
-        list.set_seen(&here(), ended(&["w1"]));
+        list.set_last_turns(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![asks], Instant::now(), 12);
         rebuild(&mut list, 12);
         assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
@@ -843,7 +847,7 @@ mod tests {
             Instant::now(),
             14,
         );
-        list.set_seen(&here(), ended(&["w1", "lead"]));
+        list.set_last_turns(&here(), ended(&["w1", "lead"]));
         list.set_jobs(&here(), Vec::new(), Instant::now(), 15);
         rebuild(&mut list, 15);
         assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);

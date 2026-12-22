@@ -32,7 +32,7 @@ export const sidebar = [
         { label: 'Cloudflare Tunnel', slug: 'guide/guest-cloudflare' },
       ]),
       { label: 'Active, snoozed and settled', slug: 'guide/session-list' },
-      { label: 'Done, Waiting and Watching', slug: 'guide/session-status' },
+      { label: 'Done, Failed, Waiting and Watching', slug: 'guide/session-status' },
       { label: 'Notifications', slug: 'guide/notifications' },
       topic('Projects', 'guide/projects', [
         { label: 'No project', slug: 'guide/no-project' },

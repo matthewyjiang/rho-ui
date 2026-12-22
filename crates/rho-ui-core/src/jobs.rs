@@ -36,12 +36,9 @@ pub struct Jobs {
     /// started it, at work or at rest: a session at rest has no
     /// [`Self::active`] job, but its job still says.
     pub children: HashMap<SessionId, Child>,
-    /// When each session's last turn ended and when a person last saw it
-    /// since, which say whether it is Done ([`SessionSeen::ended_unseen`]),
-    /// as the latest job of its turns says, at work or at rest. Every one
-    /// is empty from a daemon before rho 3.14, whose sessions are never
-    /// Done.
-    pub seen: HashMap<SessionId, SessionSeen>,
+    /// How each session's last turn stands, as the latest job of its turns
+    /// says, at work or at rest.
+    pub last_turns: HashMap<SessionId, LastTurn>,
     /// The runs each session started.
     pub runs: Runs,
 }
@@ -60,15 +57,49 @@ impl Jobs {
         Self {
             active,
             children,
-            seen: seen_of(&jobs),
+            last_turns: last_turns(&jobs),
             runs: Runs::from_list(jobs),
         }
     }
 }
 
-/// Each session's [`SessionSeen`] in `jobs`, a whole listing, from the
+/// How a session's last turn stands, once it ended; a turn that starts
+/// clears all of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LastTurn {
+    /// When it ended and when a person last saw the session since, which
+    /// say whether it is Done ([`SessionSeen::ended_unseen`]). Empty from a
+    /// daemon before rho 3.14, whose sessions are never Done.
+    pub seen: SessionSeen,
+    /// Whether it failed. One someone stopped didn't.
+    pub failed: bool,
+}
+
+impl LastTurn {
+    fn of(job: &JobSummary) -> Self {
+        let failed = match job.state {
+            JobState::Failed | JobState::TimedOut => true,
+            // The daemon stopped first. After a restart rho continues the
+            // turn of a session a person opened, once a client attaches,
+            // but not of one started through session control. The listing
+            // doesn't say which turns it will continue.
+            JobState::Interrupted => {
+                job.parent_address.is_some()
+                    || job.started_by_machine.is_some()
+                    || matches!(Listed::of(job), Some(Listed::Child(_)))
+            }
+            _ => false,
+        };
+        Self {
+            seen: job.seen,
+            failed,
+        }
+    }
+}
+
+/// Each session's [`LastTurn`] in `jobs`, a whole listing, from the
 /// latest job of its turns, as the daemon orders them.
-fn seen_of(jobs: &[JobSummary]) -> HashMap<SessionId, SessionSeen> {
+fn last_turns(jobs: &[JobSummary]) -> HashMap<SessionId, LastTurn> {
     let mut latest: HashMap<&WireSessionId, &JobSummary> = HashMap::new();
     for job in jobs.iter().filter(|job| job.kind == JobKind::Session) {
         let Some(session) = &job.session else {
@@ -81,7 +112,7 @@ fn seen_of(jobs: &[JobSummary]) -> HashMap<SessionId, SessionSeen> {
     }
     latest
         .into_iter()
-        .map(|(session, job)| (SessionId::from(session.clone()), job.seen))
+        .map(|(session, job)| (SessionId::from(session.clone()), LastTurn::of(job)))
         .collect()
 }
 
@@ -995,11 +1026,36 @@ mod tests {
             job("j1", "session", "s1", 1, 10),
             job("j3", "subagent", "sub", 3, 30),
         ];
-        let seen = seen_of(&jobs);
+        let turns = last_turns(&jobs);
         assert_eq!(
-            seen.get(&SessionId::from("s1")),
-            Some(&SessionSeen::new(Some(20), None))
+            turns.get(&SessionId::from("s1")).map(|turn| turn.seen),
+            Some(SessionSeen::new(Some(20), None))
         );
-        assert_eq!(seen.get(&SessionId::from("sub")), None);
+        assert_eq!(turns.get(&SessionId::from("sub")), None);
+    }
+
+    /// A turn that failed or ran out of time failed, and one someone
+    /// stopped didn't. One the daemon's stop cut short failed only in a
+    /// session started through session control, which rho doesn't continue.
+    #[test]
+    fn a_turn_failed_unless_someone_stopped_it_or_rho_continues_it() {
+        let failed = |state: &str, child: serde_json::Value| {
+            let mut job = summary("j1", "session", state, None, &json!(null));
+            job.child = serde_json::from_value(child).expect("a valid child");
+            LastTurn::of(&job).failed
+        };
+        let cases = [
+            ("failed", true, true),
+            ("timed_out", true, true),
+            ("interrupted", false, true),
+            ("cancelled", false, false),
+            ("completed", false, false),
+            ("running", false, false),
+        ];
+        for (state, main, started) in cases {
+            assert_eq!(failed(state, json!(null)), main, "a main session's {state}");
+            let child = json!({"role": "started"});
+            assert_eq!(failed(state, child), started, "a started session's {state}");
+        }
     }
 }

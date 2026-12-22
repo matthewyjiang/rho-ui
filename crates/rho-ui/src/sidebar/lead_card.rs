@@ -114,12 +114,49 @@ impl SidebarView {
         for item in self.list.items() {
             if let super::Item::Lead(ix) = *item {
                 let summary = self.list.linked_lead_summary(ix, |id| prs.of(id));
-                if summary.waiting + summary.lost + summary.working + summary.total > 0 {
+                if summary.waiting + summary.lost + summary.failed + summary.working + summary.total
+                    > 0
+                {
                     self.lead_summaries.insert(ix, summary);
                 }
             }
         }
     }
+}
+
+/// `summary` as an icon and its parts, each in its color: what presses
+/// most, then how many pull requests merged. Workstreams at work don't
+/// hide the sessions that failed.
+fn summary_parts(summary: &LeadSummary, theme: &Theme) -> (Lucide, Vec<(Hsla, String)>) {
+    let muted = theme.muted_foreground;
+    let working = || (muted, format!("{} working", summary.working));
+    let failed = || (theme.danger, format!("{} failed", summary.failed));
+    let (icon, mut parts) = if summary.waiting > 0 {
+        let text = match summary.waiting {
+            1 => "1 needs you".to_owned(),
+            n => format!("{n} need you"),
+        };
+        (Lucide::CircleAlert, vec![(theme.warning, text)])
+    } else if summary.lost > 0 {
+        let text = "Can't restore".to_owned();
+        (Lucide::TriangleAlert, vec![(theme.warning, text)])
+    } else if summary.failed > 0 && summary.working > 0 {
+        (Lucide::CircleDashed, vec![working(), failed()])
+    } else if summary.failed > 0 {
+        (Lucide::CircleX, vec![failed()])
+    } else if summary.failing > 0 {
+        let text = format!("{} failing", summary.failing);
+        (Lucide::CircleX, vec![(theme.danger, text)])
+    } else if summary.working > 0 {
+        (Lucide::CircleDashed, vec![working()])
+    } else {
+        (Lucide::GitPullRequest, Vec::new())
+    };
+    if summary.total > 0 {
+        let text = format!("{} of {} merged", summary.merged, summary.total);
+        parts.push((muted, text));
+    }
+    (icon, parts)
 }
 
 /// What `row`'s workstreams come to, as a button. Its icon sits under the
@@ -132,47 +169,18 @@ fn activity(
     cx: &Context<'_, SidebarView>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (icon, color, text) = if summary.waiting > 0 {
-        let text = match summary.waiting {
-            1 => "1 needs you".to_owned(),
-            n => format!("{n} need you"),
-        };
-        (Lucide::CircleAlert, theme.warning, text)
-    } else if summary.lost > 0 {
-        (
-            Lucide::TriangleAlert,
-            theme.warning,
-            "Can't restore".to_owned(),
-        )
-    } else if summary.failing > 0 {
-        (
-            Lucide::CircleX,
-            theme.danger,
-            format!("{} failing", summary.failing),
-        )
-    } else if summary.working > 0 {
-        (
-            Lucide::CircleDashed,
-            theme.muted_foreground,
-            format!("{} working", summary.working),
-        )
-    } else {
-        (
-            Lucide::GitPullRequest,
-            theme.muted_foreground,
-            String::new(),
-        )
-    };
-    let progress = (summary.total > 0).then(|| {
-        let separator = if text.is_empty() { "" } else { " · " };
-        format!("{separator}{} of {} merged", summary.merged, summary.total)
-    });
-    let label = format!("{text}{}", progress.as_deref().unwrap_or_default());
+    let (icon, parts) = summary_parts(summary, theme);
+    let words: Vec<&str> = parts.iter().map(|(_, word)| word.as_str()).collect();
+    let label = words.join(" · ");
+    let last = parts.len().saturating_sub(1);
+    let color = parts.first().map_or(theme.muted_foreground, |part| part.0);
     let id = row.id.clone();
     let requester = summary.only_request.clone();
     let button = Button::new(SharedString::from(format!("{}-activity", row.element_id)))
         .ghost()
         .with_size(Size::XSmall)
+        .min_w_0()
+        .flex_shrink(1.)
         .accessibility_label(label)
         .tooltip(if requester.is_some() {
             "Open request"
@@ -181,6 +189,7 @@ fn activity(
         })
         .child(
             h_flex()
+                .min_w_0()
                 .gap(space::SIBLING)
                 .text_xs()
                 .text_color(color)
@@ -195,9 +204,24 @@ fn activity(
                                 .child(Icon::new(icon).xsmall()),
                         ),
                 )
-                .child(h_flex().child(text).when_some(progress, |line, progress| {
-                    line.child(div().text_color(theme.muted_foreground).child(progress))
-                })),
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .children(parts.into_iter().enumerate().map(|(ix, (color, word))| {
+                            let separator = if ix == 0 { "" } else { " · " };
+                            div()
+                                .text_color(color)
+                                .child(format!("{separator}{word}"))
+                                // The narrowest sidebar cuts the merged count.
+                                .map(|part| {
+                                    if ix == last {
+                                        part.min_w_0().truncate()
+                                    } else {
+                                        part.flex_shrink_0()
+                                    }
+                                })
+                        })),
+                ),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -206,6 +230,7 @@ fn activity(
             }
         }));
     h_flex()
+        .min_w_0()
         .h(rems(LINE_REMS))
         .ml(-space::PART)
         .child(button)
@@ -278,7 +303,7 @@ fn phase_mark(phase: Phase, theme: &Theme) -> (Lucide, Hsla) {
         Phase::Done | Phase::CiPassed => (Lucide::CircleCheck, theme.success),
         Phase::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
         Phase::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
-        Phase::CiFailing => (Lucide::CircleX, theme.danger),
+        Phase::Failed | Phase::CiFailing => (Lucide::CircleX, theme.danger),
         Phase::Working | Phase::CiRunning => (Lucide::CircleDashed, theme.muted_foreground),
         Phase::Merged => pr(PullRequestState::Merged),
         Phase::Draft => pr(PullRequestState::Draft),

@@ -134,11 +134,11 @@ impl RhoApp {
     /// Posts the batch as one notification, of the sessions that still want
     /// what they started to and the setting still sends: a question
     /// answered elsewhere meanwhile is left out. A main session is in it
-    /// once, needing the user over Done.
+    /// once, needing the user over its turn's end.
     fn post_attention(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.attention.post = None;
         let mut batch = mem::take(&mut self.attention.batch);
-        batch.sort_by_key(|&(_, call)| call == Call::Done);
+        batch.sort_by_key(|&(_, call)| call);
         // The setting may have changed meanwhile.
         let sends = cx.global::<Settings>().notifications;
         let sidebar = self.sidebar.read(cx);

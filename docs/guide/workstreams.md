@@ -4,7 +4,7 @@ title: Workstreams
 
 A lead’s workstreams are the sessions it started itself: orchestrators and solo workers. **Agents** includes the whole tree, even when you filter the inbox. You can also search for an individual worker by name.
 
-In **Agents**, both filters must match the same session. The board groups sessions by their own stage, not their workstream’s progress. A worker at rest with an open pull request is still in progress. The pull request filter uses the session’s branch pull request or, failing that, its last linked pull request with a known status. A subagent doesn’t inherit its parent’s pull request.
+In **Agents**, both filters must match the same session. The board groups sessions by their own stage, not their workstream’s progress. A worker at rest with an open pull request is still in progress, and so is one whose last turn failed. The pull request filter uses the session’s branch pull request or, failing that, its last linked pull request with a known status. A subagent doesn’t inherit its parent’s pull request.
 
 Merge progress counts distinct pull requests linked to a workstream or its workers. A worker can have several links or none. Settled workers still count, even after Rho removes a worktree, as long as Rho still knows who started them. The lead counts each pull request once across active workstreams, not its history.
 

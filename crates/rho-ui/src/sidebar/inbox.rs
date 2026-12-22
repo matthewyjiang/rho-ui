@@ -225,7 +225,9 @@ impl SidebarView {
 
     fn agent_button(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let counts = self.list.agent_counts(&row.id)?;
-        if counts.waiting == 0 && (row.status().is_some() || counts.working + counts.done == 0) {
+        if counts.waiting == 0
+            && (row.status().is_some() || counts.working + counts.failed + counts.done == 0)
+        {
             return None;
         }
         let theme = cx.theme();
@@ -233,6 +235,7 @@ impl SidebarView {
             counts.agents,
             &[
                 (counts.waiting, theme.warning, "needs you", "need you"),
+                (counts.failed, theme.danger, "failed", "failed"),
                 (counts.done, theme.success, "done", "done"),
                 (counts.working, theme.muted_foreground, "working", "working"),
             ],
@@ -248,6 +251,8 @@ impl SidebarView {
                 Lucide::CircleAlert,
                 theme.warning,
             )
+        } else if counts.failed > 0 {
+            (counts.failed, "failed", Lucide::CircleX, theme.danger)
         } else if counts.done > 0 {
             (counts.done, "done", Lucide::CircleCheck, theme.success)
         } else {

@@ -71,8 +71,8 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, DaemonIdentity, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionListing,
-    SessionMark, SessionSeen,
+    Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, RunEnd, Runtime, SessionId,
+    SessionListing, SessionMark,
 };
 
 use crate::{
@@ -750,13 +750,13 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    /// Replaces when each of `machine`'s sessions last ended a turn and the
-    /// user last saw it since, as its daemon's jobs say: which are Done.
+    /// Replaces how the last turn of each of `machine`'s sessions stands,
+    /// as its daemon's jobs say: which are Done, and which failed.
     /// The session on screen is seen, while the window has the focus.
-    pub(crate) fn set_seen(
+    pub(crate) fn set_last_turns(
         &mut self,
         machine: &MachineId,
-        seen: &HashMap<SessionId, SessionSeen>,
+        turns: &HashMap<SessionId, LastTurn>,
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(replay) = self
@@ -764,20 +764,20 @@ impl SidebarView {
             .as_mut()
             .filter(|replay| &replay.id.machine == machine)
         {
-            let ended = seen
+            let ended = turns
                 .get(&replay.id.id)
-                .and_then(|status| status.turn_ended_at_ms);
+                .and_then(|turn| turn.seen.turn_ended_at_ms);
             if !replay.snapshot {
                 replay.ended = ended;
             } else if replay.ended != ended {
                 replay.ended = None;
             }
         }
-        let seen = seen
+        let turns = turns
             .iter()
-            .map(|(id, seen)| (SessionKey::new(machine.clone(), id.clone()), *seen))
+            .map(|(id, turn)| (SessionKey::new(machine.clone(), id.clone()), *turn))
             .collect();
-        let changed = self.list.set_seen(machine, seen);
+        let changed = self.list.set_last_turns(machine, turns);
         if self.mark_active_seen(cx) || changed {
             self.rebuild(cx);
         }
@@ -1767,6 +1767,7 @@ impl SidebarView {
         let theme = cx.theme();
         let parts = [
             (line.waiting, theme.warning, "needs you", "need you"),
+            (line.failed, theme.danger, "failed", "failed"),
             (line.done, theme.success, "done", "done"),
         ];
         let parts: &[_] = match line.fold {
@@ -2755,9 +2756,9 @@ fn branch_line(
 
 /// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the
 /// session that started it, "Waiting" on background work, "Watching"
-/// while its agent watches a pull request, "Done", "Can't restore" once its
-/// runtime lost the conversation, or the age: "3h", after
-/// a pin on a pinned row. Icons are static: an animated one would redraw
+/// while its agent watches a pull request, "Done", "Failed" once its last
+/// turn did, "Can't restore" once its runtime lost the conversation, or
+/// the age: "3h", after a pin on a pinned row. Icons are static: an animated one would redraw
 /// the whole sidebar every frame. So Working gets a symmetric dashed
 /// circle, not a spinner frozen mid-turn.
 fn status(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -> AnyElement {
@@ -2807,7 +2808,7 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
         Status::Done => (Lucide::CircleCheck, theme.success),
         Status::CantRestore => (Lucide::TriangleAlert, theme.warning),
         Status::Ended(RunEnd::Done) => (Lucide::Check, theme.muted_foreground),
-        Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
+        Status::Failed | Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
         Status::Ended(RunEnd::Stopped) => (Lucide::CircleSlash, theme.muted_foreground),
     };
     (Icon::new(icon), color)
@@ -2883,6 +2884,7 @@ fn activity(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme)
         // done. The row's mark below says which PR.
         Status::Watching => still(icon, "watching", "Watching a pull request".into()),
         Status::Done => still(icon, "done", word.clone()),
+        Status::Failed => still(icon, "failed", word.clone()),
         Status::CantRestore => still(
             icon,
             "cant-restore",
