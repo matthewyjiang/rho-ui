@@ -118,7 +118,7 @@ fn a_turn_calls_who_waits_on_it() {
 
     let watch = |ui: &mut Harness, watches: bool| {
         ui.fake().edit_pull_requests(&SessionId::from("w1"), |set| {
-            set.linked[0].watched = watches
+            set.linked[0].watched = watches;
         });
     };
     let knows = |ui: &mut Harness, watches: bool| {

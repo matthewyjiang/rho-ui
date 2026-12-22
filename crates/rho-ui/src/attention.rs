@@ -481,18 +481,28 @@ mod tests {
         out
     }
 
+    /// Checks that each case's lists make its calls.
+    fn check(cases: &[Case<'_>]) {
+        for &(case, steps, prime_box, want) in cases {
+            let want: Vec<Vec<String>> = want
+                .iter()
+                .map(|step| step.iter().map(|&call| call.to_owned()).collect())
+                .collect();
+            assert_eq!(calls(steps, prime_box), want, "{case}");
+        }
+    }
+
     /// Which looks call: a session that starts to need the user, once; a
     /// turn's end that is news to the user, once, in a session listed
     /// before; never what a machine says before it is primed, as a question
     /// that waited across a reconnect.
     #[test]
     fn a_session_calls_when_it_starts_to_want_the_user() {
-        use Audience::{Person, PersonLater, Starter};
+        use Audience::Person;
         let rests = look(None, None, None, Person);
         let asks = look(Some(Call::NeedsYou), None, None, Person);
         // From a daemon that doesn't say who is behind a turn.
         let ended = look(Some(Call::Done), None, Some(1), Person);
-        let by = PromptedBy::Agent;
         let cases: &[Case<'_>] = &[
             (
                 "asks, then is answered and ends",
@@ -525,6 +535,18 @@ mod tests {
                 3,
                 &[&[], &[], &[], &[], &["b NeedsYou"]],
             ),
+        ];
+        check(cases);
+    }
+
+    /// Whom a turn's end is news to decides whether it calls: once, when it
+    /// first is news to the user, and though another turn follows a
+    /// person's before any row said it ended.
+    #[test]
+    fn a_turns_end_calls_once_it_is_news_to_the_user() {
+        use Audience::{Person, PersonLater, Starter};
+        let by = PromptedBy::Agent;
+        let cases: &[Case<'_>] = &[
             (
                 "Done once its agents rest, and not again as they work and rest",
                 &[
@@ -583,13 +605,7 @@ mod tests {
                 &[&[], &["a Done"], &[]],
             ),
         ];
-        for &(case, steps, prime_box, want) in cases {
-            let want: Vec<Vec<String>> = want
-                .iter()
-                .map(|step| step.iter().map(|&call| call.to_owned()).collect())
-                .collect();
-            assert_eq!(calls(steps, prime_box), want, "{case}");
-        }
+        check(cases);
     }
 
     /// A lead's end that called as its last worker rested, but wasn't told
