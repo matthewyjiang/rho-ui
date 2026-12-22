@@ -112,11 +112,6 @@ impl Problem {
         }
     }
 
-    /// Whether it is that the setting didn't take `value`.
-    pub(crate) fn is_unsaved(&self, value: &SettingValue) -> bool {
-        matches!(self.unsaved(), Some(SettingChange::Set { value: tried, .. }) if tried == value)
-    }
-
     /// Whether `settings` have moved on from it: they hold what the user
     /// wanted after all, as when a write landed and its connection dropped
     /// before the answer, or no longer hold the number it was clamped to.

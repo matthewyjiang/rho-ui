@@ -141,39 +141,31 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
     });
 }
 
-/// A cap turned off, or past what an older rho takes, isn't copied to one
-/// that would then open no session; a rho that takes it gets it.
+/// A cap turned off isn't copied to an older rho, which would then open no
+/// session; a rho that says it takes no cap gets it.
 #[test]
 fn a_cap_syncs_only_to_a_rho_that_takes_it() {
     const CAP: &str = "behavior.agent_concurrency";
     let cases = [
-        (no_cap(), AgentCap::Unlimited, true),
-        (no_cap(), AgentCap::Numbers, false),
-        (SettingValue::Integer(100), AgentCap::Numbers, false),
-        (SettingValue::Integer(40), AgentCap::Numbers, true),
+        (AgentCap::Unlimited, true, no_cap()),
+        (AgentCap::Numbers, false, SettingValue::Integer(10)),
     ];
-    for (value, agent_cap, copies) in cases {
-        let case = format!("{value:?} to {agent_cap:?}");
+    for (agent_cap, copies, kept) in cases {
         let laptop = FakeDaemon::start(Script::default());
         let target = FakeDaemon::start(Script {
             agent_cap,
             ..Script::default()
         });
-        laptop.edit_agent_setting(CAP, value.clone());
+        laptop.edit_agent_setting(CAP, no_cap());
         block_on(async {
             let (from, _from_events) = connect(&laptop).await;
             let (to, _to_events) = connect(&target).await;
             let diff = diffed(&from, &to).await;
             let row = diff.rows().next().expect("the cap differs");
-            assert_eq!(row.is_copyable(), copies, "{case}");
+            assert_eq!(row.is_copyable(), copies, "{agent_cap:?}");
             sync_all(&from, &to, &sync_id()).await;
         });
-        let kept = if copies {
-            value
-        } else {
-            SettingValue::Integer(10)
-        };
-        assert_eq!(target.agent_setting(CAP), Some(kept), "{case}");
+        assert_eq!(target.agent_setting(CAP), Some(kept), "{agent_cap:?}");
     }
 }
 

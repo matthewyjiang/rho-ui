@@ -82,7 +82,8 @@ struct SettingInput {
     state: Entity<InputState>,
     /// What the page last put in it: anything else was typed.
     shown: SharedString,
-    /// The last number it showed, which a setting with no cap goes back to.
+    /// The last number it showed, which a setting with no cap goes back to:
+    /// a new box, as for a machine picked again, starts from the default.
     number: Option<u64>,
     _subscription: Subscription,
 }
@@ -935,7 +936,11 @@ fn text_settings(rho: &RhoSettings, machine: &MachineId) -> Vec<BoxText> {
                     .problem(machine, &spec.key)
                     // Turning the cap off isn't typed in the box.
                     .filter(|problem| {
-                        !settings.takes_no_cap(&spec.key) || !problem.is_unsaved(&no_cap())
+                        let off = SettingChange::Set {
+                            key: spec.key.clone(),
+                            value: no_cap(),
+                        };
+                        !settings.takes_no_cap(&spec.key) || problem.unsaved() != Some(&off)
                     })
                     .and_then(Problem::typed)
                     .unwrap_or_else(|| value_text(settings.value(&spec.key))),
