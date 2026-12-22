@@ -11,12 +11,16 @@
 //! [`near`] keeps a picture the user hasn't scrolled to from being decoded
 //! at all.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, future::Future, sync::Arc};
 
 use gpui_kit::{
-    canvas, AnyElement, App, Bounds, Context, Entity, Global, Image, ImageSource, IntoElement,
-    Pixels, RenderImage, Styled as _, Subscription, Window,
+    canvas, AnyElement, App, Asset, AssetLogger, Bounds, Context, Entity, Global, Image,
+    ImageCacheError, ImageFormat, ImageSource, IntoElement, Pixels, RenderImage, Subscription,
+    Window,
 };
+use image::ImageDecoder as _;
+
+use crate::pictures::MAX_SIDE;
 
 /// The most bytes pictures may take decoded before those off screen go: five
 /// photos of 4000 by 3000, at 48 MB each, or a dozen screenshots of a
@@ -120,23 +124,87 @@ fn trim(cx: &mut App) {
         }
     }
     for picture in gone {
-        picture.image.remove_asset(cx);
+        cx.remove_asset::<AssetLogger<Decoder>>(&picture.image);
     }
+}
+
+/// Decodes an image as GPUI does, off the UI thread where there is another,
+/// but a GIF by [`gif_frames`], which knows where a damaged one ends. Kit
+/// draws `data:` images in Markdown by itself.
+enum Decoder {}
+
+impl Asset for Decoder {
+    type Source = Arc<Image>;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(
+        image: Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let svg = cx.svg_renderer();
+        async move {
+            if image.format() != ImageFormat::Gif {
+                return Ok(image.to_image_data(svg)?);
+            }
+            let mut frames: Vec<image::Frame> = gif_frames(image.bytes()).collect();
+            if frames.is_empty() {
+                return Err(ImageCacheError::Asset("no frame of the GIF decodes".into()));
+            }
+            // GPUI draws BGRA.
+            for pixel in (frames.iter_mut()).flat_map(|frame| frame.buffer_mut().pixels_mut()) {
+                pixel.0.swap(0, 2);
+            }
+            Ok(Arc::new(RenderImage::new(frames)))
+        }
+    }
+}
+
+/// Whether anything of the image `bytes` shows: not of a GIF none of whose
+/// frames decode. Other formats aren't tried.
+pub(crate) fn draws(bytes: &[u8]) -> bool {
+    !bytes.starts_with(b"GIF8") || gif_frames(bytes).next().is_some()
+}
+
+/// The frames of the GIF `bytes`, decoded one at a time. Skips one that
+/// doesn't decode, as GPUI does, but ends at two in a row: where the file
+/// breaks off, each next one fails too. One frame may take the memory that
+/// decoding the largest image shown does: itself, the one before and their
+/// sum.
+pub(crate) fn gif_frames(bytes: &[u8]) -> impl Iterator<Item = image::Frame> + '_ {
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(3 * 4 * u64::from(MAX_SIDE).pow(2));
+    image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+        .and_then(|mut gif| gif.set_limits(limits).map(|()| gif))
+        .into_iter()
+        .flat_map(image::AnimationDecoder::into_frames)
+        .scan(false, |failed, frame| {
+            let ends = *failed && frame.is_err();
+            *failed = frame.is_err();
+            (!ends).then(|| frame.ok())
+        })
+        .flatten()
 }
 
 /// `image` for GPUI to draw, counted while it does.
 pub(crate) fn source(image: &Arc<Image>) -> ImageSource {
     let image = Arc::clone(image);
-    ImageSource::from(move |window: &mut Window, cx: &mut App| show(&image, window, cx).map(Ok))
+    ImageSource::from(move |window: &mut Window, cx: &mut App| show(&image, window, cx))
 }
 
 /// Counts `image` as drawn by the element being laid out or painted, and
 /// gives it decoded, once it is.
-fn show(image: &Arc<Image>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+fn show(
+    image: &Arc<Image>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
     let _: Entity<Place> = window.use_keyed_state(("decoded-picture", image.id()), cx, |_, cx| {
         Place::new(image, cx)
     });
-    let drawn = Arc::clone(image).use_render_image(window, cx)?;
+    let drawn = match window.use_asset::<AssetLogger<Decoder>>(image, cx)? {
+        Ok(drawn) => drawn,
+        Err(error) => return Some(Err(error)),
+    };
     let picture = cx
         .default_global::<Decoded>()
         .pictures
@@ -146,18 +214,7 @@ fn show(image: &Arc<Image>, window: &mut Window, cx: &mut App) -> Option<Arc<Ren
         picture.bytes = Some(size_of(&drawn));
         trim(cx);
     }
-    Some(drawn)
-}
-
-/// Counts `image` as drawn beside an element that draws it itself.
-pub(crate) fn counted(image: &Arc<Image>) -> impl IntoElement {
-    let image = Arc::clone(image);
-    canvas(
-        move |_, window, cx| _ = show(&image, window, cx),
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_0()
+    Some(Ok(drawn))
 }
 
 /// Lets go of `image`, as what held it is gone: at once, or once it is off
@@ -208,9 +265,35 @@ pub(crate) fn near(
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, ImageFormat, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::*;
+
+    /// A GIF gives its frames up to where it breaks, and then ends: cut by
+    /// its last byte or within its second frame, or with a code in its
+    /// pixels that none can have. A frame with too few pixels is skipped.
+    #[test]
+    fn a_broken_gif_gives_the_frames_that_decode() {
+        let whole = crate::attachments::gif(2);
+        let in_the_second = usize::midpoint(crate::attachments::gif(1).len(), whole.len());
+        let bad_code = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\
+            \x2c\0\0\0\0\x01\0\x01\0\0\x02\x01\x3c\0\x3b";
+        // Two frames of 2 × 1, the first with one pixel.
+        let short_first = b"GIF89a\x02\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\
+            \x2c\0\0\0\0\x02\0\x01\0\0\x02\x02\x44\x01\0\
+            \x2c\0\0\0\0\x02\0\x01\0\0\x02\x02\x04\x0a\0\x3b";
+        let count = |bytes: &[u8]| gif_frames(bytes).count();
+        assert_eq!(
+            [
+                count(&whole),
+                count(&whole[..whole.len() - 1]),
+                count(&whole[..in_the_second]),
+                count(bad_code),
+                count(short_first),
+            ],
+            [2, 2, 1, 0, 1]
+        );
+    }
 
     /// Past the budget, the picture that left the screen first goes, not
     /// the first one shown, and none on screen.
@@ -252,6 +335,23 @@ pub(crate) mod test {
     /// Lets pictures take `bytes` decoded.
     pub(crate) fn set_budget(bytes: u64, cx: &mut App) {
         cx.default_global::<Decoded>().budget = bytes;
+    }
+
+    /// What the pictures decoded take, on screen or not.
+    pub(crate) fn taken(cx: &mut App) -> u64 {
+        let pictures = cx.default_global::<Decoded>().pictures.values();
+        pictures.filter_map(|picture| picture.bytes).sum()
+    }
+
+    /// One of the pictures counted.
+    pub(crate) fn one(cx: &mut App) -> Option<Arc<Image>> {
+        let pictures = cx.default_global::<Decoded>().pictures.values();
+        pictures.map(|picture| Arc::clone(&picture.image)).next()
+    }
+
+    /// Whether GPUI has `image` decoded.
+    pub(crate) fn is_kept(image: &Arc<Image>, cx: &App) -> bool {
+        cx.has_asset::<AssetLogger<Decoder>>(image)
     }
 
     /// How many pictures are decoded, on screen or not.

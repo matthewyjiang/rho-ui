@@ -6573,24 +6573,20 @@ fn a_reply_draws_its_diagram_and_formula_in_the_theme() {
     }
 }
 
-/// A reply's images by path come from the session's folder, at their own
-/// size within the reply's column, and one that isn't there says so in its
-/// place. A tool's image shows in its details. A click opens a picture in
-/// the lightbox at its own size, under its caption; it zooms in and fits
-/// again, and Escape closes it.
-#[test]
-fn pictures_show_in_place_and_open_in_the_lightbox() {
+/// The app `name` on a reply that shows two images by path: `plot`, the
+/// bytes of the first one's file, and one that isn't there. Returns the
+/// session's folder, which goes once dropped, the app, and the images' rows.
+fn reply_with_pictures(
+    name: &'static str,
+    plot: Vec<u8>,
+) -> (tempfile::TempDir, Harness, [&'static str; 2]) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let folder = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
-    std::fs::write(
-        folder.join("plot.png"),
-        crate::attachments::png(640, 320, RED),
-    )
-    .expect("write the picture");
+    std::fs::write(folder.join("plot.png"), plot).expect("write the picture");
     let daemon = FakeDaemon::start(Script::default());
     keep(&daemon, &["s1", "old"]);
     let mut ui = Harness::open_with(
-        "pictures",
+        name,
         daemon.target(),
         Some(daemon),
         Machines {
@@ -6619,7 +6615,19 @@ fn pictures_show_in_place_and_open_in_the_lightbox() {
             .expect("the reply holds the picture");
         Box::leak(format!("image-{start}-0").into_boxed_str())
     };
-    let (plot, chart) = (row("The plot"), row("A missing chart"));
+    let rows = [row("The plot"), row("A missing chart")];
+    (dir, ui, rows)
+}
+
+/// A reply's images by path come from the session's folder, at their own
+/// size within the reply's column, and one that isn't there says so in its
+/// place. A tool's image shows in its details. A click opens a picture in
+/// the lightbox at its own size, under its caption; it zooms in and fits
+/// again, and Escape closes it.
+#[test]
+fn pictures_show_in_place_and_open_in_the_lightbox() {
+    let picture = crate::attachments::png(640, 320, RED);
+    let (_dir, mut ui, [plot, chart]) = reply_with_pictures("pictures", picture);
     ui.wait_until(
         "the plot, and the chart that isn't there",
         |window, _, _| is_visible(window, "picture") && is_visible(window, "picture-failed"),
@@ -6682,6 +6690,30 @@ fn pictures_show_in_place_and_open_in_the_lightbox() {
     ui.wait_until("the lightbox closed", |window, _, _| {
         !is_visible(window, "lightbox")
     });
+}
+
+/// A GIF cut short in a reply shows what it has. Every frame counts as
+/// memory, and is let go once the reply is off screen and room is wanted.
+#[test]
+fn a_gif_cut_short_in_a_reply_shows() {
+    let mut gif = crate::attachments::gif(2);
+    gif.pop();
+    let (_dir, mut ui, _) = reply_with_pictures("cut-short-gif", gif);
+    let taken = |ui: &mut Harness| {
+        ui.frame();
+        ui.cx.update(crate::decoded::test::taken)
+    };
+    let said = |ui: &mut Harness| format!("decoded: {} bytes", taken(ui));
+    let both_frames = 2 * 4 * 4 * 4;
+    ui.poll(WAIT, "the GIF", |ui| taken(ui) == both_frames, said);
+    let gif = ui.cx.update(crate::decoded::test::one).expect("the GIF");
+    let is_kept = |ui: &mut Harness| ui.cx.update(|cx| crate::decoded::test::is_kept(&gif, cx));
+    assert!(is_kept(&mut ui));
+
+    ui.cx.update(|cx| crate::decoded::test::set_budget(0, cx));
+    ui.click("session-local-s1");
+    ui.poll(WAIT, "it to be let go", |ui| taken(ui) == 0, said);
+    assert!(!is_kept(&mut ui), "GPUI let it go too");
 }
 
 /// Whether the session view shows an error: a failed turn, or a request

@@ -242,7 +242,7 @@ impl PullRequestSurface {
         let mut avatar = Avatar::new().name(post.author.clone()).small();
         let picture = post.avatar_url.as_ref();
         if let Some(picture) = picture.and_then(|at| self.prs.read(cx).avatar(at)) {
-            avatar = avatar.src(picture);
+            avatar = avatar.src(crate::decoded::source(&picture));
         }
         v_flex()
             .id(id)
