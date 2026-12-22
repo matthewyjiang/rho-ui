@@ -29,7 +29,7 @@ use super::rows::{section, Row};
 use super::SettingsView;
 use crate::design::space;
 use crate::settings_view::{status_mark, MachineDropdown, Mark, Tone};
-use crate::words::listed;
+use crate::words::{leading, listed};
 use crate::{
     auths::Auths,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -328,35 +328,28 @@ fn secret_names(left: &LeftSecrets) -> String {
 /// Why a server's stored secrets don't come to `target` with it, how to
 /// put that right, and where a value `target` has already would go.
 fn left_words(left: &LeftSecrets, target: &str) -> String {
-    let (it, a_value) = if left.names.len() == 1 {
-        ("it", "a value")
+    let (it, a_value, goes) = if left.names.len() == 1 {
+        ("it", "a value", "it now goes")
     } else {
-        ("them", "values")
+        ("them", "values", "they now go")
     };
     let store = format!("set {it} on {target} in Settings → MCP & hooks");
-    let mut words = match &left.because {
+    let why = match &left.because {
         LeftBecause::TooOld(machines) => {
             let machines: Vec<SharedString> = machines.iter().map(Into::into).collect();
             let machines = listed(&machines);
             format!("Rho on {machines} is too old to copy {it}. Update Rho there, or {store}.")
         }
         LeftBecause::NoValue(machine) => {
-            let store = crate::words::leading(&store);
+            let store = leading(&store);
             format!("{machine} has no value stored for {it}. {store}.")
         }
     };
-    if let Some(to) = &left.goes_to {
-        words.push_str(&format!(
-            " If {target} already has {a_value} stored for {}, {} now goes to {to}.",
-            left.server,
-            if left.names.len() == 1 {
-                "that"
-            } else {
-                "each"
-            },
-        ));
-    }
-    words
+    let Some(to) = &left.goes_to else {
+        return why;
+    };
+    let server = &left.server;
+    format!("{why} If {target} already has {a_value} stored for {server}, {goes} to {to}.")
 }
 
 /// One prompt to restart `machine`, `target`, for the settings that apply

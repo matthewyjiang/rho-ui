@@ -397,7 +397,7 @@ fn a_server_copied_without_its_secret_says_so() {
             let left = left.clone();
 
             let written = sync_all(&from, &to, &sync_id()).await;
-            let landed: Vec<_> = written.whole().map(|item| item.left_secrets()).collect();
+            let landed: Vec<_> = written.whole().map(sync::Planned::left_secrets).collect();
             assert_eq!(landed, [Some(&left)], "{name}: {written:?}");
             assert_eq!(target.mcp_server("docs"), Some((ours, Vec::new())));
             let kept = target.asked_secret("docs", "TOKEN");
@@ -446,7 +446,6 @@ fn a_secret_only_the_journal_holds_outlives_later_syncs() {
     let old = docs("old-docs", &["TOKEN"]);
     target.edit_mcp_server("docs", Some((old.clone(), &[])));
     target.store_secret("docs", "TOKEN", Some("box-token"));
-    let is_docs = |row: &RowKey| row.id == "docs";
     let token = || target.asked_secret("docs", "TOKEN");
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
@@ -455,7 +454,7 @@ fn a_secret_only_the_journal_holds_outlives_later_syncs() {
         let (servers, others): (BTreeSet<_>, BTreeSet<_>) = diff
             .rows()
             .map(|row| row.key.clone())
-            .partition(|key| is_docs(key));
+            .partition(|key: &RowKey| key.id == "docs");
         target.strand_next_mcp_set();
         let plan = diff.plan(&servers);
         let before = Snapshot::before(None, Pass::Sync, &plan, &sync_id(), 0);
