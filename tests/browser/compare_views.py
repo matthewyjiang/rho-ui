@@ -8,9 +8,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-# What the page lacks today, by id or label.
-LACKS = {"scroll-system", "scroll-on", "scroll-off"}
-
 
 def control(id, label):
     """What to know a control by on both sides: numbers differ from run to
@@ -33,6 +30,7 @@ def controls(folder, view):
 
 def main(desktop, page):
     problems = []
+    left_out = set(json.loads((desktop / "left-out.json").read_text()))  # web_gaps.rs
     for view in json.loads(Path(__file__).with_name("views.json").read_text()):
         wanted, resting = controls(desktop, view)
         enabled, disabled = controls(page, view)
@@ -40,11 +38,15 @@ def main(desktop, page):
         missing = (wanted + resting - enabled - disabled) | (wanted - enabled)
         for name in sorted(missing):
             id, label = name
-            if not {id, label} & LACKS:
+            if not {id, label} & left_out:
                 problems.append(
                     f'{view}: "{label or id}" ({id or "no id"}): the desktop app has {wanted[name]} '
-                    f"and {resting[name]} disabled, the page {enabled[name]} and {disabled[name]} disabled"
+                    f"and {resting[name]} disabled, the page {enabled[name]} and {disabled[name]} disabled. "
+                    "Make it work in the page, or add it to LEFT_OUT in crates/rho-ui/src/web_gaps.rs"
                 )
+        for id, label in enabled + disabled:
+            if {id, label} & left_out:
+                problems.append(f'{view}: the page has "{label or id}", so take it out of LEFT_OUT in web_gaps.rs')
     print("\n".join(problems) or "the page has every control the desktop app has")
     return bool(problems)
 

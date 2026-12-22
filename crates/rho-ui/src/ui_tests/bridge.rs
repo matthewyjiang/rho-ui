@@ -308,6 +308,28 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
     ui.shot("paired");
 }
 
+/// The page can't reach a machine over its bridge: choosing that says why,
+/// and the form stays with ssh.
+#[test]
+fn a_page_says_why_it_adds_no_bridge_machine() {
+    let Rig { mut ui, .. } = open(
+        "bridge-page",
+        |_| Vec::new(),
+        Keychain::memory(),
+        Opens::AddForm,
+        remote(HostMethods::Served),
+    );
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    choose_reach(&mut ui, "WebSocket bridge");
+    ui.settle();
+    ui.shot("reason");
+    ui.act(|window, cx| {
+        assert_eq!(window.notifications(cx).len(), 1, "it says why");
+        assert!(is_visible(window, "new-machine-host"));
+        assert!(!is_visible(window, "new-machine-paste"));
+    });
+}
+
 /// A paste that isn't a pairing string says why, under the bridge's form
 /// alone; a token alone, from a
 /// bridge run by hand, brings the address field with the keyboard in it,

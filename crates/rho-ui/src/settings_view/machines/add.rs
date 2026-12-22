@@ -26,6 +26,7 @@ use super::rows::section;
 use super::{ssh_host_problem, update, Inspected, SettingsView};
 use crate::machines::RemoteMachine;
 use crate::settings::Settings;
+use crate::web_gaps::Gap;
 
 /// The machine being added.
 pub(super) struct AddFields {
@@ -252,10 +253,27 @@ impl SettingsView {
 
     /// Opens the form to add a machine by its bridge's pairing string, as
     /// for a machine that pairs only directly.
-    pub(super) fn pair_bridge_machine(&mut self, cx: &mut Context<'_, Self>) {
-        self.machines.add.adding = Adding::Bridge;
+    pub(super) fn pair_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.add_over(Adding::Bridge, window, cx) {
+            self.inspect(Some(Inspected::AddMachine), cx);
+        }
+    }
+
+    /// Has the form add a machine reached over `adding`, if it can: the page
+    /// stays with ssh and says why, as it can't send a bridge its token.
+    fn add_over(
+        &mut self,
+        adding: Adding,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if adding == Adding::Bridge && Gap::Bridge.stops(window, cx) {
+            return false;
+        }
+        self.machines.add.adding = adding;
         self.machines.add.problem = None;
-        self.inspect(Some(Inspected::AddMachine), cx);
+        cx.notify();
+        true
     }
 
     /// Says `problem` under the form.
@@ -344,7 +362,7 @@ impl SettingsView {
         let body = v_flex()
             .w_full()
             .gap_2()
-            .children(reach_choice(adding, &view))
+            .child(reach_choice(adding, &view))
             .child(form)
             .children(problem.clone().map(|Note { text: note, .. }| {
                 div()
@@ -439,33 +457,23 @@ fn also_add(
         .into_any_element()
 }
 
-/// Whether the machine being added is reached over ssh or its bridge. A
-/// browser offers ssh alone: it can't send a bridge its token.
-fn reach_choice(adding: Adding, view: &WeakEntity<SettingsView>) -> Option<RadioGroup> {
-    if cfg!(target_family = "wasm") {
-        return None;
-    }
+/// Whether the machine being added is reached over ssh or its bridge.
+fn reach_choice(adding: Adding, view: &WeakEntity<SettingsView>) -> RadioGroup {
     let view = view.clone();
     let selected = match adding {
         Adding::Ssh => 0,
         Adding::Bridge => 1,
     };
-    Some(
-        RadioGroup::horizontal("add-machine-reach")
-            .selected_index(Some(selected))
-            .child(Radio::new("add-machine-ssh").label("ssh"))
-            .child(Radio::new("add-machine-bridge").label("WebSocket bridge"))
-            .on_click(move |ix: &usize, _, cx| {
-                let adding = if *ix == 1 {
-                    Adding::Bridge
-                } else {
-                    Adding::Ssh
-                };
-                let _ = view.update(cx, |this, cx| {
-                    this.machines.add.adding = adding;
-                    this.machines.add.problem = None;
-                    cx.notify();
-                });
-            }),
-    )
+    RadioGroup::horizontal("add-machine-reach")
+        .selected_index(Some(selected))
+        .child(Radio::new("add-machine-ssh").label("ssh"))
+        .child(Radio::new("add-machine-bridge").label("WebSocket bridge"))
+        .on_click(move |ix: &usize, window, cx| {
+            let adding = if *ix == 1 {
+                Adding::Bridge
+            } else {
+                Adding::Ssh
+            };
+            let _ = view.update(cx, |this, cx| this.add_over(adding, window, cx));
+        })
 }

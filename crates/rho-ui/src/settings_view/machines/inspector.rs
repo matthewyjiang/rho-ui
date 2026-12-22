@@ -36,6 +36,7 @@ use crate::{
     machines::{self, DaemonAction, KnownDaemons, MachineId, Machines, Unreached},
     settings::{update, Settings},
     updates::UpdateRho,
+    web_gaps::Gap,
 };
 
 /// The machine the inspector shows, with the fields the page keeps for it.
@@ -68,18 +69,15 @@ impl SettingsView {
                 .map_or(Shown::Unknown, Shown::Remote)
         };
         let field = |field, state| field_row(field, id, state, cx);
-        let (mut rows, removable): (Vec<AnyElement>, bool) = match shown {
+        let mut rows = match shown {
             Shown::Unknown => return vec![head],
-            Shown::Local => (
-                vec![
-                    field(Field::Name, &self.machines.local_name),
-                    field(Field::CloneFolder, &self.machines.local_clone_folder),
-                ],
-                false,
-            ),
+            Shown::Local => vec![
+                field(Field::Name, &self.machines.local_name),
+                field(Field::CloneFolder, &self.machines.local_clone_folder),
+            ],
             Shown::Remote(fields) => {
                 let mut rows = vec![field(Field::Name, &fields.name)];
-                let removable = match &fields.reached {
+                match &fields.reached {
                     Reached::Ssh {
                         host,
                         host_problem,
@@ -88,7 +86,6 @@ impl SettingsView {
                         rows.push(reached_over(id, Lucide::Terminal, "ssh", cx));
                         rows.push(host_row(id, host, host_problem.as_ref(), cx));
                         rows.push(field(Field::Rho, rho));
-                        true
                     }
                     Reached::Bridge(bridge) => {
                         rows.push(reached_over(id, Lucide::Globe, "WebSocket bridge", cx));
@@ -99,14 +96,10 @@ impl SettingsView {
                             bridge::token_row(id, bridge, machines, &view, cx).into_any_element(),
                         );
                         rows.extend(rho::rho_rows(id, machines, &self.installs, cx));
-                        // A browser can't reach the keychain the token is in:
-                        // the desktop app removes a bridge machine, and its
-                        // token with it.
-                        !cfg!(target_family = "wasm")
                     }
-                };
+                }
                 rows.push(field(Field::CloneFolder, &fields.clone_folder));
-                (rows, removable)
+                rows
             }
         };
         // First, as its card in the graph says so.
@@ -117,7 +110,7 @@ impl SettingsView {
             rows,
         )
         .into_any_element();
-        let remove = removable.then(|| {
+        let remove = (!id.is_local()).then(|| {
             let remove_id = id.clone();
             h_flex()
                 .child(
@@ -160,9 +153,14 @@ impl SettingsView {
 }
 
 /// Asks before removing machine `id`, saying what goes with it; Remove
-/// does it.
+/// does it. The page can't reach the keychain a bridge machine's token is
+/// in, so only the desktop app removes one, and its token with it.
 fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
-    let lost = if is_bridge(id, cx) {
+    let bridge = is_bridge(id, cx);
+    if bridge && Gap::Bridge.stops(window, cx) {
+        return;
+    }
+    let lost = if bridge {
         "its settings, projects, drafts and pairing, and closes its terminals. You'll need to pair \
          it again to add it back"
     } else {
