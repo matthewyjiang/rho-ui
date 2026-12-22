@@ -25,9 +25,10 @@ use rho_ui_core::{
     Image,
 };
 
-use super::{Part, SurfacePanel};
+use super::{emit, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::attachments::Preview;
 use crate::design::{pill, Pill as _};
+use crate::web_link;
 
 /// The pictures a panel's images show from `data:` URLs, decoded once
 /// each, by URL; `None` for a URL that holds no picture this app draws.
@@ -70,7 +71,7 @@ impl Pictures {
 }
 
 impl SurfacePanel {
-    pub(super) fn render_media(&self, media: &Media, cx: &App) -> AnyElement {
+    pub(super) fn render_media(&self, media: &Media, panel: &Handle, cx: &App) -> AnyElement {
         let id = self.id(Part::Control(&media.target));
         let (icon, what) = match media.kind {
             MediaKind::Image => (Lucide::Image, "Image"),
@@ -87,7 +88,7 @@ impl SurfacePanel {
             MediaKind::Video | MediaKind::Audio => None,
         };
         let Some(picture) = picture else {
-            return chip(id, icon, name, &media.url, cx);
+            return chip(id, icon, name, &media.url, panel, cx);
         };
         let radius = cx.theme().radius;
         let frame = div().flex_shrink_0().overflow_hidden();
@@ -120,17 +121,24 @@ impl SurfacePanel {
     }
 }
 
-/// A chip naming media this app does not draw, which opens it in the
-/// browser when its URL is a web link.
-fn chip(id: SharedString, icon: Lucide, name: String, url: &str, cx: &App) -> AnyElement {
+/// A chip naming media this app does not draw, which opens it as
+/// a link in the form's text does when its URL is a web one.
+fn chip(
+    id: SharedString,
+    icon: Lucide,
+    name: String,
+    url: &str,
+    panel: &Handle,
+    cx: &App,
+) -> AnyElement {
     let tag = Tag::secondary()
         .pill(cx.theme())
         .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
         .child(name);
-    let opens = url.starts_with("https://") || url.starts_with("http://");
-    let chip = if opens {
+    let chip = if let Some(url) = web_link::web_url(url) {
+        let (panel, url) = (panel.clone(), url.to_owned());
         Link::new(id)
-            .href(url.to_owned())
+            .on_click(move |_, _, cx| emit(&panel, SurfaceEvent::Link(url.clone()), cx))
             .child(tag)
             .into_any_element()
     } else {

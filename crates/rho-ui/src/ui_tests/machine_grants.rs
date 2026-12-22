@@ -70,10 +70,13 @@ fn pick_mode_above(ui: &mut Harness, ups: usize) {
 }
 
 /// Types `folder` into Add folder's field on box, opening it unless open
-/// from the last, and adds it with Enter.
+/// from the last, and adds it with Enter, which leaves the field open for
+/// another.
 fn add_folder(ui: &mut Harness, folder: &str) {
     type_folder(ui, folder);
     ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "grant-folder-path-box")));
 }
 
 /// Types `folder` into Add folder's field on box, as [`add_folder`] does,

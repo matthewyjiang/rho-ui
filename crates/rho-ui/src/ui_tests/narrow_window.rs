@@ -114,15 +114,15 @@ fn a_narrow_page_says_why_it_has_no_connection() {
     let mut ui = start("narrow-lost");
     ui.fake().crash();
     ui.wait_until("the crash", |window, _, _| {
-        is_visible(window, "sidebar-rail") && is_visible(window, "retry-local")
+        is_visible(window, "sidebar-rail") && is_visible(window, "server-notice-retry")
     });
     shots(&mut ui, "page");
-    let alert = ui.bounds_of("unreachable-local");
+    let notice = ui.bounds_of("server-notice");
     assert!(
-        alert.left() >= px(48.) && alert.right() <= px(390.),
-        "{alert:?}"
+        notice.left() >= px(48.) && notice.right() <= px(390.),
+        "{notice:?}"
     );
     let hellos = ui.fake().hellos();
-    ui.click("retry-local");
+    ui.click("server-notice-retry");
     ui.wait_for_daemon("Reconnect to dial", |fake| fake.hellos() > hellos);
 }

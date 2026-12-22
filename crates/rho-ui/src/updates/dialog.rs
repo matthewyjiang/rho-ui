@@ -19,7 +19,7 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
-use super::{AppUpdates, Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
+use super::{AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, Updates};
 use crate::{
     app::RESTART_DEADLINE,
     design,
@@ -66,7 +66,7 @@ fn show(
     let installs = updates.read(cx).installs.clone();
     let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, cx));
     installs.update(cx, Installs::check_bridges);
-    window.open_dialog(cx, move |dialog, window, _| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
         let view = view.clone();
         dialog
             .entrance(DialogEntrance::Fade)
@@ -206,6 +206,7 @@ fn words(phase: Phase, rows: &[Row]) -> Words {
     let title: SharedString = match phase {
         Phase::Running => "Updating".into(),
         Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
+        Phase::Held(_) => "Waiting to restart rho-ui".into(),
         Phase::Settled
             if !rows.is_empty() && rows.iter().all(|row| row.state == RowState::Done) =>
         {
@@ -214,9 +215,17 @@ fn words(phase: Phase, rows: &[Row]) -> Words {
         Phase::Choosing | Phase::Settled => "Updates".into(),
     };
     let description: Option<SharedString> = match phase {
-        Phase::Countdown(_) => {
-            Some("Your sessions keep running in Rho, but text you haven't sent is lost.".into())
-        }
+        Phase::Countdown(_) => Some(
+            "Your sessions keep running in Rho, and messages you haven't sent are kept.".into(),
+        ),
+        Phase::Held(hold) => Some(
+            match hold {
+                Hold::Upload => "Restarting now would cancel an upload.",
+                Hold::Message => "Restarting now would leave a waiting message unsent.",
+                Hold::SideChat => "Restarting now would close a side chat you're using.",
+            }
+            .into(),
+        ),
         Phase::Settled if rows.is_empty() => Some("Nothing to update.".into()),
         Phase::Choosing | Phase::Running | Phase::Settled => None,
     };
@@ -715,6 +724,12 @@ impl UpdatesDialog {
                 .label(label)
                 .on_click(on(Updates::restart_app))
         };
+        let not_now = || {
+            Button::new("updates-not-now")
+                .outline()
+                .label("Not now")
+                .on_click(on(Updates::not_now))
+        };
         // rho-ui installed and waiting for its restart: offered beside
         // whatever else the dialog offers, as after Not now.
         let installed = rows.iter().any(|row| row.state == RowState::Installed);
@@ -745,13 +760,11 @@ impl UpdatesDialog {
             Phase::Running => footer
                 .child(close("updates-hide", "Hide"))
                 .children(restart.map(Button::outline)),
+            Phase::Held(_) => footer
+                .child(not_now())
+                .children(restart.map(Button::outline)),
             Phase::Countdown(_) => footer
-                .child(
-                    Button::new("updates-not-now")
-                        .outline()
-                        .label("Not now")
-                        .on_click(on(Updates::not_now)),
-                )
+                .child(not_now())
                 .child(restart_app("updates-restart-now", "Restart now").primary()),
             Phase::Settled => footer
                 .child(close("updates-close", "Close"))

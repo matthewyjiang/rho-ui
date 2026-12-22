@@ -138,6 +138,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // The scroller doesn't tell of every scroll, so ask where it is
+        // before the page moves it.
+        self.older_scrolled(cx);
         self.paging.fetch = match page {
             // A page the session can't take, as after a reset, is asked
             // for again through what it shows now.

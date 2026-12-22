@@ -144,7 +144,7 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
     let view = cx.new(|cx| ServerForm::new(target, opened, window, cx));
     let focus = view.read(cx).first_focus(cx);
     let initial_focus = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             focus.focus_handle(cx).focus(window, cx);
         }
