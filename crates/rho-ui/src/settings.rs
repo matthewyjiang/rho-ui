@@ -763,12 +763,13 @@ pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Res
     write_file(path, &with_changes(&file, was, now))
 }
 
-/// Writes `text` over the settings file at `path`.
+/// Writes `text` over the settings file at `path`, for `rho-ui serve`,
+/// which is Unix only.
 ///
 /// # Errors
 ///
 /// Says why it isn't saved.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(unix)]
 pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
     let _lock = lock(path);
     write_file(path, text)
