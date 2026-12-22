@@ -2,26 +2,40 @@
 //! control the desktop app has: `tests/browser/test_views.py` is the page's,
 //! and `tests/browser/compare_views.py` compares them (docs/testing.md).
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{ElementId, Window};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _};
+use gpui_kit::{MouseButton, Pixels, Point, Window};
 use rho_ui_core::fake_daemon::FakeDaemon;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{Harness, Machines, WAIT};
-use crate::app::LaunchDir;
+use super::{scale_window, Harness, Machines, WAIT};
+use crate::{app::LaunchDir, settings::Settings};
+
+/// The window's size unless a view says another, as the page's half has it:
+/// tall enough for all of each settings page, which draws only what is in
+/// view.
+const TALL: (f32, f32) = (1200., 1200.);
 
 /// A view both halves open, the same way.
 #[derive(Deserialize)]
 struct View {
     /// The view it opens from, once that one shows.
     from: Option<String>,
-    /// What to click there, by the ids as text.
+    /// What to click there, by id as text or by label.
     open: Vec<String>,
-    /// What it shows once it is there.
+    /// What to right-click then.
+    menu: Option<String>,
+    /// The window's width and height, for one that opens from none.
+    window: Option<(f32, f32)>,
+    /// The last thing it shows, once the daemon has answered.
     shows: String,
+    /// What holds that, where the rest of the window has one too.
+    within: Option<String>,
 }
 
 /// Every view opens, and writes down the controls it draws.
@@ -36,15 +50,21 @@ fn every_view_shows_its_controls() {
     let left_out: Vec<&str> = left_out.iter().flat_map(|(_, ids)| *ids).copied().collect();
     std::fs::write(out.join("left-out.json"), json!(left_out).to_string())
         .expect("write what the page leaves out");
-    for name in views.keys() {
+    // Walks through all the views on its way to one that no other opens from.
+    let on_the_way: HashSet<&String> = views.values().filter_map(|v| v.from.as_ref()).collect();
+    for end in views.keys().filter(|name| !on_the_way.contains(name)) {
         let home = tempfile::tempdir().expect("a folder for the session's");
         let mut ui = open(&home.path().join("tally"));
         // As the desktop app does once open: some controls need the folder.
         let themes = home.path().join("themes");
-        ui.act(|_, cx| crate::themes::folder::watch(themes, cx));
-        go_to(&mut ui, &views, name);
-        let controls = json!(settled(&mut ui)).to_string();
-        std::fs::write(out.join(format!("{name}.json")), controls).expect("write the view");
+        ui.act(|_, cx| {
+            crate::themes::folder::watch(themes, cx);
+            // A page calls it what its Rho does: `machine-` and a number.
+            let mut settings = cx.global::<Settings>().clone();
+            settings.local_label = "machine-1".into();
+            settings.apply(cx);
+        });
+        walk(&mut ui, &views, end, &out);
     }
 }
 
@@ -61,34 +81,72 @@ fn open(folder: &Path) -> Harness {
     Harness::open_with("views", daemon.target(), Some(daemon), machines)
 }
 
-fn go_to(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str) {
+/// Opens each view on the way to `name`, and writes down its controls.
+fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, out: &Path) {
     let view = &views[name];
     if let Some(from) = &view.from {
-        go_to(ui, views, from);
+        walk(ui, views, from, out);
+    } else {
+        scale_window(ui, 100, view.window.unwrap_or(TALL));
     }
-    for id in &view.open {
-        wait_for(ui, id);
+    let within = view.within.as_deref();
+    if !view.open.is_empty() || view.menu.is_some() {
+        ui.act(|window, _| {
+            let early = usable(window, &view.shows, within).is_some();
+            assert!(!early, "{} shows before {name} opens", view.shows);
+        });
+    }
+    let presses = view.open.iter().map(|id| (id, MouseButton::Left));
+    let menu = view.menu.iter().map(|id| (id, MouseButton::Right));
+    for (id, button) in presses.chain(menu) {
+        wait_for(ui, name, id, None);
         ui.act(|window, cx| {
-            let id = usable(window, id).expect("it was there");
-            window.click(id, cx);
+            let at = usable(window, id, None).expect("it was there");
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, button, cx);
+            window.pointer_up(at, button, cx);
         });
         ui.settle(); // The clock stands still, and what opens slides in.
     }
-    wait_for(ui, &view.shows);
+    // Off what it pressed, whose hover may or may not outlast a menu.
+    ui.act(|window, cx| window.pointer_move(Point::default(), None, cx));
+    wait_for(ui, name, &view.shows, within);
+    let controls = json!(settled(ui)).to_string();
+    std::fs::write(out.join(format!("{name}.json")), controls).expect("write the view");
 }
 
-/// The enabled element on screen whose id reads `id`.
-fn usable(window: &Window, id: &str) -> Option<ElementId> {
+/// The middle of the enabled element on screen whose id reads `id`, or with
+/// that label, and `within` another. Of several, the topmost, as the page's
+/// half picks it.
+fn usable(window: &Window, id: &str, within: Option<&str>) -> Option<Point<Pixels>> {
     let elements = window.elements();
-    let mut usable = elements
-        .iter()
-        .filter(|element| element.visible() && element.disabled() != Some(true))
-        .filter_map(|element| element.path().last());
-    usable.find(|last| last.to_string() == id).cloned()
+    let named = elements.iter().filter(|element| {
+        element.visible()
+            && element.disabled() != Some(true)
+            && within.is_none_or(|within| {
+                let mut path = element.path().iter();
+                path.any(|part| part.to_string() == within)
+            })
+            && (element.label() == Some(id)
+                || element
+                    .path()
+                    .last()
+                    .is_some_and(|last| last.to_string() == id))
+    });
+    named
+        .map(ElementSnapshot::bounds)
+        .min_by(|a, b| {
+            (a.top(), a.left())
+                .partial_cmp(&(b.top(), b.left()))
+                .expect("a place")
+        })
+        .map(|bounds| bounds.center())
 }
 
-fn wait_for(ui: &mut Harness, id: &str) {
-    ui.wait_until(id, |window, _, _| usable(window, id).is_some());
+fn wait_for(ui: &mut Harness, view: &str, id: &str, within: Option<&str>) {
+    ui.wait_until(&format!("{view} to show {id}"), |window, _, _| {
+        usable(window, id, within).is_some()
+    });
 }
 
 /// The elements drawn, once two frames a second apart on the test's clock
