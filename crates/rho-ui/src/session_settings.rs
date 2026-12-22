@@ -996,9 +996,9 @@ impl SessionSettings {
         match self.scope {
             Scope::Draft | Scope::Lead => Others::Reopen,
             Scope::Session if self.kind == Kind::Lead => {
-                Others::Fixed(match self.leads_run_on(cx) {
-                    LeadsRunOn::Rho => Fixed::Lead,
-                    LeadsRunOn::ClaudeCode | LeadsRunOn::Unread => Fixed::NewSessionsOnly,
+                Others::Fixed(match (self.runtime(), self.leads_run_on(cx)) {
+                    (Runtime::Rho, LeadsRunOn::Rho) => Fixed::Lead,
+                    _ => Fixed::NewSessionsOnly,
                 })
             }
             Scope::Session if switches => Others::Switch(match self.asked_models {

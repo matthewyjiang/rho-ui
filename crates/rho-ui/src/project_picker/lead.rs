@@ -109,7 +109,11 @@ impl LeadPicks {
         workspaces: &Workspaces,
         known: &[usize],
     ) -> Landing {
-        let candidates = Candidate::all(known, workspaces);
+        let mut candidates = Candidate::all(known, workspaces);
+        candidates.extend(
+            self.given_besides(known)
+                .map(|ix| Candidate::of(ix, workspaces)),
+        );
         let pairs = self
             .picked
             .iter()
@@ -169,15 +173,13 @@ impl LeadPicks {
             .retain(|&pick| self.given.contains(&pick) || keep(pick));
     }
 
-    /// The folders given on the draft's machine that `known`, the user's
-    /// projects, lacks, which are listed with them.
+    /// The folders given that `known`, the user's projects, lacks, which are
+    /// listed with them on their machine, and landed on as they are.
     pub(super) fn given_besides<'a>(
         &'a self,
         known: &'a [usize],
-        workspaces: &'a Workspaces,
     ) -> impl Iterator<Item = usize> + 'a {
-        (self.given.iter().copied())
-            .filter(|ix| !known.contains(ix) && *workspaces.get(*ix).machine() == self.machine)
+        (self.given.iter().copied()).filter(|ix| !known.contains(ix))
     }
 
     /// Each pick as it was picked, in that order.
