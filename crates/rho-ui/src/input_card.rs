@@ -257,15 +257,7 @@ impl InputCard {
                         _ => {}
                     },
                 ));
-                for (control, focus) in answer_focus(&state, questions, cx) {
-                    let answer = focus.clone();
-                    subscriptions.push(cx.on_focus(&focus, window, move |this, _, cx| {
-                        this.remember_answer(Some((control.clone(), answer.clone())));
-                        if this.middle.reveal(&control) {
-                            cx.notify();
-                        }
-                    }));
-                }
+                subscriptions.extend(follow_answers(&state, questions, window, cx));
                 Body::Questions {
                     state,
                     minimized: false,
@@ -1082,6 +1074,27 @@ impl Middle {
         self.scroll.set_offset(offset);
         true
     }
+}
+
+/// Remembers and shows whichever answer to `questions` takes the keyboard.
+fn follow_answers(
+    state: &Entity<QuestionnaireState>,
+    questions: &Questions,
+    window: &mut Window,
+    cx: &mut Context<'_, InputCard>,
+) -> Vec<Subscription> {
+    answer_focus(state, questions, cx)
+        .into_iter()
+        .map(|(control, focus)| {
+            let answer = focus.clone();
+            cx.on_focus(&focus, window, move |this, _, cx| {
+                this.remember_answer(Some((control.clone(), answer.clone())));
+                if this.middle.reveal(&control) {
+                    cx.notify();
+                }
+            })
+        })
+        .collect()
 }
 
 /// Each control that answers `questions`, a choice or a box for the
