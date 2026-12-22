@@ -26,6 +26,7 @@ use gpui_kit::{
 use rho_ui_core::{Daemon, DaemonId, DaemonIdentity, Join, JoinStep, MachineLink, NotAdded};
 
 use super::{KnownDaemons, MachineId, Machines};
+use crate::failure;
 use crate::store::{Key, StateDb};
 
 /// The machines each join waits on, kept across runs under
@@ -216,16 +217,16 @@ impl JoinToast {
             // One that says what went wrong stays, as other failures do
             // ([`crate::failure`]).
             .autohide(matches!(self.tone, NotificationType::Success))
-            .title(self.title.clone())
-            .content(move |_, _, _| {
-                v_flex()
-                    .id(id.clone())
-                    .test_support()
-                    .aria_label(said.clone())
-                    .text_sm()
-                    .children(lines.iter().map(|line| div().child(line.clone())))
-                    .into_any_element()
-            });
+            .title(self.title.clone());
+        let notification = failure::closed_by_tap(notification, move |_, _| {
+            let lines = v_flex()
+                .id(id.clone())
+                .test_support()
+                .aria_label(said.clone())
+                .text_sm()
+                .children(lines.iter().map(|line| div().child(line.clone())));
+            Some(lines.into_any_element())
+        });
         window.push_notification(notification, cx);
     }
 }
