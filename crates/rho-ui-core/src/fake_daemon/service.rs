@@ -1209,7 +1209,7 @@ impl Service for Fake {
 
     async fn status(&self) -> DaemonStatus {
         let (status, wait) = {
-            let state = self.lock();
+            let mut state = self.lock();
             let status = DaemonStatus {
                 pid: std::process::id(),
                 version: "9.9.9".to_owned(),
@@ -2249,7 +2249,7 @@ impl Service for Fake {
 
     async fn list_auths(&self, _: AuthListParams) -> Result<AuthListResponse, RpcError> {
         let (auths, wait) = {
-            let state = self.lock();
+            let mut state = self.lock();
             (
                 state.auth.list(),
                 state.answer_holds.of(Answers::AuthLists).arrive(),
@@ -2462,7 +2462,7 @@ impl Service for Fake {
         let (answer, wait) = {
             let mut state = self.lock();
             let answer = state.show_pull_request(&params);
-            let holds = &state.answer_holds;
+            let holds = &mut state.answer_holds;
             (answer, holds.of(Answers::PullRequestShows).arrive())
         };
         hold::released(wait).await?;
