@@ -149,22 +149,22 @@ const RECENT: usize = 5;
 /// keep the ones near the folder shown, and the bar keeps room to type.
 const CRUMBS: usize = 4;
 
-/// Binds the chooser's keys. Its path bar holds the keyboard, so Enter,
-/// Tab and the arrows reach these through Kit's single-line input, which
-/// leaves them alone. Call it after `gpui_kit::init`, whose bindings it
+/// Binds the chooser's keys. Its path bar holds the keyboard, so Tab and
+/// the arrows reach these through Kit's single-line input, which leaves
+/// them alone. Call it after `gpui_kit::init`, whose bindings it
 /// overrides.
 pub(crate) fn init(cx: &mut App) {
     let context = Some(CONTEXT);
     let mac = crate::keys::mac_keys(cx);
+    // A dialog takes the Enter its field passes on, before a binding around
+    // the field gets it.
+    let in_field = Some("FolderChooser > Input");
     // Kit's input takes Cmd+Up to its start on macOS, single-line too; a
     // binding as deep as its own, bound after it, wins.
-    let up_context = Some(if mac {
-        "FolderChooser > Input"
-    } else {
-        CONTEXT
-    });
+    let up_context = if mac { in_field } else { context };
     cx.bind_keys([
         KeyBinding::new("enter", Open, context),
+        KeyBinding::new("enter", Open, in_field),
         KeyBinding::new(
             if mac { "cmd-enter" } else { "ctrl-enter" },
             Choose,
@@ -229,7 +229,7 @@ pub(crate) fn open(
         )
     });
     let first = std::cell::Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             let path = view.read(cx).path.clone();
             path.update(cx, |path, cx| path.focus(window, cx));

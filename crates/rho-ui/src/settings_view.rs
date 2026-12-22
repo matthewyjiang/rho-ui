@@ -22,6 +22,7 @@ mod configured;
 mod custom_themes;
 mod detailed;
 mod file_dialog;
+mod in_browser;
 mod machines;
 mod model_picker;
 mod navigation;
@@ -124,7 +125,7 @@ pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
     }
     app.installs.update(cx, Installs::check_bridges);
     let view = cx.new(|cx| SettingsView::new(app, window, cx));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let view = view.clone();
         dialog
             .entrance(DialogEntrance::Fade)
@@ -1007,7 +1008,7 @@ fn send_key_item() -> SettingItem {
     ])
 }
 
-fn notifications_page() -> SettingPage {
+fn notifications_page(cx: &App) -> SettingPage {
     let choices = Notifications::CHOICES;
     let field = SettingField::render(move |options, _, cx| {
         let current = cx.global::<Settings>().notifications;
@@ -1032,27 +1033,24 @@ fn notifications_page() -> SettingPage {
             });
         },
     );
+    let choice = SettingItem::new("Desktop notifications", field)
+        .description("When Rho UI is in the background")
+        .keywords(
+            choices
+                .map(Notifications::label)
+                .into_iter()
+                .chain(["alerts", "mute"]),
+        );
     SettingPage::new("Notifications")
         .icon(Lucide::Bell)
         .header_style(&page_header())
-        .group(
-            SettingGroup::new().item(
-                SettingItem::new("Desktop notifications", field)
-                    .description("When Rho UI is in the background")
-                    .keywords(
-                        choices
-                            .map(Notifications::label)
-                            .into_iter()
-                            .chain(["alerts", "mute"]),
-                    ),
-            ),
-        )
+        .group(in_browser::items(choice, cx))
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let appearance = self.appearance_page(cx);
-        let notifications = notifications_page();
+        let notifications = notifications_page(cx);
         let machines = Self::machines_page(cx);
         let source_control = self.source_control_page(window, cx);
         let providers = self.providers_page(window, cx);

@@ -29,6 +29,7 @@ mod cloning;
 mod composer;
 mod configured;
 mod confirm;
+mod decoded;
 mod design;
 mod desktop;
 mod draft;
@@ -763,9 +764,6 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
     cx.bind_keys([
-        // Kit's Enter confirms a dialog whatever has the keyboard, a field
-        // or Cancel too: here it is the focused control's alone.
-        KeyBinding::new("enter", NoAction, Some("Dialog")),
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
         // Alt+Enter starts a line, as Kit's Shift+Enter does.
         KeyBinding::new(

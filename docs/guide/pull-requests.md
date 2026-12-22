@@ -15,7 +15,7 @@ Links to these PRs in the transcript or a lead’s brief, and the title bar’s 
 - **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. The session's Rho keeps links, so they follow the session to any Rho UI. The PRs the session's agent links or watches are linked too, marked **watched** while the agent waits on them.
 - **Only Unlink unlinks a PR**, and it ends the agent's watch on it. Closing the PR's tab only closes it.
 - **Merging is guarded.** A merge only merges the head commit you were shown, so a commit the session pushed since doesn't slip in. It doesn't delete the branch, which the session may still use.
-- **A watched PR wakes its session.** While the agent watches a PR, Rho wakes the session when the PR changes, and the session reads **Watching** where it would say Done. See [Done, Waiting and Watching](./session-status).
+- **A watched PR wakes its session.** While the agent watches a PR, Rho wakes the session when the PR changes, and the session reads **Watching** where it would say Done, unless the turn that ended was one you prompted. See [Done, Waiting and Watching](./session-status).
 
 ## How fresh it is
 

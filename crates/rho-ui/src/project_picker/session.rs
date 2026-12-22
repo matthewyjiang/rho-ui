@@ -48,6 +48,7 @@ use crate::{
     cloning::Source,
     design::{quiet, space, TOOL},
     folders::Typed,
+    keys,
     machines::{self, MachineId, Presence},
     project_stack::{self, Naming},
     session_list::contains_ignore_case,
@@ -77,10 +78,11 @@ const AGE_REMS: f32 = 2.;
 
 impl ProjectPicker {
     /// Opens the project window over the page, the keyboard in its search
-    /// on the draft's own project, so Enter keeps it. A search left there
-    /// last time goes, or Enter could take another project. Closing it
-    /// gives the keyboard back to `return_to`. Nothing with no projects to
-    /// list, or with a dialog open.
+    /// on the draft's own project, so Enter keeps it, or after a tap in a
+    /// page on the window alone ([`keys::raises_keyboard`]). A search left
+    /// there last time goes, or Enter could take another project. Closing
+    /// it gives the keyboard back to `return_to`. Nothing with no projects
+    /// to list, or with a dialog open.
     pub(crate) fn open_window(
         &mut self,
         return_to: &FocusHandle,
@@ -115,9 +117,16 @@ impl ProjectPicker {
         self.window_open = true;
         let picker = cx.entity();
         let first = Cell::new(true);
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
-                picker.update(cx, |picker, cx| picker.focus(window, cx));
+                picker.update(cx, |picker, cx| {
+                    if keys::raises_keyboard(window, cx) {
+                        // Kit puts a keyboard left alone in the first field.
+                        window.focus(&picker.window_focus, cx);
+                    } else {
+                        picker.focus(window, cx);
+                    }
+                });
             }
             let (content, closed) = (picker.clone(), picker.downgrade());
             // Kit's search field draws its spinner, or with text its own
@@ -193,6 +202,7 @@ impl ProjectPicker {
             .id("project-picker")
             .test_support()
             .key_context(CONTEXT)
+            .track_focus(&self.window_focus)
             .on_action(cx.listener(Self::check_selected))
             .w_full()
             .child(

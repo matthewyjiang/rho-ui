@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use rho_ui_core::{
-    surface::{SurfaceRef, SurfaceStore},
+    surface::{Acted, Action, Pointer, SurfaceAction, SurfaceRef, SurfaceStore, Target},
     Session,
 };
+use serde_json::Value;
 
-use super::SurfacePanel;
+use super::{Carries, SurfacePanel};
 use crate::session_view::SessionView;
 
 /// The surfaces a session's `ui` calls showed. It goes with the session
@@ -22,6 +23,18 @@ pub(crate) struct Surfaces {
     store: SurfaceStore,
     /// The panel of each surface, by surface ID.
     panels: HashMap<String, Drawn>,
+    /// The surfaces, by ID, the user gave something the session hasn't
+    /// taken.
+    given: HashMap<String, Given>,
+}
+
+/// Where what the user gave a surface is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Given {
+    /// In the surface alone.
+    Unsent,
+    /// In an action on its way to the session.
+    Sending,
 }
 
 struct Drawn {
@@ -30,10 +43,58 @@ struct Drawn {
 }
 
 impl Surfaces {
-    /// The store, for what the user does on a surface. Call
-    /// [`Self::redraw`] after changing it.
-    pub(crate) fn store_mut(&mut self) -> &mut SurfaceStore {
-        &mut self.store
+    /// Marks stale the surface the daemon refused `action` on, as it
+    /// `said`. Call [`Self::redraw`] after.
+    pub(crate) fn mark_stale(&mut self, action: &SurfaceAction, said: String) {
+        self.store.mark_stale(action, said);
+    }
+
+    /// Writes `value`, which the user gave in `surface`. Call
+    /// [`Self::redraw`] after.
+    pub(crate) fn fill_in(&mut self, surface: &str, binding: &Pointer, value: Value) {
+        self.store.write(surface, binding, value);
+        self.given.insert(surface.to_owned(), Given::Unsent);
+    }
+
+    /// Runs `action` of `target`, which the user pressed in `surface`, and
+    /// which `carries` what they gave or not. Call [`Self::redraw`] after,
+    /// and [`Self::sent`] or [`Self::unsent`] once what it sends came back.
+    pub(crate) fn act(
+        &mut self,
+        surface: &str,
+        target: &Target,
+        action: &Action,
+        carries: Carries,
+    ) -> Acted {
+        let acted = self.store.act(surface, target, action);
+        if acted.send.is_some() {
+            let given = self.given.entry(surface.to_owned());
+            match carries {
+                Carries::Input => _ = given.insert_entry(Given::Sending),
+                Carries::Nothing => _ = given.or_insert(Given::Sending),
+            }
+        }
+        acted
+    }
+
+    /// The session took `action`, and what was given with it.
+    pub(crate) fn sent(&mut self, action: &SurfaceAction) {
+        if self.given.get(action.surface()) == Some(&Given::Sending) {
+            self.given.remove(action.surface());
+        }
+    }
+
+    /// `action` didn't get to the session.
+    pub(crate) fn unsent(&mut self, action: &SurfaceAction) {
+        self.given
+            .insert(action.surface().to_owned(), Given::Unsent);
+    }
+
+    /// Whether the user gave a surface something the session hasn't taken,
+    /// or that its input refuses.
+    pub(crate) fn is_filled_in(&self, cx: &App) -> bool {
+        !self.given.is_empty()
+            || (self.panels.values()).any(|drawn| drawn.panel.read(cx).has_problem())
     }
 
     /// The panel that draws the surface of entry `shown`, if that entry
@@ -64,6 +125,9 @@ impl Surfaces {
     /// nothing, and frees its pictures.
     pub(crate) fn redraw(&mut self, window: &mut Window, cx: &mut Context<'_, SessionView>) {
         for surface in self.store.take_changed() {
+            if self.store.tree(&surface).is_none() {
+                self.given.remove(&surface);
+            }
             let drawn = self
                 .panels
                 .entry(surface)

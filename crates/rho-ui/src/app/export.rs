@@ -109,7 +109,7 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                     phase: Phase::Ready(None),
                 });
                 let handle = form.downgrade();
-                let id = window.open_dialog(cx, move |dialog, window, cx| {
+                let id = crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
                     let dismissible = form.read(cx).dismissible();
                     let cancel = form.downgrade();
                     let content = form.clone();

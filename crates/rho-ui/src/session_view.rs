@@ -54,15 +54,15 @@ mod command_refresh;
 mod find_bar;
 mod header_menu;
 mod history;
+mod leaving;
 mod older;
 mod outputs;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
+pub(crate) use leaving::LeftAt;
 mod rewind_dialog;
 mod runtime;
 mod share;
-#[cfg(test)]
-pub(crate) use share::AsPage;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
@@ -123,6 +123,7 @@ use crate::{
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
+    keys,
     link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
@@ -1370,11 +1371,18 @@ impl SessionView {
         self.focus_handle.clone()
     }
 
-    /// Where the keyboard goes when the session is shown: its composer, or
-    /// for a subagent's that takes no messages, which has none, the view.
-    pub(crate) fn focus_target(&self, cx: &App) -> FocusHandle {
+    pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.composer.focus_handle(cx)
+    }
+
+    /// Where the keyboard goes when the session is shown, or what had it is
+    /// done: its composer, unless that is no place for it
+    /// ([`keys::field_or_view`]), or for a subagent's that takes no messages,
+    /// which has none, the view.
+    pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
         if self.takes_messages() {
-            self.composer.focus_handle(cx)
+            let composer = self.composer.focus_handle(cx);
+            keys::field_or_view(composer, &self.focus_handle, window, cx)
         } else {
             self.focus_handle.clone()
         }
@@ -1808,7 +1816,7 @@ impl SessionView {
         // `contains_focused` reads the last painted frame, which a session
         // opened this frame isn't in yet, so its focused composer counts too.
         let here = self.focus_handle.contains_focused(window, cx)
-            || self.focus_target(cx).is_focused(window);
+            || self.composer.focus_handle(cx).is_focused(window);
         if !typing && here {
             self.focus_card(window, cx);
         }
@@ -1942,6 +1950,7 @@ impl SessionView {
             if replaced {
                 self.older_replayed(window, cx);
             }
+            self.take_place(window, cx);
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
@@ -2660,7 +2669,7 @@ impl SessionView {
                     .to_owned(),
             );
         } else if focused {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
         }
     }
 
@@ -2672,7 +2681,7 @@ impl SessionView {
             .as_ref()
             .is_some_and(|(card, _)| card.read(cx).contains_focus(window, cx));
         if inside {
-            window.focus(&self.focus_target(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
         }
         inside
     }
@@ -2700,7 +2709,7 @@ impl SessionView {
                 // With more requests waiting, it stays to follow the next;
                 // a secret's stays in its box, should the daemon refuse it.
                 if self.session.inputs().len() <= 1 && !secret {
-                    window.focus(&self.composer.focus_handle(cx), cx);
+                    window.focus(&self.focus_target(window, cx), cx);
                 }
                 self.answer(*request, answer.clone(), card, window, cx);
             }
@@ -2778,14 +2787,17 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let surface = panel.read(cx).surface().to_owned();
-        let store = self.surfaces.store_mut();
         match event {
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
-                store.write(&surface, binding, value.clone());
+                self.surfaces.fill_in(&surface, binding, value.clone());
             }
-            SurfaceEvent::Act { target, action } => {
-                let acted = store.act(&surface, target, action);
+            SurfaceEvent::Act {
+                target,
+                action,
+                carries,
+            } => {
+                let acted = self.surfaces.act(&surface, target, action, *carries);
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
@@ -2820,11 +2832,12 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
+            self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let _ = panel.update(cx, SurfacePanel::sending);
@@ -2833,12 +2846,13 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 let _ = panel.update(cx, SurfacePanel::sent);
                 match sent {
-                    Ok(()) => {}
+                    Ok(()) => this.surfaces.sent(&action),
                     Err(SurfaceActionError::Stale(said)) => {
-                        this.surfaces.store_mut().mark_stale(&action, said);
+                        this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
                     }
                     Err(SurfaceActionError::Failed(error)) => {
+                        this.surfaces.unsent(&action);
                         this.error = Some(format!("Couldn't send the form's action: {error}"));
                     }
                 }
@@ -3962,7 +3976,11 @@ impl SessionView {
     ) {
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
         bar.set_query(query, window, cx);
-        bar.focus(window, cx);
+        if keys::raises_keyboard(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        } else {
+            bar.focus(window, cx);
+        }
         self.pending_find = Some(PendingFind {
             query: query.to_owned(),
             at,
@@ -4016,7 +4034,7 @@ impl SessionView {
             let drawn = self.loading.drawn(&self.session).unwrap_or_default();
             self.transcript.close_find(drawn, cx);
             self.seek_find(window, cx);
-            window.focus(&self.focus_target(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
             cx.notify();
         }
     }
@@ -4027,11 +4045,6 @@ impl SessionView {
     /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()
-    }
-
-    /// The composer's focus, for UI tests.
-    pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
     }
 
     /// The session state behind this view, for UI tests.

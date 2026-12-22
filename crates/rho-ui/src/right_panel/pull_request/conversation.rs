@@ -14,8 +14,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, AppContext as _, Autocapitalize, Context, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 
 use rho_ui_core::{
@@ -56,6 +57,8 @@ impl PullRequestSurface {
             TextareaState::new(window, cx)
                 .auto_grow(2, COMMENT_ROWS)
                 .placeholder("Leave a comment")
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
         });
         let events =
             cx.subscribe_in(

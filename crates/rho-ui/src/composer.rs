@@ -57,10 +57,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
-    ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
+    Autocapitalize, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
     PathPromptOptions, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TextInputAction, Window,
 };
 use rho_ui_core::{
     check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
@@ -319,6 +319,13 @@ impl ComposerState {
                 .auto_grow(1, MAX_ROWS)
                 .submit_on_enter(cx.global::<Settings>().send_key == SendKey::Enter)
                 .placeholder(Kind::Session.placeholder())
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
+                // A phone's return key. Kit takes no other once the box is made.
+                .input_action(match cx.global::<Settings>().send_key {
+                    SendKey::Enter => TextInputAction::Send,
+                    SendKey::ModEnter => TextInputAction::Enter,
+                })
         });
         // The text box notifies when its text or cursor moves.
         let typed = cx.observe(&input, |this, _, cx| this.update_menu(cx));

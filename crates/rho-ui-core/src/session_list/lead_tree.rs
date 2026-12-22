@@ -611,7 +611,7 @@ mod tests {
 
     use super::*;
     use crate::session_list::{
-        tests::{ended, here, id, job, live, mark, rebuild, saved, shown},
+        tests::{ended, here, id, job, live, mark, rebuild, rebuild_watching, saved, shown},
         Item, JobSession, SavedSession, Section,
     };
 
@@ -827,6 +827,7 @@ mod tests {
         let turn = crate::LastTurn {
             seen: crate::SessionSeen::new(Some(5), seen),
             failed: true,
+            ..crate::LastTurn::default()
         };
         texts.iter().map(|text| (id(text), turn)).collect()
     }
@@ -914,7 +915,8 @@ mod tests {
 
     /// The collapsed sidebar counts Done as the open one's headers do: a
     /// main session once, for itself or an agent of its, and a lead for
-    /// itself, not for its workers. A settled session doesn't count.
+    /// itself, not for its workers. A settled session doesn't count, nor
+    /// one that watches a pull request, unless a person waits on its turn.
     #[test]
     fn only_what_the_list_says_done_of_counts_as_done() {
         let main = |text: &str| saved(text, Some(text), 2);
@@ -935,14 +937,27 @@ mod tests {
                 main("settled"),
             ];
             let mut list = list_of(sessions, &[], &["settled"]);
-            let turn = crate::LastTurn {
-                seen: crate::SessionSeen::new(Some(5), None),
-                failed: false,
-            };
-            let turns = done.iter().map(|text| (id(text), turn)).collect();
-            list.set_last_turns(&here(), turns);
-            rebuild(&mut list, 10);
-            assert_eq!(list.busy().done, count, "{case}");
+            for (prompted_by, watching, count) in [
+                (None, &[][..], count),
+                (None, done, 0),
+                (Some(crate::PromptedBy::Person), done, count),
+            ] {
+                let turn = crate::LastTurn {
+                    seen: crate::SessionSeen::new(Some(5), None),
+                    prompted_by,
+                    ..crate::LastTurn::default()
+                };
+                let turns = done.iter().map(|text| (id(text), turn)).collect();
+                list.set_last_turns(&here(), turns);
+                rebuild_watching(&mut list, 10, watching);
+                let headers = list.items().iter().map(|item| match item {
+                    Item::Section(line) => line.done,
+                    _ => 0,
+                });
+                let says = format!("{case}, {prompted_by:?}, watching {watching:?}");
+                assert_eq!(headers.sum::<usize>(), count, "the headers: {says}");
+                assert_eq!(list.busy().done, count, "the rail: {says}");
+            }
         }
     }
 
