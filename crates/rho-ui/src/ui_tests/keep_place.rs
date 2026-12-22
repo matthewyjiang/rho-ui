@@ -156,9 +156,9 @@ fn changes_keep_the_readers_place() {
     let number = line.split(['_', '(']).nth(1).unwrap().to_owned();
     let number: usize = number.parse().unwrap();
     let (before, after) = (steps("before"), steps("after"));
-    let mixed: Vec<&str> = before
-        .lines()
-        .zip(after.lines())
+    let mixed: String = before
+        .split_inclusive('\n')
+        .zip(after.split_inclusive('\n'))
         .enumerate()
         .map(|(ix, (before, after))| {
             let near = (ix + 1).abs_diff(number) < 20;
@@ -169,7 +169,7 @@ fn changes_keep_the_readers_place() {
             }
         })
         .collect();
-    std::fs::write(repo.join("z.rs"), mixed.join("\n") + "\n").unwrap();
+    std::fs::write(repo.join("z.rs"), mixed).unwrap();
     ui.send("background");
     ui.wait_until("the changes without the line", |_, cx, app| {
         app.diff_place(cx)
