@@ -20,7 +20,7 @@ While Rho UI's window doesn't have the focus, a session sends a desktop notifica
 
 ## In a browser
 
-A [page](./browser) sends the same notifications through the browser, once you allow them in **Settings → Notifications**. The browser keeps that permission for the page's address; the page shares the setting for which sessions notify with the desktop app.
+A [page](./browser) sends the same notifications through the browser, once you allow them in **Settings → Notifications**. The browser keeps that permission for the page's address; the page shares the desktop app's setting for which sessions notify.
 
 - Browsers allow notifications only over https or on `localhost`. A page over plain http from another address can't, but its tab's title still counts the sessions that want you. An [ssh tunnel](./browser-remote#an-ssh-tunnel) makes the page a `localhost` one.
 - With several tabs open, only the one you used last sends them.
