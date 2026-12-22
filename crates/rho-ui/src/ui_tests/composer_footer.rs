@@ -121,8 +121,10 @@ fn a_side_chats_footer_fits_the_panel() {
             .click("approval-allow-once", cx);
     });
     ui.wait_until("the side chat's answer", |_, cx, app| {
-        app.side_chat(cx)
-            .is_some_and(|view| view.read(cx).session().state() == &RunState::Idle)
+        app.side_chat(cx).is_some_and(|view| {
+            let view = view.read(cx);
+            view.session().state() == &RunState::Idle && !view.awaits_answer()
+        })
     });
     side_footer_fits(&mut ui, "composer-send");
 }
