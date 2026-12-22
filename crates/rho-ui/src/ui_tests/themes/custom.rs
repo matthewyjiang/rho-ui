@@ -7,7 +7,7 @@ use futures::FutureExt as _;
 use gpui_kit::component::{try_parse_color, Theme};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{px, size, ExternalPaths, FileDropEvent, Hsla, PlatformInput};
-use rho_ui_core::fake_daemon::Script;
+use rho_ui_core::{fake_daemon::Script, server::wire::MAX_THEME_BYTES};
 
 use super::{open_palette, press, saved, showing};
 use crate::{
@@ -364,6 +364,17 @@ fn a_page_adds_a_pasted_theme_through_its_server() {
         is_visible(window, "paste-theme")
     });
     ui.cx.advance_clock(Duration::from_secs(1));
+    let dir = tempfile::tempdir().expect("a folder");
+    let large = dir.path().join("large.json");
+    std::fs::write(&large, " ".repeat(MAX_THEME_BYTES + 1)).expect("a file");
+    drop_file(&mut ui, &large, None);
+    ui.wait_until("that it is too large", |window, _, _| {
+        is_visible(window, "theme-file-problem-notice")
+    });
+    ui.shot("too-large");
+    let (said, room) = ("theme-file-problem-notice", "theme-drop");
+    assert!(ui.bounds_of(said).right() <= ui.bounds_of(room).right());
+    ui.click("clear-theme-file");
     ui.click("paste-theme");
     ui.act(|window, cx| window.input(MOSS, cx));
     ui.shot("paste");

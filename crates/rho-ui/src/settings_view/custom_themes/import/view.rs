@@ -139,11 +139,15 @@ impl Import {
                 .items_start()
                 .gap(space::SIBLING)
                 .child(
-                    div().id("theme-file-problem-notice").test_support().child(
-                        Alert::error("theme-file-problem", why.to_string())
-                            .title(format!("{} didn't read", file.name))
-                            .small(),
-                    ),
+                    div()
+                        .id("theme-file-problem-notice")
+                        .test_support()
+                        .w_full()
+                        .child(
+                            Alert::error("theme-file-problem", why.to_string())
+                                .title(format!("{} didn't read", file.name))
+                                .small(),
+                        ),
                 )
                 .child(
                     Button::new("clear-theme-file")
