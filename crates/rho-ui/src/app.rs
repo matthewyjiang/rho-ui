@@ -4140,7 +4140,7 @@ impl RhoApp {
             }
             Pane::Empty | Pane::Session(_) => false,
         };
-        if has_draft || !on_screen {
+        if has_draft || !on_screen || self.limits.is_some() {
             return;
         }
         // As New session does, unless that starts on another machine.

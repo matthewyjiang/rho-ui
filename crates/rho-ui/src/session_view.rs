@@ -442,6 +442,9 @@ pub(crate) struct SessionView {
     /// The sign-in its model's auth profile needs, while it is signed out;
     /// see [`Self::with_sign_in`].
     sign_in: Option<SignInSlot>,
+    /// How often its agent had been signed in ([`Auths::agent_sign_ins`])
+    /// when its last turn failed here.
+    sign_ins_before: usize,
     /// The directories the session reaches besides its workspace, in the
     /// title bar.
     added_dirs: Entity<AddedDirs>,
@@ -655,6 +658,7 @@ impl SessionView {
             settings,
             link_menu: cx.new(|_| LinkMenu::default()),
             sign_in: None,
+            sign_ins_before: 0,
             prs: None,
             machines: machines.clone(),
             session_list: None,

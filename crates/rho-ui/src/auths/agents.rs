@@ -29,13 +29,16 @@ pub(super) struct AgentAuth {
     command: Option<SharedString>,
     /// The check under way.
     check: Option<Task<()>>,
+    /// How often it was signed in on this connection.
+    sign_ins: usize,
 }
 
 impl AgentAuth {
-    /// It was just found to be so: a check begun before says nothing of it.
-    pub(super) fn found(&mut self, state: RuntimeSignInState) {
-        self.state = Some(state);
+    /// It was signed in: a check begun before says nothing of it.
+    pub(super) fn signed_in(&mut self) {
+        self.state = Some(RuntimeSignInState::SignedIn);
         self.check = None;
+        self.sign_ins += 1;
     }
 }
 
@@ -54,6 +57,29 @@ impl Auths {
         runtime: Runtime,
     ) -> Option<RuntimeSignInState> {
         self.entry(machine)?.agents.get(&runtime)?.state
+    }
+
+    /// How often `runtime`'s agent was signed in on `machine`'s connection,
+    /// from here or found so by the user's own check. A check of Rho UI's
+    /// own doesn't count: an agent can say that it is signed in while its
+    /// service refuses it.
+    pub(crate) fn agent_sign_ins(&self, machine: &MachineId, runtime: Runtime) -> usize {
+        self.entry(machine)
+            .and_then(|entry| entry.agents.get(&runtime))
+            .map_or(0, |agent| agent.sign_ins)
+    }
+
+    /// The user's own check found `runtime`'s agent signed in on `machine`.
+    pub(crate) fn found_signed_in(
+        &mut self,
+        machine: &MachineId,
+        runtime: Runtime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(entry) = self.entry_mut(machine) {
+            entry.agents.entry(runtime).or_default().signed_in();
+            cx.notify();
+        }
     }
 
     /// The command that signs `runtime`'s agent in on `machine`, once known.
@@ -159,8 +185,7 @@ impl Auths {
             return;
         }
         if let Some(entry) = self.entry_mut(machine) {
-            let agent = entry.agents.entry(runtime).or_default();
-            agent.found(RuntimeSignInState::SignedOut);
+            entry.agents.entry(runtime).or_default().state = Some(RuntimeSignInState::SignedOut);
             cx.notify();
         }
     }

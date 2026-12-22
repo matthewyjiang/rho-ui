@@ -11,7 +11,7 @@ use gpui_kit::{
     div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{Prompt, Recovery, RunState, Runtime, RuntimeSignInState, TurnId};
+use rho_ui_core::{Prompt, Recovery, RunState, Runtime, TurnId};
 
 use super::{Link, Loading, SessionView};
 use crate::agent_sign_in;
@@ -112,10 +112,9 @@ impl SessionView {
         let runtime = self.session.engine().external()?;
         let (auths, machine) = self.sign_in.as_ref()?.auths();
         let auths = auths.read(cx);
-        let signed_in = Some(RuntimeSignInState::SignedIn);
         (failed
             && auths.signs_in(machine, runtime)
-            && auths.agent_state(machine, runtime) != signed_in)
+            && auths.agent_sign_ins(machine, runtime) <= self.sign_ins_before)
             .then_some(runtime)
     }
 
@@ -131,7 +130,7 @@ impl SessionView {
     /// The last turn failed: reads the sign-ins again, as a sign-out
     /// elsewhere may be why, and marks its agent signed out where the
     /// daemon says that is why.
-    pub(super) fn refresh_sign_ins(&self, cx: &mut Context<'_, Self>) {
+    pub(super) fn refresh_sign_ins(&mut self, cx: &mut Context<'_, Self>) {
         let Some(slot) = &self.sign_in else {
             return;
         };
@@ -140,8 +139,9 @@ impl SessionView {
             (self.session.state(), self.session.engine().external())
         {
             let (auths, machine) = slot.auths();
-            auths.update(cx, |auths, cx| {
+            self.sign_ins_before = auths.update(cx, |auths, cx| {
                 auths.agent_signed_out(machine, runtime, cx);
+                auths.agent_sign_ins(machine, runtime)
             });
         }
     }

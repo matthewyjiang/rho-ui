@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, HashMap};
 use gpui_kit::{Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, McpLogin, ProviderEntry, Runtime, RuntimeSignInState, UncheckedKey,
+    LoginOutcome, LoginPrompt, McpLogin, ProviderEntry, Runtime, UncheckedKey,
 };
 
 use crate::machines::MachineId;
@@ -865,8 +865,7 @@ impl Auths {
         let result = match outcome {
             LoginOutcome::Succeeded => {
                 if let LoginOf::Agent(runtime) = ended.of {
-                    let agent = entry.agents.entry(runtime).or_default();
-                    agent.found(RuntimeSignInState::SignedIn);
+                    entry.agents.entry(runtime).or_default().signed_in();
                 }
                 Ok(())
             }

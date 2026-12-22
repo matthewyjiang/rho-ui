@@ -159,8 +159,8 @@ impl AgentSignIn {
         cx.notify();
     }
 
-    /// What is known of the agent changed: the user's own Check again may
-    /// find it signed in. A check of Rho UI's own ends nothing.
+    /// What is known of the agent changed: once the user has asked, one
+    /// found signed in ends it.
     fn on_change(&mut self, cx: &mut Context<'_, Self>) {
         let auths = self.auths.read(cx);
         let (machine, runtime) = (&self.machine, self.runtime);
@@ -169,6 +169,9 @@ impl AgentSignIn {
             && auths.agent_state(machine, runtime) == Some(RuntimeSignInState::SignedIn)
         {
             self.asked = false;
+            self.auths.update(cx, |auths, cx| {
+                auths.found_signed_in(machine, runtime, cx);
+            });
             cx.emit(SignedIn);
         }
         cx.notify();

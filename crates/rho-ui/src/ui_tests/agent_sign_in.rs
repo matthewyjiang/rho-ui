@@ -331,6 +331,18 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     });
     let failed = ui.session().id().clone();
     shoot_sizes(&mut ui, "failed");
+    // Its agent can say it is signed in while its service refuses it: only
+    // a sign-in takes the offer away.
+    ui.fake()
+        .set_agent_sign_in(Runtime::ClaudeCode, RuntimeSignInState::SignedIn);
+    let asked = ui.fake().agent_sign_in_asks(Runtime::ClaudeCode);
+    ui.click("config-panel");
+    ui.wait_for_daemon("the picker's check", |fake| {
+        fake.agent_sign_in_asks(Runtime::ClaudeCode) > asked
+    });
+    ui.settle();
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
     ui.click("turn-sign-in");
     wait_for_page(&mut ui);
     paste_code(&mut ui, AGENT_CODE);
