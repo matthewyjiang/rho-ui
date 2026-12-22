@@ -1,15 +1,14 @@
 //! Puts right what GPUI's web platform does with a key that also types in
 //! the hidden text box it takes text from. Delete this, `keys.rs`'s
-//! `browser_types` and the terminal's exception for Enter, once
-//! `gpui-pre-web` handles these itself.
+//! `browser_types` and `Composing`, and the terminal's exception for Enter,
+//! once `gpui-pre-web` handles these itself.
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{App, KeyDownEvent, Keystroke, PlatformInput, Window};
+use gpui_kit::{App, KeyDownEvent, Keystroke, Modifiers, PlatformInput, Window};
 use wasm_bindgen::{closure::Closure, JsCast as _};
 
-/// The `KeyboardEvent.keyCode` of a key an input method took.
-const TAKEN_BY_INPUT_METHOD: u32 = 229;
+use crate::keys::Composing;
 
 pub(super) fn init(cx: &mut App) {
     let shift = Rc::new(Cell::new(false));
@@ -63,14 +62,17 @@ fn listen(shift: Rc<Cell<bool>>) {
         Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
             let key = event.key();
             shift.set(event.shift_key() && (shift.get() || key == "Shift"));
-            // Safari ends the composition before the key that ended it,
-            // which only its code then tells. Android's keyboards give
-            // every key that code, and no name.
-            let took = event.key_code() == TAKEN_BY_INPUT_METHOD && key != "Unidentified";
-            // A shortcut is the app's still, whatever is being composed, but
-            // not one with Enter: that would send the unfinished text.
-            let shortcut = key != "Enter" && (event.meta_key() || (event.ctrl_key() && !took));
-            if (event.is_composing() || took) && !shortcut {
+            let composing = Composing {
+                key: &key,
+                key_code: event.key_code(),
+                is_composing: event.is_composing(),
+                held: Modifiers {
+                    control: event.ctrl_key(),
+                    platform: event.meta_key(),
+                    ..Modifiers::default()
+                },
+            };
+            if composing.takes_key() {
                 event.stop_propagation();
             }
         });

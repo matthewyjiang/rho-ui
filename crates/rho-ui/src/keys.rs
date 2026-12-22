@@ -154,6 +154,35 @@ pub(crate) fn browser_types(keystroke: &Keystroke, cx: &App) -> bool {
     !keystroke.key.is_ascii() && types && !held.platform
 }
 
+/// A key pressed in a page, as the browser's `keydown` tells it, for
+/// whether an input method takes it. Delete it with `web/typing.rs`.
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) struct Composing<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) key_code: u32,
+    pub(crate) is_composing: bool,
+    /// Cmd and Ctrl alone.
+    pub(crate) held: Modifiers,
+}
+
+#[cfg(any(target_family = "wasm", test))]
+impl Composing<'_> {
+    /// The `KeyboardEvent.keyCode` of a key an input method took.
+    const TAKEN: u32 = 229;
+
+    /// Whether the key is the input method's, and the app mustn't see it.
+    pub(crate) fn takes_key(&self) -> bool {
+        // Safari ends the composition before the key that ended it, which
+        // only its code then tells. Android's keyboards give every key that
+        // code, and no name.
+        let took = self.key_code == Self::TAKEN && self.key != "Unidentified";
+        // A shortcut is the app's still, whatever is being composed, but not
+        // one with Enter: that would send the unfinished text.
+        let shortcut = self.key != "Enter" && (self.held.platform || (self.held.control && !took));
+        (self.is_composing || took) && !shortcut
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Action, KeyContext, PlatformInfo, TestAppContext, TestDispatcher};
@@ -323,6 +352,44 @@ mod tests {
             let keystroke = Keystroke::parse(keys).expect("a keystroke");
             let types = cx.update(|cx| browser_types(&keystroke, cx));
             assert_eq!(types, expected, "{keys} on {os:?}, {target:?}");
+        }
+    }
+
+    /// While composing, Enter is the input method's whatever is held with
+    /// it, or it would send the unfinished text; other shortcuts are the
+    /// app's.
+    #[test]
+    fn an_input_method_takes_enter_from_every_shortcut() {
+        let (none, cmd, ctrl) = (
+            Modifiers::default(),
+            Modifiers::command(),
+            Modifiers::control(),
+        );
+        // The key, its code, whether the browser says it is composing, what
+        // is held, and whether the input method takes it.
+        for (key, key_code, is_composing, held, taken) in [
+            ("Enter", 229, true, none, true),
+            ("Enter", 229, true, cmd, true),
+            ("Enter", 13, true, cmd, true),
+            ("Enter", 13, true, ctrl, true),
+            // Safari's order: the composition has ended.
+            ("Enter", 229, false, none, true),
+            ("Escape", 229, true, none, true),
+            ("f", 229, true, cmd, false),
+            ("b", 66, true, ctrl, false),
+            // Not composing.
+            ("Enter", 13, false, none, false),
+            ("Enter", 13, false, cmd, false),
+            ("Unidentified", 229, false, none, false),
+        ] {
+            let pressed = Composing {
+                key,
+                key_code,
+                is_composing,
+                held,
+            };
+            let case = format!("{key} {key_code}, composing {is_composing}, {held:?}");
+            assert_eq!(pressed.takes_key(), taken, "{case}");
         }
     }
 }
