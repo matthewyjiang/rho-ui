@@ -39,6 +39,13 @@ impl SessionView {
             .reduce(Message::then)
     }
 
+    /// Whether files are attached to the message it opens with, which waits
+    /// for the session to load.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn opens_with_files(&self) -> bool {
+        (self.opening.as_ref()).is_some_and(|prompt| !prompt.attachments().is_empty())
+    }
+
     /// Whether the daemon took a message in the session: before, it saves
     /// nothing of it.
     pub(crate) fn prompted(&self) -> bool {

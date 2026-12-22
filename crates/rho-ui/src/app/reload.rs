@@ -16,5 +16,6 @@ impl RhoApp {
         drafts
             .chain(sessions)
             .any(|message| !message.attachments.is_empty())
+            || (self.sessions.iter()).any(|open| open.view.read(cx).opens_with_files())
     }
 }

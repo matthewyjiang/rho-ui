@@ -46,10 +46,11 @@ pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
 const PAGE_DECODED: u64 = 256 << 20;
 
 /// Whether `bytes`, an image of `width` × `height` px, passes
-/// [`PAGE_DECODED`]. Decodes an animation's frames up to that, one at a time.
-fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> bool {
+/// [`PAGE_DECODED`]; `None` when a frame doesn't decode. Decodes an
+/// animation's frames up to that, one at a time.
+fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> Option<bool> {
     let most = PAGE_DECODED / (u64::from(width) * u64::from(height) * 4);
-    crate::pictures::frames(bytes, most + 1) > most
+    crate::pictures::frames(bytes, most + 1).map(|frames| frames > most)
 }
 
 /// The narrowest and widest a tile gets, as width over height: a phone's
@@ -104,8 +105,12 @@ impl Preview {
         let (width, height) = dimensions(image.format(), image.bytes())?;
         let most = if width.max(height) > MAX_SIDE {
             format!("{MAX_SIDE} px")
-        } else if IN_PAGE && past_page_memory(image.bytes(), width, height) {
-            format!("{} of frames", mebibytes(PAGE_DECODED))
+        } else if IN_PAGE {
+            match past_page_memory(image.bytes(), width, height) {
+                Some(true) => format!("{} of frames", mebibytes(PAGE_DECODED)),
+                Some(false) => return Some(Self::Image(ImagePreview::new(image, width, height))),
+                None => return Some(Self::unreadable(Some(image.clone()))),
+            }
         } else {
             return Some(Self::Image(ImagePreview::new(image, width, height)));
         };
@@ -120,14 +125,15 @@ impl Preview {
         })
     }
 
-    /// The preview of an image whose header doesn't read as its format.
-    pub(crate) fn unreadable() -> Self {
+    /// The preview of an image that doesn't read as its format: `image`,
+    /// where the chip has to know it again.
+    pub(crate) fn unreadable(image: Option<Image>) -> Self {
         Self::File {
             name: "Image".into(),
             detail: "Can’t be previewed".into(),
             tooltip: "Can’t be previewed".into(),
             icon: Lucide::FileImage,
-            image: None,
+            image,
         }
     }
 

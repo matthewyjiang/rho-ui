@@ -825,7 +825,7 @@ impl ComposerState {
                     order: 0,
                     // A message sent from elsewhere may hold an image that
                     // the composer would have refused.
-                    preview: Preview::new(&attachment).unwrap_or_else(Preview::unreadable),
+                    preview: Preview::new(&attachment).unwrap_or_else(|| Preview::unreadable(None)),
                     attachment,
                 }
             })

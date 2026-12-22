@@ -66,7 +66,7 @@ impl ComposerState {
         self.attachments.push(Item {
             id: self.next_id,
             order: self.next_id,
-            preview: Preview::new(&attachment).unwrap_or_else(Preview::unreadable),
+            preview: Preview::new(&attachment).unwrap_or_else(|| Preview::unreadable(None)),
             attachment,
         });
     }

@@ -52,7 +52,9 @@ pub(super) fn listen(cx: &App) {
 fn pasted(data: &web_sys::DataTransfer) -> Vec<SelectedFile> {
     let mut files = files::held(data);
     let text = data.get_data("text/plain").unwrap_or_default();
-    let names_them = text.lines().all(|line| {
+    // A Mac may part the names with a carriage return alone.
+    let mut lines = text.split(['\r', '\n']).filter(|line| !line.is_empty());
+    let names_them = lines.all(|line| {
         let name = line.rsplit(['/', '\\']).next();
         files.iter().any(|file| Some(file.name()) == name)
     });
