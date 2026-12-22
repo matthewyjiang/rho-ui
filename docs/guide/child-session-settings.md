@@ -6,6 +6,7 @@ A session's child sessions open in the permission mode, on the runtime and model
 
 - **A start that names its own runtime, agent or model keeps it**, and an agent that names its own model keeps that model.
 - **A reasoning level runs at the nearest one their model takes.** Child sessions on Claude Code or Antigravity, an agent that names its own level, and one that runs on its starter's model reason as they would without it.
+- **A mode their runtime doesn't take makes each start fail.** Claude Code takes neither Auto nor Allow edits: with one of them as the mode in Rho's config, choose another mode here for child sessions on Claude Code.
 - **A choice made while a turn runs applies once the turn ends.** Child sessions the turn starts meanwhile open with the choice as it was.
 - **The choice passes down.** Each child session passes it on to its own child sessions. It is saved with the session.
 - **A runtime this machine can't run isn't offered.** A saved choice of one makes each start fail, and says why.

@@ -198,8 +198,7 @@ pub(super) fn render_panel(
         .map(|(_, picking)| scope_switch(*picking, panel.kind, settings, window, cx));
     let band = match &panel.started {
         Some((started, Picking::Started)) => Some(
-            started::render_band(started, panel, options, settings, width, window, cx)
-                .into_any_element(),
+            started::render_band(started, panel, settings, width, window, cx).into_any_element(),
         ),
         _ if panel.sets_own_reasoning => (panel.runtime_options.as_ref())
             .map(|view| runtime_options::render_band(view, settings, window, cx)),

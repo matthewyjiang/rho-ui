@@ -53,7 +53,7 @@ use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
     NewSessionMark, PendingUpgrade, Prompt, Redial, Runtime, Session, SessionId, SessionListing,
-    Start, LEAD_AGENT,
+    Start, StartedSessionDefaults, LEAD_AGENT,
 };
 
 mod attention;
@@ -3039,6 +3039,7 @@ impl RhoApp {
         let cwd = draft.read(cx).cwd().clone();
         let machine = cwd.machine.clone();
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
+        let runtime = draft.read(cx).runtime();
         let Some((daemon, epoch)) = self.ready(&machine) else {
             draft.update(cx, |draft, cx| {
                 draft.launch_failed("Reconnect and send again.".to_owned(), window, cx);
@@ -3061,10 +3062,13 @@ impl RhoApp {
                     _ => Ok(None),
                 };
                 let matched = match (matched, &started) {
-                    (Ok(options), Some(wanted)) => daemon
-                        .match_started_session_defaults(session.id(), wanted)
-                        .await
-                        .map(|()| options),
+                    (Ok(options), Some(wanted)) => {
+                        let current = StartedSessionDefaults::of_new(session.agent(), runtime);
+                        daemon
+                            .match_started_session_defaults(session.id(), &current, wanted)
+                            .await
+                            .map(|()| options)
+                    }
                     (matched, _) => matched,
                 };
                 let attached = match matched {

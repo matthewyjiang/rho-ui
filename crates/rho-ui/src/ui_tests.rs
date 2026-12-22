@@ -80,6 +80,7 @@ mod bridge;
 mod browser;
 mod browser_notifications;
 mod cards;
+mod claude_children;
 mod command_refresh;
 mod composer_footer;
 mod configured;

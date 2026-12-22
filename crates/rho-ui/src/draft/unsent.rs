@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context, Window};
-use rho_ui_core::{platform, Daemon, Kind, OptionChange, Runtime, Session, SessionOptions};
+use rho_ui_core::{
+    platform, Daemon, Kind, OptionChange, Runtime, Session, SessionOptions, StartedSessionDefaults,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{DraftView, Kept, Picked, SessionState};
@@ -226,12 +228,11 @@ impl Kept {
                 session.set_options(options);
             }
         }
-        if self.runtime == Runtime::Rho {
-            if let Some(started) = &self.started {
-                let _ = daemon
-                    .match_started_session_defaults(session.id(), started)
-                    .await;
-            }
+        if let Some(started) = &self.started {
+            let current = StartedSessionDefaults::of_new(session.agent(), self.runtime);
+            let _ = daemon
+                .match_started_session_defaults(session.id(), &current, started)
+                .await;
         }
     }
 }

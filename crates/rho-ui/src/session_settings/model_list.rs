@@ -161,6 +161,8 @@ pub(super) enum Target {
         runtime: Option<Runtime>,
         model: Option<ModelRef>,
         default: Option<SharedString>,
+        /// What rho's loop runs them on.
+        rho_models: Vec<ModelChoice>,
         runtimes: StartedRuntimes,
     },
 }
@@ -318,17 +320,21 @@ impl Catalog {
         match &self.target {
             Target::Session => self.own_sections(),
             Target::Started {
-                default, runtimes, ..
-            } => self.started_sections(default.clone(), *runtimes),
+                default,
+                rho_models,
+                runtimes,
+                ..
+            } => self.started_sections(default.clone(), rho_models, *runtimes),
         }
     }
 
-    /// `Default`, then the models the session offers, which the daemon
-    /// takes for the sessions it starts on rho's loop; then, from a daemon
-    /// that runs them on others, each other runtime's.
+    /// `Default`, then rho's models, which the daemon takes for the
+    /// sessions it starts on rho's loop; then, from a daemon that runs them
+    /// on others, each other runtime's.
     fn started_sections(
         &self,
         default: Option<SharedString>,
+        rho_models: &[ModelChoice],
         runtimes: StartedRuntimes,
     ) -> Vec<Section> {
         let rho = |model: &ModelRef| {
@@ -351,7 +357,7 @@ impl Catalog {
                     state: HeadingState::Open,
                 }),
                 rows: Vec::new(),
-                groups: by_provider(&self.own, &self.providers, rho),
+                groups: by_provider(rho_models, &self.providers, rho),
             },
         ];
         if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {

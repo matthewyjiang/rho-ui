@@ -465,6 +465,15 @@ impl StartedSessionDefaults {
         }
     }
 
+    /// What a session opened as `agent`, or with `None` as its runtime's
+    /// own, on `runtime` starts with, before the daemon reports it: nothing
+    /// chosen, unless an agent of rho's runs on another runtime, as a lead
+    /// on Claude Code. rho has the sessions that one starts run there too.
+    pub fn of_new(agent: Option<&str>, runtime: Runtime) -> Self {
+        let own = agent.is_none_or(|agent| agent == runtime.session_agent());
+        Self::default().on(if own { Runtime::Rho } else { runtime })
+    }
+
     /// The choice, at reasoning `level` instead.
     #[must_use]
     pub fn at(self, level: ReasoningLevel) -> Self {
@@ -787,8 +796,27 @@ pub(crate) fn mode_label(
 mod tests {
     use rho_protocol::{CommandAudience, SessionCommand};
 
-    use super::Commands;
     use super::ReasoningLevel::{self, High, Low, Max, Medium, Off, Xhigh};
+    use super::{Commands, Runtime, StartedSessionDefaults};
+
+    /// Only an agent of rho's on another runtime starts with a choice: that
+    /// runtime, as rho gives it.
+    #[test]
+    fn a_leads_own_runtime_is_its_first_choice_for_child_sessions() {
+        for (agent, runtime, starts_on) in [
+            (None, Runtime::Rho, Runtime::Rho),
+            (Some("lead"), Runtime::Rho, Runtime::Rho),
+            (None, Runtime::ClaudeCode, Runtime::Rho),
+            (Some("claude-cli"), Runtime::ClaudeCode, Runtime::Rho),
+            (Some("lead"), Runtime::ClaudeCode, Runtime::ClaudeCode),
+        ] {
+            assert_eq!(
+                StartedSessionDefaults::of_new(agent, runtime),
+                StartedSessionDefaults::default().on(starts_on),
+                "{agent:?} on {runtime:?}"
+            );
+        }
+    }
 
     /// A prompt runs a slash command for any audience, which the composer
     /// doesn't offer; a skill is no slash command.

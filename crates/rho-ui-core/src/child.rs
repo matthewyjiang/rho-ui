@@ -6,9 +6,6 @@ use rho_protocol::{methods::JobKind, ChildInfo, ChildRole as WireRole, JobSummar
 
 use crate::{runtime::Runtime, Kind};
 
-/// The agent a plain session runs as, which a row doesn't name.
-const DEFAULT_AGENT: &str = "default";
-
 /// How a child came to be, which says how it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChildRole {
@@ -138,17 +135,17 @@ impl Child {
     }
 
     /// The agent its row names, running on `runtime`: a subagent's
-    /// definition, such as `explorer`. A started session runs its
-    /// runtime's own session definition, so its title and runtime say what
-    /// it is, and it names none, unless it runs a rho agent other than the
-    /// default, such as `lead`.
+    /// definition, such as `explorer`, or a started session's, such as
+    /// `orchestrator`. A started session that runs as its runtime's own
+    /// agent, or rho's default, names none: its title and runtime say what
+    /// it is.
     pub fn label(&self, runtime: Option<Runtime>) -> Option<&str> {
         let agent = self.agent.as_deref()?;
         match self.role {
             ChildRole::Delegated => Some(agent),
             ChildRole::Started => {
-                let on_rho = matches!(runtime, None | Some(Runtime::Rho));
-                (on_rho && agent != DEFAULT_AGENT).then_some(agent)
+                let plain = [Runtime::Rho, runtime.unwrap_or_default()];
+                (!plain.map(Runtime::session_agent).contains(&agent)).then_some(agent)
             }
         }
     }
@@ -158,9 +155,8 @@ impl Child {
 mod tests {
     use super::*;
 
-    /// A subagent names its definition; a started session names only a rho
-    /// agent other than the default, and nothing on another runtime, whose
-    /// own session definition it runs.
+    /// A subagent names its definition; a started session names its agent
+    /// on any runtime, unless it is rho's default or the runtime's own.
     #[test]
     fn a_child_names_its_agent_by_the_label_rule() {
         let cases = [
@@ -178,8 +174,15 @@ mod tests {
             ),
             (
                 ChildRole::Started,
-                Some(DEFAULT_AGENT),
+                Some("default"),
                 Some(Runtime::Rho),
+                None,
+            ),
+            // Handed off to Claude Code since its job named it.
+            (
+                ChildRole::Started,
+                Some("default"),
+                Some(Runtime::ClaudeCode),
                 None,
             ),
             (
@@ -189,6 +192,12 @@ mod tests {
                 Some("lead"),
             ),
             (ChildRole::Started, Some("lead"), None, Some("lead")),
+            (
+                ChildRole::Started,
+                Some("orchestrator"),
+                Some(Runtime::ClaudeCode),
+                Some("orchestrator"),
+            ),
             (
                 ChildRole::Started,
                 Some("claude-cli"),
