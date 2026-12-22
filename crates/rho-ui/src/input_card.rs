@@ -187,8 +187,7 @@ pub(crate) struct InputCard {
     request: InputRequest,
     queue: Queue,
     body: Body,
-    /// What the user reads to answer, parsed once as Markdown: why the
-    /// agent asks, or the plan to approve.
+    /// The request's [`prose`], parsed once.
     prose: Option<Entity<TextViewState>>,
     /// The folder a command to approve runs in, with home as `~`.
     folder: Option<SharedString>,
@@ -298,13 +297,7 @@ impl InputCard {
             }
             Form::Unsupported => Body::Unsupported,
         };
-        let prose = match request.form() {
-            Form::Questions(questions) => questions.reason.as_deref(),
-            Form::Secret { reason, .. } => reason.as_deref(),
-            form if form.is_plan() => request.description(),
-            Form::Choices { .. } | Form::Unsupported => None,
-        };
-        let prose = prose.map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
+        let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
         let folder = request
             .subject()
             .and_then(|subject| subject.folder.as_deref())
@@ -969,6 +962,17 @@ impl InputCard {
                 .test_support()
                 .into_any_element(),
         )
+    }
+}
+
+/// The Markdown the user reads to answer `request`: why the agent asks, or
+/// the plan to approve.
+fn prose(request: &InputRequest) -> Option<&str> {
+    match request.form() {
+        Form::Questions(questions) => questions.reason.as_deref(),
+        Form::Secret { reason, .. } => reason.as_deref(),
+        form if form.is_plan() => request.description(),
+        Form::Choices { .. } | Form::Unsupported => None,
     }
 }
 
