@@ -76,15 +76,14 @@ fn calls_as<'a>(sidebar: &'a SidebarView, id: &SessionKey, call: Call) -> Option
 impl RhoApp {
     /// Answers a click on one of rho-ui's notifications, from now on, in
     /// this window.
-    pub(super) fn answer_notifications(window: &Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn answer_notifications(&self, window: &Window, cx: &mut Context<'_, Self>) {
         let (app, handle) = (cx.entity().downgrade(), window.window_handle());
-        cx.on_system_notification_response(move |response, cx: &mut App| {
+        let clicked = move |tag: &str, cx: &mut App| {
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = app.update(cx, |app, cx| {
-                    app.notification_clicked(&response.tag, window, cx);
-                });
+                let _ = app.update(cx, |app, cx| app.notification_clicked(tag, window, cx));
             });
-        });
+        };
+        self.attention.notifier.on_click(clicked, cx);
     }
 
     /// The sidebar's list changed: counts the main sessions that want the
@@ -171,7 +170,12 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        window.activate_window();
+        // A page is in front already (`web/notifications.rs`), and GPUI's
+        // web platform would take this for the focus itself and never say
+        // that it came.
+        if cfg!(not(target_family = "wasm")) {
+            window.activate_window();
+        }
         let id = self
             .sidebar
             .read(cx)
