@@ -978,8 +978,8 @@ impl PullRequests {
     /// Why nothing can be done to `machine`'s pull requests: its rho is from
     /// before it chose the forge that acts on each.
     pub(crate) fn too_old_to_act(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
-        let forges = self.workspaces.read(cx).forges(machine);
-        matches!(forges, Err(NoHost::Older { .. })).then(|| cannot_act(machine))
+        let too_old = self.forges.read(cx).too_old(machine, cx);
+        too_old.then(|| cannot_act(machine))
     }
 
     /// The login that comments on `host`'s pull requests from `machine`,

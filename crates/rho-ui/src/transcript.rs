@@ -33,7 +33,7 @@ pub(crate) mod streaming;
 mod video;
 use streaming::Release;
 mod viewport;
-pub(crate) mod web_icons;
+mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use viewport::Viewport;

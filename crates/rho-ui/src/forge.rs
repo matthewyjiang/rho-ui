@@ -17,8 +17,8 @@ pub(crate) mod picture;
 
 use std::{collections::HashMap, path::PathBuf};
 
-use gpui_kit::{Context, Entity, SharedString, Task};
-use rho_ui_core::{ForgeKind, GhAccount, GhAuth, GhStatus, Host, HostError, ListedForge};
+use gpui_kit::{App, Context, Entity, SharedString, Task};
+use rho_ui_core::{ForgeKind, ForgeState, GhAccount, GhAuth, GhState, GhStatus, Host, ListedForge};
 
 use crate::{folders::NoHost, machines::MachineId, pictures::Signing, workspaces::Workspaces};
 
@@ -95,41 +95,49 @@ impl Forges {
             .map(|account| account.login.as_str())
     }
 
+    /// Whether `machine`'s rho is from before it chose forges: it lists none
+    /// and acts on no pull request.
+    pub(crate) fn too_old(&self, machine: &MachineId, cx: &App) -> bool {
+        let forges = self.workspaces.read(cx).forges(machine);
+        matches!(forges, Err(NoHost::Older { .. }))
+    }
+
     /// How `machine` signs in to `host` to fetch its pictures: with its
-    /// `gh`, unless the forge refused that one's token. An adapter signs
-    /// nothing.
+    /// `gh` that works, unless the forge refused that one's token. An adapter signs
+    /// nothing. While a list runs, no sign-in so far may become one.
     pub(crate) fn signing(&self, machine: &MachineId, host: &str) -> Signing {
-        let (program, accounts) = match self.listing(machine) {
-            // Never answered; it is asked while a pull request shows.
-            None => return Signing::Checking,
-            Some(Listing::Failed(_)) => return Signing::Without,
-            Some(Listing::Older { gh }) => match gh {
-                Some(gh) => (gh.program.clone(), &gh.accounts),
-                None => return Signing::Without,
-            },
-            Some(Listing::Listed(forges)) => {
-                match forges
-                    .iter()
-                    .find(|forge| forge.host == host)
-                    .map(|forge| (&forge.kind, &forge.accounts))
-                {
-                    Some((
+        let Some(listing) = self.listing(machine) else {
+            return Signing::Checking;
+        };
+        let gh = match listing {
+            Listing::Failed(_) => None,
+            Listing::Older { gh } => gh
+                .as_ref()
+                .map(|gh| (gh.program.clone(), gh.accounts.as_slice())),
+            Listing::Listed(forges) => {
+                let forge = forges.iter().find(|forge| forge.host == host);
+                forge.and_then(|forge| match (&forge.kind, &forge.state) {
+                    (
                         ForgeKind::Gh {
                             program: Some(program),
                             ..
                         },
-                        accounts,
-                    )) => (PathBuf::from(program.as_str()), accounts),
-                    _ => return Signing::Without,
-                }
+                        ForgeState::Ready { .. },
+                    ) => Some((PathBuf::from(program.as_str()), forge.accounts.as_slice())),
+                    _ => None,
+                })
             }
         };
         // One with no account listed may hold a token that names none, as
         // from `GH_ENTERPRISE_TOKEN`: rho fetches unsigned if it doesn't.
-        if active_account(accounts, host).is_some_and(is_refused) {
-            Signing::Without
-        } else {
-            Signing::With(program)
+        match gh {
+            Some((program, accounts))
+                if !active_account(accounts, host).is_some_and(is_refused) =>
+            {
+                Signing::With(program)
+            }
+            _ if self.is_listing(machine) => Signing::Checking,
+            _ => Signing::Without,
         }
     }
 
@@ -158,19 +166,23 @@ impl Forges {
 
     fn list(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let workspaces = self.workspaces.read(cx);
-        let (chooses, host) = match (workspaces.forges(machine), workspaces.host(machine)) {
-            (Err(NoHost::Unconnected), _) => return,
-            (Ok(host), _) => (true, Some(host)),
-            (Err(NoHost::Older { .. }), host) => (false, host.ok()),
-        };
+        let forges = workspaces.forges(machine);
+        if matches!(forges, Err(NoHost::Unconnected)) {
+            return;
+        }
+        let older = workspaces.host(machine).ok();
         let listed = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let listing = match host {
-                Some(host) if chooses => host.forges().await.map(Listing::Listed),
-                Some(host) => older_gh(&host).await.map(|gh| Listing::Older { gh }),
-                None => Ok(Listing::Older { gh: None }),
+            let listing = match (forges, older) {
+                (Ok(host), _) => host.forges().await.map_or_else(
+                    |why| Listing::Failed(why.to_string().into()),
+                    Listing::Listed,
+                ),
+                (Err(_), Some(host)) => Listing::Older {
+                    gh: older_gh(&host).await,
+                },
+                (Err(_), None) => Listing::Older { gh: None },
             };
-            let listing = listing.unwrap_or_else(|why| Listing::Failed(why.to_string().into()));
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.machines.get_mut(&listed) {
                     entry.listing = Some(listing);
@@ -184,18 +196,21 @@ impl Forges {
     }
 }
 
-/// The `gh` that `host`, whose rho is from before [`Host::forges`], finds.
-async fn older_gh(host: &Host) -> Result<Option<OlderGh>, HostError> {
-    let GhStatus::Found { path, state, .. } = host.gh_status(None).await? else {
-        return Ok(None);
+/// The working `gh` that `host`, whose rho is from before [`Host::forges`],
+/// finds.
+async fn older_gh(host: &Host) -> Option<OlderGh> {
+    let Ok(GhStatus::Found {
+        path,
+        state: GhState::Ready { accounts, .. },
+        ..
+    }) = host.gh_status(None).await
+    else {
+        return None;
     };
-    let rho_ui_core::GhState::Ready { accounts, .. } = state else {
-        return Ok(None);
-    };
-    Ok(Some(OlderGh {
+    Some(OlderGh {
         program: PathBuf::from(path.as_str()),
         accounts,
-    }))
+    })
 }
 
 /// The account a forge uses on `host`; a host can hold several.

@@ -135,10 +135,6 @@ struct Web {
     admitted: HashSet<Key>,
     /// The bytes those read take decoded, up to [`WEB_DECODED`].
     decoded: u64,
-    /// The pictures that didn't load without a sign-in while
-    /// [`Signing::Checking`], and why, each with its address: they still
-    /// show as loading, as a private repository's load once signed.
-    held: Vec<(Key, String, Load)>,
 }
 
 /// The forge whose PR's pictures a view fetches: its host, and how its
@@ -175,6 +171,10 @@ enum Load {
     /// or the web didn't answer. Read again when a turn ends, or when
     /// clicked.
     Unread(SharedString),
+    /// It didn't load without a sign-in while [`Signing::Checking`], as
+    /// this says. It still shows as loading, as a private repository's loads
+    /// once signed.
+    Held(Box<Load>),
 }
 
 /// A read of a picture of text `entry` ended or starts over, which
@@ -199,7 +199,6 @@ impl Pictures {
             site: None,
             admitted: HashSet::new(),
             decoded: 0,
-            held: Vec::new(),
         };
         Self::new(Source::Web(web), workspaces)
     }
@@ -234,24 +233,36 @@ impl Pictures {
         }
     }
 
-    /// Once the forge's sign-in is known, reads the pictures again that
-    /// failed without it, or says why they did if there is none.
+    /// Once the forge's sign-in is known, has the pictures that failed
+    /// without it read again, or says why they did if there is none.
     fn settle_held(&mut self, cx: &mut Context<'_, Self>) {
-        let Source::Web(web) = &mut self.source else {
+        let Source::Web(Web {
+            site: Some(site), ..
+        }) = &self.source
+        else {
             return;
         };
-        let signs = match web.site.as_ref().map(|site| &site.signing) {
-            None | Some(Signing::Checking) => return,
-            Some(Signing::With(_)) => true,
-            Some(Signing::Without) => false,
+        let signs = match site.signing {
+            Signing::Checking => return,
+            Signing::With(_) => true,
+            Signing::Without => false,
         };
-        for (key, at, failed) in std::mem::take(&mut web.held) {
+        let mut settled = false;
+        self.loads.retain(|_, load| {
+            let Load::Held(failed) = load else {
+                return true;
+            };
+            settled = true;
+            // Its text asks for it again.
             if signs {
-                self.queue.push_back((key, at));
-            } else if let Some(slot) = self.loads.get_mut(&key) {
-                *slot = failed;
-                cx.emit(PictureRead { entry: key.0 });
+                return false;
             }
+            *load = (**failed).clone();
+            true
+        });
+        if settled {
+            // Every web text is entry 0.
+            cx.emit(PictureRead { entry: 0 });
         }
     }
 
@@ -284,7 +295,7 @@ impl Pictures {
     pub(crate) fn sizes(&self) -> HashMap<String, (u32, u32)> {
         let read = self.loads.iter().filter_map(|((_, src), load)| match load {
             Load::Read(preview) => Some((src.clone(), preview.pixels())),
-            Load::Reading | Load::Failed(_) | Load::Unread(_) => None,
+            Load::Reading | Load::Held(_) | Load::Failed(_) | Load::Unread(_) => None,
         });
         // Those not read again yet stay as they were.
         self.expected.clone().into_iter().chain(read).collect()
@@ -359,7 +370,6 @@ impl Pictures {
         if let Source::Web(web) = &mut self.source {
             web.admitted.clear();
             web.decoded = 0;
-            web.held.clear();
         }
         self.reading = false;
         self.epoch += 1;
@@ -407,22 +417,26 @@ impl Pictures {
                 // A picture forgotten while it was read: its text went.
                 if let Some(slot) = this.loads.get_mut(&key) {
                     let (load, decoded) = load;
+                    let refused = decoded.is_none();
                     if let Source::Web(web) = &mut this.source {
-                        if checking && matches!(load, Load::Unread(_)) {
-                            web.held.push((key, at, load));
-                            this.settle_held(cx);
-                            this.read_next(cx);
-                            return;
-                        }
                         match decoded {
                             Some(decoded) => web.decoded += decoded,
                             // Refused: it leaves its place in [`WEB_LIMIT`].
                             None => _ = web.admitted.remove(&key),
                         }
                     }
-                    *slot = load;
+                    // A forge may answer one signed out with a page to sign
+                    // in on, which is no image; one rho refused, it always
+                    // will.
+                    let holds = checking && !refused && !matches!(load, Load::Read(_));
+                    *slot = if holds {
+                        Load::Held(Box::new(load))
+                    } else {
+                        load
+                    };
                     cx.emit(PictureRead { entry: key.0 });
                 }
+                this.settle_held(cx);
                 this.read_next(cx);
             });
         })
@@ -995,7 +1009,7 @@ impl Plugin {
                 )))
                 .into_any_element()
             }
-            Load::Reading => row
+            Load::Reading | Load::Held(_) => row
                 .when_some(expected, |row, pixels| {
                     let (widest, aspect) = wanted.room(pixels, window);
                     row.child(

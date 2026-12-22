@@ -1,6 +1,6 @@
 //! Resource icons for named web links in conversation Markdown.
 
-use crate::{link_menu, path_links::PathLinks, web_link};
+use crate::{link_menu, path_links::PathLinks, site_icon, web_link};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::text::{
@@ -13,9 +13,6 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-// Outline marks from Lucide 0.468.0, licensed in assets/providers/LICENSE.
-const PROVIDERS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/providers.rs"));
-
 enum LinkIcon {
     Resource(Lucide),
     Provider(&'static [u8]),
@@ -26,14 +23,7 @@ fn icon(url: &str) -> Option<LinkIcon> {
     if let Some(icon) = resource_icon(&url) {
         return Some(LinkIcon::Resource(icon));
     }
-    provider_svg(url.domain()?).map(LinkIcon::Provider)
-}
-
-/// The outline mark of the site at `host`, as an SVG.
-pub(crate) fn provider_svg(host: &str) -> Option<&'static [u8]> {
-    PROVIDERS
-        .iter()
-        .find_map(|&(domain, svg)| (domain == host).then_some(svg))
+    site_icon::outline(url.domain()?).map(LinkIcon::Provider)
 }
 
 fn resource_icon(url: &url::Url) -> Option<Lucide> {

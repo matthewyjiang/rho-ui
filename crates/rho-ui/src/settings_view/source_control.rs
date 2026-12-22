@@ -25,7 +25,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
 };
 use rho_ui_core::{
-    ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, ListedForge,
+    ForgeKind, ForgeSource, ForgeState, GhAccount, GhAuth, GhTokenSource, HostPath, ListedForge,
 };
 
 use super::{
@@ -36,8 +36,7 @@ use crate::{
     design::space,
     forge::{login_command, Forges, Listing},
     machines::{MachineId, Machines},
-    pull_requests,
-    transcript::web_icons,
+    pull_requests, site_icon,
 };
 
 /// The page's own state.
@@ -83,15 +82,11 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let page = Destination::new("Source control", Lucide::GitBranch);
         let scope = machine_picker(machines, &machine, view);
-        let status = |text: String| {
-            Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
-        };
         if let Some(status) = unreachable_item(machines, &machine) {
             return page.tools(scope).group(Section::new().item(status));
         }
         let forges = self.source_control.forges.read(cx);
-        let listing = forges.listing(&machine);
-        if let Some(Listing::Older { .. }) = listing {
+        if forges.too_old(&machine, cx) {
             let on = pull_requests::on(&machine);
             let text = format!("Update Rho on {on} to see its forges here.");
             let item = outdated_item("source-control-too-old", text, &machine);
@@ -106,7 +101,7 @@ impl SettingsView {
             forges.is_listing(&machine),
         );
         let page = page.tools(move |window, cx| scope(window, cx).child(refresh()));
-        match listing {
+        match forges.listing(&machine) {
             Some(Listing::Listed(forges)) => page.groups(forges.iter().map(forge_section)),
             Some(Listing::Failed(why)) => page.group(status(format!("Couldn't check: {why}"))),
             Some(Listing::Older { .. }) | None => page.group(status("Checking…".to_owned())),
@@ -141,12 +136,11 @@ fn refresh_button(
 /// `forge`'s section: the host it serves with how its program is, then its
 /// accounts.
 fn forge_section(forge: &ListedForge) -> Section {
-    let icon = web_icons::provider_svg(&forge.host).map_or_else(
+    let icon = site_icon::outline(&forge.host).map_or_else(
         || Icon::new(Lucide::GitBranch),
         |svg| Icon::default().data(svg),
     );
-    let program = Program::of(forge);
-    let (mark, status, detail) = program.status(forge);
+    let (mark, status, detail) = program_status(forge);
     let about: Vec<String> = [detail, source_note(forge.source).map(str::to_owned)]
         .into_iter()
         .flatten()
@@ -163,89 +157,71 @@ fn forge_section(forge: &ListedForge) -> Section {
     let host = described(host, (!about.is_empty()).then(|| about.join("\n")));
     Section::named(forge.label.clone())
         .icon(icon)
-        .item(host.keywords(["forge", "version", program.name()]))
+        .item(host.keywords(["forge", "version", program_name(&forge.kind)]))
         .items(account_items(forge))
 }
 
-/// The program a forge runs.
-enum Program<'a> {
-    /// GitHub's CLI, at this path once found.
-    Gh(Option<&'a str>),
-    /// An adapter's, at this path, or as the config names it.
-    Adapter(&'a str),
-    /// One of a kind this rho-ui doesn't know.
-    Unknown,
+/// Where a forge's program is, once found, or how the config names an
+/// adapter's.
+fn program_path(kind: &ForgeKind) -> Option<&str> {
+    match kind {
+        ForgeKind::Gh { program, .. } => program.as_ref().map(HostPath::as_str),
+        ForgeKind::Adapter { program, .. } => Some(program.as_str()),
+        _ => None,
+    }
 }
 
-impl<'a> Program<'a> {
-    fn of(forge: &'a ListedForge) -> Self {
-        match &forge.kind {
-            ForgeKind::Gh { program, .. } => {
-                Self::Gh(program.as_ref().map(rho_ui_core::HostPath::as_str))
-            }
-            ForgeKind::Adapter { program, .. } => Self::Adapter(program.as_str()),
-            _ => Self::Unknown,
-        }
+/// What a person calls a forge's program.
+fn program_name(kind: &ForgeKind) -> &str {
+    match kind {
+        ForgeKind::Gh { .. } => "gh",
+        ForgeKind::Adapter { program, .. } => file_name(program.as_str()),
+        _ => "",
     }
+}
 
-    fn path(&self) -> Option<&'a str> {
-        match *self {
-            Self::Gh(path) => path,
-            Self::Adapter(path) => Some(path),
-            Self::Unknown => None,
+/// The last name in `path`, of a machine that may be another system, so
+/// after either separator.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// How `forge`'s program is, as its row says it: the mark and the words,
+/// and what more there is to know.
+fn program_status(forge: &ListedForge) -> (Mark, String, Option<String>) {
+    let missing = |mark, fix: String| (mark, "Not found".to_owned(), Some(fix));
+    match (&forge.state, &forge.kind) {
+        (
+            ForgeState::Ready { version, .. },
+            kind @ (ForgeKind::Gh { .. } | ForgeKind::Adapter { .. }),
+        ) => {
+            let name = program_name(kind);
+            let status = match version {
+                Some(version) => format!("{name} {version}"),
+                None => name.to_owned(),
+            };
+            (Mark::On, status, program_path(kind).map(str::to_owned))
         }
-    }
-
-    /// What a person calls it.
-    fn name(&self) -> &'a str {
-        match *self {
-            Self::Gh(_) => "gh",
-            // The machine may be another system, so either separator.
-            Self::Adapter(path) => path.rsplit(['/', '\\']).next().unwrap_or(path),
-            Self::Unknown => "",
+        (ForgeState::Missing, ForgeKind::Adapter { program, .. }) => {
+            missing(Mark::Warn, format!("Check {program} in config.toml."))
         }
-    }
-
-    /// How it is, as its row says it: the mark and the words, and what more
-    /// there is to know.
-    fn status(&self, forge: &ListedForge) -> (Mark, String, Option<String>) {
-        let configured = forge.source == ForgeSource::Config;
-        match (&forge.state, self) {
-            (_, Self::Unknown) => unknown(),
-            (ForgeState::Ready { version, .. }, _) => {
-                let name = self.name();
-                let status = match version {
-                    Some(version) => format!("{name} {version}"),
-                    None => name.to_owned(),
-                };
-                (Mark::On, status, self.path().map(str::to_owned))
-            }
-            (ForgeState::Missing, Self::Adapter(program)) => (
+        (ForgeState::Missing, ForgeKind::Gh { .. }) if forge.source == ForgeSource::Config => {
+            missing(
                 Mark::Warn,
-                "Not found".to_owned(),
-                Some(format!("Check {program} in config.toml.")),
-            ),
-            (ForgeState::Missing, _) if configured => (
-                Mark::Warn,
-                "Not found".to_owned(),
-                Some(
-                    "Install gh from cli.github.com, or check its path in config.toml.".to_owned(),
-                ),
-            ),
-            (ForgeState::Missing, _) => (
-                Mark::Off,
-                "Not found".to_owned(),
-                Some("Install gh from cli.github.com.".to_owned()),
-            ),
-            (ForgeState::Broken { why, .. }, _) => {
-                let detail = match self.path() {
-                    Some(path) => format!("{path} · {why}"),
-                    None => why.clone(),
-                };
-                (Mark::Bad, "Not working".to_owned(), Some(detail))
-            }
-            _ => unknown(),
+                "Install gh from cli.github.com, or check its path in config.toml.".to_owned(),
+            )
         }
+        (ForgeState::Missing, ForgeKind::Gh { .. }) => {
+            missing(Mark::Off, "Install gh from cli.github.com.".to_owned())
+        }
+        (ForgeState::Broken { why, .. }, kind) => {
+            let detail = match program_path(kind) {
+                Some(path) => format!("{path} · {why}"),
+                None => why.clone(),
+            };
+            (Mark::Bad, "Not working".to_owned(), Some(detail))
+        }
+        _ => unknown(),
     }
 }
 
@@ -372,9 +348,7 @@ fn token_phrase(source: &GhTokenSource) -> Option<String> {
         GhTokenSource::Variable { name, .. } => format!("token from {name}"),
         GhTokenSource::Keyring => "token in the keyring".to_owned(),
         GhTokenSource::File { path, .. } => {
-            let path = path.as_str();
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            format!("token in {name}")
+            format!("token in {}", file_name(path.as_str()))
         }
         _ => return None,
     })

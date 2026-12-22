@@ -36,16 +36,19 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
 
 /// While the machine's forges are being listed, a PR's images load without
 /// a sign-in, and one that fails still shows as loading; once a `gh`
-/// answers, it is fetched again with it, before it counts as missing.
+/// answers, it is fetched again with it, before it counts as missing. So
+/// too on a Refresh after signing in again where the token was refused.
 #[test]
 fn a_prs_images_dont_wait_for_the_forges() {
     let pictures = picture::test::serve();
-    let gh = StubGh::new();
-    let (mut ui, key) =
-        open_pr_surface_with("source-control-images", Some(&gh), |fake, session| {
-            fake.open_pull_request_with_images(session, &pictures.address);
-            fake.hold(Answers::ForgeLists);
-        });
+    let why = "GitHub refused its token.".to_owned();
+    let refused = GhAccount::new("github.com", "", true, GhAuth::Refused { why });
+    let refused = gh_forge("github.com", ForgeSource::BuiltIn).with_accounts(vec![refused]);
+    let (mut ui, key) = open_pr_surface_with("source-control-images", None, |fake, session| {
+        fake.open_pull_request_with_images(session, &pictures.address);
+        fake.set_forges(vec![refused]);
+        fake.hold(Answers::ForgeLists);
+    });
     let id = PullRequestId::new("github.com", "acme", "widgets", 12);
     let body = ui.cx.update(|cx| {
         let prs = ui.app.read(cx).pull_requests().read(cx);
@@ -61,21 +64,29 @@ fn a_prs_images_dont_wait_for_the_forges() {
         let requests = pictures.requests();
         requests.iter().filter(|path| *path == "/gone.png").count()
     };
+    let failed = |window: &Window| {
+        let missing = window.within(missing.clone());
+        missing.try_find("picture-retry").is_some()
+    };
     ui.wait_until("an image, and the missing one asked for", |window, _, _| {
         fetched() == 1 && window.within(icon.clone()).try_find("picture").is_some()
     });
     ui.settle();
     assert_eq!(ui.fake().waiting(Answers::ForgeLists), 1, "still listing");
-    ui.act(|window, _| {
-        let retry = window.within(missing.clone()).try_find("picture-retry");
-        assert!(retry.is_none(), "it may load once signed in");
-    });
+    ui.act(|window, _| assert!(!failed(window), "it may load once signed in"));
     ui.fake().release(Answers::ForgeLists);
-    ui.wait_until("the missing one's failure", |window, _, _| {
-        let missing = window.within(missing.clone());
-        missing.try_find("picture-retry").is_some()
-    });
-    assert_eq!(fetched(), 2, "asked again, signed in");
+    ui.wait_until("the missing one's failure", |window, _, _| failed(window));
+    assert_eq!(fetched(), 1, "with no sign-in, nothing to ask again with");
+
+    StubGh::new().install(ui.fake());
+    ui.fake().hold(Answers::ForgeLists);
+    ui.click("pull-request-refresh");
+    ui.wait_until("the missing one asked for again", |_, _, _| fetched() == 2);
+    ui.settle();
+    ui.act(|window, _| assert!(!failed(window), "it may load once signed in"));
+    ui.fake().release(Answers::ForgeLists);
+    ui.wait_until("its failure, signed in", |window, _, _| failed(window));
+    assert_eq!(fetched(), 3);
 }
 
 /// A rho from before it chose forges is never asked for one: its PRs show
