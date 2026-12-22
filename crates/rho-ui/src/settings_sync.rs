@@ -437,6 +437,11 @@ impl SettingsSync {
         if self.busy.is_some() || self.read_if_moved(cx) {
             return None;
         }
+        // Its machine was removed as a revert read it.
+        if self.to.as_ref() != Some(target) {
+            self.read(Checks::Fresh, cx);
+            return None;
+        }
         let Some(daemon) = self.daemon(target, cx) else {
             self.compare = Compare::Idle;
             cx.notify();
@@ -896,8 +901,8 @@ pub(crate) fn clock(at: i64) -> String {
 /// The last sync to each [`Computer`], until it is reverted or is past
 /// [`Snapshot::KEEP_FOR`]: kept here, and as [`Snapshot`] JSON in the
 /// `sync_snapshots` table, whose `machine` is the computer. One stays while
-/// no machine reaches its computer, for when one does again. A global, as [`crate::main`]'s `init` loads it
-/// with the other things rho-ui remembers.
+/// no machine reaches its computer, for when one does again. A global, as
+/// [`crate::main`]'s `init` loads it with the other things rho-ui remembers.
 pub(crate) struct SyncSnapshots {
     db: StateDb,
     kept: BTreeMap<Computer, Snapshot>,
