@@ -778,7 +778,7 @@ impl SettingsSync {
             };
             self.outcome = Some(Outcome {
                 kind,
-                target: target.clone(),
+                target,
                 ran,
                 owns,
             });
