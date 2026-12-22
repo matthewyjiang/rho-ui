@@ -159,6 +159,10 @@ pub(crate) enum SessionEvent {
     /// The saved session changed (a prompt was accepted or a turn ended);
     /// reload the session list.
     Saved,
+    /// The view follows the session again and is caught up with it, after
+    /// it may have missed some, such as a turn's end, which [`Self::Saved`]
+    /// then never told.
+    CaughtUp,
     /// Open the session of a subagent this one started, nested under it.
     OpenSubagent {
         session: SessionId,
@@ -319,6 +323,17 @@ struct Listed {
     back: Option<Back>,
 }
 
+/// How well a view has kept up with its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pace {
+    CaughtUp,
+    /// The app let the session go, off screen, and hasn't followed it again.
+    LetGo,
+    /// It follows the session again after it may have missed some, and
+    /// hasn't caught up yet; see [`SessionEvent::CaughtUp`].
+    Behind,
+}
+
 pub(crate) struct SessionView {
     daemon: Daemon,
     session: Session,
@@ -383,6 +398,7 @@ pub(crate) struct SessionView {
     /// connection ended goes again at once if one answered since it went,
     /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
+    pace: Pace,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -561,6 +577,7 @@ impl SessionView {
             opening: None,
             link: Link::Following,
             attachments: 0,
+            pace: Pace::CaughtUp,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1480,12 +1497,18 @@ impl SessionView {
     ) -> Option<Follow> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
+        // The panel reads as the session shows again, unless it can't yet.
+        let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
+        let shown_again = let_go && self.link == Link::Following;
         self.link = Link::Following;
         cx.notify();
         if !self.follows_again() {
             return None;
         }
         self.unloaded = false;
+        if !shown_again {
+            self.pace = Pace::Behind;
+        }
         self.follow_asked();
         self.reported = None;
         self.command_refresh.reattached();
@@ -1767,6 +1790,14 @@ impl SessionView {
         }
     }
 
+    /// Says that the view has caught up, if it was behind.
+    fn keep_pace(&mut self, cx: &mut Context<'_, Self>) {
+        if self.pace == Pace::Behind {
+            self.pace = Pace::CaughtUp;
+            cx.emit(SessionEvent::CaughtUp);
+        }
+    }
+
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1845,6 +1876,7 @@ impl SessionView {
             }
             None => {}
         }
+        self.keep_pace(cx);
         if let Some(mcp) = &self.mcp {
             let refused = self.unavailable(Capability::McpReload);
             mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));

@@ -4,31 +4,37 @@
 //! (`rho/git/diff`), drawn with Kit's diff view.
 //! It reads them when it opens, when its session comes back on screen or
 //! its turn ends ([`super::RightPanel`] says when), and on Refresh, and
-//! parses them off the UI thread.
+//! parses them off the UI thread. New changes show with the line at the top
+//! of the view still there ([`Spot`]), and a read that fails leaves the
+//! last ones up, under why.
 //! A patch over [`PATCH_LIMIT`] shows the whole files that fit, and says
 //! where it stopped.
 
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
-    diff::{Diff, DiffFile, DiffFileStatus, DiffState},
+    diff::{Diff, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
     h_flex,
     spinner::Spinner,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, StyledExt as _,
+    v_flex, ActiveTheme as _, ElementExt as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, AppContext as _, BackgroundExecutor, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window,
+    div, AnyElement, App, AppContext as _, BackgroundExecutor, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use rho_ui_core::{Host, Patch};
 
-use super::{message, message_with_action, RefreshAt};
+use super::{
+    failed_read,
+    follow::{follow, Followed},
+    message, message_with_action, RefreshAt,
+};
 use crate::design::{space, IconLine};
 use crate::{design::OnIconLine as _, folders::NoHost, machines::Place, workspaces::Workspaces};
 
@@ -53,11 +59,16 @@ enum Status {
     Loading,
     /// The session's folder isn't in a git repository.
     NotGit,
-    /// The last read failed, and why.
+    /// The last read failed with no changes to show, and why.
     Failed(SharedString),
-    /// The changes in [`DiffSurface::state`], which may be none.
-    Ready,
+    /// The changes in [`DiffSurface::state`], which may be none; and if the
+    /// last read failed since, why, which shows over them.
+    Ready { failed: Option<SharedString> },
 }
+
+/// The file whose header is drawn highest in the view, and where: the one
+/// the view starts in, as Kit pins its header there once it scrolls past.
+type TopHeader = Rc<RefCell<Option<(Pixels, SharedString)>>>;
 
 /// The Diff surface of [`super::RightPanel`], for one session.
 pub(super) struct DiffSurface {
@@ -65,12 +76,19 @@ pub(super) struct DiffSurface {
     /// The session's folder.
     place: Place,
     state: Entity<DiffState>,
+    top_header: TopHeader,
+    /// The files of [`Self::patch`] until the next render puts them in
+    /// [`Self::state`]. Where the reader is comes from how that was last
+    /// drawn, which may be several reads ago behind another tab.
+    unshown: Option<Vec<DiffFile>>,
     status: Status,
-    /// The patch on screen, so a read that finds the same changes leaves
+    /// The last patch read, so a read that finds the same changes leaves
     /// the view, and its scroll position, alone.
     patch: Patch,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
+    /// Whether that read hasn't landed yet.
+    reading: bool,
 }
 
 impl DiffSurface {
@@ -83,9 +101,12 @@ impl DiffSurface {
             workspaces,
             place,
             state: cx.new(|cx| DiffState::new([], cx)),
+            top_header: TopHeader::default(),
+            unshown: None,
             status: Status::Loading,
             patch: Patch::default(),
             load: Task::ready(()),
+            reading: false,
         };
         this.reload(cx);
         this
@@ -102,28 +123,98 @@ impl DiffSurface {
             let read = read(host, cwd, executor).await;
             let _ = this.update(cx, |this, cx| this.loaded(read, cx));
         });
+        self.reading = true;
+        cx.notify();
     }
 
     fn loaded(&mut self, read: Result<Changes, String>, cx: &mut Context<'_, Self>) {
+        self.reading = false;
         self.status = match read {
             Ok(Changes::NotGit) => Status::NotGit,
-            Ok(Changes::Patch(patch, _)) if patch == self.patch => Status::Ready,
             Ok(Changes::Patch(patch, files)) => {
-                self.state
-                    .update(cx, |state, cx| state.set_files(files, cx));
-                self.patch = patch;
-                Status::Ready
+                if patch != self.patch {
+                    self.unshown = Some(files);
+                    self.patch = patch;
+                }
+                Status::Ready { failed: None }
             }
-            Err(why) => Status::Failed(why.into()),
+            Err(why) => match self.status {
+                Status::Ready { .. } => Status::Ready {
+                    failed: Some(why.into()),
+                },
+                Status::Loading | Status::NotGit | Status::Failed(_) => Status::Failed(why.into()),
+            },
         };
         cx.notify();
+    }
+
+    /// Shows `files` in place of the last ones, from the same place, with
+    /// the same files folded and the same lines selected.
+    ///
+    /// They go in a state of their own: one that has been drawn can only
+    /// scroll a line to under the pinned header, which would move the view
+    /// by the header's height each time, while a new one puts it at the top.
+    fn show(&mut self, files: Vec<DiffFile>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let old = self.state.read(cx);
+        let folded: Vec<SharedString> = old
+            .files()
+            .iter()
+            .map(|file| file.path().clone())
+            .filter(|path| old.is_file_collapsed(path))
+            .collect();
+        let selected = old
+            .selected_lines()
+            .and_then(|range| follow_range(&range, old.files(), &files));
+        let spot = Spot::of(old, self.top_header.borrow().as_ref().map(|(_, path)| path))
+            .and_then(|spot| spot.follow(old.files(), &files));
+        let focused = old.focus_handle(cx).is_focused(window);
+        self.state = cx.new(|cx| {
+            let mut state = DiffState::new(files, cx);
+            state.set_files_collapsed(folded, true, cx);
+            state.set_selected_lines(selected, cx);
+            match spot {
+                Some(Spot::Line(line)) => state.scroll_to_line(line, cx),
+                Some(Spot::File(path)) => state.scroll_to_file(&path, cx),
+                // Folding scrolls to the first line of code.
+                None => {
+                    if let Some(path) = state.files().first().map(|file| file.path().clone()) {
+                        state.scroll_to_file(&path, cx);
+                    }
+                }
+            }
+            state
+        });
+        if focused {
+            window.focus(&self.state.focus_handle(cx), cx);
+        }
     }
 
     /// The files changed, for UI tests.
     #[cfg(test)]
     pub(super) fn paths(&self, cx: &gpui_kit::App) -> Vec<String> {
-        let files = self.state.read(cx).files();
+        let shown = self.state.read(cx).files();
+        let files = self.unshown.as_deref().unwrap_or(shown);
         files.iter().map(|file| file.path().to_string()).collect()
+    }
+
+    /// The text at the top of the view: a line, or a file's path; and the
+    /// files folded, for UI tests.
+    #[cfg(test)]
+    pub(super) fn place(&self, cx: &gpui_kit::App) -> (Option<String>, Vec<String>) {
+        let state = self.state.read(cx);
+        let header = self.top_header.borrow();
+        let top = match Spot::of(state, header.as_ref().map(|(_, path)| path)) {
+            Some(Spot::File(path)) => Some(path.to_string()),
+            Some(Spot::Line(line)) => state
+                .files()
+                .iter()
+                .flat_map(DiffFile::source_lines)
+                .find_map(|(at, text)| (at == line).then(|| text.to_string())),
+            None => None,
+        };
+        let mut folded = self.paths(cx);
+        folded.retain(|path| state.is_file_collapsed(path));
+        (top, folded)
     }
 
     /// "3 files changed, +12 −4", and Refresh.
@@ -165,13 +256,162 @@ impl DiffSurface {
                     .child(count),
             )
             .child(line_counts(added, deleted, cx).on_icon_line(line))
-            .child(refresh_button(RefreshAt::Toolbar, cx))
+            .child(self.refresh_button(RefreshAt::Toolbar, cx))
+    }
+
+    fn refresh_button(&self, at: RefreshAt, cx: &Context<'_, Self>) -> Button {
+        super::refresh_button("diff-refresh", at)
+            .loading(self.reading)
+            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+    }
+
+    /// The changes, or that there are none.
+    fn render_changes(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        if self.state.read(cx).files().is_empty() {
+            let text = if self.patch.truncated {
+                format!(
+                    "The changes are over {} MiB, too large to show here.",
+                    PATCH_LIMIT >> 20
+                )
+            } else {
+                "No uncommitted changes.".to_owned()
+            };
+            return message_with_action(
+                text,
+                None,
+                Some(
+                    self.refresh_button(RefreshAt::Message, cx)
+                        .into_any_element(),
+                ),
+            );
+        }
+        let (forget, headers) = (Rc::clone(&self.top_header), Rc::clone(&self.top_header));
+        v_flex()
+            .size_full()
+            .child(self.render_summary(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // Runs before the headers inside are placed.
+                    .on_prepaint(move |_, _, _| *forget.borrow_mut() = None)
+                    .child(
+                        Diff::new(&self.state)
+                            .soft_wrap(true)
+                            .render_header(move |file, _, cx| file_header(file, &headers, cx))
+                            .size_full(),
+                    ),
+            )
+            .into_any_element()
     }
 }
 
-fn refresh_button(at: RefreshAt, cx: &Context<'_, DiffSurface>) -> Button {
-    super::refresh_button("diff-refresh", at)
-        .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+/// Where the reader is in the changes.
+#[derive(Debug, PartialEq, Eq)]
+enum Spot {
+    /// At a file's header.
+    File(SharedString),
+    /// At a line of a file.
+    Line(DiffLinePosition),
+}
+
+impl Spot {
+    /// What `state` draws at the top of the view, which starts in the file
+    /// at `header`. `None` at the very top, and before it was drawn.
+    fn of(state: &DiffState, header: Option<&SharedString>) -> Option<Self> {
+        let path = header?;
+        let ix = state.files().iter().position(|file| file.path() == path)?;
+        let lines: Vec<DiffLinePosition> = state.files()[ix]
+            .source_lines()
+            .map(|(line, _)| line)
+            .collect();
+        // Either is a line further up when the view shows none of its side,
+        // and one of another file isn't at the top of this one.
+        let top = |side| {
+            let line = state.top_visible_line(side)?;
+            lines.iter().position(|at| *at == line)
+        };
+        let top = match (top(DiffSide::Original), top(DiffSide::Modified)) {
+            // A removed line above the view, whose top is among added ones.
+            (Some(removed), Some(line))
+                if removed < line && lines[line - 1].side() == DiffSide::Modified =>
+            {
+                Some(line)
+            }
+            (Some(removed), _) => Some(removed),
+            (None, line) => line,
+        };
+        match top.unwrap_or(0) {
+            0 => (ix > 0).then(|| Self::File(path.clone())),
+            line => Some(Self::Line(lines[line].clone())),
+        }
+    }
+
+    /// This place of `old` in `new`, or the nearest one left.
+    fn follow(self, old: &[DiffFile], new: &[DiffFile]) -> Option<Self> {
+        let path = match &self {
+            Self::File(path) => path,
+            Self::Line(line) => line.path(),
+        };
+        let has = |path: &SharedString| new.iter().any(|file| file.path() == path);
+        if !has(path) {
+            let ix = old.iter().position(|file| file.path() == path)?;
+            let (before, after) = old.split_at(ix);
+            let left = after.iter().chain(before.iter().rev());
+            let left = left.map(DiffFile::path).find(|path| has(path));
+            return left.cloned().map(Self::File);
+        }
+        match self {
+            Self::File(_) => Some(self),
+            Self::Line(line) => {
+                let path = line.path().clone();
+                let went = follow_line(&line, old, new);
+                Some(went.map_or(Self::File(path), |(line, _)| Self::Line(line)))
+            }
+        }
+    }
+}
+
+/// Where `line`, of a file in `old`, is in `new`.
+fn follow_line(
+    line: &DiffLinePosition,
+    old: &[DiffFile],
+    new: &[DiffFile],
+) -> Option<(DiffLinePosition, Followed)> {
+    let lines = |files: &'_ [DiffFile]| -> Option<Vec<(DiffLinePosition, SharedString)>> {
+        let file = files.iter().find(|file| file.path() == line.path())?;
+        let lines = file.source_lines();
+        Some(lines.map(|(at, text)| (at, text.clone())).collect())
+    };
+    let (old, new) = (lines(old)?, lines(new)?);
+    let at = old.iter().position(|(at, _)| at == line)?;
+    let went = follow(&texts(&old), &texts(&new), at)?;
+    Some((new[went.at()].0.clone(), went))
+}
+
+/// What tells one line of a file's changes from another, wherever it is.
+fn texts(lines: &[(DiffLinePosition, SharedString)]) -> Vec<(DiffSide, &str)> {
+    lines
+        .iter()
+        .map(|(at, text)| (at.side(), text.as_str()))
+        .collect()
+}
+
+/// The lines `range` selects in `old`, in `new`, if both ends are there.
+fn follow_range(
+    range: &DiffLineRange,
+    old: &[DiffFile],
+    new: &[DiffFile],
+) -> Option<DiffLineRange> {
+    let end = |side, line| {
+        let line = DiffLinePosition::new(range.path().clone(), side, line);
+        let (line, went) = follow_line(&line, old, new)?;
+        went.same().map(|_| line)
+    };
+    let start = end(range.side(), range.start())?;
+    let end = end(range.end_side(), range.end())?;
+    let range = DiffLineRange::new(range.path().clone(), start.side(), start.line(), end.line());
+    Some(range.with_end_side(end.side()))
 }
 
 /// Use the same order, spacing and colours for the patch and each file.
@@ -188,8 +428,9 @@ fn line_counts(added: usize, deleted: usize, cx: &App) -> impl gpui_kit::Styled 
 
 /// A file's header: its path (old → new for a rename), lines added in
 /// green and removed in red, as the summary above shows them, and how the
-/// file changed when it was added, deleted or renamed.
-fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElement {
+/// file changed when it was added, deleted or renamed. It notes in `top`
+/// if it is drawn above the others.
+fn file_header(file: &DiffFile, top: &TopHeader, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let name: SharedString = match (file.original_path(), file.modified_path()) {
         (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
@@ -205,7 +446,14 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
     };
     let counted = file.additions() + file.deletions() > 0;
     let whole = name.clone();
+    let (top, path) = (Rc::clone(top), file.path().clone());
     h_flex()
+        .on_prepaint(move |bounds, _, _| {
+            let mut top = top.borrow_mut();
+            if top.as_ref().is_none_or(|(y, _)| bounds.top() < *y) {
+                *top = Some((bounds.top(), path));
+            }
+        })
         .w_full()
         .min_w_0()
         .gap(space::SIBLING)
@@ -235,6 +483,11 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
 
 impl Render for DiffSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if matches!(self.status, Status::Ready { .. }) {
+            if let Some(files) = self.unshown.take() {
+                self.show(files, window, cx);
+            }
+        }
         match &self.status {
             Status::Loading => message(
                 "Reading the changes…",
@@ -244,32 +497,24 @@ impl Render for DiffSurface {
             Status::Failed(why) => message_with_action(
                 why.clone(),
                 None,
-                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+                Some(
+                    self.refresh_button(RefreshAt::Message, cx)
+                        .into_any_element(),
+                ),
             ),
-            Status::Ready if self.state.read(cx).files().is_empty() => {
-                let text = if self.patch.truncated {
-                    format!(
-                        "The changes are over {} MiB, too large to show here.",
-                        PATCH_LIMIT >> 20
-                    )
-                } else {
-                    "No uncommitted changes.".to_owned()
-                };
-                message_with_action(
-                    text,
-                    None,
-                    Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
-                )
-            }
-            Status::Ready => v_flex()
+            Status::Ready { failed } => v_flex()
                 .size_full()
-                .child(self.render_summary(window, cx))
+                .children(failed.as_ref().map(|why| {
+                    let retry = cx.listener(|this, _, _, cx| this.reload(cx));
+                    failed_read("diff", why.clone(), |button| {
+                        button.loading(self.reading).on_click(retry)
+                    })
+                }))
                 .child(
-                    Diff::new(&self.state)
-                        .soft_wrap(true)
-                        .render_header(file_header)
+                    div()
                         .flex_1()
-                        .min_h_0(),
+                        .min_h_0()
+                        .child(self.render_changes(window, cx)),
                 )
                 .into_any_element(),
         }

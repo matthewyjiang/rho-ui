@@ -100,6 +100,7 @@ mod handoff_confirm;
 mod header_menu;
 mod history;
 mod join;
+mod keep_place;
 mod lead_cards;
 mod lead_draft;
 mod lead_order;
