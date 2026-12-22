@@ -13,7 +13,6 @@ use gpui_kit::component::{
     separator::Separator,
     slider::Slider as KitSlider,
     tab::{Tab, TabBar},
-    text::TextView,
     time_field::TimeField,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
@@ -81,16 +80,17 @@ impl SurfacePanel {
     }
 
     fn render_text(&self, text: &Text, panel: &Handle, cx: &App) -> AnyElement {
-        let view = TextView::markdown(self.id(Part::Control(&text.target)), text.text.clone())
-            .on_link_click({
-                let panel = panel.clone();
-                move |url, event, _, cx| {
-                    if web_link::opens(event) {
-                        emit(&panel, SurfaceEvent::Link(url.to_string()), cx);
+        let view =
+            crate::decoded::markdown(self.id(Part::Control(&text.target)), text.text.clone())
+                .on_link_click({
+                    let panel = panel.clone();
+                    move |url, event, _, cx| {
+                        if web_link::opens(event) {
+                            emit(&panel, SurfaceEvent::Link(url.to_string()), cx);
+                        }
                     }
-                }
-            })
-            .selectable(true);
+                })
+                .selectable(true);
         match text.style {
             TextStyle::Body => view.into_any_element(),
             TextStyle::Caption => div()

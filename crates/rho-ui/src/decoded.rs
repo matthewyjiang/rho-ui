@@ -10,17 +10,26 @@
 //!
 //! [`near`] keeps a picture the user hasn't scrolled to from being decoded
 //! at all.
+//!
+//! [`text_view`] shows a Markdown text whose `data:` images draw this way
+//! too.
 
 use std::{collections::HashMap, future::Future, sync::Arc};
 
+use base64::Engine as _;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{
-    canvas, AnyElement, App, Asset, AssetLogger, Bounds, Context, Entity, Global, Image,
-    ImageCacheError, ImageFormat, ImageSource, IntoElement, Pixels, RenderImage, Subscription,
-    Window,
+    canvas, AnyElement, App, Asset, AssetLogger, Bounds, Context, ElementId, Entity, Global, Image,
+    ImageCacheError, ImageFormat, ImageSource, IntoElement, Pixels, RenderImage, SharedString,
+    SharedUri, Subscription, SvgRenderer, Window,
 };
 use image::ImageDecoder as _;
+use resvg::usvg::roxmltree;
 
-use crate::pictures::MAX_SIDE;
+use crate::{
+    attachments::Preview,
+    pictures::{percent_decoded, MAX_SIDE},
+};
 
 /// The most bytes pictures may take decoded before those off screen go: five
 /// photos of 4000 by 3000, at 48 MB each, or a dozen screenshots of a
@@ -129,8 +138,7 @@ fn trim(cx: &mut App) {
 }
 
 /// Decodes an image as GPUI does, off the UI thread where there is another,
-/// but a GIF by [`gif_frames`], which knows where a damaged one ends. Kit
-/// draws `data:` images in Markdown by itself.
+/// but a GIF by [`gif_frames`], which knows where a damaged one ends.
 enum Decoder {}
 
 impl Asset for Decoder {
@@ -143,26 +151,40 @@ impl Asset for Decoder {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let svg = cx.svg_renderer();
         async move {
-            if image.format() != ImageFormat::Gif {
-                return Ok(image.to_image_data(svg)?);
-            }
-            let mut frames: Vec<image::Frame> = gif_frames(image.bytes()).collect();
-            if frames.is_empty() {
-                return Err(ImageCacheError::Asset("no frame of the GIF decodes".into()));
-            }
-            // GPUI draws BGRA.
-            for pixel in (frames.iter_mut()).flat_map(|frame| frame.buffer_mut().pixels_mut()) {
-                pixel.0.swap(0, 2);
-            }
-            Ok(Arc::new(RenderImage::new(frames)))
+            attempt(|| decode(&image, svg))
+                .unwrap_or_else(|| Err(ImageCacheError::Asset("its data doesn't decode".into())))
         }
     }
+}
+
+fn decode(image: &Image, svg: SvgRenderer) -> Result<Arc<RenderImage>, ImageCacheError> {
+    if image.format() == ImageFormat::Svg && !stands_alone(image.bytes()) {
+        return Err(not_drawn());
+    }
+    if image.format() != ImageFormat::Gif {
+        return Ok(image.to_image_data(svg)?);
+    }
+    let mut frames: Vec<image::Frame> = gif_frames(image.bytes()).collect();
+    if frames.is_empty() {
+        return Err(ImageCacheError::Asset("no frame of the GIF decodes".into()));
+    }
+    // GPUI draws BGRA.
+    for pixel in (frames.iter_mut()).flat_map(|frame| frame.buffer_mut().pixels_mut()) {
+        pixel.0.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new(frames)))
+}
+
+/// What `decode` gives, or `None` if it panics.
+pub(crate) fn attempt<T>(decode: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).ok()
 }
 
 /// Whether anything of the image `bytes` shows: not of a GIF none of whose
 /// frames decode. Other formats aren't tried.
 pub(crate) fn draws(bytes: &[u8]) -> bool {
-    !bytes.starts_with(b"GIF8") || gif_frames(bytes).next().is_some()
+    !bytes.starts_with(b"GIF8")
+        || attempt(|| gif_frames(bytes).next().is_some()).unwrap_or_default()
 }
 
 /// The frames of the GIF `bytes`, decoded one at a time. Skips one that
@@ -189,6 +211,102 @@ pub(crate) fn gif_frames(bytes: &[u8]) -> impl Iterator<Item = image::Frame> + '
 pub(crate) fn source(image: &Arc<Image>) -> ImageSource {
     let image = Arc::clone(image);
     ImageSource::from(move |window: &mut Window, cx: &mut App| show(&image, window, cx))
+}
+
+/// Kit's view of the Markdown text `state` holds. Every text goes through
+/// here, as Kit would decode the `data:` images in one by itself.
+pub(crate) fn text_view(state: &Entity<TextViewState>) -> TextView {
+    #[expect(clippy::disallowed_methods, reason = "it draws them from in_text")]
+    TextView::new(state).image_source(in_text)
+}
+
+/// [`text_view`] of the Markdown `text`, whose view Kit keeps as `id`.
+pub(crate) fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>) -> TextView {
+    #[expect(clippy::disallowed_methods, reason = "it draws them from in_text")]
+    TextView::markdown(id, text).image_source(in_text)
+}
+
+/// An image that a text holds in the `data:` URL `url`: `None` if this app
+/// doesn't draw it.
+struct InText {
+    /// Kept, so that no other URL is at its address meanwhile.
+    _url: SharedUri,
+    image: Option<Arc<Image>>,
+}
+
+/// The image at `url` in a text, for Kit to draw. One that `url` doesn't
+/// hold itself fails, as GPUI has no way to fetch it here: a text's plugin
+/// draws those ([`crate::pictures`]).
+fn in_text(url: &SharedUri) -> ImageSource {
+    let url = url.clone();
+    ImageSource::from(move |window: &mut Window, cx: &mut App| {
+        // Not by its content, which may be megabytes, on every frame.
+        let key = ("image-in-text", url.as_ptr().addr());
+        let held = window.use_keyed_state(key, cx, |_, _| InText {
+            image: rho_ui_core::Image::from_data_url(&url)
+                .and_then(|image| Some(Preview::of_image(&image)?.image()?.image()))
+                .or_else(|| svg_in(&url)),
+            _url: url.clone(),
+        });
+        match held.read(cx).image.clone() {
+            Some(image) => show(&image, window, cx),
+            None => Some(Err(not_drawn())),
+        }
+    })
+}
+
+/// The SVG that a `data:` URL holds, in base64 or percent-encoded.
+fn svg_in(url: &str) -> Option<Arc<Image>> {
+    let (header, data) = url.strip_prefix("data:image/svg+xml")?.split_once(',')?;
+    let svg = if header.ends_with(";base64") {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?
+    } else {
+        percent_decoded(data)?.into_bytes()
+    };
+    Some(Arc::new(Image::from_bytes(ImageFormat::Svg, svg)))
+}
+
+/// Whether GPUI can be left to draw `svg`, as it reads any file an image in
+/// one names: each must be a PNG, JPEG or GIF that `svg` holds itself. Looks
+/// at the elements, as which of them GPUI draws depends on its fonts.
+fn stands_alone(svg: &[u8]) -> bool {
+    let Ok(svg) = std::str::from_utf8(svg) else {
+        return false;
+    };
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let draws = |url: &str| {
+        let Some((header, data)) = url.split_once(',') else {
+            return false;
+        };
+        // Its base64 may be broken into lines.
+        let data: String = data.split_ascii_whitespace().collect();
+        rho_ui_core::Image::from_data_url(&format!("{header},{data}")).is_some_and(|image| {
+            image.format() != rho_ui_core::ImageFormat::Webp
+                && Preview::of_image(&image).is_some_and(|preview| preview.image().is_some())
+        })
+    };
+    roxmltree::Document::parse_with_options(svg, options).is_ok_and(|document| {
+        document
+            .descendants()
+            .filter(|node| matches!(node.tag_name().name(), "image" | "feImage"))
+            .flat_map(|node| node.attributes())
+            .filter(|attribute| attribute.name() == "href")
+            .all(|attribute| draws(attribute.value()))
+    })
+}
+
+/// No image in a text, whatever its URL: Kit shows its alt text instead.
+pub(crate) fn none_in_text(_: &SharedUri) -> ImageSource {
+    ImageSource::from(|_: &mut Window, _: &mut App| Some(Err(not_drawn())))
+}
+
+fn not_drawn() -> ImageCacheError {
+    ImageCacheError::Asset("not an image to draw".into())
 }
 
 /// Counts `image` as drawn by the element being laid out or painted, and
@@ -295,6 +413,56 @@ mod tests {
         );
     }
 
+    /// An SVG is drawn with the PNGs it holds, and not at all with a WebP, a
+    /// file or an SVG in it: in a mask, by an entity, or whatever type its
+    /// URL says.
+    #[test]
+    fn an_svg_is_drawn_with_no_more_than_it_holds() {
+        use base64::Engine as _;
+        let encoded = |format: image::ImageFormat| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            let image = image::RgbaImage::new(4, 4);
+            image.write_to(&mut bytes, format).unwrap();
+            base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+        };
+        let png = format!("data:image/png;base64,{}", encoded(image::ImageFormat::Png));
+        let webp = encoded(image::ImageFormat::WebP);
+        let [webp, mislabelled] =
+            ["webp", "png"].map(|kind| format!("data:image/{kind};base64,{webp}"));
+        let svg = |inside: &str| {
+            format!("<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'>{inside}</svg>")
+        };
+        let image = |url: &str| svg(&format!("<image href='{url}'/>"));
+        for (svg, drawn) in [
+            (svg("<rect width='4' height='4'/>"), true),
+            (image(&png), true),
+            (image(&png.replace(',', ",\n")), true),
+            (image(&webp), false),
+            (image(&mislabelled), false),
+            (image("a.png"), false),
+            (image("data:image/svg+xml,%3Csvg/%3E"), false),
+            (
+                svg(&format!(
+                    "<mask id='m'><image href='{webp}'/></mask><text mask='url(#m)'>x</text>"
+                )),
+                false,
+            ),
+            (
+                svg(&format!("<filter><feImage href='{webp}'/></filter>")),
+                false,
+            ),
+            (
+                format!(
+                    "<!DOCTYPE svg [<!ENTITY i \"<image href='{webp}'/>\">]>{}",
+                    svg("&i;")
+                ),
+                false,
+            ),
+        ] {
+            assert_eq!(stands_alone(svg.as_bytes()), drawn, "{svg}");
+        }
+    }
+
     /// Past the budget, the picture that left the screen first goes, not
     /// the first one shown, and none on screen.
     #[test]
@@ -341,6 +509,12 @@ pub(crate) mod test {
     pub(crate) fn taken(cx: &mut App) -> u64 {
         let pictures = cx.default_global::<Decoded>().pictures.values();
         pictures.filter_map(|picture| picture.bytes).sum()
+    }
+
+    /// Whether a picture of these `bytes` is drawn, or was.
+    pub(crate) fn holds(bytes: &[u8], cx: &mut App) -> bool {
+        let mut pictures = cx.default_global::<Decoded>().pictures.values();
+        pictures.any(|picture| picture.image.bytes() == bytes)
     }
 
     /// One of the pictures counted.

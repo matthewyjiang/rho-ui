@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use js_sys::{Function, Reflect};
+use js_sys::{Function, Object, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{narrow, Drawing, Lane, KEPT, PELE};
@@ -71,7 +71,12 @@ pub(crate) fn draw(source: &str) -> Option<Arc<Drawing>> {
         return drawing;
     }
     let drawing = render().and_then(|render| {
-        let drawn = render.call1(&JsValue::NULL, &source.into()).ok()?;
+        // Without its nodes' images, as off the browser.
+        let options = Object::new();
+        Reflect::set(&options, &"images".into(), &false.into()).ok()?;
+        let drawn = render
+            .call2(&JsValue::NULL, &source.into(), &options)
+            .ok()?;
         let get = |key: &str| Reflect::get(&drawn, &key.into()).ok();
         let size = |key| get(key)?.as_f64().map(narrow);
         Some(Arc::new(Drawing {

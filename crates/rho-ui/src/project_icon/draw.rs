@@ -7,7 +7,10 @@ use std::{
     future::Future,
     hash::{Hash, Hasher},
     io::Cursor,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex, PoisonError,
+    },
 };
 
 use gpui_kit::{swap_rgba_pa_to_bgra, App, Asset, RenderImage, SharedString};
@@ -221,7 +224,11 @@ fn draw_svg(bytes: &[u8], side: u32, scheme: Option<Scheme>) -> Result<RgbaImage
         None => svg.to_owned(),
     };
     let _one = ONE_SVG.lock().unwrap_or_else(PoisonError::into_inner);
-    let tree = usvg::Tree::from_str(&svg, &svg_options()).map_err(|_| Decode::Broken)?;
+    let webp = Arc::default();
+    let tree = usvg::Tree::from_str(&svg, &svg_options(&webp)).map_err(|_| Decode::Broken)?;
+    if webp.load(Ordering::Relaxed) {
+        return Err(Decode::Broken);
+    }
     // resvg decodes each image as it draws it, at full size, however small
     // it is drawn and however many times a `<use>` repeats it.
     let pixels = embedded_pixels(tree.root()).ok_or(Decode::Broken)?;
@@ -260,31 +267,35 @@ fn draw_svg(bytes: &[u8], side: u32, scheme: Option<Scheme>) -> Result<RgbaImage
 }
 
 /// How an icon's SVG is parsed: with this machine's fonts, and only the
-/// images it holds in `data:` URLs.
-fn svg_options() -> usvg::Options<'static> {
+/// images it holds in `data:` URLs. `webp` becomes true if one is a WebP,
+/// which is left out.
+fn svg_options(webp: &Arc<AtomicBool>) -> usvg::Options<'static> {
+    let webp = Arc::clone(webp);
     usvg::Options {
         fontdb: FONTS.clone(),
         image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, data, _| embedded_raster(data)),
+            resolve_data: Box::new(move |_, data, _| embedded_raster(data, &webp)),
             resolve_string: Box::new(|_, _| None),
         },
         ..usvg::Options::default()
     }
 }
 
-/// The image a `data:` URL in an SVG holds, if a PNG, JPEG, GIF or WebP
-/// whatever its MIME type says: never an SVG, whose parse would get a
-/// million elements of its own.
+/// The image a `data:` URL in an SVG holds, if a PNG, JPEG or GIF whatever
+/// its MIME type says: never an SVG, whose parse would get a million
+/// elements of its own.
 #[expect(clippy::rc_buffer, reason = "usvg's ImageKind holds one")]
-fn embedded_raster(data: Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
-    let format = image::guess_format(&data).ok()?;
-    Some(match format {
-        ImageFormat::Png => usvg::ImageKind::PNG(data),
-        ImageFormat::Jpeg => usvg::ImageKind::JPEG(data),
-        ImageFormat::Gif => usvg::ImageKind::GIF(data),
-        ImageFormat::WebP => usvg::ImageKind::WEBP(data),
-        _ => return None,
-    })
+fn embedded_raster(data: Arc<Vec<u8>>, webp: &AtomicBool) -> Option<usvg::ImageKind> {
+    match image::guess_format(&data).ok()? {
+        ImageFormat::Png => Some(usvg::ImageKind::PNG(data)),
+        ImageFormat::Jpeg => Some(usvg::ImageKind::JPEG(data)),
+        ImageFormat::Gif => Some(usvg::ImageKind::GIF(data)),
+        ImageFormat::WebP => {
+            webp.store(true, Ordering::Relaxed);
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The pixels of every image `group` draws, each `<use>` of one counted
@@ -296,9 +307,8 @@ fn embedded_pixels(group: &usvg::Group) -> Option<u64> {
             let data = match image.kind() {
                 usvg::ImageKind::PNG(data)
                 | usvg::ImageKind::JPEG(data)
-                | usvg::ImageKind::GIF(data)
-                | usvg::ImageKind::WEBP(data) => data,
-                usvg::ImageKind::SVG(_) => return None,
+                | usvg::ImageKind::GIF(data) => data,
+                usvg::ImageKind::WEBP(_) | usvg::ImageKind::SVG(_) => return None,
             };
             let (width, height) = ImageReader::new(Cursor::new(&data[..]))
                 .with_guessed_format()
@@ -483,8 +493,36 @@ mod tests {
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4"><image id="png" width="4" height="4" xlink:href="{png}"/><use xlink:href="#png"/><use xlink:href="#png"/><image width="4" height="4" xlink:href="data:image/svg+xml,{nested}"/></svg>"##
         );
-        let tree = usvg::Tree::from_str(&svg, &svg_options()).unwrap();
+        let tree = usvg::Tree::from_str(&svg, &svg_options(&Arc::default())).unwrap();
         assert_eq!(embedded_pixels(tree.root()), Some(3 * 16 * 8));
+    }
+
+    /// An SVG with a WebP in it isn't drawn, whatever type its URL says and
+    /// wherever in the SVG it is; one with a PNG there is.
+    #[test]
+    fn an_svg_with_a_webp_is_not_drawn() {
+        for (format, drawn) in [(ImageFormat::Png, true), (ImageFormat::WebP, false)] {
+            let mut image = Vec::new();
+            RgbaImage::new(4, 4)
+                .write_to(&mut Cursor::new(&mut image), format)
+                .unwrap();
+            let href = png_url(&image);
+            let image = format!(r#"<image width="4" height="4" href="{href}"/>"#);
+            for held in [
+                image.clone(),
+                format!(
+                    r#"<pattern id="p" width="1" height="1">{image}</pattern><path fill="url(#p)" d="M0 0h4v4z"/>"#
+                ),
+                format!(
+                    r#"<filter id="f"><feImage href="{href}"/></filter><path filter="url(#f)" d="M0 0h4v4z"/>"#
+                ),
+            ] {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">{held}</svg>"#
+                );
+                assert_eq!(draw_svg(svg.as_bytes(), 8, None).is_ok(), drawn, "{svg}");
+            }
+        }
     }
 
     /// An ICO draws its image closest to the badge's size, the larger of

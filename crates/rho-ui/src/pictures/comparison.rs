@@ -73,7 +73,7 @@ impl MarkdownPlugin for Comparison {
                         Cell::Text(label.value.clone().into())
                     }
                     [mdast::Node::Image(image)] if !rows.is_empty() => {
-                        let wanted = Wanted::markdown(image)?;
+                        let wanted = self.0.data.take(Wanted::markdown(image))?;
                         text.push_str(&wanted.name());
                         Cell::Picture {
                             start: cx.offset() + image.position.as_ref()?.start.offset,

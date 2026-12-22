@@ -175,11 +175,14 @@ impl Engine {
     }
 }
 
-/// `pele.render(source)`, as a [`Drawing`].
+/// `pele.render(source, { images: false })`, as a [`Drawing`]:
+/// without its nodes' images.
 fn render(cx: &Ctx<'_>, source: &str) -> rquickjs::Result<Drawing> {
     let pele: Object<'_> = cx.globals().get("pele")?;
     let render: Function<'_> = pele.get("render")?;
-    let drawn: Object<'_> = render.call((source,))?;
+    let options = Object::new(cx.clone())?;
+    options.set("images", false)?;
+    let drawn: Object<'_> = render.call((source, options))?;
     let size = |key| drawn.get::<_, f64>(key).map(narrow);
     Ok(Drawing {
         svg: drawn.get("svg")?,
