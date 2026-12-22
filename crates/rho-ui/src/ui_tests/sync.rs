@@ -1,5 +1,5 @@
 //! Settings → Machines → Sync settings: copying rho's settings, tables, sign-ins,
-//! MCP servers, hooks file and plugins from this machine to another, and
+//! MCP servers, hooks file, prompts and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 
 use rho_ui_core::fake_daemon::{MeshMethods, KEY_AUTH, LOGIN_AUTH, SAVED_KEY};
@@ -138,7 +138,8 @@ fn open_with_remote(local: FakeDaemon) -> (Harness, FakeDaemon) {
 }
 
 /// This machine, with settings, models, a provider profile, an API key,
-/// an MCP server, a hooks file and a plugin from a folder to copy.
+/// an MCP server, a hooks file, instructions, prompt templates and a plugin
+/// from a folder to copy.
 fn local_to_copy() -> FakeDaemon {
     let local = FakeDaemon::start(Script::default());
     local.set_api_key(KEY_AUTH, Some("laptop-key"));
@@ -152,6 +153,14 @@ fn local_to_copy() -> FakeDaemon {
     local.edit_config_table(ConfigTable::FavoriteModels, "acme/big", Some(json!(null)));
     let hooks = "[[hook]]\nevent = \"session_end\"\nprogram = \"notify-send\"\n";
     local.edit_hooks_file(Some(hooks));
+    let instructions = "Keep explanations concise.\nSay what changed, and why it had to.\n\
+                        Run the tests before you finish.\n";
+    local.edit_instructions_file(Some(instructions.as_bytes()));
+    local.edit_prompt_file(
+        "lint.md",
+        Some(b"Fix what the linter reports in $ARGUMENTS.\n"),
+    );
+    local.edit_prompt_file("compare.md", None);
     local.install_plugin(PluginInstallSource::Path {
         path: PathBuf::from("/home/me/kit"),
     });
@@ -160,7 +169,7 @@ fn local_to_copy() -> FakeDaemon {
 
 /// A sync writes the checked rows to the other machine: a setting that
 /// belongs to one machine starts unchecked, so its group's header shows as
-/// mixed, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
+/// mixed, as do instructions that would replace box's, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
 /// user's checks kept, and the next sync joins it even after a Re-read, and
 /// a revision moved with no value since doesn't stop it; an
 /// install that fails keeps Retry, and a setting that applies on restart
@@ -172,41 +181,32 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     open_sync(&mut ui);
+    // The shell belongs to one machine; the folder plugin has no checkbox;
+    // box has instructions of its own, and a template only it has.
     let rows = [
-        "sync-row-settings-behavior.permission_mode",
-        "sync-row-settings-tools.shell",
-        "sync-row-plugins-deploy",
-        "sync-row-plugins-review",
-        "sync-row-plugins-kit",
-        "sync-row-models-alias:fast",
-        "sync-row-models-favorite:acme/big",
-        "sync-row-providers-acme",
-        "sync-row-sign-ins-fake-api-key",
-        "sync-row-mcp-docs",
-        "sync-row-hooks-file",
+        ("sync-row-settings-behavior.permission_mode", Some(true)),
+        ("sync-row-settings-tools.shell", Some(false)),
+        ("sync-row-plugins-deploy", Some(true)),
+        ("sync-row-plugins-review", Some(true)),
+        ("sync-row-plugins-kit", None),
+        ("sync-row-models-alias:fast", Some(true)),
+        ("sync-row-models-favorite:acme/big", Some(true)),
+        ("sync-row-providers-acme", Some(true)),
+        ("sync-row-sign-ins-fake-api-key", Some(true)),
+        ("sync-row-mcp-docs", Some(true)),
+        ("sync-row-hooks-file", Some(true)),
+        ("sync-row-prompts-instructions", Some(false)),
+        ("sync-row-prompts-template:lint", Some(true)),
+        ("sync-row-prompts-template:compare", Some(false)),
     ];
-    let starts = rows.map(|id| checked(&mut ui, id));
-    // The shell belongs to one machine; the folder plugin has no checkbox.
-    let one = Some(true);
-    assert_eq!(
-        starts,
-        [
-            one,
-            Some(false),
-            one,
-            one,
-            None,
-            one,
-            one,
-            one,
-            one,
-            one,
-            one
-        ]
-    );
+    for (id, starts) in rows {
+        assert_eq!(checked(&mut ui, id), starts, "{id}");
+    }
     // A group checked in part shows it, and checking the rest checks all.
     assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(true));
     ui.shot("review-mixed");
+    reveal(&mut ui, "sync-row-prompts-template:compare");
+    ui.shot("review-prompts");
     click_revealed(&mut ui, "sync-row-settings-tools.shell");
     assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(false));
     assert_eq!(checked(&mut ui, "sync-group-settings"), Some(true));
@@ -247,6 +247,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     reveal(&mut ui, "sync-retry-plugins-deploy");
     assert_eq!(remote.agent_setting("tools.shell"), Some(text("zsh")));
     assert!(has_plugin(&remote, "review") && !has_plugin(&remote, "deploy"));
+    assert!(remote.prompt_files().contains_key("lint.md"));
     reveal(&mut ui, "sync-restart");
     ui.shot("synced");
 
@@ -278,6 +279,9 @@ fn a_sync_copies_to_another_machine_and_reverts() {
         Some(text("supervised")),
         "the newer change stays"
     );
+    ui.wait_until("the template it added gone", |_, _, _| {
+        !remote.prompt_files().contains_key("lint.md")
+    });
     // What the sync replaced of the secrets comes back from box's journal.
     assert_eq!(remote.api_key(KEY_AUTH).as_deref(), Some(SAVED_KEY));
     assert_eq!(remote.mcp_server("docs"), None);

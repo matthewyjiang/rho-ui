@@ -1,6 +1,7 @@
 //! Settings → Machines → Sync settings: copying rho's settings, provider profiles,
-//! model aliases and favorites, the user's hooks file and plugins from one
-//! machine to another, once, with Revert. The diff, the plan and what
+//! model aliases and favorites, the user's hooks file, global instructions,
+//! prompt templates and plugins from one machine to another, once, with
+//! Revert. The diff, the plan and what
 //! Revert puts back are [`rho_ui_core::sync`]'s; this holds
 //! which two machines are compared, which rows the user checked, and the
 //! last sync's outcome, and runs the reads and writes on the machines'
@@ -19,8 +20,8 @@ use chrono::DateTime;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use rho_ui_core::{
     sync::{
-        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, RevertReview, RowKey, Snapshot,
-        Written,
+        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, Planned, RevertReview, RowKey,
+        Snapshot, Written,
     },
     AgentSettingsChanged, Daemon, SyncId,
 };
@@ -240,13 +241,11 @@ enum Checks {
     /// After a run wrote: what still differs, left unchecked, under its
     /// outcome.
     AfterRun,
-    /// After a run stopped as stale: the user's checks of the rows still
-    /// listed, `checked` of those it `listed`, `started` checked; a new row
-    /// starts as it would, and so does one that no longer starts checked,
-    /// as when it would now send a secret somewhere else.
+    /// After a run stopped as stale: the user's checks, `checked` in the
+    /// comparison `was`, as far as they still hold
+    /// ([`Diff::still_checked`]).
     Kept {
-        listed: BTreeSet<RowKey>,
-        started: BTreeSet<RowKey>,
+        was: Diff,
         checked: BTreeSet<RowKey>,
     },
 }
@@ -575,26 +574,7 @@ impl SettingsSync {
                         let checked = match checks {
                             Checks::Fresh => diff.initially_checked(),
                             Checks::AfterRun => BTreeSet::new(),
-                            Checks::Kept {
-                                listed,
-                                started,
-                                checked,
-                            } => {
-                                let fresh = diff.initially_checked();
-                                diff.rows()
-                                    .map(|row| &row.key)
-                                    .filter(|key| {
-                                        let withdrawn =
-                                            started.contains(*key) && !fresh.contains(*key);
-                                        if listed.contains(*key) && !withdrawn {
-                                            checked.contains(*key)
-                                        } else {
-                                            fresh.contains(*key)
-                                        }
-                                    })
-                                    .cloned()
-                                    .collect()
-                            }
+                            Checks::Kept { was, checked } => diff.still_checked(&was, &checked),
                         };
                         Compare::Ready { diff, checked }
                     }
@@ -658,8 +638,8 @@ impl SettingsSync {
     }
 
     /// Writes `job` to `target` as `pass`, then reads the two again. Before
-    /// a plan writes, every row it may write is saved, in case rho-ui stops
-    /// as it writes; once it is done, the snapshot keeps only what landed.
+    /// it writes, every row it may write is saved, in case rho-ui stops as
+    /// it writes; once it is done, the snapshot keeps only what landed.
     fn run(&mut self, pass: Pass, target: MachineId, job: Job, cx: &mut Context<'_, Self>) {
         let retried = match &job {
             Job::Retry(failure) => Some(failure.item.key().clone()),
@@ -687,15 +667,14 @@ impl SettingsSync {
         };
         let kept = SyncSnapshots::get(&computer, cx);
         let sync = Snapshot::writes_under(kept.as_ref(), pass).unwrap_or_else(new_sync);
-        if let Job::Plan(plan) = &job {
-            let before = Snapshot::before(kept.clone(), pass, plan, &sync, time::now_unix());
-            SyncSnapshots::set(&computer, before, cx);
-        }
-        self.revert = None;
-        let total = match &job {
-            Job::Plan(plan) => plan.len(),
-            Job::Retry(_) => 1,
+        let items: Vec<&Planned> = match &job {
+            Job::Plan(plan) => plan.items().collect(),
+            Job::Retry(failure) => vec![&failure.item],
         };
+        let total = items.len();
+        let before = Snapshot::before(kept.clone(), pass, items, &sync, time::now_unix());
+        SyncSnapshots::set(&computer, before, cx);
+        self.revert = None;
         let label = self.label(&target, cx);
         let run = Run {
             pass,
@@ -733,8 +712,7 @@ impl SettingsSync {
     fn kept_checks(&self) -> Checks {
         match &self.compare {
             Compare::Ready { diff, checked } => Checks::Kept {
-                listed: diff.rows().map(|row| row.key.clone()).collect(),
-                started: diff.initially_checked(),
+                was: diff.clone(),
                 checked: checked.clone(),
             },
             Compare::Idle | Compare::Reading | Compare::Failed(_) => Checks::Fresh,

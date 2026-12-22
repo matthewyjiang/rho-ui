@@ -570,8 +570,9 @@ impl Diff {
 
     /// The rows to leave checked once the machines were read again, given
     /// `was`, the comparison in which the user left `checked` checked: those
-    /// still listed, and each new row that starts checked. A check to
-    /// replace or remove instructions or a prompt template holds only for
+    /// still listed, and each new row that starts checked. One that started
+    /// checked and no longer would loses its check, as when it would now
+    /// send a secret somewhere else. A check to replace or remove instructions or a prompt template holds only for
     /// what the row showed: once that changed, the user checks it again.
     pub fn still_checked(&self, was: &Self, checked: &BTreeSet<RowKey>) -> BTreeSet<RowKey> {
         self.rows()
@@ -580,8 +581,9 @@ impl Diff {
                 match was.rows().find(|old| old.key == row.key) {
                     None => starts,
                     Some(old) => {
+                        let withdrawn = !starts && old.state() == RowState::Checked;
                         let holds = row.key.kind != GroupKind::Prompts || starts || old == *row;
-                        holds && checked.contains(&row.key)
+                        holds && !withdrawn && checked.contains(&row.key)
                     }
                 }
             })
