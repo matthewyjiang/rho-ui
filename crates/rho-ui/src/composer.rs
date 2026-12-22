@@ -103,6 +103,9 @@ pub(crate) struct ComposerState {
     menu: Option<Menu>,
     /// What Escape closed the menu on; typing on opens it again.
     dismissed: Option<Typing>,
+    /// The text as last put back rather than typed. The menu stays shut
+    /// over it, as it would take Escape and Enter; typing on opens it.
+    put_back: Option<SharedString>,
     _subscription: Subscription,
     /// The label of the remote machine the message goes to, whose agent
     /// can't read a file that would go by its path here.
@@ -293,6 +296,7 @@ impl ComposerState {
             typing: None,
             menu: None,
             dismissed: None,
+            put_back: None,
             _subscription: subscription,
             remote,
             attach_refused: None,
@@ -324,29 +328,26 @@ impl ComposerState {
         }
     }
 
-    /// What at the cursor the menu can complete.
-    fn typing_at_cursor(&self, cx: &App) -> Option<Typing> {
-        let input = self.input.read(cx);
-        let (text, cursor) = (input.value(), input.cursor());
-        Completion::at(&text, cursor)
-            .map(Typing::Name)
-            .or_else(|| Mention::at(&text, cursor).map(Typing::Mention))
-            .or_else(|| ArgumentValue::at(&text, cursor, self.mcp.prompts()).map(Typing::Value))
-    }
-
-    /// Selects `range` of the text, or puts the cursor there. The menu
-    /// stays shut until the user types: it would take Enter and Escape.
+    /// Selects `range` of the text, or puts the cursor there, keeping the
+    /// menu shut until the user types.
     fn select(&mut self, range: Range<usize>, cx: &mut Context<'_, Self>) {
         self.input
             .update(cx, |input, cx| input.set_selected_range(range, cx));
-        self.dismissed = self.typing_at_cursor(cx);
+        self.put_back = Some(self.input.read(cx).value());
     }
 
     /// Opens, updates or closes the menu for what is typed at the cursor,
     /// and asks the session's MCP servers what it needs from them.
     fn update_menu(&mut self, cx: &mut Context<'_, Self>) {
-        let typing = self.typing_at_cursor(cx);
-        let text = self.input.read(cx).value();
+        let input = self.input.read(cx);
+        let (text, cursor) = (input.value(), input.cursor());
+        let typing = Completion::at(&text, cursor)
+            .map(Typing::Name)
+            .or_else(|| Mention::at(&text, cursor).map(Typing::Mention))
+            .or_else(|| ArgumentValue::at(&text, cursor, self.mcp.prompts()).map(Typing::Value));
+        if self.put_back.as_ref() != Some(&text) {
+            self.put_back = None;
+        }
         // Asked on every change: a failed read asks again at the next key.
         self.ask_mcp(&text, typing.as_ref(), cx);
         if typing == self.typing {
@@ -357,7 +358,7 @@ impl ComposerState {
         }
         let menu = typing
             .clone()
-            .filter(|_| self.dismissed.is_none())
+            .filter(|_| self.dismissed.is_none() && self.put_back.is_none())
             .and_then(|typing| Choices::of(typing, &self.commands, &self.mcp))
             .map(|choices| Menu {
                 choices,

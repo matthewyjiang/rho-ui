@@ -264,6 +264,8 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
     ui.wait_until("Undo is ready", |window, _, _| {
         is_usable(window, "history-undo")
     });
+    // The menu would open to complete the name, and take Escape.
+    ui.act(|window, cx| window.press("left", cx));
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the composer empty", |_, cx, app| {
         app.active_session()
