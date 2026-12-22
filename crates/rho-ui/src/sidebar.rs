@@ -2544,9 +2544,8 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 /// any `parts` of that count, and a chevron that says which way `fold` has
 /// it; a click calls `toggle`. A search holding it open ([`Fold::Showing`])
 /// leaves out the chevron and the click, and tells a screen reader nothing
-/// folds. Kit's `Accordion` owns its items,
-/// which here are separate rows of the virtual list, so the header is laid
-/// out by hand.
+/// folds. Kit's `Accordion` owns its items, which here are separate rows of
+/// the virtual list, so the header is laid out by hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,

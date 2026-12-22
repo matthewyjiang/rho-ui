@@ -6,7 +6,7 @@ use gpui_kit::{App, Context, EntityId, ScrollStrategy, Window};
 use super::{SidebarEvent, SidebarView};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
-use crate::session_list::{shelf::Shelf, Item, Section};
+use crate::session_list::{shelf::Shelf, Fold, Item, Section};
 
 /// What the keyboard can be at in the list: every row that does something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,15 +27,17 @@ impl SidebarView {
     /// fold, as every one is while a search holds them open, nor a session
     /// only another machine's daemon lists, which can't open.
     fn row_id(&self, item: Item) -> Option<RowId> {
-        let folds = self.list.query().is_empty();
+        let folds = |fold| fold != Fold::Showing;
         match item {
             Item::Draft(ix) => Some(RowId::Draft(self.list.draft_at(ix).id)),
             Item::Session(ix) | Item::Shelved(ix) | Item::Lead(ix) => {
                 let row = self.list.row_at(ix);
                 (!row.only_heard()).then(|| RowId::Session(row.id.clone()))
             }
-            Item::Section(line) => folds.then_some(RowId::Section(line.section)),
-            Item::Header(which) => folds.then_some(RowId::Shelf(which)),
+            Item::Section(line) => folds(line.fold).then_some(RowId::Section(line.section)),
+            Item::Header(which) => {
+                folds(self.list.shelf_fold(which)).then_some(RowId::Shelf(which))
+            }
             Item::More(which) => Some(RowId::More(which)),
             Item::Gap => None,
         }

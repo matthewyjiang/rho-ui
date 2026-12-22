@@ -5,10 +5,10 @@
 //! part under a header that folds it ([`Section`]) when there are leads,
 //! and ranked as an inbox by what they want of the user (`Attention`), a
 //! gap, then each shelf's header and, when it's open, its newest
-//! [`SHELF_PAGE`] sessions, then a Show more that adds as many again. A session represents the sessions it started (`family`) until a
-//! search or filter lists each match separately. A [`Filter`] hides
-//! machines and keeps to chosen projects:
-//! a session shows for any project it works in (see rho-ui's
+//! [`SHELF_PAGE`] sessions, then a Show more that adds as many again. A
+//! session represents the sessions it started (`family`) until a search or
+//! filter lists each match separately. A [`Filter`] hides machines and
+//! keeps to chosen projects: a session shows for any project it works in (see rho-ui's
 //! `project_stack`), and a lead given none shows always. Plain data with
 //! no GUI code; rho-ui's sidebar draws it.
 //!
@@ -1271,13 +1271,15 @@ impl SessionList {
         self.count(which).saturating_sub(self.limit(which))
     }
 
-    /// Whether `which` shows its sessions under its header.
+    /// Whether `which` shows its sessions under its header. The active
+    /// shelf has none, and always shows; its sections fold instead
+    /// ([`SectionLine::fold`]).
     pub fn shelf_fold(&self, which: Shelf) -> Fold {
-        self.fold_from(if self.open[slot(which)] {
-            Fold::Open
-        } else {
-            Fold::Closed
-        })
+        match which {
+            Shelf::Active => Fold::Showing,
+            Shelf::Snoozed | Shelf::Settled if self.open[slot(which)] => self.fold_from(Fold::Open),
+            Shelf::Snoozed | Shelf::Settled => self.fold_from(Fold::Closed),
+        }
     }
 
     /// How a header the user left at `left` has its rows: a search holds
