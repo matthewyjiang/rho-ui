@@ -10,7 +10,7 @@ use rho_ui_core::{fake_sshd::FakeSshd, REDIAL_WAIT};
 /// An open session on a remote machine carries on across its ssh link
 /// stalling and then dropping, with no Retry. A stalled link gets a fresh
 /// connection beside it; a dropped one is dialed again for as long as the
-/// network fails. Each time the session follows again from where its
+/// network fails, and at once when the user asks. Each time the session follows again from where its
 /// events left off rather than replaying whole. A message sent while the
 /// link is down waits, and runs once when it is back.
 #[test]
@@ -62,6 +62,14 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
     assert!(card.contains("1m 20s"), "{card}");
     ui.shot("dropped");
     assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");
+    // Reconnect tries without waiting for the next try's time, and a press
+    // that fails leaves the tries going on.
+    let tries = sshd.turned_away();
+    ui.click("link-reconnect");
+    ui.wait_until("a try at once", |_, _, _| sshd.turned_away() > tries);
+    let tries = sshd.turned_away();
+    ui.click("retry-box");
+    ui.wait_until("one from the sidebar", |_, _, _| sshd.turned_away() > tries);
     sshd.reachable();
     ui.poll(
         WAIT,
@@ -135,6 +143,50 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
     assert_eq!(remote.attaches("old"), 1, "on the link it had");
     assert_eq!(sshd.sign_ins(), 1);
     assert_eq!(ui.label("machine-connecting-box"), None);
+}
+
+/// A link that stalled while its daemon went isn't redialed, as nothing
+/// answers there: the session says it waits, with Reconnect, which sends
+/// again the message that was on its way.
+#[test]
+fn a_stalled_link_nothing_redials_offers_reconnect() {
+    let (dir, remote, sshd, mut ui) = open_old_on_box("reconnect-silent", Script::default());
+    let home = dir.path().join("home");
+    remote.hold(Answers::Prompts);
+    ui.send("deploy it");
+    ui.wait_until("the prompt with the daemon", |_, _, _| {
+        remote.waiting(Answers::Prompts) == 1
+    });
+
+    let away = remote.socket().with_extension("away");
+    std::fs::rename(remote.socket(), &away).expect("the socket moves");
+    rho_ui_core::fake_daemon::write_program(&home.join(".local/bin/rho"), "#!/bin/sh\nexit 1\n");
+    sshd.stall();
+    ui.wait_until("the redial stopped", |window, _, _| {
+        window
+            .try_find("link-notice")
+            .and_then(|card| card.label().map(str::to_owned))
+            .is_some_and(|card| card.contains("No response from box") && !card.contains("Reconn"))
+    });
+    ui.shot("silent");
+
+    std::fs::rename(&away, remote.socket()).expect("the socket moves back");
+    install_rho(&home, &remote);
+    remote.release(Answers::Prompts);
+    ui.click("link-reconnect");
+    ui.wait_until("the message's turn", |window, _, _| {
+        !is_visible(window, "link-notice") && !is_visible(window, "waiting")
+    });
+    ui.wait_for_session("the message", |session| {
+        session
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::User(user) if user.text() == "deploy it"))
+    });
+    assert_eq!(remote.prompts("old"), 1, "the message ran once");
+    // Nothing is on its way any more, so the composer takes the next one.
+    ui.send("and again");
+    assert_eq!(ui.composer_text(), "");
 }
 
 /// The sidebar follows a remote machine's jobs on the connection that took

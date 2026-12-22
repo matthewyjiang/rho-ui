@@ -87,7 +87,7 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         match action {
-            DaemonAction::Connect(machine) => self.connect(machine, window, cx),
+            DaemonAction::Connect(machine) => self.connect_now(machine, window, cx),
             DaemonAction::Restart(machine) => self.confirm(machine, Control::Restart, window, cx),
             DaemonAction::RestartNow(machine) => {
                 if let Some(daemon) = self.daemon(machine).cloned() {

@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::{DaemonError, Redial};
+
 /// The WebSocket subprotocol that carries the server's `token`: each
 /// WebSocket offers it, and the server names it back when it accepts. A
 /// browser's WebSocket takes no header of its own, but offers these.
@@ -30,6 +32,12 @@ pub const SCRIPT: &str = "/script";
 /// `direct-streamlocal` does.
 pub const SOCKET: &str = "/socket";
 
+/// Answers each text message with it, so a page knows its server still
+/// listens. A browser lets a page send no ping of WebSocket's own, nor
+/// says why a WebSocket failed: a plain request here, with the token as its
+/// `Authorization: Bearer`, is answered 401 if the server refuses it.
+pub const PULSE: &str = "/pulse";
+
 /// How a [`SCRIPT`] ended, and what it wrote to stderr.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptEnd {
@@ -37,6 +45,22 @@ pub struct ScriptEnd {
     pub ending: Ending,
     /// What it wrote to stderr.
     pub stderr: String,
+    /// Whether the network kept the server from the machine, so trying
+    /// again may get through. A page or a server from before this doesn't
+    /// know it, and goes by `ending`.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+impl From<&DaemonError> for ScriptEnd {
+    /// How a script ended that `error` kept from running.
+    fn from(error: &DaemonError) -> Self {
+        Self {
+            ending: Ending::NotStarted(error.to_string()),
+            stderr: String::new(),
+            offline: error.redial() == Redial::Again,
+        }
+    }
 }
 
 /// How a script ended.
@@ -52,11 +76,17 @@ pub enum Ending {
 }
 
 /// The desktop app's own state on the server's machine, for the page to
-/// share: its settings file, its custom themes and its state database. On open the server
-/// sends a [`StateSnapshot`] as JSON text, then the database's image, as
-/// SQLite serializes it, as one binary message. Text messages from the
-/// client are [`StateWrite`]s, which the server applies in order; it
-/// closes once the client has closed and it applied them all.
+/// share: its settings file, its custom themes and its state database. On
+/// open the server sends a [`StateSnapshot`] as JSON text, then the
+/// database's image, as SQLite serializes it, as one binary message. Text
+/// messages from the client are [`StateWrite`]s, which the server applies
+/// in order, answering each with an empty text message; it closes once the
+/// client has closed and it applied them all.
+///
+/// A page whose connection went comes back with `?page=N`, the snapshot's
+/// [`StateSnapshot::page`]. The server then applies nothing more from the
+/// page's old connection, whose last writes may yet arrive, and sends the
+/// settings alone.
 pub const STATE: &str = "/state";
 
 /// What `/state` sends first.
@@ -66,6 +96,9 @@ pub struct StateSnapshot {
     pub settings: SettingsFile,
     /// The custom theme files, as read when the page opened.
     pub themes: Vec<ThemeFile>,
+    /// The page's number, to come back with. A server from before that
+    /// gives none, and answers no write.
+    pub page: Option<u64>,
 }
 
 /// A custom theme file: a `.json` file in the `themes` folder beside the

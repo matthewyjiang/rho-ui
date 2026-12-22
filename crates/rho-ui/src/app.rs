@@ -20,8 +20,8 @@
 //! or rho-ui is updating rho there (see [`RhoApp::expect_restart`]), and
 //! otherwise waits for the user's Reconnect.
 //!
-//! An ssh link that stalls or drops by itself is dialed again, with no
-//! Reconnect (see [`link`]).
+//! A link over the network that stalls or drops by itself is dialed again,
+//! with no Reconnect (see [`link`]).
 //!
 //! The view stays, too, while the session is off screen with nothing under
 //! way and the app stops following it, so the daemon can unload it; showing
@@ -327,7 +327,7 @@ enum AfterClose {
         start: Start,
         then: Unanswered,
     },
-    /// The ssh link dropped: dial again ([`RhoApp::link_dropped`]).
+    /// The link dropped: dial again ([`RhoApp::link_dropped`]).
     Redial,
     /// The daemon exited without a word: [`EXITED`], with Reconnect.
     Exited,
@@ -356,11 +356,9 @@ enum Route {
     /// This machine's own socket or pipe
     /// ([`rho_ui_core::DaemonTarget::is_direct`]).
     Direct,
-    /// An ssh link or a WebSocket bridge, which drops by itself, as when a
-    /// laptop sleeps or a plane's wifi goes.
+    /// An ssh link, or the WebSocket of a bridge or `rho-ui serve`, which
+    /// drops by itself, as when a laptop sleeps or a plane's wifi goes.
     Network,
-    /// A `rho-ui serve` WebSocket.
-    Server,
 }
 
 /// What follows a connection `closing`. Never starts a daemon that may be
@@ -385,8 +383,7 @@ fn after_close(closing: Closing) -> AfterClose {
             wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack)
         }
         Ending::Unexpected if route == Route::Network => AfterClose::Redial,
-        // A WebSocket may drop by itself too.
-        Ending::Unexpected if says && route == Route::Direct => AfterClose::Exited,
+        Ending::Unexpected if says => AfterClose::Exited,
         Ending::Unexpected | Ending::Stop => AfterClose::Closed,
     }
 }
@@ -1667,8 +1664,7 @@ impl RhoApp {
         let updating = self.installs.read(cx).updating(machine);
         let route = match self.target(machine, cx) {
             Some(target) if target.is_direct() => Route::Direct,
-            Some(target) if target.is_network() => Route::Network,
-            _ => Route::Server,
+            _ => Route::Network,
         };
         let closing = Closing {
             ending: connection.ending,
@@ -4219,11 +4215,11 @@ mod tests {
     /// Each way a connection closes, from a daemon that says how it ends
     /// and an earlier one: nothing that may be coming back, or that the
     /// user stopped, is started, only a direct connection's silent close
-    /// is taken for a crash, and an ssh link's for the link dropping.
+    /// is taken for a crash, and any other's for the link dropping.
     #[test]
     fn a_closed_connection_starts_a_daemon_only_when_none_may_answer() {
         use AfterClose::{Closed, Exited, Redial};
-        use Route::{Direct, Network, Server};
+        use Route::{Direct, Network};
         let wait = |wait, start, then| AfterClose::Await { wait, start, then };
         let restart = wait(RESTART_DEADLINE, Start::Never, Unanswered::NotBack);
         let restart_starting = wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack);
@@ -4244,7 +4240,6 @@ mod tests {
             ((Ending::Unexpected, true, true, Direct), Exited),
             ((Ending::Unexpected, true, false, Network), Redial),
             ((Ending::Unexpected, false, false, Network), Redial),
-            ((Ending::Unexpected, true, false, Server), Closed),
             // An earlier daemon closes without a word for any reason.
             ((Ending::Unexpected, false, false, Direct), Closed),
             ((Ending::Unexpected, false, true, Network), restart_starting),

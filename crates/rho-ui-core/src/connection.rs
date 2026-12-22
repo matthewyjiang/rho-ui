@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::{
     bridge::BridgeRefusal,
     daemon::{DaemonError, RestartCost, VersionFix, VersionMismatch},
+    server,
 };
 
 /// How often an app tries a machine again while the network fails its
@@ -55,8 +56,8 @@ pub enum Redial {
     /// when it opened, and a network on the way, such as a hotel's sign-in
     /// page, may be what answered with another.
     Stop,
-    /// The bridge refused the try, as for a token it doesn't know or a
-    /// network the user hasn't trusted: stop, and cut a stalled connection
+    /// The bridge, or `rho-ui serve`, refused the try, as for a token it
+    /// doesn't know or a network the user hasn't trusted: stop, and cut a stalled connection
     /// too, rather than carry on over what the bridge or the user no longer
     /// accepts, and say why.
     Cut,
@@ -67,6 +68,8 @@ impl DaemonError {
     pub fn redial(&self) -> Redial {
         match self {
             Self::Offline(_) => Redial::Again,
+            // The server restarted, so a stalled connection to it is gone.
+            Self::Unreachable(why) if server::refused_token(why) => Redial::Cut,
             Self::Bridge(BridgeRefusal::Certificate { .. })
             | Self::Unreachable(_)
             | Self::SessionMissing(_)

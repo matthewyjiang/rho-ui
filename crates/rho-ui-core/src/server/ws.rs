@@ -5,7 +5,41 @@
 
 use futures::future::poll_fn;
 
-pub(crate) use self::imp::{open, Receive, Send};
+pub(crate) use self::imp::{Receive, Send};
+use crate::{connection::CONNECT_TIMEOUT, exec::within};
+
+/// Why a WebSocket didn't open, in words for people.
+#[derive(Debug)]
+pub(crate) enum Unopened {
+    /// The server couldn't be reached: trying again may.
+    Away(String),
+    /// The server answered, and refused.
+    Refused(String),
+}
+
+impl std::fmt::Display for Unopened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Away(why) | Self::Refused(why)) = self;
+        f.write_str(why)
+    }
+}
+
+/// Opens the WebSocket at `url`, offering `token`, within
+/// [`CONNECT_TIMEOUT`]. Off the browser, call it on the I/O runtime.
+///
+/// # Errors
+///
+/// As [`Unopened`] says.
+pub(crate) async fn open(url: &str, token: &str) -> Result<(Send, Receive), Unopened> {
+    within(CONNECT_TIMEOUT, imp::open(url, token))
+        .await
+        .unwrap_or_else(|_| {
+            Err(Unopened::Away(format!(
+                "no answer within {} s",
+                CONNECT_TIMEOUT.as_secs()
+            )))
+        })
+}
 
 /// A message from the server.
 #[derive(Debug)]
@@ -61,12 +95,12 @@ mod imp {
         tungstenite::{
             client::IntoClientRequest as _,
             http::{header, HeaderValue},
-            Message,
+            Error, Message,
         },
         MaybeTlsStream, WebSocketStream,
     };
 
-    use super::{Closed, Frame};
+    use super::{Closed, Frame, Unopened};
     use crate::server::wire::token_protocol;
 
     type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -76,33 +110,26 @@ mod imp {
     pub(crate) struct Receive(SplitStream<Socket>);
 
     /// Opens the WebSocket at `url`, offering `token`, with the `Origin` of
-    /// a page the server served, which it checks. Call it on the I/O
-    /// runtime.
-    ///
-    /// # Errors
-    ///
-    /// Fails, in words for people, if the server can't be reached or
-    /// refuses.
-    pub(crate) async fn open(url: &str, token: &str) -> Result<(Send, Receive), String> {
-        let mut request = url
-            .into_client_request()
-            .map_err(|error| error.to_string())?;
+    /// a page the server served, which it checks.
+    pub(super) async fn open(url: &str, token: &str) -> Result<(Send, Receive), Unopened> {
+        let invalid = |error: &dyn std::fmt::Display| Unopened::Refused(error.to_string());
+        let mut request = url.into_client_request().map_err(|error| invalid(&error))?;
         let origin = request
             .uri()
             .authority()
             .map(|authority| format!("http://{authority}"))
-            .ok_or_else(|| format!("{url} names no server"))?;
+            .ok_or_else(|| Unopened::Refused(format!("{url} names no server")))?;
         let headers = request.headers_mut();
-        let header =
-            |value: String| HeaderValue::from_str(&value).map_err(|error| error.to_string());
+        let header = |value: String| HeaderValue::from_str(&value).map_err(|error| invalid(&error));
         headers.insert(header::ORIGIN, header(origin)?);
         headers.insert(
             header::SEC_WEBSOCKET_PROTOCOL,
             header(token_protocol(token))?,
         );
-        let (socket, _) = connect_async(request)
-            .await
-            .map_err(|error| error.to_string())?;
+        let (socket, _) = connect_async(request).await.map_err(|error| match error {
+            Error::Http(_) => Unopened::Refused(error.to_string()),
+            _ => Unopened::Away(error.to_string()),
+        })?;
         let (send, receive) = socket.split();
         Ok((Send(send), Receive(receive)))
     }
@@ -176,10 +203,13 @@ mod imp {
     };
     use js_sys::{ArrayBuffer, Uint8Array};
     use wasm_bindgen::{closure::Closure, JsCast as _};
-    use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{
+        BinaryType, CloseEvent, Event, MessageEvent, RequestCache, RequestInit, WebSocket,
+    };
 
-    use super::{Closed, Frame};
-    use crate::server::wire::token_protocol;
+    use super::{Closed, Frame, Unopened};
+    use crate::server::wire::{token_protocol, PULSE};
 
     /// Sends on the browser's WebSocket, which queues what it can't send
     /// yet, so a send never waits. Dropping it closes the WebSocket.
@@ -211,14 +241,48 @@ mod imp {
         }
     }
 
-    /// Opens the browser's WebSocket at `url`, offering `token`.
+    /// Opens the browser's WebSocket at `url`, offering `token`. The
+    /// browser never says why one failed, so the server is asked over plain
+    /// HTTP whether it takes the token.
+    pub(super) async fn open(url: &str, token: &str) -> Result<(Send, Receive), Unopened> {
+        if let Some(opened) = dial(url, token).await? {
+            return Ok(opened);
+        }
+        let refused = || Unopened::Refused(format!("the server refused {url}"));
+        match ask(token).await {
+            Some(401) => Err(refused()),
+            // A server from before `PULSE` can't say. The try before may
+            // have failed just before the network came back.
+            Some(404) => dial(url, token).await?.ok_or_else(refused),
+            _ => Err(Unopened::Away("the browser couldn't connect".to_owned())),
+        }
+    }
+
+    /// The status of the page's server's answer to whether it takes
+    /// `token`; `None` if it can't be reached.
+    async fn ask(token: &str) -> Option<u16> {
+        let headers = js_sys::Object::new();
+        let bearer = format!("Bearer {token}");
+        let _ = js_sys::Reflect::set(&headers, &"authorization".into(), &bearer.into());
+        let request = RequestInit::new();
+        request.set_method("HEAD");
+        request.set_cache(RequestCache::NoStore);
+        request.set_headers(&headers);
+        let asked = web_sys::window()?.fetch_with_str_and_init(PULSE, &request);
+        let response: web_sys::Response = JsFuture::from(asked).await.ok()?.dyn_into().ok()?;
+        Some(response.status())
+    }
+
+    /// One try at the WebSocket at `url`: `None` if it failed.
     ///
     /// # Errors
     ///
-    /// Fails if the browser can't open it, or the server refuses.
-    pub(crate) async fn open(url: &str, token: &str) -> Result<(Send, Receive), String> {
+    /// The browser won't try, as for a URL it can't read.
+    async fn dial(url: &str, token: &str) -> Result<Option<(Send, Receive)>, Unopened> {
         let socket = WebSocket::new_with_str(url, &token_protocol(token))
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(|error| Unopened::Refused(format!("{error:?}")))?;
+        // Closes it if this is given up before it opens.
+        let send = Send(socket.clone());
         socket.set_binary_type(BinaryType::Arraybuffer);
         let (sender, messages) = mpsc::unbounded();
         let received = sender.clone();
@@ -258,15 +322,15 @@ mod imp {
         socket.set_onopen(Some(hooks.on_open.as_ref().unchecked_ref()));
         socket.set_onerror(Some(hooks.on_error.as_ref().unchecked_ref()));
         if !open.await.unwrap_or(false) {
-            return Err(format!("the server refused {url}, or couldn't be reached"));
+            return Ok(None);
         }
-        Ok((
-            Send(socket),
+        Ok(Some((
+            send,
             Receive {
                 messages,
                 _hooks: hooks,
             },
-        ))
+        )))
     }
 
     impl Send {

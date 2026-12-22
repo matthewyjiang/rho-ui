@@ -75,7 +75,9 @@ impl Default for Token {
 }
 
 /// Lets a WebSocket through if it offers the token and comes from a page
-/// of this server's; any other request is for the page's files.
+/// of this server's. Any other request is for the page's files, but one to
+/// `wire::PULSE`: a page asks there whether its token is still the
+/// server's, as a browser doesn't say why a WebSocket failed.
 ///
 /// # Panics
 ///
@@ -86,15 +88,19 @@ pub(crate) async fn check(
     next: Next,
 ) -> Response {
     let headers = request.headers();
+    let refused = (
+        StatusCode::UNAUTHORIZED,
+        "rho-ui serve: open the URL it printed when it started, with its token",
+    );
     if !is_websocket(headers) {
+        let asks = request.uri().path() == wire::PULSE;
+        if asks && !bearer(headers).is_some_and(|offered| token.matches(&offered)) {
+            return refused.into_response();
+        }
         return next.run(request).await;
     }
     let Some(offered) = offered_protocols(headers).find(|offered| token.matches(offered)) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            "rho-ui serve: open the URL it printed when it started, with its token",
-        )
-            .into_response();
+        return refused.into_response();
     };
     if !same_origin(headers) {
         return (
@@ -113,6 +119,12 @@ pub(crate) async fn check(
             .insert(header::SEC_WEBSOCKET_PROTOCOL, accepted);
     }
     response
+}
+
+/// The token a plain request offers, as its subprotocol.
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    Some(wire::token_protocol(value.strip_prefix("Bearer ")?))
 }
 
 /// The subprotocols a WebSocket offers.

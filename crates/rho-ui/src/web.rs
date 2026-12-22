@@ -18,7 +18,7 @@ use rho_ui_core::{
     server::wire::{StateWrite, ThemeFile},
     DaemonTarget, RhoInstall, ServerTarget,
 };
-use wasm_bindgen::JsCast as _;
+use wasm_bindgen::{closure::Closure, JsCast as _};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
@@ -95,6 +95,7 @@ pub(crate) fn main() {
         return;
     }
     let server = ServerTarget::new(origin.clone(), token(&window));
+    reload_on_new_token(&window);
     let launch = LaunchConfig {
         dir: LaunchDir::Default(None),
         local: Targets {
@@ -148,13 +149,13 @@ async fn shared_state(server: &ServerTarget) -> (StateDb, Settings, Vec<ThemeFil
         StateDb::in_memory()
     });
     let settings = Settings::shared(shared.settings, shared.writer);
-    // The page holds its writer while open, so this ends only if the
-    // connection went.
+    // The page holds its writer while open, so this ends only if the server
+    // refused it a new connection.
     let done = shared.done;
     wasm_bindgen_futures::spawn_local(async move {
         done.wait().await;
         log::error!(
-            "rho-ui: the connection to rho-ui serve went; changes from now on aren't saved"
+            "rho-ui: rho-ui serve refused a new connection; changes from now on aren't saved"
         );
     });
     (db, settings, shared.themes)
@@ -170,18 +171,14 @@ const TOKEN_KEY: &str = "rho-ui-token";
 /// and the page says it can't reach the machine.
 fn token(window: &web_sys::Window) -> String {
     let storage = window.session_storage().ok().flatten();
-    let fragment = window.location().hash().unwrap_or_default();
-    if let Some(token) = fragment
-        .strip_prefix("#token=")
-        .filter(|token| !token.is_empty())
-    {
+    if let Some(token) = token_in_address(window) {
         if let Some(storage) = &storage {
-            let _ = storage.set_item(TOKEN_KEY, token);
+            let _ = storage.set_item(TOKEN_KEY, &token);
         }
         if let Ok(history) = window.history() {
             let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/"));
         }
-        return token.to_owned();
+        return token;
     }
     storage
         .and_then(|storage| storage.get_item(TOKEN_KEY).ok().flatten())
@@ -189,6 +186,27 @@ fn token(window: &web_sys::Window) -> String {
             log::error!("rho-ui: no token: open the URL `rho-ui serve` printed");
             String::new()
         })
+}
+
+/// The token in the address's `#token=`, if it has one.
+fn token_in_address(window: &web_sys::Window) -> Option<String> {
+    let fragment = window.location().hash().ok()?;
+    let token = fragment.strip_prefix("#token=")?;
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+/// Loads the page again when the address `rho-ui serve` printed is opened
+/// in its tab: only the fragment differs, so the browser wouldn't.
+/// [`token`] then takes it as on any load.
+fn reload_on_new_token(window: &web_sys::Window) {
+    let page = window.clone();
+    let changed = Closure::<dyn Fn()>::new(move || {
+        if token_in_address(&page).is_some() {
+            let _ = page.location().reload();
+        }
+    });
+    window.set_onhashchange(Some(changed.as_ref().unchecked_ref()));
+    changed.forget(); // It listens for as long as the page is open.
 }
 
 /// [`FONTS`], each as the server sent it; one that didn't come is left out,
