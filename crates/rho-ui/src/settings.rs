@@ -827,7 +827,24 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{PlatformInfo, TestAppContext};
+
     use super::*;
+
+    /// A page's browser scrolls smoothly itself, so nothing glides on top,
+    /// even when the desktop app sharing the setting chose to.
+    #[test]
+    fn nothing_glides_in_a_page() {
+        let mut cx = TestAppContext::single();
+        assert!(cx.update(|cx| SmoothScroll::On.glides(cx)), "on a desktop");
+
+        let os = cx.update(|cx| cx.platform_info().os);
+        cx.set_platform_info(PlatformInfo {
+            os,
+            target: PlatformTarget::Web,
+        });
+        assert!(!cx.update(|cx| SmoothScroll::On.glides(cx)), "in a page");
+    }
 
     #[test]
     fn parsing_keeps_defaults_for_missing_or_bad_values() {

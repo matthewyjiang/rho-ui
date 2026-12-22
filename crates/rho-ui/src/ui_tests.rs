@@ -4782,10 +4782,7 @@ fn a_long_reply_streams_in_as_parts() {
 /// A wheel notch glides instead of jumping; `kinetic` owns how it eases.
 #[test]
 fn a_wheel_notch_glides() {
-    use gpui_kit::{
-        point, InputEvent as _, MouseMoveEvent, PlatformInfo, PlatformTarget, ScrollDelta,
-        ScrollEvent,
-    };
+    use gpui_kit::{point, InputEvent as _, MouseMoveEvent, ScrollDelta, ScrollEvent};
 
     let script = Script {
         replay_turns: 20,
@@ -4887,21 +4884,6 @@ fn a_wheel_notch_glides() {
             "{smooth_scroll:?}, with reduced motion {reduce_motion}"
         );
     }
-
-    // In a browser, which scrolls smoothly itself, nothing glides on top.
-    let os = ui.cx.update(|cx| cx.platform_info().os);
-    ui.cx.set_platform_info(PlatformInfo {
-        os,
-        target: PlatformTarget::Web,
-    });
-    ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.smooth_scroll = SmoothScroll::On;
-        settings.apply(cx);
-    });
-    let before = top(&mut ui);
-    wheel(&mut ui, 3.);
-    assert_ne!(top(&mut ui), before, "a page scrolls at once");
 }
 
 /// Writes a `rho` at `path` like [`write_fake_rho`]'s, with 3.2.0 out
