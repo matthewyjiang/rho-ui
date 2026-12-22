@@ -11,8 +11,9 @@
 //! ([`FakeDaemon::grant_calls`]).
 //!
 //! A machine must listen before another can redeem its code, as rho's
-//! bridge must run: `rho/mesh/listen` turns it on, or refuses as
-//! [`FakeDaemon::refuse_listen`] says. With [`super::Script::mesh`]
+//! bridge must run: `rho/mesh/listen` turns it on, which sets up the bridge
+//! [`crate::fake_bridge::FakeBridge::set_up_by_listen`] kept for it, or
+//! refuses as [`FakeDaemon::refuse_listen`] says. With [`super::Script::mesh`]
 //! [`MeshMethods::Missing`], the default, the daemon is from before linked
 //! machines: it names no identity nor [`rho_protocol::DaemonFeature::Mesh`],
 //! and answers each call `MethodNotFound`, until a test names it
@@ -502,17 +503,23 @@ impl MeshService for Fake {
 
     async fn listen(&self, _: Caller, _: MeshListenParams) -> Result<MeshListenResponse, RpcError> {
         let machine = self.lock().mesh.served(rho_protocol::MESH_LISTEN)?;
+        {
+            let machine = lock(&machine);
+            if let Some((refusal, message)) = &machine.refusal {
+                let data = serde_json::to_value(refusal).expect("a refusal serializes");
+                return Err(RpcError::new(ErrorCode::CannotListen, message.clone()).with_data(data));
+            }
+            if let Some(url) = &machine.url {
+                return Ok(MeshListenResponse::already(url.clone()));
+            }
+        }
+        // Holding no machine's lock, as others take the daemon's first.
+        let kept = self.lock().devices.turn_on_bridge();
         let mut machine = lock(&machine);
-        if let Some((refusal, message)) = &machine.refusal {
-            let data = serde_json::to_value(refusal).expect("a refusal serializes");
-            return Err(RpcError::new(ErrorCode::CannotListen, message.clone()).with_data(data));
-        }
-        if let Some(url) = &machine.url {
-            return Ok(MeshListenResponse::already(url.clone()));
-        }
-        let url = format!("http://{}.fake:7777", machine.identity.name);
+        let url = kept.unwrap_or_else(|| format!("http://{}.fake:7777", machine.identity.name));
         machine.url = Some(url.clone());
-        Ok(MeshListenResponse::started(url))
+        Ok(MeshListenResponse::started(url)
+            .with_notes(vec!["turned on systemd linger for this user".to_owned()]))
     }
 
     async fn accept_vouched(

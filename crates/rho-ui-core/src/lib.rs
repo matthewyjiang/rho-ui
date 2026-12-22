@@ -173,6 +173,8 @@ pub use rho_protocol::methods::{
     ContextToolSchemaPart, HookActivityRecord, HookOutcome, PromptSourceKind,
     SessionCompactionReport, SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
 };
+/// What turning a machine's bridge on answers ([`Daemon::listen`]).
+pub use rho_protocol::MeshListenResponse;
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
 /// When a session's last turn ended and a person last saw it since, which

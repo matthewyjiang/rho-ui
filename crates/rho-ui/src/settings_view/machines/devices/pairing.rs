@@ -4,6 +4,10 @@
 //! second it reads the machine's devices too, and closes once one it
 //! didn't have shows: the device that redeemed the code.
 //!
+//! On a machine whose bridge is off, Turn on… asks first, as it opens a
+//! network listener ([`turn_on_question`]), then has the daemon turn it on
+//! and pairs.
+//!
 //! Closing the pairing doesn't end its code, which works until it expires:
 //! rho-protocol has no call to withdraw one.
 
@@ -29,6 +33,7 @@ use web_time::{Instant, SystemTime};
 use super::super::rows::section;
 use super::super::{list, Inspected, SettingsView};
 use super::{problem_line, qr, Doing, Problem};
+use crate::confirm::{Confirmation, Stakes};
 use crate::machines::MachineId;
 
 /// How often the machine being paired is read, and the code's time counted
@@ -53,7 +58,18 @@ enum Minted {
     /// The daemon is minting its code.
     Waiting,
     Code(Code),
+    BridgeOff(BridgeOff),
     Failed(Problem),
+}
+
+/// The machine has no bridge running that a device could reach, and its
+/// daemon can try to turn one on.
+struct BridgeOff {
+    /// The daemon's refusal, whose words say more, as of a bridge it can't
+    /// manage.
+    problem: Problem,
+    /// Where one is set up there that doesn't run.
+    url: Option<String>,
 }
 
 /// A one-time pairing string, for a new device to redeem.
@@ -98,7 +114,7 @@ impl Pairing {
         match &self.minted {
             Minted::Waiting => true,
             Minted::Code(code) => code.left(now).is_some(),
-            Minted::Failed(_) => false,
+            Minted::BridgeOff(_) | Minted::Failed(_) => false,
         }
     }
 
@@ -118,8 +134,8 @@ impl Pairing {
         .into_any_element()
     }
 
-    /// Its QR code and string, counting down; once expired, New code; or
-    /// why it failed, with Try again.
+    /// Its QR code and string, counting down; once expired, New code; with
+    /// the bridge off, Turn on…; or why it failed, with Try again.
     fn body(&self, label: &str, view: &WeakEntity<SettingsView>, cx: &App) -> AnyElement {
         let machine = &self.machine;
         let close = || {
@@ -145,6 +161,7 @@ impl Pairing {
         };
         let code = match &self.minted {
             Minted::Waiting => return Spinner::new().small().into_any_element(),
+            Minted::BridgeOff(off) => return bridge_off(machine, label, off, close(), view, cx),
             Minted::Failed(problem) => {
                 let words = problem.words(label, &Doing::Pair);
                 let id = SharedString::from(format!("pairing-problem-{machine}"));
@@ -256,6 +273,77 @@ fn countdown(left: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// Says that the bridge of `machine`, called `label`, is off, with Turn on…,
+/// which asks first, and `close`.
+fn bridge_off(
+    machine: &MachineId,
+    label: &str,
+    off: &BridgeOff,
+    close: Button,
+    view: &WeakEntity<SettingsView>,
+    cx: &App,
+) -> AnyElement {
+    let name = list::spoken_label(machine, cx);
+    let (id, view, url) = (machine.clone(), view.clone(), off.url.clone());
+    let turn_on = Button::new(SharedString::from(format!("pairing-turn-on-{machine}")))
+        .outline()
+        .small()
+        .label("Turn on…")
+        .accessibility_label(format!("Turn on {name}'s bridge"))
+        .on_click(move |_, window, cx| {
+            let (id, view) = (id.clone(), view.clone());
+            turn_on_question(&name, url.as_deref()).ask(window, cx, move |_, cx| {
+                let _ = view.update(cx, |this, cx| this.turn_on_bridge(&id, cx));
+            });
+        });
+    let words = off.problem.words(label, &Doing::Pair);
+    let id = SharedString::from(format!("pairing-problem-{machine}"));
+    v_flex()
+        .gap_2()
+        .child(problem_line(id, machine, &off.problem, words, cx))
+        .child(h_flex().gap_2().child(turn_on).child(close))
+        .into_any_element()
+}
+
+/// Asks before turning on the bridge of the machine called `label`, saying
+/// where it will listen, who reaches it there and what lets them in. `url`
+/// is where one is set up there already; else Rho picks the address
+/// ([`Daemon::listen`]).
+fn turn_on_question(label: &str, url: Option<&str>) -> Confirmation {
+    let (at, who) = match url {
+        Some(url) => (format!("at {url}"), "Anything that can reach that address"),
+        None => (
+            "on its Tailscale or NetBird address, port 8766".to_owned(),
+            "Anything on that network",
+        ),
+    };
+    Confirmation {
+        icon: Lucide::Globe,
+        stakes: Stakes::Change,
+        title: format!("Turn on {label}'s bridge?").into(),
+        consequence: format!(
+            "{label} will listen {at}, now and after each restart. {who} can connect, but only \
+             devices paired with {label} and machines linked with it get in. Pairing takes a \
+             one-time code, and gives the device full control of {label}."
+        )
+        .into(),
+        confirm: "Turn on".into(),
+    }
+}
+
+/// Why `daemon` minted nothing: its bridge is off and it can turn it on,
+/// or else `problem`.
+async fn refused(daemon: &Daemon, problem: Problem) -> Minted {
+    if matches!(problem, Problem::NoBridge(_)) && daemon.info().links_machines() {
+        // Asked now, so the question names the address the bridge will have.
+        if let Ok(mesh) = daemon.mesh().await {
+            let url = mesh.url;
+            return Minted::BridgeOff(BridgeOff { problem, url });
+        }
+    }
+    Minted::Failed(problem)
+}
+
 /// Has `daemon` mint a pairing, then reads the devices paired before it.
 async fn mint(daemon: &Daemon) -> Result<(SharedString, qr::Modules, Vec<String>), Problem> {
     let minted = daemon.pair_device().await?;
@@ -309,6 +397,10 @@ impl SettingsView {
     /// mint a code, then reads its devices each second while it works.
     fn pair(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let daemon = self.machines.devices.daemon(machine, cx);
+        if let Some(known) = self.machines.devices.machines.get_mut(machine) {
+            // Pairing asks again whether its bridge is on.
+            known.forget_turn_on_failure();
+        }
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| {
             let Some(daemon) = daemon else {
@@ -328,7 +420,7 @@ impl SettingsView {
                     expires_wall: asked_wall + ttl,
                     before,
                 }),
-                Err(problem) => Minted::Failed(problem),
+                Err(problem) => refused(&daemon, problem).await,
             };
             let minted_code = matches!(minted, Minted::Code(_));
             if this
@@ -365,6 +457,59 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Has `machine`'s daemon turn its bridge on, then pairs, whether or not
+    /// it did, if its pairing has no code yet: a refusal says how it is now.
+    /// It runs on after Settings closes, as the user confirmed it; what the
+    /// daemon said of it shows with the machine while Settings stays open.
+    fn turn_on_bridge(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let devices = &mut self.machines.devices;
+        let daemon = devices.daemon(machine, cx);
+        let (Some(known), Some(daemon)) = (devices.machines.get_mut(machine), daemon) else {
+            // Says it isn't connected.
+            self.pair(machine, cx);
+            return;
+        };
+        known.failed = None;
+        self.minted(machine, Minted::Waiting, cx);
+        let (id, machine_list) = (machine.clone(), self.machine_list.clone());
+        cx.spawn(async move |this, cx| {
+            let on = daemon.listen().await;
+            // Its links say where it listens.
+            machine_list.update(cx, |machines, cx| {
+                drop(machines.read_links(&id, &daemon, cx));
+            });
+            let _ = this.update(cx, |this, cx| {
+                let waits = this
+                    .machines
+                    .devices
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|pairing| {
+                        pairing.machine == id
+                            && matches!(pairing.minted, Minted::Waiting | Minted::BridgeOff(_))
+                    });
+                if waits {
+                    this.pair(&id, cx);
+                }
+                this.read_devices(&id, cx);
+                // After pairing, which clears an earlier failure.
+                if let Some(known) = this.machines.devices.machines.get_mut(&id) {
+                    match on {
+                        Ok(on) => {
+                            known.bridge_notes = on.notes.into_iter().map(Into::into).collect();
+                        }
+                        Err(error) => {
+                            let problem = Problem::Failed(error.to_string().into());
+                            known.failed = Some((Doing::TurnOnBridge, problem));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The pairing for `machine` minted `minted`, unless another replaced
     /// it meanwhile.
     fn minted(&mut self, machine: &MachineId, minted: Minted, cx: &mut Context<'_, Self>) {
@@ -384,6 +529,27 @@ impl SettingsView {
     fn close_pairing(&mut self, cx: &mut Context<'_, Self>) {
         if self.machines.devices.pairing.take().is_some() {
             cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The question names the address that will listen: the one a bridge is
+    /// set up at already, or the one Rho gives a new one.
+    #[test]
+    fn turning_on_a_bridge_says_where_it_listens() {
+        for (url, address) in [
+            (None, "on its Tailscale or NetBird address, port 8766"),
+            (
+                Some("wss://box.example.com/rho/ws"),
+                "at wss://box.example.com/rho/ws",
+            ),
+        ] {
+            let consequence = turn_on_question("box", url).consequence;
+            assert!(consequence.contains(address), "{consequence}");
         }
     }
 }
