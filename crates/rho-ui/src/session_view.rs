@@ -86,8 +86,8 @@ use gpui_kit::component::{
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, Theme,
-    ThemeStyled as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
+    Theme, ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -136,7 +136,10 @@ use crate::{
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
-    session_settings::{Availability, RefusedHandoff, Scope, SessionSettings, SettingsEvent, Turn},
+    session_settings::{
+        Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
+        Turn,
+    },
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
@@ -477,9 +480,10 @@ pub(crate) struct SessionView {
     hint: SharedString,
     /// A request failed outside a turn, such as a settings change.
     error: Option<String>,
-    /// The model switch refused as a handoff whose error shows, with the
-    /// error, until the transcript says why ([`Self::drop_explained_error`]).
-    refused_handoff: Option<(String, RefusedHandoff)>,
+    /// The refused model switch whose error shows, with the error: a
+    /// handoff's until the transcript says why
+    /// ([`Self::drop_explained_error`]).
+    refused_switch: Option<(String, RefusedSwitch)>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -641,7 +645,7 @@ impl SessionView {
             kind: Kind::Session,
             hint: Kind::Session.placeholder().into(),
             error: None,
-            refused_handoff: None,
+            refused_switch: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             selected: None,
@@ -2048,6 +2052,13 @@ impl SessionView {
         }
     }
 
+    /// The refused model switch the error shown tells of; `None` once
+    /// another error replaced it or it was dismissed.
+    fn refused_switch(&self) -> Option<&RefusedSwitch> {
+        let (message, refused) = self.refused_switch.as_ref()?;
+        (self.error.as_ref() == Some(message)).then_some(refused)
+    }
+
     /// Drops the error of a model switch refused as a handoff once the
     /// transcript shows the failure that explains it: the session's latest
     /// handoff, to the model the switch was for, failed for a reason the
@@ -2055,14 +2066,9 @@ impl SessionView {
     /// refused before any handoff began, the error shows. The refusal and
     /// the handoff's end can come in either order.
     fn drop_explained_error(&mut self) {
-        let Some((message, refused)) = &self.refused_handoff else {
+        let Some(RefusedSwitch::Handoff(refused)) = self.refused_switch() else {
             return;
         };
-        // Another error took its place, or it was dismissed.
-        if self.error.as_ref() != Some(message) {
-            self.refused_handoff = None;
-            return;
-        }
         let shown = latest_handoff(self.session.entries()).is_some_and(|(_, handoff)| {
             handoff.moves.to.model.as_ref() == Some(&refused.to)
                 && matches!(
@@ -2072,7 +2078,7 @@ impl SessionView {
         });
         if shown {
             self.error = None;
-            self.refused_handoff = None;
+            self.refused_switch = None;
         }
     }
 
@@ -3049,10 +3055,10 @@ impl SessionView {
                 self.error = None;
                 self.session.set_options(options.clone());
             }
-            SettingsEvent::Failed { message, handoff } => {
+            SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();
                 self.error = Some(message.clone());
-                self.refused_handoff = handoff.clone().map(|refused| (message.clone(), refused));
+                self.refused_switch = switch.clone().map(|refused| (message.clone(), refused));
                 self.drop_explained_error();
             }
             // An open session's picker offers another runtime's models as
@@ -3437,20 +3443,55 @@ impl SessionView {
     /// the user can close.
     fn render_error(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let message = self.error.clone()?;
+        let bypass = match self.refused_switch() {
+            Some(RefusedSwitch::Mode { to, needs }) => {
+                Some(self.bypass_button(to.clone(), *needs, cx))
+            }
+            Some(RefusedSwitch::Handoff(_)) | None => None,
+        };
+        let alert = div()
+            .id("session-error")
+            .test_support()
+            .aria_label(message.clone())
+            .child(
+                Alert::warning("session-error-alert", SharedString::from(message))
+                    .small()
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+            );
         Some(
-            div()
-                .id("session-error")
-                .test_support()
-                .aria_label(message.clone())
-                .child(
-                    Alert::warning("session-error-alert", SharedString::from(message))
-                        .small()
-                        .on_close(cx.listener(|this, _, _, cx| {
-                            this.error = None;
-                            cx.notify();
-                        })),
-                ),
+            v_flex()
+                .gap(space::PART)
+                .child(alert)
+                .children(bypass.map(|button| h_flex().justify_end().child(button))),
         )
+    }
+
+    /// The button on the refusal of a switch to `to`, whose runtime runs in
+    /// Bypass alone: it asks, then switches in Bypass.
+    fn bypass_button(&self, to: ModelRef, needs: NeedsBypass, cx: &Context<'_, Self>) -> Button {
+        let view = cx.entity().downgrade();
+        needs
+            .button(Asker::Session, move |window, cx| {
+                let _ = view.update(cx, |this, cx| this.use_in_bypass(to.clone(), window, cx));
+            })
+            .disabled(self.settings_allowed() == Availability::Disabled)
+    }
+
+    /// Switches to `to` in Bypass. The person agreed to its handoff as they
+    /// picked it, so it isn't asked again.
+    fn use_in_bypass(&mut self, to: ModelRef, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.settings_allowed() == Availability::Disabled {
+            return;
+        }
+        self.error = None;
+        let switch = self.session.switch_to(to).agreed();
+        self.settings.update(cx, |settings, cx| {
+            settings.switch_in_bypass(switch, window, cx);
+        });
+        cx.notify();
     }
 
     /// How full the context is, for the composer's footer, which opens the

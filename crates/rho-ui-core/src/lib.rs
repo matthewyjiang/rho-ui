@@ -308,7 +308,8 @@ pub use rho_protocol::{
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
 pub use runtime::{
-    Capability, Engine, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption, RuntimeOptionValue,
+    Capability, Engine, ModeUnsupported, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption,
+    RuntimeOptionValue,
 };
 pub use server::{ServerLink, ServerTarget};
 pub use session::{

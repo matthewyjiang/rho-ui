@@ -4131,6 +4131,8 @@ struct State {
     /// How many of each the daemon has made, for their IDs.
     new_sessions: u64,
     forks: u64,
+    /// What a test has it refuse.
+    told_to_refuse: runtime_options::Refusals,
     /// How many sessions asked for a new worktree.
     worktrees: usize,
     /// Session worktrees on disk, for `rho/worktree/prune`.
@@ -4382,6 +4384,7 @@ impl State {
             subagent_engine: None,
             new_sessions: 0,
             forks: 0,
+            told_to_refuse: runtime_options::Refusals::default(),
             worktrees: 0,
             session_worktrees: Vec::new(),
             repos: Vec::new(),

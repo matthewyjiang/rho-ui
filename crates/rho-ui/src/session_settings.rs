@@ -40,6 +40,7 @@
 //! [`SessionSettings::sync_started`], not in the answer, and the band says
 //! when a change to it waits for the turn.
 
+mod bypass;
 mod changes;
 mod groups;
 mod model_list;
@@ -71,9 +72,9 @@ use gpui_kit::{
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
-    ModelChange, ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry,
-    ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
-    StartedSessionChange, StartedSessionDefaults, Switch, CONVERSATION_MODEL,
+    ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry, ReasoningLevel, Runtime,
+    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
+    StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
@@ -86,6 +87,8 @@ use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
 use crate::rho_settings::{Loaded, RhoSettings};
+pub(crate) use bypass::{Asker, NeedsBypass};
+use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
 use model_list::{
@@ -122,11 +125,11 @@ pub(crate) enum SettingsEvent {
     /// of the choice as an event.
     Changed(SessionOptions),
     /// The daemon refused it, in these words; the controls show the old
-    /// values again. `handoff` is a model switch it refused as a handoff,
-    /// whose failure the transcript may show too.
+    /// values again. `switch` is a model switch it refused, where more
+    /// than the message can say why, or go on from it.
     Failed {
         message: String,
-        handoff: Option<RefusedHandoff>,
+        switch: Option<RefusedSwitch>,
     },
     /// In a draft, the user picked a model of another runtime: open the
     /// draft's session again on `runtime`, then switch it to `model`, or
@@ -142,6 +145,27 @@ pub(crate) enum SettingsEvent {
     /// what that takes ([`rho_ui_core::Session::switch_to`]) and hands
     /// the answer to [`SessionSettings::switch`].
     Switch(ModelRef),
+}
+
+/// A model switch the daemon refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RefusedSwitch {
+    /// As a handoff, whose failure the transcript may show too.
+    Handoff(RefusedHandoff),
+    /// As the runtime of `to` runs in Bypass alone.
+    Mode { to: ModelRef, needs: NeedsBypass },
+}
+
+impl RefusedSwitch {
+    /// The refusal `error` of the switch to `to`, unless its message says
+    /// all there is.
+    fn of(error: &DaemonError, to: ModelRef) -> Option<Self> {
+        if let DaemonError::HandoffFailed(why) = error {
+            let why = why.clone();
+            return Some(Self::Handoff(RefusedHandoff { to, why }));
+        }
+        NeedsBypass::of(error).map(|needs| Self::Mode { to, needs })
+    }
 }
 
 /// A model switch the daemon refused with `HandoffFailed`: the handoff to
@@ -559,7 +583,7 @@ impl SessionSettings {
         match switch {
             Switch::Ask(ask) if self.switching_to(ask.to()) => {}
             Switch::Ask(ask) => self.ask_handoff(ask, window, cx),
-            Switch::Go(change) => self.request(Change::Model(change), window, cx),
+            Switch::Go(change) => self.request(Change::Model(change.into()), window, cx),
         }
     }
 
@@ -600,7 +624,7 @@ impl SessionSettings {
         }
         .ask(window, cx, move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.request(Change::Model(ask.confirm()), window, cx);
+                this.request(Change::Model(ask.confirm().into()), window, cx);
             });
         });
     }
@@ -1206,6 +1230,7 @@ impl SessionSettings {
         };
         let daemon = self.daemon.clone();
         let session = self.session.clone();
+        let mode = self.changes.mode();
         let name = setting_name(&change).to_owned();
         let model = match &change {
             Change::Model(switch) => Some(switch.model().clone()),
@@ -1216,13 +1241,16 @@ impl SessionSettings {
             // session's own options, unchanged; what the panel shows stays
             // until the session's event brings the choice.
             let result = match change {
-                Change::Own(change) => daemon.set_option(&session, change).await,
-                Change::Model(switch) => daemon.switch_model(&session, switch).await,
+                Change::Own(change) => {
+                    (daemon.set_option(&session, change).await).map_err(Unswitched::from)
+                }
+                Change::Model(switch) => switch.send(&daemon, &session, mode).await,
                 Change::Started(change) => {
-                    daemon.set_started_session_default(&session, change).await
+                    (daemon.set_started_session_default(&session, change).await)
+                        .map_err(Unswitched::from)
                 }
                 Change::RuntimeOptions { options, .. } => {
-                    daemon.set_runtime_options(&session, options).await
+                    (daemon.set_runtime_options(&session, options).await).map_err(Unswitched::from)
                 }
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1233,20 +1261,18 @@ impl SessionSettings {
                         this.reshow(window, cx);
                         cx.emit(SettingsEvent::Changed(options));
                     }
-                    Err(error) => {
+                    Err(Unswitched { error, left_in }) => {
                         // What the daemon still has shows again.
                         this.changes.answered(Answer::Refused);
                         this.reshow(window, cx);
-                        let handoff = match (&error, model) {
-                            (DaemonError::HandoffFailed(why), Some(to)) => Some(RefusedHandoff {
-                                to,
-                                why: why.clone(),
-                            }),
-                            _ => None,
-                        };
+                        let left = left_in.map_or_else(String::new, |mode| {
+                            format!(". The session may still be in {}.", mode.label())
+                        });
                         cx.emit(SettingsEvent::Failed {
-                            message: format!("Couldn't change {name}: {error}"),
-                            handoff,
+                            message: format!("Couldn't change {name}: {error}{left}"),
+                            // The transcript doesn't say which mode it's in.
+                            switch: (model.filter(|_| left_in.is_none()))
+                                .and_then(|to| RefusedSwitch::of(&error, to)),
                         });
                     }
                 }
@@ -1601,7 +1627,7 @@ fn reasoning_label(options: &SessionOptions, engine: &Engine) -> Option<&'static
 enum Change {
     /// Any but the model, which [`Self::Model`] switches.
     Own(OptionChange),
-    Model(ModelChange),
+    Model(ModelSwitch),
     Started(StartedSessionChange),
     /// Every option of the session's agent, the one changed, by the
     /// agent's `name`, among them: an option left out goes back to the

@@ -83,7 +83,7 @@ use crate::{
     cloning,
     composer::ComposerState,
     configured::Configured,
-    draft::{DraftEvent, DraftSettings, DraftView},
+    draft::{DraftEvent, DraftSettings, DraftView, OpenFailed},
     failure,
     forge::Forges,
     kinetic::Kinetic,
@@ -2319,7 +2319,7 @@ impl RhoApp {
                             let draft = draft.read(cx);
                             let stuck = Stuck {
                                 needs_rho: draft.needs_rho(),
-                                mode: draft.open_with(cx).mode,
+                                mode: draft.own_mode(cx),
                             };
                             (draft.cwd().machine.clone(), stuck)
                         };
@@ -2768,7 +2768,7 @@ impl RhoApp {
         let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             draft.update(cx, |draft, cx| {
-                draft.launch_failed("Reconnect and send again.".into(), cx);
+                draft.launch_failed("Reconnect and send again.".to_owned().into(), cx);
             });
             return;
         };
@@ -2816,7 +2816,7 @@ impl RhoApp {
                     }
                     Err(error) => Err(error),
                 };
-                Ok::<_, String>((id, dir, attached))
+                Ok::<_, OpenFailed>((id, dir, attached))
             }
             .await;
             let abandoned = this.update_in(cx, |this, window, cx| {
@@ -2849,8 +2849,7 @@ impl RhoApp {
                         })
                         .detach();
                         if let (Err(error), Some(draft)) = (attached, draft) {
-                            draft
-                                .update(cx, |draft, cx| draft.launch_failed(error.to_string(), cx));
+                            draft.update(cx, |draft, cx| draft.launch_failed(error.into(), cx));
                         }
                         Some(dir)
                     }

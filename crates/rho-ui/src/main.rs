@@ -318,6 +318,8 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         // The transcript's handoff notice.
         ArrowRightLeft,
+        // Before a session goes on in Bypass.
+        ShieldOff,
         // Settings → Plugins.
         Puzzle,
         // The Updates entry and dialog (`updates.rs`).

@@ -1110,8 +1110,16 @@ fn open_session(
     let mode = (state.devin)
         .opening_mode(asked.mode, config)
         .unwrap_or(PermissionMode::Auto);
-    if let Some(why) = super::runtime_options::refuses_mode(engine, mode) {
-        return Err(RpcError::new(ErrorCode::SessionOpenFailed, why));
+    if let Some(refusal) = super::runtime_options::refuses_mode(engine, mode) {
+        return Err(refusal);
+    }
+    if let Some((_, why)) = state
+        .told_to_refuse
+        .opens
+        .as_ref()
+        .filter(|(on, _)| *on == engine)
+    {
+        return Err(RpcError::new(ErrorCode::SessionOpenFailed, why.clone()));
     }
     let secret_asks = super::SecretAsksShown::of(&params.setup);
     let mut settings = Settings::opened_with(params.setup.additional_directories)?;
@@ -1706,6 +1714,11 @@ impl Service for Fake {
         let answered = {
             let mut state = self.lock();
             state.allow_change(&params.session, &params.change)?;
+            if let SessionChange::PermissionMode { mode } = &params.change {
+                if state.told_to_refuse.mode == Some(*mode) {
+                    return Err(RpcError::new(ErrorCode::InvalidParams, "not that mode"));
+                }
+            }
             if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
                 state.check_started_runtime(*runtime, model.as_ref())?;
             }
