@@ -19,12 +19,14 @@ use gpui_kit::{
 use chrono::{DateTime, Local};
 use gpui_kit::{App, Global, Subscription};
 use rho_ui_core::{
-    Daemon, DaemonError, GuestAccess as Access, GuestCreateResponse, GuestGrant,
+    Daemon, DaemonError, GuestAccess as Access, GuestCreateResponse, GuestGrant, GuestPackError,
     GuestStatusResponse, SessionId,
 };
 
 use super::{Link, SessionView};
 use crate::{design::space, store::StateDb};
+
+mod pack;
 
 pub(crate) struct GuestOrigins(pub(crate) StateDb);
 impl Global for GuestOrigins {}
@@ -59,6 +61,10 @@ enum Panel {
     Error(String),
     Setup,
     Active(GuestGrant, LinkCopy),
+    /// The machine downloads the page guests open.
+    Downloading,
+    /// It has no page to share with; why.
+    NoPack(String),
 }
 
 enum LinkCopy {
@@ -81,36 +87,42 @@ enum Reply {
 }
 
 impl Request {
-    async fn send(self, daemon: &Daemon, session: &SessionId) -> Result<Reply, DaemonError> {
+    async fn send(
+        self,
+        daemon: &Daemon,
+        session: &SessionId,
+        downloading: impl FnOnce(),
+    ) -> Result<Reply, GuestPackError> {
         match self {
-            Self::Status => (),
-            Self::Create(origin, access) => {
-                return daemon
-                    .guest_create(session, origin, access)
-                    .await
-                    .map(Reply::Created)
-            }
+            Self::Status => daemon
+                .prepare_guest(&pack::source(), downloading)
+                .await
+                .map(Reply::Status),
+            Self::Create(origin, access) => Ok(Reply::Created(
+                daemon.guest_create(session, origin, access).await?,
+            )),
             Self::Revoke(id) => {
                 daemon.guest_revoke(id.clone()).await?;
                 let status = daemon.guest_status().await?;
                 if status.active.as_ref().is_some_and(|grant| grant.id != id) {
                     return Err(DaemonError::Refused(
                         "A different link is now active. Check it before revoking.".into(),
-                    ));
+                    )
+                    .into());
                 }
-                return Ok(Reply::Status(status));
+                Ok(Reply::Status(status))
             }
             Self::Copy(id) => {
                 let status = daemon.guest_status().await?;
-                return match status.active {
+                match status.active {
                     Some(grant) if grant.id == id => Ok(Reply::Copy(grant)),
                     _ => Err(DaemonError::Refused(
                         "That link ended or was replaced. Nothing was copied.".into(),
-                    )),
-                };
+                    )
+                    .into()),
+                }
             }
         }
-        daemon.guest_status().await.map(Reply::Status)
     }
 }
 
@@ -231,7 +243,15 @@ impl Form {
         let daemon = self.daemon.clone();
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            let result = action.send(&daemon, &session).await;
+            let downloading = || {
+                let _ = this.update(&mut cx.clone(), |this, cx| {
+                    if matches!(this.panel, Panel::Pending) {
+                        this.panel = Panel::Downloading;
+                        cx.notify();
+                    }
+                });
+            };
+            let result = action.send(&daemon, &session, downloading).await;
             let _ = this.update(cx, |this, cx| {
                 if matches!(this.panel, Panel::Invalidated) || !this.connected(cx) {
                     this.panel = Panel::Invalidated;
@@ -254,10 +274,11 @@ impl Form {
                     }
                     Ok(Reply::Status(status)) => match (status.active, status.pack_error) {
                         (Some(grant), _) => Panel::Active(grant, LinkCopy::Unavailable),
-                        (None, Some(error)) => Panel::Error(error),
+                        (None, Some(error)) => Panel::NoPack(error),
                         (None, None) => Panel::Setup,
                     },
-                    Err(error) => Panel::Error(error.to_string()),
+                    Err(GuestPackError::Daemon(error)) => Panel::Error(error.to_string()),
+                    Err(error) => Panel::NoPack(error.to_string()),
                 };
                 cx.notify();
             });
@@ -394,6 +415,8 @@ impl Render for Form {
                 Panel::Pending | Panel::Copying(_) => {
                     div().child("Contacting host…").into_any_element()
                 }
+                Panel::Downloading => pack::downloading(),
+                Panel::NoPack(why) => pack::failed(why, cx),
                 Panel::Error(error) => v_flex()
                     .gap(space::GROUP)
                     .child(Alert::error("share-error", error.clone()).small())

@@ -2,10 +2,11 @@
 //! side on 127.0.0.1, with a host key and a client key of its own, that
 //! signs in only that client key. It runs each `exec` request with this
 //! machine's `sh`, in a home of the test's choosing and an environment of
-//! only `HOME`, `PATH` (`/usr/bin:/bin`) and `SHELL` (`/bin/sh`), and
-//! the variables the client sets (as an sshd whose `AcceptEnv` names
-//! them all). It refuses a connection's session channels past
-//! [`MAX_SESSIONS`] open at once, as sshd's `MaxSessions` does.
+//! only `HOME`, `PATH` (`bin` in that home, where a test puts stand-ins,
+//! then `/usr/bin:/bin`) and `SHELL` (`/bin/sh`), and the variables the
+//! client sets (as an sshd whose `AcceptEnv` names them all). It refuses a
+//! connection's session channels past [`MAX_SESSIONS`] open at once, as
+//! sshd's `MaxSessions` does.
 //! [`FakeSshd::hold_sessions`] leaves the session channels asked for
 //! unconfirmed, as a slow link does for a moment, and it counts those it
 //! took and those over. It forwards each `direct-streamlocal` channel to
@@ -590,9 +591,11 @@ async fn relay_daemon(
 async fn run_session(channel: Channel<Msg>, sshd: Sshd) {
     let home = sshd.home;
     let (mut read, write) = channel.split();
+    let mut path = home.join("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
     let mut env: Vec<(OsString, OsString)> = vec![
         ("HOME".into(), home.clone().into_os_string()),
-        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("PATH".into(), path),
         ("SHELL".into(), "/bin/sh".into()),
     ];
     let command = loop {

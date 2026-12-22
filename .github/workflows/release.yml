@@ -100,7 +100,8 @@ jobs:
         with:
           name: web-gz
           path: target/web-gz
-      # RHO_UI_RELEASE makes a build that updates itself (app_update.rs).
+      # RHO_UI_RELEASE makes a build that updates itself (app_update.rs) and
+      # shares with its own release's guest pack (session_view/share/pack.rs).
       - run: cargo build --locked --release -p rho-ui --features web
         env: *release-env
       - *check-ghostty

@@ -4,8 +4,6 @@ title: Guest links with NetBird and Caddy
 
 Caddy can serve a [guest link](./guest-links) over NetBird or another private VPN. Run Caddy directly on the session host. The guest needs a connected VPN client and a browser that trusts your HTTPS certificate.
 
-[Install the guest pack](./guest-links#install-or-upgrade-the-pack) on the machine running the session.
-
 ## Restrict the network first
 
 For NetBird, use an account with restricted [groups and policies](https://docs.netbird.io/manage/access-control). The Default policy allows all peers to communicate. **Don't enroll a guest until the administrator has ruled out broader access**, including through other groups and routes.
