@@ -606,16 +606,8 @@ impl InputCard {
             .child(button)
     }
 
-    /// The request's title, or its question alone where the middle shows
-    /// what it is about.
-    fn question(&self) -> &str {
-        match self.request.subject() {
-            Some(subject) => subject.question,
-            None => self.request.title(),
-        }
-    }
-
-    /// The question, then icons for who asks and what waits behind it, each named
+    /// The title, or the question alone where the middle shows what it is
+    /// about, then icons for who asks and what waits behind it, each named
     /// by its tooltip. Questions are no warning, and their title only
     /// names the subject of the question under it, so both are quiet; of
     /// several, it says which one shows.
@@ -662,6 +654,10 @@ impl InputCard {
             ),
         };
         let toggle = questions.map(|_| self.question_toggle(cx));
+        let words = match self.request.subject() {
+            Some(subject) => subject.question,
+            None => self.request.title(),
+        };
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
             .map(|state| {
@@ -684,7 +680,7 @@ impl InputCard {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title)
                     .when(self.minimized(), gpui_kit::Styled::truncate)
-                    .child(self.question().to_owned()),
+                    .child(words.to_owned()),
             )
             .children(progress)
             .when(self.request.from_subagent(), |this| {
@@ -818,8 +814,8 @@ impl InputCard {
         let text = div().id(text_id).test_support().text_sm().child(
             TextView::new(prose)
                 .style(style)
-                // A plan is approved as it is written: `Vec<Rule>` and a
-                // comment show, where HTML would drop them.
+                // As HTML, `Vec<Rule>` would lose its `<Rule>` and a comment
+                // would not show, in a plan the user approves.
                 .markdown_extensions(MarkdownExtensions::default().raw_html(false))
                 .on_link_click(crate::web_link::open)
                 .selectable(true),
@@ -1264,10 +1260,10 @@ impl Render for InputCard {
         v_flex()
             .id("input-card")
             .test_support()
-            // Named, so a screen reader reads the question as the card takes
-            // the keyboard.
+            // Named, so a screen reader reads the whole request, command and
+            // all, as the card takes the keyboard.
             .role(Role::Group)
-            .aria_label(self.question().to_owned())
+            .aria_label(self.request.title().to_owned())
             .track_focus(&self.focus_handle)
             // Esc anywhere in a secret's card declines, before the session
             // view takes it to leave the card.

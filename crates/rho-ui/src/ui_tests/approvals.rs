@@ -146,8 +146,8 @@ fn esc_leaves_a_card_before_it_stops_the_turn() {
     });
 }
 
-/// A plan shows all that approving it approves: what reads as HTML, such
-/// as a type's parameters or a comment, too.
+/// A plan shows what reads as HTML, such as a type's parameters or a
+/// comment, as it is written, so the user sees it before approving.
 #[test]
 fn a_plan_hides_nothing_that_reads_as_html() {
     let mut ui = Harness::start("plan-html", Script::default());
