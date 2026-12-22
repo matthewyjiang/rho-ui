@@ -2,11 +2,11 @@
 title: Pull requests
 ---
 
-**Pull requests** covers the session’s branch and links. Working status reflects this session only for PRs its agent linked or watches. Back preserves filters, search and position until the tab closes.
+**Pull requests** covers the session’s branch and links. Working status reflects this session only for PRs its agent linked or watches. Back preserves filters, search, position and a comment you haven’t posted until the tab closes.
 
 ![PR board](/shots/pr-overview.webp)
 
-Transcript links to these PRs and the title bar’s PR open detail directly. Other PR links open in your browser.
+Links to these PRs in the transcript or a lead’s brief, and the title bar’s PR, open detail directly. Other PR links open in your browser.
 
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 

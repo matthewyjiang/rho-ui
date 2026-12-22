@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use rho_ui_core::{
@@ -34,8 +34,7 @@ use crate::{pull_requests, time};
 pub(super) enum Posting {
     #[default]
     Idle,
-    /// Posting it; dropping the task stops it.
-    Sending { _task: Task<()> },
+    Sending,
     /// It wasn't posted, and why; the box still holds it.
     Failed(SharedString),
 }
@@ -44,9 +43,12 @@ pub(super) enum Posting {
 const COMMENT_ROWS: usize = 8;
 
 impl PullRequestSurface {
-    /// Makes the comment box, once.
+    /// Makes the comment box of the PR on screen, once.
     pub(super) fn ensure_comment_box(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.pr.comment_box.is_some() {
+        let Some(id) = self.selected.as_ref().map(|pr| pr.id().clone()) else {
+            return;
+        };
+        if self.pr_mut(&id).comment_box.is_some() {
             return;
         }
         let input = cx.new(|cx| {
@@ -66,57 +68,49 @@ impl PullRequestSurface {
                     _ => {}
                 },
             );
-        self.pr.comment_box = Some((input, events));
+        self.pr_mut(&id).comment_box = Some((input, events));
     }
 
     /// Posts what the comment box holds on the PR on screen, and empties
     /// the box once it is posted.
-    fn send_comment(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some((input, _)) = &self.pr.comment_box else {
+    fn send_comment(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let Some(pr) = self.pr() else {
+            return;
+        };
+        let Some((input, _)) = &pr.comment_box else {
             return;
         };
         let body = input.read(cx).value().trim().to_owned();
-        if body.is_empty() || matches!(self.pr.posting, Posting::Sending { .. }) {
+        if body.is_empty() || matches!(pr.posting, Posting::Sending) {
             return;
         }
         let Some(id) = self.shown_pr(cx) else {
             return;
         };
         let input = input.clone();
-        let posted = self.prs.update(cx, |prs, cx| {
-            prs.act(id.clone(), ForgePullRequestAction::Comment { body }, cx)
-        });
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = posted.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.shown_pr(cx).as_ref() != Some(&id) {
-                    // Another session's PR is on screen: this one's box is
-                    // gone.
-                    return;
+        self.pr_mut(&id).posting = Posting::Sending;
+        let action = ForgePullRequestAction::Comment { body };
+        self.act_on(id, action, window, cx, move |pr, result, window, cx| {
+            pr.posting = match result {
+                Ok(()) => {
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                    Posting::Idle
                 }
-                this.pr.posting = match result {
-                    Ok(()) => {
-                        input.update(cx, |input, cx| input.set_value("", window, cx));
-                        Posting::Idle
-                    }
-                    Err(why) => Posting::Failed(why),
-                };
-                cx.notify();
-            });
+                Err(why) => Posting::Failed(why),
+            };
         });
-        self.pr.posting = Posting::Sending { _task: task };
-        cx.notify();
     }
 
     /// The comment box, with who it posts as, or why it can't, and the
     /// button that posts it.
     fn comment_form(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let (input, _) = self.pr.comment_box.as_ref()?;
+        let pr = self.pr()?;
+        let (input, _) = pr.comment_box.as_ref()?;
         let theme = cx.theme();
-        let sending = matches!(self.pr.posting, Posting::Sending { .. });
+        let sending = matches!(pr.posting, Posting::Sending);
         let empty = input.read(cx).value().trim().is_empty();
         let poster = self.prs.read(cx).poster(cx);
-        let (note, color) = match (&self.pr.posting, &poster) {
+        let (note, color) = match (&pr.posting, &poster) {
             (Posting::Failed(why), _) => (why.clone(), theme.danger),
             (_, Err(why)) => (why.clone(), theme.muted_foreground),
             (_, Ok(poster)) => {
@@ -301,6 +295,22 @@ impl PullRequestSurface {
             .into_any_element()
     }
 
+    /// Whether the user opened or closed `thread` of the PR on screen.
+    fn is_flipped(&self, thread: &str) -> bool {
+        self.pr().is_some_and(|pr| pr.flipped.contains(thread))
+    }
+
+    /// Opens or closes `thread` of the PR on screen.
+    fn flip(&mut self, thread: &str) {
+        let Some(id) = self.selected.as_ref().map(|pr| pr.id().clone()) else {
+            return;
+        };
+        let flipped = &mut self.pr_mut(&id).flipped;
+        if !flipped.remove(thread) {
+            flipped.insert(thread.to_owned());
+        }
+    }
+
     /// A thread: a row naming its file and line, which opens and closes
     /// it, over its comments. One in a state a newer rho sends draws as
     /// open.
@@ -313,7 +323,7 @@ impl PullRequestSurface {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let resolved = thread.state == PullRequestThreadState::Resolved;
-        let open = resolved == self.pr.flipped.contains(&thread.id);
+        let open = resolved == self.is_flipped(&thread.id);
         let (dir, file) = match thread.path.rsplit_once('/') {
             Some((dir, file)) => (Some(dir.to_owned()), file.to_owned()),
             None => (None, thread.path.clone()),
@@ -340,9 +350,7 @@ impl PullRequestSurface {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.pr.flipped.remove(&id) {
-                            this.pr.flipped.insert(id.clone());
-                        }
+                        this.flip(&id);
                         cx.notify();
                     }))
                     .child(

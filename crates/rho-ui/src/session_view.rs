@@ -2793,13 +2793,8 @@ impl SessionView {
 
     /// The pull request at `url`, if the session links it.
     fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
-        let set = self.prs.as_ref()?.0.read(cx).of(&self.key())?;
-        let same = |other: &str| crate::web_link::same_page(other, url);
-        let linked = set.linked.iter().find(|link| same(&link.url));
-        let branch = set.branch_pull_request().filter(|pr| same(&pr.url));
-        linked
-            .map(|link| link.id.clone())
-            .or_else(|| branch.map(|pr| pr.id.clone()))
+        let (prs, _) = self.prs.as_ref()?;
+        prs.read(cx).at_url(&self.key(), url)
     }
 
     /// Shows `link`'s menu at `at`, the pointer.

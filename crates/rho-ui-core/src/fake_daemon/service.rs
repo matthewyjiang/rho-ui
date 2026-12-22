@@ -2358,7 +2358,14 @@ impl Service for Fake {
         &self,
         params: SessionPullRequestShowParams,
     ) -> Result<SessionPullRequestShowResponse, RpcError> {
-        self.lock().show_pull_request(&params)
+        let (answer, wait) = {
+            let mut state = self.lock();
+            let answer = state.show_pull_request(&params);
+            let holds = &state.answer_holds;
+            (answer, holds.of(Answers::PullRequestShows).arrive())
+        };
+        hold::released(wait).await?;
+        answer
     }
 
     async fn link_session_pull_request(

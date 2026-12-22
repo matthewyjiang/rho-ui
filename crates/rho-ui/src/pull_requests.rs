@@ -32,6 +32,7 @@ use crate::{
     forge::{self, AuthState, Check, CliProbe, ForgeCli, Forges},
     machines::{MachineId, SessionKey},
     pictures::{Signing, Site},
+    web_link,
     workspaces::Workspaces,
 };
 
@@ -67,7 +68,7 @@ const GITHUB: &str = "github.com";
 const GONE: &str = "rho-ui is closing.";
 
 /// Which of a session's pull requests the Pull request surface shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Which {
     /// The one of the branch its workspace has checked out.
     Branch,
@@ -76,7 +77,7 @@ pub(crate) enum Which {
 }
 
 /// What the Pull request surface on screen shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Shown {
     pub(crate) session: SessionKey,
     pub(crate) which: Which,
@@ -295,9 +296,44 @@ pub(crate) struct Choice<'a> {
     pub(crate) id: &'a PullRequestId,
     pub(crate) summary: Option<&'a PullRequestSummary>,
     pub(crate) link: Option<&'a rho_ui_core::LinkedPullRequest>,
+    /// Why the link's summary may be out of date, or absent, as a person
+    /// reads it.
+    pub(crate) trouble: Option<SharedString>,
 }
 
-fn same(a: &PullRequestId, b: &PullRequestId) -> bool {
+impl<'a> Choice<'a> {
+    fn new(
+        id: &'a PullRequestId,
+        summary: Option<&'a PullRequestSummary>,
+        link: Option<&'a rho_ui_core::LinkedPullRequest>,
+        machine: &MachineId,
+    ) -> Self {
+        Self {
+            id,
+            summary,
+            link,
+            trouble: link.and_then(|link| reading::link_trouble(link, machine)),
+        }
+    }
+}
+
+/// Which PR an id names, however its case is spelled, as a map's key: a
+/// branch's lookup and a link may spell one PR two ways.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PrKey(PullRequestId);
+
+impl PrKey {
+    pub(crate) fn of(id: &PullRequestId) -> Self {
+        let mut id = id.clone();
+        id.host.make_ascii_lowercase();
+        id.owner.make_ascii_lowercase();
+        id.name.make_ascii_lowercase();
+        Self(id)
+    }
+}
+
+/// Whether `a` and `b` name one PR.
+pub(crate) fn same(a: &PullRequestId, b: &PullRequestId) -> bool {
     a.number == b.number
         && a.host.eq_ignore_ascii_case(&b.host)
         && a.owner.eq_ignore_ascii_case(&b.owner)
@@ -429,6 +465,24 @@ impl MachinePrs {
         true
     }
 
+    /// What a `show` of `shown` names; none once its link is gone.
+    fn show_target(&self, shown: &Shown) -> Option<PullRequestTarget> {
+        let id = match &shown.which {
+            Which::Branch => return Some(PullRequestTarget::Branch),
+            Which::Linked(id) => id,
+        };
+        // Not answered since it connected: the branch's show answers with
+        // the set, and the set shows the link
+        // ([`PullRequests::show_if_moved`]).
+        let Some(set) = self.sessions.get(&shown.session.id) else {
+            return Some(PullRequestTarget::Branch);
+        };
+        // Named by the link's own `url`, as `unlink` names it.
+        set.link(id).map(|link| PullRequestTarget::Linked {
+            pull_request: link.url.clone(),
+        })
+    }
+
     /// A request sent now.
     fn asked(&self) -> Asked {
         Asked {
@@ -535,9 +589,9 @@ pub(crate) struct PullRequests {
     show: Cadence<Shown>,
     /// What the next `show` asks.
     next: PullRequestRead,
-    /// Why the daemon refused the last `show`, and what it showed, until a
-    /// `show` is answered.
-    show_refused: Option<(Shown, SharedString)>,
+    /// Why the daemon refused the last `show` of each, until one is
+    /// answered.
+    show_refused: HashMap<Shown, SharedString>,
     focus: Focus,
     avatars: Avatars,
     _forges_changed: gpui_kit::Subscription,
@@ -561,7 +615,7 @@ impl PullRequests {
             shown_by: None,
             show: Cadence::new(),
             next: PullRequestRead::Cached,
-            show_refused: None,
+            show_refused: HashMap::new(),
             focus: Focus::Focused,
             avatars: Avatars::default(),
             _forges_changed: forges_changed,
@@ -749,7 +803,7 @@ impl PullRequests {
         self.show_now(cx);
     }
 
-    /// Refresh, or an action done: [`Self::show_fresh`], and pictures that
+    /// Refresh: [`Self::show_fresh`], and pictures that
     /// didn't load are asked for again, and so is the check of a `gh` that
     /// can't comment.
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
@@ -873,20 +927,34 @@ impl PullRequests {
             .linked
             .iter()
             .filter(|link| branch.is_none_or(|pr| !same(&pr.id, &link.id)))
-            .map(|link| Choice {
-                id: &link.id,
-                summary: link.summary.as_ref(),
-                link: Some(link),
+            .map(|link| {
+                Choice::new(
+                    &link.id,
+                    link.summary.as_ref(),
+                    Some(link),
+                    &session.machine,
+                )
             });
         branch
-            .map(|pr| Choice {
-                id: &pr.id,
-                summary: Some(pr),
-                link: set.linked.iter().find(|link| same(&pr.id, &link.id)),
+            .map(|pr| {
+                let link = set.linked.iter().find(|link| same(&pr.id, &link.id));
+                Choice::new(&pr.id, Some(pr), link, &session.machine)
             })
             .into_iter()
             .chain(linked)
             .collect()
+    }
+
+    /// The PR at `url`, if it is one of `session`'s: a link to it opens in
+    /// the Pull request surface, and any other in the browser.
+    pub(crate) fn at_url(&self, session: &SessionKey, url: &str) -> Option<PullRequestId> {
+        let set = self.of(session)?;
+        let at = |other: &str| web_link::same_page(other, url);
+        let linked = set.linked.iter().find(|link| at(&link.url));
+        let branch = set.branch_pull_request().filter(|pr| at(&pr.url));
+        linked
+            .map(|link| link.id.clone())
+            .or_else(|| branch.map(|pr| pr.id.clone()))
     }
 
     /// Links the PR `text` names to `session`, as the user typed it; the
@@ -966,14 +1034,18 @@ impl PullRequests {
         self.avatars.get(url)
     }
 
+    /// What the Pull request surface on screen shows.
+    fn on_screen(&self) -> Result<&Shown, SharedString> {
+        self.shown
+            .as_ref()
+            .ok_or_else(|| "No pull request is on screen.".into())
+    }
+
     /// Who comments on the PR on screen: the session machine's `gh`, with
     /// its account there for the PR's host, as the session's own work goes;
     /// or why no one can.
     pub(crate) fn poster(&self, cx: &App) -> Result<Poster, SharedString> {
-        let shown = self
-            .shown
-            .as_ref()
-            .ok_or_else(|| SharedString::from("No pull request is on screen."))?;
+        let shown = self.on_screen()?;
         let machine = &shown.session.machine;
         let check = self.forges.read(cx).check(machine, ForgeCli::Gh);
         match Gh::of(machine, self.host_of(shown), check) {
@@ -1004,31 +1076,76 @@ impl PullRequests {
         }
     }
 
-    /// Does `action` to PR `id` as [`Self::poster`], then
-    /// [refreshes](Self::refresh) to show what it did.
+    /// Does `action` to PR `id`, the one on screen, as [`Self::poster`],
+    /// then has the PR read again to show what it did. One that changes
+    /// the PR's state is done once that read lands or fails, on screen or
+    /// not, so no one acts on the state it left behind.
     pub(crate) fn act(
         &mut self,
         id: PullRequestId,
         action: ForgePullRequestAction,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
-        let poster = match self.poster(cx) {
-            Ok(poster) => poster,
+        let on_screen = self.on_screen().cloned();
+        let (poster, mut shown) = match self.poster(cx).and_then(|poster| Ok((poster, on_screen?)))
+        {
+            Ok(acts) => acts,
             Err(why) => return Task::ready(Err(why)),
         };
+        let comments = matches!(action, ForgePullRequestAction::Comment { .. });
         let host = self.workspaces.read(cx).host(&poster.machine);
         cx.spawn(async move |this, cx| {
             let acted = async {
                 let host = host.map_err(|why| why.to_string())?;
-                host.act_on_pull_request(&poster.program, id, action)
+                host.act_on_pull_request(&poster.program, id.clone(), action)
                     .await
                     .map_err(|why| why.to_string())
             };
-            let result = acted.await;
-            if result.is_ok() {
-                let _ = this.update(cx, PullRequests::refresh);
+            acted.await.map_err(SharedString::from)?;
+            let read = this.update(cx, |this, cx| {
+                // Its branch may have moved on, and left it to its link.
+                if let Some(target) = this.target(&shown.session, &id) {
+                    shown.which = target.which();
+                }
+                this.read_again(shown, cx)
+            });
+            let Ok(read) = read else { return Ok(()) };
+            if comments {
+                read.detach();
+            } else {
+                // Why it couldn't be read shows on the PR.
+                let _ = read.await;
             }
-            result.map_err(SharedString::from)
+            Ok(())
+        })
+    }
+
+    /// Has the daemon read the PR `shown` names from its forge now, on
+    /// screen or not. Ends once the answer lands, with why if the daemon
+    /// refused.
+    pub(crate) fn read_again(
+        &self,
+        shown: Shown,
+        cx: &Context<'_, Self>,
+    ) -> Task<Result<(), SharedString>> {
+        let entry = match self.served(&shown.session.machine) {
+            Ok(entry) => entry,
+            Err(why) => return Task::ready(Err(why)),
+        };
+        let Some(target) = entry.show_target(&shown) else {
+            // Unlinked since.
+            return Task::ready(Ok(()));
+        };
+        let (daemon, asked) = (entry.daemon.clone(), entry.asked());
+        cx.spawn(async move |this, cx| {
+            let answer = daemon
+                .show_pull_request(&shown.session.id, target, PullRequestRead::Fresh)
+                .await;
+            this.update(cx, |this, cx| {
+                this.showed(&shown, asked, answer, cx);
+                this.show_refused.get(&shown).cloned().map_or(Ok(()), Err)
+            })
+            .unwrap_or_else(|_| Err(GONE.into()))
         })
     }
 
@@ -1107,22 +1224,8 @@ impl PullRequests {
             // Its connection, if it comes, shows it.
             return;
         };
-        let target = match &shown.which {
-            Which::Branch => PullRequestTarget::Branch,
-            Which::Linked(id) => match entry.sessions.get(&shown.session.id) {
-                // Not answered since it connected: the branch's show answers
-                // with the set, and the set shows the link
-                // ([`Self::show_if_moved`]).
-                None => PullRequestTarget::Branch,
-                Some(set) => match set.link(id) {
-                    // Named by the link's own `url`, as `unlink` names it.
-                    Some(link) => PullRequestTarget::Linked {
-                        pull_request: link.url.clone(),
-                    },
-                    // Unlinked, as its tab closes.
-                    None => return,
-                },
-            },
+        let Some(target) = entry.show_target(&shown) else {
+            return;
         };
         let (daemon, asked) = (entry.daemon.clone(), entry.asked());
         let read = std::mem::take(&mut self.next);
@@ -1172,13 +1275,14 @@ impl PullRequests {
                 }
                 None
             }
-            Err(why) => Some((shown.clone(), why)),
+            Err(why) => Some(why),
         };
         let mut changed = stored || entry.health() != before;
-        if self.show_refused != refused {
-            self.show_refused = refused;
-            changed = true;
-        }
+        let was_refused = match refused {
+            Some(why) => self.show_refused.insert(shown.clone(), why.clone()) != Some(why),
+            None => self.show_refused.remove(shown).is_some(),
+        };
+        changed |= was_refused;
         let detail = read.and_then(|id| self.machines.get(machine)?.details.get(&id));
         if let Some(detail) = detail {
             self.avatars.queue(detail, machine);
@@ -1237,7 +1341,7 @@ impl PullRequests {
 
     /// Lists `machine`'s listed sessions now, or once the list under way
     /// ends.
-    pub(crate) fn list_now(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    fn list_now(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let sessions: Vec<SessionId> = self
             .listed
             .iter()

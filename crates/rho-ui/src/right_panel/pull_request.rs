@@ -27,16 +27,17 @@ use gpui_kit::component::{
     alert::Alert,
     h_flex,
     input::TextareaState,
+    notification::Notification,
     skeleton::Skeleton,
     spinner::Spinner,
     text::{TextView, TextViewState, TextViewStyle},
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, App, AppContext as _, Context, Div, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary};
 
@@ -55,7 +56,7 @@ use crate::{
     design::IconLine,
     machines::SessionKey,
     pictures::{self, PictureRead, Pictures},
-    pull_requests::{every_post, PullRequests, Seen, Selection, Shown, Which},
+    pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
     time, web_link,
     workspaces::Workspaces,
 };
@@ -81,17 +82,16 @@ pub(super) struct PullRequestSurface {
     /// named here.
     pictures: Entity<Pictures>,
     pictures_of: Option<PullRequestId>,
-    /// What the user has under way on the PR on screen.
-    pr: PrState,
+    /// What the user has under way on each PR opened here, so nothing
+    /// meant for one lands on another, and going back keeps it.
+    under_way: HashMap<PrKey, PrState>,
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
     page: PageScroll,
     _subscriptions: [Subscription; 4],
 }
 
-/// What the user has under way on the one PR on screen, which the next PR
-/// starts without, so nothing meant for one lands on another. Dropping it
-/// stops waiting on what it asked.
+/// What the user has under way on one PR.
 #[derive(Default)]
 struct PrState {
     /// The comment threads on the code the user opened or closed, by id:
@@ -103,6 +103,8 @@ struct PrState {
     posting: Posting,
     unlinking: Unlinking,
     acting: Acting,
+    /// Whether Retry in the overview reads its summary again.
+    retrying: bool,
 }
 
 impl PullRequestSurface {
@@ -146,7 +148,7 @@ impl PullRequestSurface {
             diagrams: DiagramState::new(),
             pictures,
             pictures_of: None,
-            pr: PrState::default(),
+            under_way: HashMap::new(),
             link_form: None,
             page: PageScroll::new(cx.entity_id(), cx),
             _subscriptions: subscriptions,
@@ -202,11 +204,55 @@ impl PullRequestSurface {
         }
         if !matches!((&self.selected, &target), (Some(old), Some(new)) if old.same_pr(new)) {
             self.link_form = None;
-            self.pr = PrState::default();
             self.page = PageScroll::new(cx.entity_id(), cx);
         }
         self.selected = target;
         self.watch(cx);
+    }
+
+    /// What is under way on the PR on screen.
+    fn pr(&self) -> Option<&PrState> {
+        let id = self.selected.as_ref()?.id();
+        self.under_way.get(&PrKey::of(id))
+    }
+
+    /// What is under way on PR `id`, on screen or not.
+    fn pr_mut(&mut self, id: &PullRequestId) -> &mut PrState {
+        self.under_way.entry(PrKey::of(id)).or_default()
+    }
+
+    /// Follows what was asked of PR `id` until it is `done`, even once the
+    /// user left the PR or closed the tab. `land` puts the result in the
+    /// PR's state; a failure that isn't on screen there is a notification
+    /// too, titled `failed`.
+    fn follow(
+        id: PullRequestId,
+        failed: String,
+        done: Task<Result<(), SharedString>>,
+        land: impl FnOnce(&mut Self, Result<(), SharedString>, &mut Window, &mut Context<'_, Self>)
+            + 'static,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let why = result.as_ref().err().cloned();
+            let seen = this.update_in(cx, |this, window, cx| {
+                land(this, result, window, cx);
+                cx.notify();
+                // Not while its machine is away, which hides the PR.
+                this.visibility == Visibility::Shown
+                    && this
+                        .shown_pr(cx)
+                        .is_some_and(|shown| pull_requests::same(&shown, &id))
+            });
+            if let Some(why) = why.filter(|_| !seen.unwrap_or(false)) {
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(Notification::error(why).title(failed), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn linked(&self) -> Option<&PullRequestId> {
@@ -353,15 +399,20 @@ impl PullRequestSurface {
     }
 
     /// The PR: what it is, then once its detail is read, its checks and
-    /// description, each under a rule.
+    /// description, each under a rule. With `trouble` shown above, no
+    /// detail is on its way.
     fn render_pr(
         &self,
         summary: &PullRequestSummary,
         detail: Option<&PullRequestDetail>,
+        trouble: Option<&SharedString>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let content = v_flex().gap_4().child(identity(summary, detail, cx));
         let Some(detail) = detail else {
+            if trouble.is_some() {
+                return content.into_any_element();
+            }
             // Where the checks and description go, while they are read.
             return content
                 .child(
@@ -473,9 +524,8 @@ impl Render for PullRequestSurface {
         let trouble = match &reading.seen {
             Seen::Disconnected(_) | Seen::Unserved(_) => None,
             Seen::Looking | Seen::Nothing(_) | Seen::Pr(_) => self
-                .pr
-                .unlinking
-                .refusal()
+                .pr()
+                .and_then(|pr| pr.unlinking.refusal())
                 .cloned()
                 .or_else(|| reading.trouble.clone()),
         };
@@ -503,7 +553,8 @@ impl Render for PullRequestSurface {
                 Some(link_button(cx)),
             )),
             Seen::Pr(summary) => {
-                Some(self.render_pr(summary, prs.detail(&self.session.machine, &summary.id), cx))
+                let detail = prs.detail(&self.session.machine, &summary.id);
+                Some(self.render_pr(summary, detail, reading.trouble.as_ref(), cx))
             }
         };
         v_flex()

@@ -134,6 +134,7 @@ mod path_links;
 mod plugins;
 mod pr_overview;
 mod pr_scroll;
+mod pr_under_way;
 mod project_icons;
 mod provider_mark;
 mod proxy_setup;
@@ -7911,7 +7912,8 @@ fn a_pull_request_conversation_takes_a_comment() {
 
 /// An open PR merges the way its repository and the viewer prefer, once
 /// confirmed, through `gh pr merge` without deleting the branch, guarded
-/// by the head shown; then the daemon is asked to read it afresh.
+/// by the head shown; then the daemon is asked to read it afresh, and
+/// Merge takes no click until that read lands.
 #[test]
 fn a_pull_request_merges_once_confirmed() {
     let gh = StubGh::new();
@@ -7924,6 +7926,7 @@ fn a_pull_request_merges_once_confirmed() {
     assert_eq!(last_action(ui.fake()), None, "one click merges nothing");
     ui.shot("confirm");
     let fresh = fresh_shows(ui.fake(), &key);
+    ui.fake().hold(Answers::PullRequestShows);
     ui.click("pull-request-merge-confirm");
     ui.wait_for_daemon("the merge", |fake| last_action(fake).is_some());
     assert_eq!(
@@ -7935,6 +7938,18 @@ fn a_pull_request_merges_once_confirmed() {
     );
     ui.wait_for_daemon("a fresh show after the merge", |fake| {
         fresh_shows(fake, &key) > fresh
+    });
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "pull-request-merge") && !is_usable(window, "pull-request-merge")
+        );
+    });
+    ui.shot("merging");
+    // The fake's PR stays open, as one in a merge queue does.
+    ui.fake().release(Answers::PullRequestShows);
+    ui.wait_until("Merge back", |window, _, _| {
+        is_usable(window, "pull-request-merge")
     });
 }
 

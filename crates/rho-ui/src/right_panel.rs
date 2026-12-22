@@ -78,7 +78,7 @@ use gpui_kit::{
 use rho_ui_core::{BrowserState, Capability, Daemon, Kind, PullRequestId, SessionId};
 
 use self::agents::AgentsSurface;
-use self::brief::BriefSurface;
+use self::brief::{BriefLinks, BriefSurface};
 #[cfg(test)]
 pub(crate) use self::browser::BrowserSurface;
 #[cfg(not(test))]
@@ -844,7 +844,8 @@ impl RightPanel {
         };
         if kind == Kind::Lead && set.tab(TabKey::of(Surface::Brief)).is_none() {
             let (workspaces, place) = (self.workspaces.clone(), set.place.clone());
-            let brief = Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, cx)));
+            let links = BriefLinks::new(cx.weak_entity(), self.prs.clone(), session.clone());
+            let brief = Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)));
             set.active = set.active.or(Some(brief.key()));
             set.push(brief);
             self.sync_shown(cx);
@@ -1220,7 +1221,10 @@ impl RightPanel {
                 let kind = self.sets.get(session).and_then(|set| set.kind);
                 self.agents_tab(session, kind.unwrap_or(Kind::Session), cx)
             }
-            Surface::Brief => Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, cx))),
+            Surface::Brief => {
+                let links = BriefLinks::new(cx.weak_entity(), self.prs.clone(), session.clone());
+                Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, links, cx)))
+            }
         }
     }
 
