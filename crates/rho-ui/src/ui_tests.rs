@@ -154,6 +154,7 @@ mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
 mod sidebar_keys;
+mod sidebar_press;
 mod sign_ins;
 mod stale_lists;
 mod started_leads;

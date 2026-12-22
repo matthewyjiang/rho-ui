@@ -9,8 +9,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Rems,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    div, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 
 use super::{
@@ -60,6 +60,7 @@ impl SidebarView {
         if branch.is_some_and(|name| name != "main")
             || self.prs.read(cx).mark(&row.id).is_some()
             || self.list.origin(row).is_some() && row.parent.is_none()
+            || self.list.lead_left_out(&row.id).is_some()
             || remote && (branch.is_some() || row.only_heard() || open.0 < rail::DEFAULT_OPEN_REMS)
         {
             Lines::Detail
@@ -281,6 +282,8 @@ impl SidebarView {
                         line.child(format!("{number} {word}"))
                     }),
             )
+            // It does something else than its row.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(child) = this.list.only_request(&id).cloned() {

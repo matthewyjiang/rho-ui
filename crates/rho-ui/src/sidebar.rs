@@ -69,9 +69,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
     Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Rems,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Rems, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd, Runtime,
@@ -157,6 +157,7 @@ mod filter;
 mod inbox;
 mod keys;
 mod lead_card;
+mod press;
 pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
 
@@ -469,6 +470,8 @@ pub(crate) struct SidebarView {
     /// The draft row under the mouse, which offers Discard.
     draft_hover: Option<EntityId>,
     renaming: Option<Renaming>,
+    /// The row or header the mouse is down on.
+    pressed: Option<press::Pressed>,
     search: Entity<InputState>,
     /// The row the keyboard is at, highlighted while the search or the list
     /// has the keyboard.
@@ -607,6 +610,7 @@ impl SidebarView {
             hover: None,
             draft_hover: None,
             renaming: None,
+            pressed: None,
             search,
             cursor,
             scroll: VirtualListScrollHandle::new(),
@@ -1613,7 +1617,7 @@ impl SidebarView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::OpenDraft(id))))
+            .map(|this| Self::pressable(this, RowId::Draft(draft.id), cx))
             .context_menu(move |menu, _, _| {
                 menu.item(
                     PopupMenuItem::new("Discard draft")
@@ -1657,7 +1661,6 @@ impl SidebarView {
         E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
     {
         let theme = cx.theme();
-        let open_id = row.id.clone();
         let list = self.cursor.focus_handle().clone();
         let menu = (view.clone(), MenuRow::new(row), list);
         let (hover_id, hover_view) = (row.id.clone(), view.clone());
@@ -1683,9 +1686,7 @@ impl SidebarView {
                     }
                 });
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open(&open_id, cx);
-            }));
+            .map(|this| Self::pressable(this, RowId::Session(row.id.clone()), cx));
         // A row only another machine's daemon lists offers nothing: no
         // daemon rho-ui reaches has its session.
         let inner = if row.only_heard() {
@@ -1837,10 +1838,11 @@ impl SidebarView {
         };
         let fold = self.list.shelf_fold(which);
         let count = self.list.count(which);
-        let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
         let label = which.label();
-        let header = fold_header(id, label, count, Vec::new(), fold, toggle, cx).aria_label(label);
-        header_slot(self.cursor.mark(header, &RowId::Shelf(which), cx))
+        let row = RowId::Shelf(which);
+        let header =
+            fold_header(id, label, count, Vec::new(), fold, row.clone(), cx).aria_label(label);
+        header_slot(self.cursor.mark(header, &row, cx))
     }
 
     /// "Leads · 3 ⌄" or "Sessions · 5 ⌄": how many rows the section has; a
@@ -1866,19 +1868,18 @@ impl SidebarView {
         };
         let (label, mut words) = children::tally(section.label().to_owned(), parts);
         let parts = words.split_off(1);
-        let toggle =
-            move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle_section(section, cx);
+        let row = RowId::Section(section);
         let header = fold_header(
             id,
             h_flex().children(words),
             line.count,
             parts,
             line.fold,
-            toggle,
+            row.clone(),
             cx,
         )
         .aria_label(label);
-        header_slot(self.cursor.mark(header, &RowId::Section(section), cx))
+        header_slot(self.cursor.mark(header, &row, cx))
     }
 
     /// "Show 25 more" under a shelf that holds back sessions, or as many as
@@ -1897,7 +1898,13 @@ impl SidebarView {
             .size_full()
             .text_color(cx.theme().muted_foreground)
             .label(label.clone())
-            .on_click(cx.listener(move |this, _, _, cx| this.show_more(which, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.press(RowId::More(which), event.position);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.click(&RowId::More(which), cx)));
         let row = div()
             .id("more-row")
             .aria_label(label)
@@ -2519,7 +2526,7 @@ impl SidebarView {
             .children(search_sessions)
             .children(filter::chips(self, cx))
             .child(search_row);
-        v_flex()
+        Self::follow_presses(v_flex(), cx)
             .size_full()
             .child(Self::render_header(window, cx))
             .child(searches)
@@ -2558,17 +2565,18 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 
 /// A header that folds the part of the list under it: `label`, `count`,
 /// any `parts` of that count, and a chevron that says which way `fold` has
-/// it; a click calls `toggle`. A search holding it open ([`Fold::Showing`])
-/// leaves out the chevron and the click, and tells a screen reader nothing
-/// folds. Kit's `Accordion` owns its items, which here are separate rows of
-/// the virtual list, so the header is laid out by hand.
+/// it; a click does what `row`, the header's own ID, does. A search holding
+/// it open ([`Fold::Showing`]) leaves out the chevron and the click, and
+/// tells a screen reader nothing folds. Kit's `Accordion` owns its items,
+/// which here are separate rows of the virtual list, so the header is laid
+/// out by hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,
     count: usize,
     parts: Vec<AnyElement>,
     fold: Fold,
-    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
+    row: RowId,
     cx: &Context<'_, SidebarView>,
 ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement {
     let theme = cx.theme();
@@ -2607,7 +2615,7 @@ fn fold_header(
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(chevron).xsmall().flex_shrink_0())
-                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                .map(|this| SidebarView::pressable(this, row, cx))
         })
 }
 
