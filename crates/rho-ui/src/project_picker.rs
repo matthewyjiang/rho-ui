@@ -1550,11 +1550,9 @@ impl ProjectList {
             .test_support()
             .flex_shrink_0()
             .aria_label(why.clone())
-            .tooltip(move |window, cx| {
-                Tooltip::new(why.clone())
-                    .max_w(rems(UNREAD_TIP_REMS))
-                    .build(window, cx)
-            })
+            .tooltip(crate::tooltip::unless_menu(move || {
+                Tooltip::new(why.clone()).max_w(rems(UNREAD_TIP_REMS))
+            }))
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .xsmall()

@@ -100,6 +100,7 @@ mod surface_view;
 mod themes;
 mod time;
 mod title_bar;
+mod tooltip;
 mod transcript;
 #[cfg(test)]
 #[expect(

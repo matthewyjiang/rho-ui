@@ -227,13 +227,16 @@ impl RenderOnce for ProjectStack {
             })
         };
         let label = self.label.clone();
-        let base = div()
-            .id(self.id.clone())
-            .relative()
-            .flex_shrink_0()
-            .when(self.tooltip, |base| {
-                base.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-            });
+        let base =
+            div()
+                .id(self.id.clone())
+                .relative()
+                .flex_shrink_0()
+                .when(self.tooltip, |base| {
+                    base.tooltip(crate::tooltip::unless_menu(move || {
+                        Tooltip::new(label.clone())
+                    }))
+                });
         match self.marks.as_slice() {
             // A badge's room, so what follows lines up with its
             // neighbors' in a list.

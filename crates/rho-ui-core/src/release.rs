@@ -246,17 +246,21 @@ async fn newer_release(current: &str) -> Result<Option<String>, DaemonError> {
     .await?
 }
 
-/// The version `redirect`, where GitHub sends [`LATEST`], names, if it is
-/// newer than `current`.
-fn newer(redirect: &str, current: &str) -> Result<Option<String>, String> {
+/// The version `redirect`, where GitHub sends [`LATEST`], names.
+pub(crate) fn named(redirect: &str) -> Result<semver::Version, String> {
     let (_, tag) = redirect
         .trim()
         .rsplit_once("/tag/v")
         .ok_or_else(|| format!("GitHub sent no release, but {redirect:?}"))?;
-    let latest = semver::Version::parse(tag).map_err(|error| format!("release v{tag}: {error}"))?;
+    semver::Version::parse(tag).map_err(|error| format!("release v{tag}: {error}"))
+}
+
+/// The version `redirect` names ([`named`]), if it is newer than `current`.
+fn newer(redirect: &str, current: &str) -> Result<Option<String>, String> {
+    let latest = named(redirect)?;
     let current =
         semver::Version::parse(current).map_err(|error| format!("version {current}: {error}"))?;
-    Ok((latest > current).then(|| tag.to_owned()))
+    Ok((latest > current).then(|| latest.to_string()))
 }
 
 /// Which Rho release `version` needs, from the `needs-rho` file at its tag:

@@ -33,7 +33,6 @@ pub(super) fn theme_item(cx: &App) -> SettingItem {
             "light",
             "system",
             "colors",
-            "appearance",
             themes.chosen(settings, ThemeMode::Light).name(),
             themes.chosen(settings, ThemeMode::Dark).name(),
         ])
