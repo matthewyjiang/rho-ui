@@ -24,14 +24,12 @@ use std::rc::Rc;
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{RenderOptions, SettingItem},
     tooltip::Tooltip,
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -40,8 +38,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, status_mark, unreachable_item, value, Mark,
-    SettingsView, Tone, CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, outdated_item, status_mark, unreachable_item, value,
+    Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -49,7 +47,6 @@ use crate::{
     mcp_status::McpStatus,
     projects::Projects,
     session_view::SessionView,
-    updates::UpdateRho,
     workspaces::{tilde, Workspaces},
 };
 
@@ -338,18 +335,7 @@ impl SettingsView {
 /// The quiet line of a rho too old to list `what`, and what updates it.
 pub(super) fn too_old(shown: &Shown<'_>, what: &str) -> SettingItem {
     let text = format!("Rho on {} is too old to list {what}.", shown.label);
-    let (place, machine) = (format!("configured-{what}"), shown.machine.clone());
-    SettingItem::render(move |_, _, cx| {
-        h_flex()
-            .id("configured-too-old")
-            .test_support()
-            .justify_between()
-            .gap_3()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().min_w_0().child(text.clone()))
-            .child(UpdateRho::new(&place, &machine))
-    })
+    outdated_item("configured-too-old", text, shown.machine)
 }
 
 #[derive(Clone, PartialEq)]

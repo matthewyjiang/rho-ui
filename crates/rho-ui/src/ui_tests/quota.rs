@@ -89,6 +89,8 @@ fn only_the_visible_monitor_can_refresh() {
         w.click(REFRESH, cx);
     });
     ui.fake().release(Answers::Limits);
+    // Tall enough for every account.
+    scale_window(&mut ui, 100, (1200., 850.));
     ui.wait_until("partial reading", |w, _, _| is_visible(w, FIRST));
     assert_eq!(
         ui.label(FIRST).as_deref(),

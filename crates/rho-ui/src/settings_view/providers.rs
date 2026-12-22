@@ -254,7 +254,7 @@ impl SettingsView {
                 let text = format!("CLIProxyAPI: {}", problem.words());
                 page = page.group(match problem {
                     wizard::Problem::OlderRho => {
-                        Section::new().item(outdated_item("proxy", text, &machine))
+                        Section::new().item(outdated_item("proxy-too-old", text, &machine))
                     }
                     wizard::Problem::Said(_) => status(text),
                 });

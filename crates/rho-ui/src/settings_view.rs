@@ -50,7 +50,7 @@ use gpui_kit::component::{
         RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings as SettingsPanel, SettingsState,
     },
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -668,20 +668,27 @@ fn unreachable_item(machines: &Machines, machine: &MachineId) -> Option<SettingI
     if machines.status(machine) != Some(&MachineStatus::OlderRho) {
         return Some(SettingItem::new("Status", value(why, Tone::Muted)));
     }
-    Some(outdated_item("status", why, machine))
+    Some(outdated_item("machine-too-old", why, machine))
 }
 
-/// The status `text`, which asks to update Rho on `machine`, with what does.
-/// `place` is [`UpdateRho::new`]'s.
-fn outdated_item(place: &'static str, text: String, machine: &MachineId) -> SettingItem {
-    let machine = machine.clone();
-    let field = SettingField::render(move |_, _, cx| {
-        v_flex()
-            .gap_2()
-            .child(Tone::Muted.text(text.clone(), cx))
-            .child(UpdateRho::new(place, &machine))
-    });
-    SettingItem::new("Status", field)
+/// The quiet line `text`, element `id`, which says Rho on `machine` is too
+/// old, with what updates it.
+fn outdated_item(id: impl Into<SharedString>, text: String, machine: &MachineId) -> SettingItem {
+    let (id, machine) = (id.into(), machine.clone());
+    SettingItem::render(move |_, _, cx| {
+        h_flex()
+            .id(id.clone())
+            .test_support()
+            .w_full()
+            .justify_between()
+            .gap_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            // Wraps, so what updates it keeps its room.
+            .child(div().flex_1().min_w_0().child(text.clone()))
+            .child(UpdateRho::new(&id, &machine))
+    })
+    .keywords(["Status"])
 }
 
 /// How a row's status reads.

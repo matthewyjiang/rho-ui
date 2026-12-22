@@ -439,7 +439,7 @@ fn this_machines_rho_updates_through_its_daemon() {
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_message_that_rho_is_too_old_opens_its_update() {
-    const UPDATE: &str = "configured-its MCP servers and hooks-update";
+    const UPDATE: &str = "configured-too-old-update";
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let daemon = FakeDaemon::start(Script {
         configured: ConfiguredMethods::Unserved,

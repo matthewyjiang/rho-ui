@@ -102,7 +102,8 @@ impl SettingsView {
                 (rows, removable)
             }
         };
-        rows.extend(self.outdated_link_row(id, cx));
+        // First, as its card in the graph says so.
+        rows.splice(0..0, self.outdated_link_row(id, cx));
         let settings = section(
             SharedString::from(format!("machine-settings-{id}")),
             None,

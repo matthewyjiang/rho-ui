@@ -626,9 +626,6 @@ fn a_drop_that_cant_link_opens_nothing() {
         assert!(!is_visible(window, "link-dialog"));
         assert_eq!(window.find(chip("local", "box")).selected(), Some(true));
     });
-    ui.act(|window, cx| window.click(node("old"), cx)); // PROBE
-    ui.settle(); // PROBE
-    ui.shot("old-inspector"); // PROBE
 }
 
 /// Add… on a machine Rho UI doesn't have, seen through a link, opens the
@@ -645,7 +642,7 @@ fn a_linked_machine_not_in_rho_ui_opens_the_form_that_adds_it() {
         size(px(1366.), px(1000.)),
         StateDb::in_memory(),
     );
-    let peer = SharedString::from(format!("machine-peer-{}", nas.daemon_id()));
+    let peer = graph_element_id(GraphItem::Peer(nas.daemon_id()));
     let shown = peer.clone();
     ui.wait_until("nas's card", move |window, _, _| {
         is_visible(window, shown.clone())
