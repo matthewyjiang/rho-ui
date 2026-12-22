@@ -94,7 +94,6 @@ mod commands;
 mod config_files;
 mod configured;
 mod devices;
-#[cfg(local)]
 pub(crate) mod export;
 mod forges;
 mod global_files;

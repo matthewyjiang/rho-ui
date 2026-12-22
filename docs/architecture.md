@@ -100,7 +100,7 @@ What differs in a browser:
 - pele draws Mermaid diagrams as the page's own JavaScript (`pele/browser.rs`), which has no memory or time limit, unlike QuickJS's on the desktop.
 - There is no desktop file chooser: adding a project on the server's machine browses from `~/` in the search, as on a remote machine.
 - A browser gives the page a file's contents and name, never its path, so a file attached there (`SelectedFile`, `page_file.rs` in rho-ui-core) uploads to the session's machine even when that is the server's. `web/files.rs` in `rho-ui` opens the browser's file picker and hands GPUI the page's drops, which its web platform ignores, and asks before the page closes on files not sent. The page reads and hashes a file in 256 KiB parts (`daemon/page_upload.rs`), as `rho-protocol`'s upload client isn't built for the browser. A guest's page has none of this.
-- A session's file is saved through the browser rather than opened in an app (`download.rs`): read over the page's own connection, handed over as a blob of a type no browser shows, and freed after. `rho-ui serve` has no route for it.
+- A session's file, or an exported conversation (`app/export/to_page.rs`), is saved through the browser rather than opened in an app (`download.rs`): read over the page's own connection, handed over as a blob of a type no browser shows, and freed after. `rho-ui serve` has no route for it.
 - Laying out and coloring text blocks the page's one thread, so Files shows the first part of a longer file (`PAGE_PART` in `right_panel/files.rs`).
 
 ## Releases

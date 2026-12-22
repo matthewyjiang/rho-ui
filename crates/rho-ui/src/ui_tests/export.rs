@@ -509,3 +509,63 @@ fn promotion_does_not_revive_a_detached_draft() {
     no_export(&mut ui);
     assert_eq!(ui.fake().attaches(key.id.as_str()), 1);
 }
+
+/// In a page, which has no picker, the browser saves the conversation, but
+/// only one that came whole, for a session that hasn't changed since.
+#[test]
+fn a_page_saves_only_a_whole_export() {
+    let mut ui = Harness::start(
+        "export-page",
+        Script {
+            replay_turns: 20,
+            ..script()
+        },
+    );
+    let kept = crate::download::kept::Kept::default();
+    ui.cx.update(|cx| {
+        cx.set_global(crate::keys::AsPage);
+        cx.set_global(kept.clone());
+    });
+    ui.open_old_session();
+    open_from_menu(&mut ui, MENU);
+    let ask = |ui: &mut Harness| {
+        ui.click(SAVE);
+        ui.wait_for_daemon("download", FakeDaemon::export_requested);
+    };
+    ask(&mut ui);
+    let (_, answer) = ui.fake().take_export().expect("requested");
+    let sha256 = [0; 32];
+    deliver(
+        &answer,
+        TranscriptReceipt {
+            sha256,
+            ..receipt()
+        },
+    );
+    ui.wait_until("it isn't what Rho sent", |w, _, _| {
+        is_usable(w, SAVE) && is_visible(w, "export-error")
+    });
+    ui.click("Markdown");
+    ask(&mut ui);
+    let (_, answer) = ui.fake().take_export().expect("requested");
+    deliver(&answer, receipt());
+    ui.wait_until("saved", |w, _, _| !is_visible(w, SAVE));
+    let saved = vec![("Conversation.md".to_owned(), b"abc".to_vec())];
+    assert_eq!(*kept.0.borrow(), saved);
+
+    open_from_menu(&mut ui, MENU);
+    ask(&mut ui);
+    let (_, called_off) = ui.fake().take_export().expect("requested");
+    ui.click("export-cancel");
+    ui.wait_until("transfer closed", |_, _, _| called_off.is_closed());
+    ui.settle();
+    open_from_menu(&mut ui, MENU);
+    ask(&mut ui);
+    let (_, cut_off) = ui.fake().take_export().expect("requested");
+    ui.fake().restart();
+    ui.wait_until("the restart", |w, _, _| {
+        is_visible(w, "export-error") && !is_usable(w, SAVE)
+    });
+    ui.wait_until("transfer closed", |_, _, _| cut_off.is_closed());
+    assert_eq!(*kept.0.borrow(), saved);
+}

@@ -61,7 +61,6 @@ mod back;
 mod commands;
 mod daemon_control;
 mod discarded;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod export;
 mod jobs;
 mod limits;
@@ -256,7 +255,6 @@ struct Connection {
     ending: Ending,
     /// A terminal event ends exports immediately. A planned upgrade alone
     /// can set `ending` to Restart while the connection is still usable.
-    #[cfg(not(target_family = "wasm"))]
     export_ended: bool,
     /// While rho-ui connects again to a daemon it expects back. Outlives
     /// [`RhoApp::connect`]; a connection clears it.
@@ -442,7 +440,6 @@ impl Connection {
             daemon: None,
             epoch: 0,
             ending: Ending::Unexpected,
-            #[cfg(not(target_family = "wasm"))]
             export_ended: false,
             awaited: None,
             restarted_older: false,
@@ -545,7 +542,6 @@ struct OpenSession {
     /// notification can cause a second observe within one connection.
     follow: Rc<()>,
     /// A pending deletion outlives even a concurrent follow attempt.
-    #[cfg(not(target_family = "wasm"))]
     deletion: Rc<()>,
     /// A restored conversation stays on the same daemon even after the
     /// user joins: a lost prompt acknowledgement can lead to a retry.
@@ -1104,10 +1100,7 @@ impl RhoApp {
         let connection = self.connection_mut(machine)?;
         connection.epoch = epoch;
         connection.ending = Ending::Unexpected;
-        #[cfg(not(target_family = "wasm"))]
-        {
-            connection.export_ended = false;
-        }
+        connection.export_ended = false;
         connection.redial = None;
         connection.jobs_task = Task::ready(());
         connection.links_task = Task::ready(());
@@ -1494,7 +1487,6 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
         if matches!(
             &event,
             DaemonEvent::Stopping(_)
@@ -3174,7 +3166,6 @@ impl RhoApp {
         // The daemon refuses to delete a session a client follows, so that
         // one open in another client survives. This client lets go first.
         let open = self.opened(&id).is_some();
-        #[cfg(not(target_family = "wasm"))]
         let deleting = self.opened(&id).map(|open| {
             open.view.update(cx, SessionView::detached);
             Rc::clone(&open.deletion)
@@ -3184,7 +3175,6 @@ impl RhoApp {
                 let _ = daemon.detach(&id.id).await;
             }
             let result = daemon.delete_session(&id.id).await;
-            #[cfg(not(target_family = "wasm"))]
             drop(deleting);
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => this.session_deleted(&id, window, cx),
@@ -3967,11 +3957,8 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> &mut OpenSession {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let owner = cx.weak_entity();
-            view.update(cx, |view, _| view.owner = Some(owner));
-        }
+        let owner = cx.weak_entity();
+        view.update(cx, |view, _| view.owner = Some(owner));
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -4067,7 +4054,6 @@ impl RhoApp {
         self.sessions.push_mut(OpenSession {
             id,
             follow: Rc::new(()),
-            #[cfg(not(target_family = "wasm"))]
             deletion: Rc::new(()),
             restored_from: None,
             draft: None,
