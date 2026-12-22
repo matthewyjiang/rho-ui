@@ -4,13 +4,14 @@
 //! second it reads the machine's devices too, and closes once one it
 //! didn't have shows: the device that redeemed the code.
 //!
-//! On a machine whose bridge is off, Turn on… asks first, as it opens a
-//! network listener ([`turn_on_question`]), then has the daemon turn it on
-//! and pairs.
+//! On a machine whose bridge is off and would listen on a private network
+//! ([`WouldListen`]), Turn on… asks first, as it opens a network listener
+//! ([`turn_on_question`]), then has the daemon turn it on and pairs.
 //!
 //! Closing the pairing doesn't end its code, which works until it expires:
 //! rho-protocol has no call to withdraw one.
 
+use std::net::IpAddr;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
 };
-use rho_ui_core::{Daemon, PairedDevice, PAIRING_CODE_TTL_SECS};
+use rho_ui_core::{Daemon, Network, PairedDevice, PAIRING_CODE_TTL_SECS};
 use web_time::{Instant, SystemTime};
 
 use super::super::rows::section;
@@ -62,14 +63,52 @@ enum Minted {
     Failed(Problem),
 }
 
-/// The machine has no bridge running that a device could reach, and its
-/// daemon can try to turn one on.
+/// The machine has no bridge running that a device could reach, and one its
+/// daemon turns on would listen on a private network.
 struct BridgeOff {
     /// The daemon's refusal, whose words say more, as of a bridge it can't
     /// manage.
     problem: Problem,
-    /// Where one is set up there that doesn't run.
-    url: Option<String>,
+    would: WouldListen,
+}
+
+/// Where a bridge turned on would listen, for the places Turn on… is
+/// offered for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WouldListen {
+    /// None is set up: Rho picks the machine's Tailscale or `NetBird`
+    /// address ([`Daemon::listen`]).
+    New,
+    /// One is set up at this URL, whose host is in Tailscale's and
+    /// `NetBird`'s 100.64.0.0/10.
+    Overlay(String),
+    /// One is set up at this URL, on the machine's loopback.
+    Loopback(String),
+}
+
+impl WouldListen {
+    /// Where the bridge set up at `url`, if one is, would listen; `None`
+    /// for anywhere else, as on a LAN, by a name or behind a TLS proxy. A
+    /// `ws://` URL's host is the address its bridge listens on.
+    fn of(url: Option<String>) -> Option<Self> {
+        let Some(url) = url else {
+            return Some(Self::New);
+        };
+        let parsed = url::Url::parse(&url).ok()?;
+        if parsed.scheme() != "ws" {
+            return None;
+        }
+        let ip: IpAddr = match parsed.host()? {
+            url::Host::Ipv4(ip) => ip.into(),
+            url::Host::Ipv6(ip) => ip.into(),
+            url::Host::Domain(_) => return None,
+        };
+        match Network::of(ip) {
+            Network::Loopback => Some(Self::Loopback(url)),
+            Network::Tailscale if ip.is_ipv4() => Some(Self::Overlay(url)),
+            _ => None,
+        }
+    }
 }
 
 /// A one-time pairing string, for a new device to redeem.
@@ -284,16 +323,16 @@ fn bridge_off(
     cx: &App,
 ) -> AnyElement {
     let name = list::spoken_label(machine, cx);
-    let (id, view, url) = (machine.clone(), view.clone(), off.url.clone());
+    let (id, view, would) = (machine.clone(), view.clone(), off.would.clone());
     let turn_on = Button::new(SharedString::from(format!("pairing-turn-on-{machine}")))
         .outline()
         .small()
         .label("Turn on…")
         .accessibility_label(format!("Turn on {name}'s bridge"))
         .on_click(move |_, window, cx| {
-            let (id, view) = (id.clone(), view.clone());
-            turn_on_question(&name, url.as_deref()).ask(window, cx, move |_, cx| {
-                let _ = view.update(cx, |this, cx| this.turn_on_bridge(&id, cx));
+            let (id, view, asked) = (id.clone(), view.clone(), would.clone());
+            turn_on_question(&name, &would).ask(window, cx, move |_, cx| {
+                let _ = view.update(cx, |this, cx| this.turn_on_bridge(&id, asked, cx));
             });
         });
     let words = off.problem.words(label, &Doing::Pair);
@@ -306,15 +345,21 @@ fn bridge_off(
 }
 
 /// Asks before turning on the bridge of the machine called `label`, saying
-/// where it will listen, who reaches it there and what lets them in. `url`
-/// is where one is set up there already; else Rho picks the address
-/// ([`Daemon::listen`]).
-fn turn_on_question(label: &str, url: Option<&str>) -> Confirmation {
-    let (at, who) = match url {
-        Some(url) => (format!("at {url}"), "Anything that can reach that address"),
-        None => (
+/// where it `would` listen, who reaches it there and what lets them in.
+fn turn_on_question(label: &str, would: &WouldListen) -> Confirmation {
+    let network = "Anything on that network can connect, but";
+    let (at, who) = match would {
+        WouldListen::New => (
             "on its Tailscale or NetBird address, port 8766".to_owned(),
-            "Anything on that network",
+            network.to_owned(),
+        ),
+        WouldListen::Overlay(url) => (
+            format!("at {url}, on its Tailscale or NetBird network"),
+            network.to_owned(),
+        ),
+        WouldListen::Loopback(url) => (
+            format!("at {url}"),
+            format!("Only programs on {label} can connect, and"),
         ),
     };
     Confirmation {
@@ -322,7 +367,7 @@ fn turn_on_question(label: &str, url: Option<&str>) -> Confirmation {
         stakes: Stakes::Change,
         title: format!("Turn on {label}'s bridge?").into(),
         consequence: format!(
-            "{label} will listen {at}, now and after each restart. {who} can connect, but only \
+            "{label} will listen {at}, now and after each restart. {who} only \
              devices paired with {label} and machines linked with it get in. Pairing takes a \
              one-time code, and gives the device full control of {label}."
         )
@@ -331,17 +376,22 @@ fn turn_on_question(label: &str, url: Option<&str>) -> Confirmation {
     }
 }
 
-/// Why `daemon` minted nothing: its bridge is off and it can turn it on,
-/// or else `problem`.
+/// Why `daemon` minted nothing: its bridge is off and it can turn it on
+/// where [`WouldListen`] allows, or else `problem`.
 async fn refused(daemon: &Daemon, problem: Problem) -> Minted {
     if matches!(problem, Problem::NoBridge(_)) && daemon.info().links_machines() {
         // Asked now, so the question names the address the bridge will have.
-        if let Ok(mesh) = daemon.mesh().await {
-            let url = mesh.url;
-            return Minted::BridgeOff(BridgeOff { problem, url });
+        if let Some(would) = would_listen(daemon).await {
+            return Minted::BridgeOff(BridgeOff { problem, would });
         }
     }
     Minted::Failed(problem)
+}
+
+/// Where `daemon`'s bridge would listen if turned on now, if it says and
+/// [`WouldListen`] allows it.
+async fn would_listen(daemon: &Daemon) -> Option<WouldListen> {
+    WouldListen::of(daemon.mesh().await.ok()?.url)
 }
 
 /// Has `daemon` mint a pairing, then reads the devices paired before it.
@@ -457,11 +507,18 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Has `machine`'s daemon turn its bridge on, then pairs, whether or not
-    /// it did, if its pairing has no code yet: a refusal says how it is now.
-    /// It runs on after Settings closes, as the user confirmed it; what the
-    /// daemon said of it shows with the machine while Settings stays open.
-    fn turn_on_bridge(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    /// Has `machine`'s daemon turn its bridge on, unless by now it would
+    /// listen elsewhere than `asked`, which the user said yes to. Then pairs,
+    /// whether or not it did, if its pairing has no code yet: a refusal says
+    /// how it is now. It runs on after Settings closes, as the user confirmed
+    /// it; what the daemon said of it shows with the machine while Settings
+    /// stays open.
+    fn turn_on_bridge(
+        &mut self,
+        machine: &MachineId,
+        asked: WouldListen,
+        cx: &mut Context<'_, Self>,
+    ) {
         let devices = &mut self.machines.devices;
         let daemon = devices.daemon(machine, cx);
         let (Some(known), Some(daemon)) = (devices.machines.get_mut(machine), daemon) else {
@@ -473,7 +530,11 @@ impl SettingsView {
         self.minted(machine, Minted::Waiting, cx);
         let (id, machine_list) = (machine.clone(), self.machine_list.clone());
         cx.spawn(async move |this, cx| {
-            let on = daemon.listen().await;
+            let on = if would_listen(&daemon).await == Some(asked) {
+                Some(daemon.listen().await)
+            } else {
+                None
+            };
             // Its links say where it listens.
             machine_list.update(cx, |machines, cx| {
                 drop(machines.read_links(&id, &daemon, cx));
@@ -495,13 +556,14 @@ impl SettingsView {
                 // After pairing, which clears an earlier failure.
                 if let Some(known) = this.machines.devices.machines.get_mut(&id) {
                     match on {
-                        Ok(on) => {
+                        Some(Ok(on)) => {
                             known.bridge_notes = on.notes.into_iter().map(Into::into).collect();
                         }
-                        Err(error) => {
+                        Some(Err(error)) => {
                             let problem = Problem::Failed(error.to_string().into());
                             known.failed = Some((Doing::TurnOnBridge, problem));
                         }
+                        None => {}
                     }
                 }
                 cx.notify();
@@ -537,19 +599,54 @@ impl SettingsView {
 mod tests {
     use super::*;
 
-    /// The question names the address that will listen: the one a bridge is
-    /// set up at already, or the one Rho gives a new one.
+    /// Turn on… is offered only for a bridge that would listen on a private
+    /// network.
     #[test]
-    fn turning_on_a_bridge_says_where_it_listens() {
-        for (url, address) in [
-            (None, "on its Tailscale or NetBird address, port 8766"),
-            (
-                Some("wss://box.example.com/rho/ws"),
-                "at wss://box.example.com/rho/ws",
-            ),
+    fn a_bridge_turns_on_only_on_a_private_network() {
+        assert_eq!(WouldListen::of(None), Some(WouldListen::New));
+        for url in [
+            // The ends of 100.64.0.0/10.
+            "ws://100.64.0.0:8766/ws",
+            "ws://100.127.255.255:8766/ws",
         ] {
-            let consequence = turn_on_question("box", url).consequence;
-            assert!(consequence.contains(address), "{consequence}");
+            let would = WouldListen::of(Some(url.to_owned()));
+            assert_eq!(would, Some(WouldListen::Overlay(url.to_owned())));
+        }
+        for url in ["ws://127.0.0.1:8766/ws", "ws://[::1]:8766/ws"] {
+            let would = WouldListen::of(Some(url.to_owned()));
+            assert_eq!(would, Some(WouldListen::Loopback(url.to_owned())));
+        }
+        for url in [
+            "ws://100.63.255.255:8766/ws",
+            "ws://100.128.0.0:8766/ws",
+            "ws://192.168.1.20:8766/ws",
+            "ws://0.0.0.0:8766/ws",
+            "ws://[fd7a:115c:a1e0::1]:8766/ws",
+            "ws://box.tail1234.ts.net:8766/ws",
+            "ws://localhost:8766/ws",
+            "wss://box.example.com/rho/ws",
+            "wss://100.64.0.7/ws",
+            "100.64.0.7:8766",
+        ] {
+            assert_eq!(WouldListen::of(Some(url.to_owned())), None, "{url}");
+        }
+    }
+
+    /// The question names where a stopped bridge would listen again, and
+    /// who reaches it there.
+    #[test]
+    fn turning_on_a_stopped_bridge_says_where_and_for_whom() {
+        let url = "ws://100.64.0.7:8767/ws".to_owned();
+        for (would, who) in [
+            (
+                WouldListen::Overlay(url.clone()),
+                "Anything on that network",
+            ),
+            (WouldListen::Loopback(url.clone()), "Only programs on box"),
+        ] {
+            let consequence = turn_on_question("box", &would).consequence;
+            assert!(consequence.contains(&url), "{consequence}");
+            assert!(consequence.contains(who), "{consequence}");
         }
     }
 }

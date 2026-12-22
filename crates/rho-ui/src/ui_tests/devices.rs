@@ -360,3 +360,44 @@ fn a_bridge_that_cant_turn_on_says_why() {
     });
     ui.shot("refused");
 }
+
+/// A yes turns on only the bridge its question named: one set up on another
+/// address meanwhile is asked about anew, and one on a LAN gets the
+/// daemon's message and no button.
+#[test]
+fn a_yes_turns_on_only_the_bridge_asked_about() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    // Shows on the page, should the daemon be asked to listen.
+    local.refuse_listen(ListenRefusal::Unsupported, "asked to listen");
+    let mut ui = open_linking("pair-turn-on-elsewhere", local);
+    ui.click("machines-pair");
+    for (url, offered) in [
+        ("ws://100.64.0.7:8766/ws", true),
+        ("ws://192.168.1.20:8766/ws", false),
+    ] {
+        ui.wait_until("the bridge off", |window, _, _| {
+            is_visible(window, "pairing-turn-on-local")
+        });
+        ui.click("pairing-turn-on-local");
+        ui.wait_until("the question", |window, _, _| {
+            is_visible(window, "confirm-ok")
+        });
+        ui.fake().set_stopped_bridge(url);
+        ui.click("confirm-ok");
+        super::configured::wait_gone(&mut ui, "confirm-ok");
+        ui.wait_until("how the bridge is now", |window, _, _| {
+            is_visible(window, "pairing-problem-local")
+                && is_visible(window, "pairing-turn-on-local") == offered
+        });
+        ui.act(|window, _| {
+            assert!(
+                !is_visible(window, "devices-failed-local"),
+                "the daemon isn't asked to listen at {url}"
+            );
+        });
+    }
+    ui.shot("elsewhere");
+}

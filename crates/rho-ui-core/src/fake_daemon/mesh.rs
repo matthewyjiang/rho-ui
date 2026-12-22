@@ -862,6 +862,12 @@ impl FakeDaemon {
         lock(&machine).refusal = Some((refusal, words.to_owned()));
     }
 
+    /// Has `rho/mesh/list` say a bridge is set up at `url`, though none
+    /// runs, as after one stopped.
+    pub fn set_stopped_bridge(&self, url: &str) {
+        lock(&self.mesh_machine()).url = Some(url.to_owned());
+    }
+
     /// Links this daemon's machine with `other`'s both ways, as if a person
     /// had, connected now.
     pub fn link_with(&self, other: &Self) {
