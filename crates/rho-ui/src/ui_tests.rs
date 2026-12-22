@@ -150,6 +150,7 @@ mod runtime_switch;
 mod runtimes;
 mod secret_ask;
 mod sessions_steps;
+mod setup_agents;
 mod sign_ins;
 mod stale_lists;
 mod started_reasoning;
@@ -11197,8 +11198,8 @@ fn rho_settings_write_and_follow_the_daemon() {
     fake.edit_agent_setting("general.auto_compact", SettingValue::Bool(true));
     ui.wait_until("the hand edit on the page", switch_is(true));
     ui.shot("edited");
-    let mode = "setting-general.permission_mode";
-    let plan = "setting-general.permission_mode-plan";
+    let mode = "setting-behavior.permission_mode";
+    let plan = "setting-behavior.permission_mode-plan";
     let mut direct = false;
     ui.act(|window, _| direct = is_visible(window, plan));
     if direct {
@@ -11215,7 +11216,7 @@ fn rho_settings_write_and_follow_the_daemon() {
             || window
                 .try_find(mode)
                 .is_some_and(|field| field.value() == Some("Plan")))
-            && fake.agent_setting("general.permission_mode")
+            && fake.agent_setting("behavior.permission_mode")
                 == Some(SettingValue::Text("plan".into()))
     });
     ui.click(compact);
@@ -11237,7 +11238,7 @@ fn rho_settings_write_and_follow_the_daemon() {
     shot_dialog(&mut ui, "Reset", "reset-one");
     ui.click("confirm-ok");
     ui.wait_until("the permission mode reset", |_, _, _| {
-        fake.agent_setting("general.permission_mode") == Some(SettingValue::Text("auto".into()))
+        fake.agent_setting("behavior.permission_mode") == Some(SettingValue::Text("auto".into()))
     });
     assert_eq!(
         fake.agent_setting("general.auto_compact"),

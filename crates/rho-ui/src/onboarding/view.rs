@@ -25,16 +25,17 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use rho_ui_core::{provider_mark, ModelRef};
+use rho_ui_core::{provider_mark, Mark as Logo, ModelRef, PermissionMode, Runtime};
 
 use super::machine::{
-    Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Provider, Save, Scope,
-    SignIn, Step,
+    Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Provider,
+    Save, Scope, SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
+use crate::session_settings::runtime_id;
 use crate::sign_in::{browser_elsewhere, prompt_details};
 
 /// The column every step's content sits in.
@@ -174,7 +175,7 @@ impl Ui {
     }
 
     /// The step's primary button, enabled while it moves the journey.
-    fn primary(&self, label: &'static str, cx: &App) -> Button {
+    fn primary(&self, label: impl Into<SharedString>, cx: &App) -> Button {
         let moves = self
             .onboarding
             .read(cx)
@@ -297,75 +298,72 @@ impl Ui {
         clippy::fn_params_excessive_bools,
         reason = "`more` is the step's own field, drawn as it is"
     )]
-    fn providers(&self, more: bool, picked: Option<&Provider>, cx: &App) -> AnyElement {
-        let choices = match self.onboarding.read(cx).providers(&self.machine, cx) {
-            Listing::Ready(choices) => choices,
-            Listing::Reading => return listing_pending("Choose a provider", None, cx),
-            Listing::Failed(why) => {
-                let (auths, machine) =
-                    (self.onboarding.read(cx).auths.clone(), self.machine.clone());
-                return v_flex()
-                    .gap(rems(1.25))
-                    .child(listing_pending("Choose a provider", Some(why), cx))
-                    .child(
-                        actions().child(
-                            Button::new("onboarding-retry")
-                                .primary()
-                                .label("Try again")
-                                .on_click(move |_, _, cx| {
-                                    auths
-                                        .update(cx, |auths, cx| auths.read_providers(&machine, cx));
-                                }),
-                        ),
-                    )
-                    .into_any_element();
-            }
+    fn providers(&self, more: bool, picked: Option<&Picked>, cx: &App) -> AnyElement {
+        let onboarding = self.onboarding.read(cx);
+        let facts = onboarding.facts(&self.machine, cx);
+        let agents: Vec<AnyElement> = facts
+            .agents()
+            .iter()
+            .map(|agent| self.agent_row(agent, facts.mode, picked, cx))
+            .collect();
+        let title = if agents.is_empty() {
+            "Choose a provider"
+        } else {
+            "Choose an agent or provider"
         };
-        if choices.is_empty() {
-            let none = "This rho has no provider to sign in to.".into();
-            return listing_pending("Choose a provider", Some(none), cx);
+        // Why no provider is listed: `Some(None)` while they are read.
+        let (choices, unlisted) = match onboarding.providers(&self.machine, cx) {
+            Listing::Ready(choices) if choices.is_empty() => {
+                let none = "This rho has no provider to sign in to.".into();
+                (choices, Some(Some(none)))
+            }
+            Listing::Ready(choices) => (choices, None),
+            Listing::Reading => (Vec::new(), Some(None)),
+            Listing::Failed(why) => (Vec::new(), Some(Some(why))),
+        };
+        let retry = matches!(onboarding.providers(&self.machine, cx), Listing::Failed(_))
+            .then(|| self.read_providers_again(cx));
+        if let (true, Some(why)) = (agents.is_empty(), &unlisted) {
+            return v_flex()
+                .gap(rems(1.25))
+                .child(listing_pending(title, why.clone(), cx))
+                .when_some(retry, |this, retry| {
+                    this.child(actions().child(retry.primary()))
+                })
+                .into_any_element();
         }
+        let proceed = match picked {
+            Some(Picked::Agent(runtime)) => format!("Continue with {}", runtime.name()),
+            Some(Picked::Provider(_)) | None => "Continue".to_owned(),
+        };
         let others = choices.iter().any(|choice| !choice.popular);
         let rows = choices
             .into_iter()
             .filter(|choice| more || choice.popular)
             .enumerate()
             .map(|(ix, Choice { provider, .. })| {
-                let mark = if picked == Some(&provider) {
-                    Mark::Picked
-                } else {
-                    Mark::Unpicked
+                let mark = match picked {
+                    Some(Picked::Provider(picked)) if *picked == provider => Mark::Picked,
+                    _ => Mark::Unpicked,
                 };
                 let subtitle = methods_line(&provider);
-                let logo = logo_tile(&provider.id, &provider.name, cx);
+                let logo = logo_tile(provider_mark(&provider.id, &[]), &provider.name, cx);
                 let event = Event::PickProvider(provider.clone());
                 option_row(
                     SharedString::from(format!("onboarding-provider-{ix}")),
                     mark,
-                    h_flex().gap(rems(0.75)).child(logo).child(
-                        v_flex()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(SharedString::from(provider.name)),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(subtitle),
-                            ),
-                    ),
+                    named(logo, provider.name, subtitle, cx),
                     self.send(event),
                     cx,
                 )
             });
         list_step(
-            "Choose a provider",
+            title,
             "onboarding-providers",
             &self.machine,
-            rows,
+            agents.into_iter().chain(rows),
         )
+        .when_some(unlisted, |this, why| this.child(pending(why, cx)))
         .when(others, |this| {
             this.child(
                 h_flex().child(
@@ -386,8 +384,53 @@ impl Ui {
                 ),
             )
         })
-        .child(actions().child(self.primary("Continue", cx)))
+        .child(
+            actions()
+                .children(retry.map(Button::outline))
+                .child(self.primary(proceed, cx)),
+        )
         .into_any_element()
+    }
+
+    /// Reads the providers again, after a list that failed.
+    fn read_providers_again(&self, cx: &App) -> Button {
+        let (auths, machine) = (self.onboarding.read(cx).auths.clone(), self.machine.clone());
+        Button::new("onboarding-retry")
+            .label("Try again")
+            .on_click(move |_, _, cx| {
+                auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
+            })
+    }
+
+    /// The row of an agent found on the machine, which can't be picked
+    /// where new sessions open in a `mode` it doesn't take.
+    fn agent_row(
+        &self,
+        agent: &Agent,
+        mode: Option<PermissionMode>,
+        picked: Option<&Picked>,
+        cx: &App,
+    ) -> AnyElement {
+        let runtime = agent.runtime;
+        let mark = match picked {
+            _ if !agent.takes(mode) => Mark::Blocked,
+            Some(Picked::Agent(picked)) if *picked == runtime => Mark::Picked,
+            _ => Mark::Unpicked,
+        };
+        option_row(
+            SharedString::from(format!("onboarding-agent-{}", runtime_id(runtime))),
+            mark,
+            named(
+                div()
+                    .when(mark == Mark::Blocked, |this| this.opacity(0.5))
+                    .child(logo_tile(runtime.mark(), runtime.name(), cx)),
+                runtime.name(),
+                agent_line(agent, mode),
+                cx,
+            ),
+            self.send(Event::PickAgent(runtime)),
+            cx,
+        )
     }
 
     /// The provider's ways to sign in, as tabs, `method` selected; none
@@ -626,11 +669,17 @@ fn listing_pending(title: &'static str, failed: Option<SharedString>, cx: &App) 
     v_flex()
         .gap(rems(1.25))
         .child(heading(title))
-        .map(|this| match failed {
-            Some(why) => this.child(problem(why.to_string(), cx)),
-            None => this.child(waiting("Loading…", cx)),
-        })
+        .child(pending(failed, cx))
         .into_any_element()
+}
+
+/// What stands in for a list the daemon hasn't given; see
+/// [`listing_pending`].
+fn pending(failed: Option<SharedString>, cx: &App) -> AnyElement {
+    match failed {
+        Some(why) => problem(why.to_string(), cx).into_any_element(),
+        None => waiting("Loading…", cx).into_any_element(),
+    }
 }
 
 /// A primary button whose request is on its way.
@@ -680,8 +729,58 @@ fn methods_line(provider: &Provider) -> SharedString {
     SharedString::from(labels.join(" or "))
 }
 
-/// A provider's logo on a tile, or its initial where none is bundled.
-fn logo_tile(id: &str, name: &str, cx: &App) -> impl IntoElement {
+/// What a person should know of `agent` before picking it: only what the
+/// daemon says and where it signs in and runs, as rho can't tell whether it
+/// is signed in. Where new sessions open in a `mode` it doesn't take, why
+/// it can't be picked.
+fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
+    let modes = agent.modes.as_deref().unwrap_or_default();
+    let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
+    let named = match labels.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => labels.concat(),
+    };
+    if let (false, Some(mode)) = (agent.takes(mode), mode) {
+        let mode = mode.label();
+        return format!("Runs only in {named}; new sessions here open in {mode}").into();
+    }
+    let devin = agent.runtime == Runtime::Devin;
+    let facts = [
+        agent.preview.then(|| "Preview".to_owned()),
+        (!devin).then(|| "Uses its own sign-in".to_owned()),
+        // One or two of rho's five modes is a limit worth knowing here.
+        (1..=2)
+            .contains(&modes.len())
+            .then(|| format!("{named} only")),
+        devin.then(|| "runs in Devin Cloud".to_owned()),
+    ];
+    let facts: Vec<String> = facts.into_iter().flatten().collect();
+    facts.join(" · ").into()
+}
+
+/// A row's `logo`, `name` and the line under it.
+fn named(
+    logo: impl IntoElement,
+    name: impl Into<SharedString>,
+    subtitle: SharedString,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex().gap(rems(0.75)).child(logo).child(
+        v_flex()
+            .min_w_0()
+            .child(div().font_weight(FontWeight::MEDIUM).child(name.into()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(subtitle),
+            ),
+    )
+}
+
+/// The `mark` of a provider or agent on a tile, or its initial where none
+/// is bundled.
+fn logo_tile(mark: Option<Logo>, name: &str, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let tile = div()
         .flex()
@@ -692,7 +791,7 @@ fn logo_tile(id: &str, name: &str, cx: &App) -> impl IntoElement {
         .rounded(theme.radius)
         .bg(theme.muted)
         .text_color(theme.foreground);
-    match provider_mark(id, &[]) {
+    match mark {
         Some(mark) => tile.child(
             svg()
                 .path(logos::path(mark))
@@ -733,11 +832,12 @@ fn list_step(
         )
 }
 
-/// Whether a row is the one picked.
+/// Whether a row is the one picked, or can't be.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Picked,
     Unpicked,
+    Blocked,
 }
 
 /// One choice of a list, picked with a click anywhere on it. Kit has no
@@ -751,6 +851,7 @@ fn option_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let checked = mark == Mark::Picked;
+    let blocked = mark == Mark::Blocked;
     let row_pick = Rc::clone(&pick);
     let radio = SharedString::from(format!("{id}-radio"));
     h_flex()
@@ -763,12 +864,21 @@ fn option_row(
         .border_1()
         .border_color(if checked { theme.ring } else { theme.border })
         .when(checked, |this| this.bg(theme.secondary))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| row_pick(window, cx))
-        .child(div().flex_1().min_w_0().child(content))
+        .when(!blocked, |this| {
+            this.cursor_pointer()
+                .on_click(move |_, window, cx| row_pick(window, cx))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(blocked, |this| this.text_color(theme.muted_foreground))
+                .child(content),
+        )
         .child(
             Radio::new(radio)
                 .checked(checked)
+                .disabled(blocked)
                 .on_click(move |_, window, cx| pick(window, cx)),
         )
         .into_any_element()

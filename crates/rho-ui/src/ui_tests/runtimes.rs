@@ -182,7 +182,7 @@ fn a_claude_code_model_starts_a_claude_code_session() {
 /// in, so a session opens on it.
 fn plan_mode(ui: &mut Harness) {
     ui.fake().edit_agent_setting(
-        "general.permission_mode",
+        "behavior.permission_mode",
         rho_ui_core::agent_settings::SettingValue::Text("plan".to_owned()),
     );
 }

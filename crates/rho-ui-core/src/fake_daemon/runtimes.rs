@@ -12,6 +12,11 @@
 //!   session. Devin follows, on the models its last session offered
 //!   ([`DEVIN_MODELS`]), as rho lists them once a run saw them, with its
 //!   options ([`super::runtime_options`]).
+//!   With [`super::Script::claude_code`] [`ClaudeCode::Missing`], Claude
+//!   Code is unavailable from the start, and with [`super::Script::devin`]
+//!   [`DevinOptions::Missing`] Devin is. Each lists the permission modes
+//!   rho 3.27 says a session on it takes ([`takes`]), though the fake opens
+//!   one on Claude Code in any.
 //! - A session on Claude Code, Antigravity or Devin runs as the runtime's
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
 //!   [`DEVIN_AGENT`]), on its
@@ -21,7 +26,7 @@
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
 //!   Devin runs in Bypass alone, and Antigravity in Plan or Bypass: a
 //!   session opens on one only in a mode it runs in, asked for or the
-//!   config's `general.permission_mode` ([`DEVIN_NEEDS_BYPASS`] for Devin
+//!   config's `behavior.permission_mode` ([`DEVIN_NEEDS_BYPASS`] for Devin
 //!   in the fake's Auto), and rho refuses a switch to Devin from any other
 //!   mode ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
 //!   [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose `devin` is
@@ -30,7 +35,7 @@
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rho_protocol::{
     methods::{
@@ -82,6 +87,28 @@ pub enum Antigravity {
     /// Antigravity is unavailable, lists no models, and a session on it
     /// doesn't open.
     Missing,
+}
+
+/// Whether the fake daemon's machine has Claude Code's adapter as it starts
+/// ([`super::Script::claude_code`]); [`FakeDaemon::install_claude_code`]
+/// moves it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClaudeCode {
+    /// Every PATH finds it.
+    #[default]
+    Installed,
+    /// No PATH does: `rho/runtime/list` says [`CLAUDE_UNAVAILABLE`].
+    Missing,
+}
+
+impl ClaudeCode {
+    /// The one folder the adapter is in; `None` where every PATH finds it.
+    pub(super) fn adapter(self) -> Option<PathBuf> {
+        match self {
+            Self::Installed => None,
+            Self::Missing => Some(PathBuf::from("/rho-ui-test/no-adapter")),
+        }
+    }
 }
 
 /// Why `rho/runtime/list` says a client's PATH can't run Claude Code, in
@@ -148,6 +175,10 @@ pub const DEVIN_MODELS: [(&str, &str); 4] = [
     ("devin-swe21-low", "SWE-2.1 Low (Preview)"),
     ("devin-swe21-high", "SWE-2.1 High (Preview)"),
 ];
+
+/// Why `rho/runtime/list` says this machine can't run Devin, in rho's
+/// words.
+pub const DEVIN_UNAVAILABLE: &str = "devin: devin not found on PATH; install the Devin CLI";
 
 /// The prompt whose turn on Devin fails as signed out ([`DEVIN_SIGNED_OUT`]).
 pub const DEVIN_SIGNED_OUT_PROMPT: &str = "devin signed out";
@@ -264,6 +295,18 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
     }
 }
 
+/// The permission modes a session on `runtime` takes, strictest first, as
+/// rho 3.27 lists them.
+fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
+    use PermissionMode::{AllowEdits, Auto, Bypass, Plan, Supervised};
+    match runtime {
+        AgentRuntime::ClaudeCli => vec![Plan, Supervised, Bypass],
+        AgentRuntime::Antigravity => vec![Plan, Bypass],
+        AgentRuntime::Devin => vec![Bypass],
+        _ => vec![Plan, Supervised, AllowEdits, Auto, Bypass],
+    }
+}
+
 /// What `rho/runtime/list` answers: every runtime, rho's first, with
 /// Claude Code unavailable for the reason `claude_missing` gives, if any,
 /// and Devin as `devin` says.
@@ -329,17 +372,27 @@ fn runtime_list(
             seen_at: 1_767_225_600,
         },
     };
-    let mut devin_info =
-        RuntimeInfo::new(AgentRuntime::Devin, None, devin_models).with_preview(devin.preview());
+    let devin_missing = (devin == DevinOptions::Missing).then(|| DEVIN_UNAVAILABLE.to_owned());
+    let mut devin_info = RuntimeInfo::new(AgentRuntime::Devin, devin_missing, devin_models)
+        .with_preview(devin.preview());
     if let Some(options) = devin.listed() {
         devin_info = devin_info.with_options(options);
     }
-    RuntimeListResponse::new(vec![
+    let runtimes = [
         RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
         claude,
         antigravity,
         devin_info,
-    ])
+    ];
+    RuntimeListResponse::new(
+        runtimes
+            .into_iter()
+            .map(|info| {
+                let modes = takes(info.runtime);
+                info.with_permission_modes(Some(modes))
+            })
+            .collect(),
+    )
 }
 
 /// Every capability, in the order the `engine` event lists them, as rho's.
@@ -565,22 +618,30 @@ pub(super) fn agent_modes(engine: AgentRuntime) -> Vec<PermissionMode> {
 /// The runtime a `rho/session/new` that names `asked` and `agent` opens
 /// its session on, as rho picks it: an agent's runtime runs only its
 /// built-in agent, and rho's own loop any agent but those; with no
-/// runtime, the agent's own, rho's for any but a built-in one. Antigravity,
-/// when this machine is missing it, is refused, as rho #2197 does, with
-/// why the runtime list says.
+/// runtime, the agent's own, rho's for any but a built-in one. Antigravity
+/// or Claude Code, when this machine is missing it, `claude_missing` saying
+/// why, is refused, as rho #2197 does, with why the runtime list says.
 pub(super) fn opened_on(
     asked: Option<AgentRuntime>,
     agent: Option<&str>,
     antigravity: Antigravity,
+    claude_missing: Option<&str>,
 ) -> Result<AgentRuntime, RpcError> {
     let runtime = picked(asked, agent)?;
-    if antigravity == Antigravity::Missing && runtime == AgentRuntime::Antigravity {
-        return Err(RpcError::new(
+    let missing = match runtime {
+        AgentRuntime::ClaudeCli => claude_missing,
+        AgentRuntime::Antigravity if antigravity == Antigravity::Missing => {
+            Some(ANTIGRAVITY_UNAVAILABLE)
+        }
+        _ => None,
+    };
+    match missing {
+        Some(why) => Err(RpcError::new(
             ErrorCode::SessionOpenFailed,
-            format!("could not open session: {ANTIGRAVITY_UNAVAILABLE}"),
-        ));
+            format!("could not open session: {why}"),
+        )),
+        None => Ok(runtime),
     }
-    Ok(runtime)
 }
 
 /// The runtime [`opened_on`] picks, whether or not it can run.
@@ -638,12 +699,16 @@ impl State {
                 "this rho daemon does not serve rho/runtime/list",
             ));
         }
-        let claude_missing = self
-            .claude_adapter
+        let claude_missing = self.claude_missing(environment);
+        Ok(runtime_list(self.antigravity, self.devin, claude_missing))
+    }
+
+    /// Why a client of `environment` can't run Claude Code, if it can't.
+    pub(super) fn claude_missing(&self, environment: &ClientEnvironment) -> Option<&'static str> {
+        self.claude_adapter
             .as_deref()
             .is_some_and(|folder| !on_path(environment, folder))
-            .then_some(CLAUDE_UNAVAILABLE);
-        Ok(runtime_list(self.antigravity, self.devin, claude_missing))
+            .then_some(CLAUDE_UNAVAILABLE)
     }
 
     /// Refuses, typed, what session `id`'s engine can't do. It leaves a

@@ -67,7 +67,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
     let target_hooks = target.hooks_file();
     let profile = json!({"base_url": "https://acme.test/v1"});
     laptop.edit_config_table(ConfigTable::Providers, "acme", Some(profile.clone()));
-    laptop.edit_agent_setting("general.permission_mode", text("plan"));
+    laptop.edit_agent_setting("behavior.permission_mode", text("plan"));
     laptop.edit_hooks_file(Some(MISSING_PROGRAM_HOOKS));
     laptop.install_plugin(PluginInstallSource::Git {
         url: "https://github.com/acme/kit/tree/release%2F2/plugins/lint".to_owned(),
@@ -100,7 +100,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
             Some(profile)
         );
         assert_eq!(
-            target.agent_setting("general.permission_mode"),
+            target.agent_setting("behavior.permission_mode"),
             Some(text("auto"))
         );
         assert!(!has_lint(), "nothing past a stale store is written");
@@ -112,7 +112,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
         assert!(!written.stale);
         assert_eq!(
             ids(written.whole().collect()),
-            ["general.permission_mode", "lint"]
+            ["behavior.permission_mode", "lint"]
         );
         let failed: Vec<&RowKey> = written.failed.iter().map(|f| f.item.key()).collect();
         assert_eq!(
@@ -125,7 +125,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
             "the refused file isn't written"
         );
         assert_eq!(
-            target.agent_setting("general.permission_mode"),
+            target.agent_setting("behavior.permission_mode"),
             Some(text("plan"))
         );
         assert!(has_lint());

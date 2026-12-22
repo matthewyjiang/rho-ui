@@ -41,6 +41,8 @@ pub enum DevinOptions {
     Unseen,
     /// As rho 3.18: every option Devin offered, and no 3.19 feature.
     Rho318,
+    /// As rho 3.19 on a machine without Devin: none, and Devin unavailable.
+    Missing,
 }
 
 /// Devin's platform option: its id, its name, its values, its default.
@@ -83,7 +85,7 @@ impl DevinOptions {
         );
         let options = match self {
             Self::Seen => vec![platform],
-            Self::Unseen => return None,
+            Self::Unseen | Self::Missing => return None,
             Self::Rho318 => DEVIN_RHO_OPTIONS
                 .iter()
                 .map(|(id, name)| RuntimeOption::new(*id, *name, Vec::new(), ""))
@@ -140,7 +142,7 @@ pub(super) fn refuses_mode(engine: AgentRuntime, mode: PermissionMode) -> Option
     }
 }
 
-/// The mode the config's `general.permission_mode` names.
+/// The mode the config's `behavior.permission_mode` names.
 pub(super) fn mode_named(slug: &str) -> Option<PermissionMode> {
     Some(match slug {
         "auto" => PermissionMode::Auto,

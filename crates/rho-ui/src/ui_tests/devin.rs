@@ -51,7 +51,7 @@ fn a_devin_model_starts_a_devin_session() {
     shots(&mut ui, "picker");
 
     ui.fake().edit_agent_setting(
-        "general.permission_mode",
+        "behavior.permission_mode",
         SettingValue::Text("bypass".to_owned()),
     );
     ui.click("model-devin/devin-swe21-low");

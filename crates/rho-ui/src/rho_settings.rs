@@ -9,10 +9,12 @@
 use futures::channel::oneshot;
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    agent_settings::SettingChange, AgentSettings, AgentSettingsChanged, Daemon, DaemonError,
+    agent_settings::{SettingChange, SettingKey},
+    AgentSettings, AgentSettingsChanged, Daemon, DaemonError, CONVERSATION_MODEL,
 };
 
 use crate::machines::MachineId;
+use crate::onboarding::machine::Model;
 
 /// What is known of one machine's rho settings.
 pub(crate) enum Loaded {
@@ -35,6 +37,8 @@ struct MachineSettings {
     waiting: Vec<Answer>,
     /// Who waits to hear how the write in flight goes.
     answering: Vec<Answer>,
+    /// Who waits for the first read to end, landed or not.
+    readers: Vec<oneshot::Sender<()>>,
     writing: bool,
     /// Why the user's last change didn't land as made, until the next one.
     problem: Option<SharedString>,
@@ -69,6 +73,37 @@ impl RhoSettings {
     /// `machine`'s settings, while it is connected.
     pub(crate) fn loaded(&self, machine: &MachineId) -> Option<&Loaded> {
         self.entry(machine).map(|entry| &entry.loaded)
+    }
+
+    /// Whether `machine`'s rho has a conversation model, which new sessions
+    /// on its own loop need.
+    pub(crate) fn conversation_model(&self, machine: &MachineId) -> Model {
+        let Some(Loaded::Ready(settings)) = self.loaded(machine) else {
+            return Model::Unread;
+        };
+        let key = SettingKey::new(CONVERSATION_MODEL);
+        // A rho before 3.10 always has a model; a file that doesn't load
+        // isn't for the onboarding to fix.
+        let unchosen = settings.spec(&key).is_some()
+            && settings.value(&key).is_none()
+            && settings.errors().is_empty();
+        if unchosen {
+            Model::Unchosen
+        } else {
+            Model::Chosen
+        }
+    }
+
+    /// Answers once `machine`'s settings are read, or won't be; `None` when
+    /// none are being read.
+    pub(crate) fn reading(&mut self, machine: &MachineId) -> Option<oneshot::Receiver<()>> {
+        let entry = self.entry_mut(machine)?;
+        if !matches!(entry.loaded, Loaded::Reading) {
+            return None;
+        }
+        let (reader, read) = oneshot::channel();
+        entry.readers.push(reader);
+        Some(read)
     }
 
     /// `machine`'s daemon, while it is connected: Settings sync reads and
@@ -112,6 +147,7 @@ impl RhoSettings {
             queued: Vec::new(),
             waiting: Vec::new(),
             answering: Vec::new(),
+            readers: Vec::new(),
             writing: false,
             problem: None,
             read_task: Task::ready(()),
@@ -146,6 +182,9 @@ impl RhoSettings {
                         Ok(settings) => Loaded::Ready(settings),
                         Err(error) => Loaded::Failed(error.to_string().into()),
                     };
+                    for reader in entry.readers.drain(..) {
+                        let _ = reader.send(());
+                    }
                     cx.notify();
                 }
             });
