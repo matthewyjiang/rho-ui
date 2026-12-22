@@ -10,6 +10,9 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+mod copy;
+mod paste;
+
 use std::{borrow::Cow, rc::Rc};
 
 use gpui_kit::AsyncApp;
@@ -59,6 +62,8 @@ const SVG_FONTS: [(&str, &str); 2] = [
     ),
 ];
 
+pub(crate) use paste::Pasted;
+
 thread_local! {
     /// The page's fonts, by file name, once loaded: before the window
     /// opens, so before any diagram is drawn.
@@ -103,7 +108,10 @@ pub(crate) fn main() {
     };
     run(&origin, async move |cx| {
         let (db, settings, custom) = shared_state(&server).await;
-        cx.update(|cx| open_app(launch, &db, settings, CustomThemes::Files(custom), cx));
+        cx.update(|cx| {
+            open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            paste::listen(cx);
+        });
     });
 }
 
@@ -111,6 +119,7 @@ fn run(origin: &str, open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     gpui_kit::platform::single_threaded_web()
         .with_assets(Assets::new(origin))
         .run(move |cx| {
+            copy::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
                 cx.update(|cx| {

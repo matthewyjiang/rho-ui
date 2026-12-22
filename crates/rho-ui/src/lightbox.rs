@@ -24,6 +24,7 @@ use gpui_kit::{
 
 use crate::attachments::ImagePreview;
 use crate::design::{space, TOOL};
+use crate::keys::main_modifier;
 
 /// How much of the window the picture's stage takes: 1080 x 576 px in the
 /// default 1200 x 800 window, leaving room for the bar above and the
@@ -227,7 +228,7 @@ impl Lightbox {
             }
             // A trackpad moves the picture, or zooms with the platform's
             // zoom modifier held, as in a browser.
-            ScrollDelta::Pixels(_) if event.modifiers.secondary(cx) => {
+            ScrollDelta::Pixels(_) if main_modifier(event.modifiers, cx) => {
                 let lines = event.delta.pixel_delta(window.line_height()).y / window.line_height();
                 self.zoom_by(WHEEL_STEP.powf(lines), Some(event.position), cx);
             }
@@ -267,7 +268,7 @@ impl Lightbox {
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.secondary(cx) || keystroke.modifiers.alt {
+        if main_modifier(keystroke.modifiers, cx) || keystroke.modifiers.alt {
             return;
         }
         match keystroke.key.as_str() {

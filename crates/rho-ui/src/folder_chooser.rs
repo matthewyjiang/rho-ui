@@ -153,7 +153,7 @@ const CRUMBS: usize = 4;
 /// overrides.
 pub(crate) fn init(cx: &mut App) {
     let context = Some(CONTEXT);
-    let mac = cx.platform_info().is_mac();
+    let mac = crate::keys::mac_keys(cx);
     // Kit's input takes Cmd+Up to its start on macOS, single-line too; a
     // binding as deep as its own, bound after it, wins.
     let up_context = Some(if mac {

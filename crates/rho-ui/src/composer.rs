@@ -48,6 +48,7 @@ use gpui_kit::component::{
     list::ListItem,
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
     ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -1275,6 +1276,18 @@ impl Composer {
                 if !action.shift && !action.secondary {
                     offer_key(&enter, MenuKey::Enter, window, cx);
                 }
+            })
+            .map(|text_box| {
+                #[cfg(target_family = "wasm")]
+                let text_box = text_box.on_action({
+                    let state = self.state.clone();
+                    move |pasted: &crate::web::Pasted, _, cx| {
+                        if !off {
+                            state.update(cx, |state, cx| state.paste(&pasted.0, cx));
+                        }
+                    }
+                });
+                text_box
             })
             .on_action(move |_: &Backspace, _, cx| {
                 if !backspace.update(cx, ComposerState::remove_last) {

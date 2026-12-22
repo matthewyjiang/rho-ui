@@ -10,7 +10,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use gpui_kit::{
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
 };
 use libghostty_vt::{
     error::Result,
@@ -23,6 +23,7 @@ use libghostty_vt::{
 };
 
 use super::{fit, mods, Grid};
+use crate::keys::mac_keys;
 
 /// Presses closer together than this count as a double or triple click:
 /// the default double-click time of Windows and of libghostty's example.
@@ -162,10 +163,11 @@ pub(super) struct Mouse {
     /// What press times count from, to tell double clicks.
     epoch: Instant,
     held: Option<Held>,
+    rectangle: RectangleKeys,
 }
 
 impl Mouse {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new(rectangle: RectangleKeys) -> Result<Self> {
         let mut press = PressEvent::new()?;
         press.set_repeat_interval(REPEAT_INTERVAL)?;
         Ok(Self {
@@ -178,6 +180,7 @@ impl Mouse {
             tick: AutoscrollTickEvent::new()?,
             epoch: Instant::now(),
             held: None,
+            rectangle,
         })
     }
 
@@ -359,7 +362,7 @@ impl Mouse {
         let (x, y) = grid.gesture_position(position);
         let selection = self
             .tick
-            .set_rectangle(rectangle(modifiers))?
+            .set_rectangle(self.rectangle.held(modifiers))?
             .set_position(x, y)?
             .apply(
                 &mut self.gesture,
@@ -388,7 +391,7 @@ impl Mouse {
         let at = terminal.grid_ref(point::Point::Viewport(grid.coordinate(event.position)))?;
         let selection = self
             .drag
-            .set_rectangle(rectangle(event.modifiers))?
+            .set_rectangle(self.rectangle.held(event.modifiers))?
             .set_position(x, y)?
             .apply(&mut self.gesture, terminal, at, grid.geometry())?;
         terminal.set_selection(selection.as_ref())?;
@@ -458,13 +461,29 @@ fn button_of(button: MouseButton) -> Option<mouse::Button> {
     }
 }
 
-/// Whether a drag with `modifiers` held selects a rectangle, as in
-/// Ghostty: Option on macOS, Ctrl or Super with Alt elsewhere.
-fn rectangle(modifiers: Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
-        modifiers.alt
-    } else {
-        modifiers.alt && (modifiers.control || modifiers.platform)
+/// The keys that make a drag select a rectangle, as in Ghostty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RectangleKeys {
+    /// Option, on a Mac.
+    Option,
+    /// Ctrl or Super with Alt, elsewhere.
+    CtrlAlt,
+}
+
+impl RectangleKeys {
+    pub(super) fn of(cx: &App) -> Self {
+        if mac_keys(cx) {
+            Self::Option
+        } else {
+            Self::CtrlAlt
+        }
+    }
+
+    fn held(self, modifiers: Modifiers) -> bool {
+        match self {
+            Self::Option => modifiers.alt,
+            Self::CtrlAlt => modifiers.alt && (modifiers.control || modifiers.platform),
+        }
     }
 }
 
@@ -492,7 +511,7 @@ mod tests {
             columns: 80,
             rows: 24,
         };
-        let mut mouse = Mouse::new().unwrap();
+        let mut mouse = Mouse::new(RectangleKeys::CtrlAlt).unwrap();
         for (x, y, want) in [
             (100., 50., "1;1"),
             // Column 50's left edge: rounding cells to 8 pixels would say 52.

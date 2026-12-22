@@ -455,10 +455,10 @@ impl TerminalTab {
         .item(
             PopupMenuItem::new("Paste")
                 .icon(Icon::new(Lucide::ClipboardPaste))
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     if let Some(view) = &terminal {
                         view.update(cx, |view, cx| {
-                            view.paste_clipboard(cx);
+                            view.paste_clipboard(window, cx);
                             cx.notify();
                         });
                     }

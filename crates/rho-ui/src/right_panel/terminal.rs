@@ -46,7 +46,7 @@ use gpui_kit::component::{
     button::Button,
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader},
     input::{Copy, Paste},
-    ActiveTheme as _, IconName, Sizable as _,
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     canvas, div, fill, point, px, size, AnyElement, App, AppContext as _, AsyncApp, Bounds,
@@ -72,7 +72,7 @@ use libghostty_vt::{
 use rho_ui_core::{HostShell, ShellControl, ShellInput};
 
 use self::emoji::EmojiImages;
-use self::mouse::{Mouse, Pressed, Released};
+use self::mouse::{Mouse, Pressed, RectangleKeys, Released};
 use self::program::{OUTPUT_QUEUE, TERM};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::symbols::add_symbols_font;
@@ -82,7 +82,12 @@ use self::symbols::{IconFont, Symbol};
 pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
 use crate::design::TOOL;
-use crate::{folders::NoHost, machines::Place, workspaces::Workspaces};
+use crate::{
+    folders::NoHost,
+    keys::{browser_keeps, couldnt_paste, in_page, Panel},
+    machines::Place,
+    workspaces::Workspaces,
+};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal
 /// counts as hidden: 8 ticks of 15 ms is 120 ms, where a shown terminal,
@@ -354,7 +359,7 @@ impl TerminalView {
             keys: Keys::new().map_err(ghostty)?,
             input,
             control,
-            mouse: Mouse::new().map_err(ghostty)?,
+            mouse: Mouse::new(RectangleKeys::of(cx)).map_err(ghostty)?,
             layout: None,
             cursor: None,
             marked: None,
@@ -529,6 +534,9 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
+        if browser_keeps(keystroke, Panel::Terminal, cx) {
+            return;
+        }
         if keystroke.key_char.is_some() {
             // A dead key's accent, composed by the platform rather than an
             // input method, ends with a keystroke typing the letter: as the
@@ -563,11 +571,29 @@ impl TerminalView {
         }
     }
 
-    /// Pastes the clipboard's text, as the paste key does.
-    fn paste_clipboard(&mut self, cx: &mut App) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.paste(text);
+    /// Pastes the clipboard's text, as the paste key does. A browser reads
+    /// it only later, once the user allows it.
+    fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !in_page(cx) {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.paste(text);
+            }
+            return;
         }
+        let read = cx.read_from_clipboard_async();
+        cx.spawn_in(window, async move |view, cx| {
+            let read = read.await;
+            let _ = view.update_in(cx, |view, window, cx| match read {
+                Ok(item) => {
+                    if let Some(text) = item.and_then(|item| item.text()) {
+                        view.paste(text);
+                        cx.notify();
+                    }
+                }
+                Err(_) => window.push_notification(couldnt_paste(), cx),
+            });
+        })
+        .detach();
     }
 
     /// Pastes `text`, bracketed if the program asked.
@@ -999,6 +1025,15 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
+    /// What a browser pastes, in a page ([`browser_keeps`]).
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(text) = item.text() {
+            self.marked = None;
+            self.paste(text);
+            cx.notify();
+        }
+    }
+
     /// The cursor's cell, where the input method's window goes.
     fn bounds_for_range(
         &mut self,
@@ -1165,7 +1200,9 @@ impl Render for TerminalView {
             .cursor_text()
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste_clipboard(cx)))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                this.paste_clipboard(window, cx);
+            }))
             .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
             .on_scroll(cx.listener(move |this, event, _, cx| {
                 this.scroll(event, line_height, cx);
