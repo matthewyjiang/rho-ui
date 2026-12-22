@@ -82,8 +82,8 @@ pub(crate) mod test {
 
     /// A server of pictures over HTTP on this machine, until the tests end.
     /// A path such as `/shot-640x320.png` gets a PNG of that size, `/gone`
-    /// paths a 404, and any other a 72 px PNG; each of a colour of the
-    /// path's own.
+    /// paths a 404, `/login` paths a page to sign in on, and any other a
+    /// 72 px PNG; each of a colour of the path's own.
     pub(crate) struct Pictures {
         /// Such as `http://127.0.0.1:4000`.
         pub(crate) address: String,
@@ -134,6 +134,12 @@ pub(crate) mod test {
                     let head =
                         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     stream.write_all(head.as_bytes()).unwrap();
+                    continue;
+                }
+                if path.starts_with("/login") {
+                    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\
+                                  Connection: close\r\n\r\n<html>";
+                    stream.write_all(answer.as_bytes()).unwrap();
                     continue;
                 }
                 let (width, height) = size(&path).unwrap_or((72, 72));

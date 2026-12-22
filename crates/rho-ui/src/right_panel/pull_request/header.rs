@@ -307,8 +307,8 @@ pub(super) fn refresh_button(cx: &Context<'_, PullRequestSurface>) -> Button {
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| {
             this.prs.update(cx, PullRequests::refresh);
-            // The sign-in is being checked again: a frame drawn before the
-            // observers say so would fetch with the last answer.
+            // Before the retry, so it asks with the sign-in now being
+            // checked rather than the last answer.
             this.sync_pictures(cx);
             this.pictures.update(cx, Pictures::retry);
         }))

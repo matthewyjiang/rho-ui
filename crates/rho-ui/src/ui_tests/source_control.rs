@@ -58,9 +58,10 @@ fn a_pr_whose_forge_left_out_its_size_shows_none() {
 }
 
 /// While the machine's forges are being listed, a PR's images load without
-/// a sign-in, and one that fails still shows as loading; once a `gh`
-/// answers, it is fetched again with it, before it counts as missing. So
-/// too on a Refresh after signing in again where the token was refused.
+/// a sign-in, and one the forge answers with a page to sign in on still
+/// shows as loading. If the list has no working sign-in, it then counts as
+/// missing, with no second fetch. On a Refresh after signing in, it is
+/// fetched again signed before it counts as missing.
 #[test]
 fn a_prs_images_dont_wait_for_the_forges() {
     let pictures = picture::test::serve();
@@ -69,6 +70,9 @@ fn a_prs_images_dont_wait_for_the_forges() {
     let refused = gh_forge("github.com", ForgeSource::BuiltIn).with_accounts(vec![refused]);
     let (mut ui, key) = open_pr_surface_with("source-control-images", None, |fake, session| {
         fake.open_pull_request_with_images(session, &pictures.address);
+        fake.edit_pull_request_details(|detail| {
+            detail.body = detail.body.replace("/gone.png", "/login.png");
+        });
         fake.set_forges(vec![refused]);
         fake.hold(Answers::ForgeLists);
     });
@@ -85,7 +89,7 @@ fn a_prs_images_dont_wait_for_the_forges() {
     let (icon, missing) = (row("<img"), row("![A missing"));
     let fetched = || {
         let requests = pictures.requests();
-        requests.iter().filter(|path| *path == "/gone.png").count()
+        requests.iter().filter(|path| *path == "/login.png").count()
     };
     let shows = |ui: &mut Harness, within: &SharedString, id: &'static str| {
         ui.frame();
@@ -95,7 +99,7 @@ fn a_prs_images_dont_wait_for_the_forges() {
             })
             .expect("window is open")
     };
-    let failed = |ui: &mut Harness| shows(ui, &missing, "picture-retry");
+    let failed = |ui: &mut Harness| shows(ui, &missing, "picture-failed");
     ui.poll(
         WAIT,
         "an image, and the missing one asked for",

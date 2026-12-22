@@ -171,10 +171,10 @@ enum Load {
     /// or the web didn't answer. Read again when a turn ends, or when
     /// clicked.
     Unread(SharedString),
-    /// It didn't load without a sign-in while [`Signing::Checking`], as
-    /// this says. It still shows as loading, as a private repository's loads
+    /// It didn't load without a sign-in, and why, while the machine may
+    /// have one. It still shows as loading, as a private repository's loads
     /// once signed.
-    Held(Box<Load>),
+    Held(SharedString),
 }
 
 /// A read of a picture of text `entry` ended or starts over, which
@@ -249,7 +249,7 @@ impl Pictures {
         };
         let mut settled = false;
         self.loads.retain(|_, load| {
-            let Load::Held(failed) = load else {
+            let Load::Held(why) = load else {
                 return true;
             };
             settled = true;
@@ -257,7 +257,7 @@ impl Pictures {
             if signs {
                 return false;
             }
-            *load = (**failed).clone();
+            *load = Load::Unread(why.clone());
             true
         });
         if settled {
@@ -391,9 +391,9 @@ impl Pictures {
                 None => return,
             },
         };
-        let checking = matches!(
+        let unsigned = matches!(
             &job,
-            Job::Web(site, _) if site.signing == Signing::Checking
+            Job::Web(site, _) if !matches!(site.signing, Signing::With(_))
         );
         let host = self.workspaces.read(cx).host(machine);
         let Some((key, at)) = self.queue.pop_front() else {
@@ -417,7 +417,6 @@ impl Pictures {
                 // A picture forgotten while it was read: its text went.
                 if let Some(slot) = this.loads.get_mut(&key) {
                     let (load, decoded) = load;
-                    let refused = decoded.is_none();
                     if let Source::Web(web) = &mut this.source {
                         match decoded {
                             Some(decoded) => web.decoded += decoded,
@@ -425,14 +424,10 @@ impl Pictures {
                             None => _ = web.admitted.remove(&key),
                         }
                     }
-                    // A forge may answer one signed out with a page to sign
-                    // in on, which is no image; one rho refused, it always
-                    // will.
-                    let holds = checking && !refused && !matches!(load, Load::Read(_));
-                    *slot = if holds {
-                        Load::Held(Box::new(load))
-                    } else {
-                        load
+                    *slot = match load {
+                        // Settled below if the sign-in is known by now.
+                        Load::Unread(why) if unsigned => Load::Held(why),
+                        load => load,
                     };
                     cx.emit(PictureRead { entry: key.0 });
                 }
@@ -515,6 +510,8 @@ async fn fetch(
             ),
             Some(0),
         ),
+        // Signed out, a forge may answer with a page to sign in on.
+        Err(why) if gh.is_none() => (Load::Unread(why.into()), Some(0)),
         Err(why) => (Load::Failed(why.into()), Some(0)),
     }
 }
