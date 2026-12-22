@@ -1,7 +1,7 @@
 //! A window under 720 px wide, as a phone's: the sidebar
 //! and the right panel lie over the page.
 
-use gpui_kit::{point, MouseButton};
+use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
 
 use super::*;
 
@@ -125,4 +125,45 @@ fn a_narrow_page_says_why_it_has_no_connection() {
     let hellos = ui.fake().hellos();
     ui.click("server-notice-retry");
     ui.wait_for_daemon("Reconnect to dial", |fake| fake.hellos() > hellos);
+}
+
+/// A failure's notice fits the window, and a finger's tap on it closes it,
+/// as its Close shows only under a mouse; a mouse's click on it doesn't.
+#[test]
+fn a_tap_closes_a_failure_that_fits_a_narrow_window() {
+    let mut ui = start("narrow-failure");
+    scale_window(&mut ui, 100, (320., 640.));
+    ui.act(|window, cx| {
+        crate::failure::tell("Couldn't open the session", "No answer", window, cx);
+    });
+    ui.settle();
+    ui.shot("notice");
+    let notice = ui.bounds_of("notification");
+    assert_eq!((notice.left(), notice.right()), (px(16.), px(304.)));
+    let count = |ui: &mut Harness| {
+        let mut count = 0;
+        ui.act(|window, cx| count = window.notifications(cx).len());
+        count
+    };
+    // On its title.
+    let at = notice.origin + point(px(60.), px(24.));
+    ui.act(|window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    ui.settle();
+    assert_eq!(count(&mut ui), 1, "a click leaves it");
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        ui.act(|window, cx| {
+            let touch = TouchEvent {
+                phase,
+                position: at,
+                ..TouchEvent::default()
+            };
+            window.dispatch_event(touch.to_platform_input(), cx);
+        });
+    }
+    ui.settle();
+    assert_eq!(count(&mut ui), 0);
 }
