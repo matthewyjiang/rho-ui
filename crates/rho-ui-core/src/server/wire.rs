@@ -82,7 +82,8 @@ pub enum Ending {
 /// messages from the client are [`StateWrite`]s, which the server applies
 /// in order; it closes once the client has closed and it applied them all.
 /// The server's later messages are [`StateNews`] as JSON text: an answer to
-/// each write, and the settings file when it changes.
+/// each write, the settings file when it changes, and which machines'
+/// projects' hooks it trusts.
 ///
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
@@ -170,5 +171,14 @@ pub enum StateNews {
     Settings {
         /// Its text now.
         text: String,
+    },
+    /// Which machines' Rho trusts projects' hooks by the settings file, on
+    /// each look at it while any does, once when none does any more, and
+    /// after each write of the settings. A page that hears
+    /// nothing for a while trusts none, as someone may have turned it off.
+    HookTrust {
+        /// The file's lines that say so
+        /// ([`super::settings::trust_lines`]).
+        lines: String,
     },
 }

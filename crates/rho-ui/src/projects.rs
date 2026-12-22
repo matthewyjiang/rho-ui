@@ -14,12 +14,24 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::EntityId;
 use rho_ui_core::platform;
 
 use crate::{
+    cloning::Source,
     machines::{MachineId, Place},
     store::StateDb,
 };
+
+/// A repository being cloned to a machine, a project once it lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Cloning {
+    pub(crate) machine: MachineId,
+    pub(crate) source: Source,
+    /// The project picker that started it, which starts one at a time. Its
+    /// draft may be gone.
+    pub(crate) picker: EntityId,
+}
 
 /// The user's projects.
 #[derive(Debug)]
@@ -31,6 +43,8 @@ pub(crate) struct Projects {
     found: Vec<Place>,
     /// The machines whose clone folder has been read.
     read: Vec<MachineId>,
+    /// The clones that run, the newest last.
+    clones: Vec<Cloning>,
     db: StateDb,
 }
 
@@ -59,6 +73,7 @@ impl Projects {
             roots,
             found: Vec::new(),
             read: Vec::new(),
+            clones: Vec::new(),
             db: db.clone(),
         }
     }
@@ -115,6 +130,35 @@ impl Projects {
         changed
     }
 
+    /// The clones that run, the newest last.
+    pub(crate) fn clones(&self) -> &[Cloning] {
+        &self.clones
+    }
+
+    /// The clone that `picker` started, while it runs.
+    pub(crate) fn clone_of(&self, picker: EntityId) -> Option<&Cloning> {
+        self.clones.iter().find(|clone| clone.picker == picker)
+    }
+
+    /// Whether the repository at `url`, however it is spelled, is being
+    /// cloned to `machine`, from any draft.
+    pub(crate) fn is_cloning(&self, machine: &MachineId, url: &str) -> bool {
+        Source::new(url).is_some_and(|source| {
+            (self.clones.iter())
+                .any(|clone| clone.machine == *machine && clone.source.name == source.name)
+        })
+    }
+
+    /// Lists `clone`, which starts.
+    pub(crate) fn clone_started(&mut self, clone: Cloning) {
+        self.clones.push(clone);
+    }
+
+    /// Takes `clone` off the list, as it landed or failed.
+    pub(crate) fn clone_ended(&mut self, clone: &Cloning) {
+        self.clones.retain(|running| running != clone);
+    }
+
     /// Forgets the machine's projects without touching their folders.
     pub(crate) fn forget(&mut self, machine: &MachineId) {
         self.db.execute(
@@ -124,6 +168,7 @@ impl Projects {
         self.roots.retain(|root| root.machine != *machine);
         self.found.retain(|root| root.machine != *machine);
         self.read.retain(|known| known != machine);
+        self.clones.retain(|clone| clone.machine != *machine);
     }
 
     /// Adds `root`, a project's folder, unless it is in the list already.

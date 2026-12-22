@@ -1039,7 +1039,8 @@ fn ssh_host_problem(
 }
 
 /// Reaches ssh machine `id` at `host` from now on. Its ID stays, and with
-/// it its sessions, drafts and settings.
+/// it its sessions, drafts and settings, but not the trust in its projects'
+/// hooks.
 ///
 /// # Errors
 ///
@@ -1051,11 +1052,7 @@ fn set_host(id: &MachineId, host: &str, cx: &mut App) -> Result<(), &'static str
     change_machine(
         id,
         |machine| !matches!(&machine.reach, Reach::Ssh { host: was, .. } if was != host),
-        |machine| {
-            if let Reach::Ssh { host: was, .. } = &mut machine.reach {
-                host.clone_into(was);
-            }
-        },
+        |machine| machine.set_host(host),
         cx,
     );
     Ok(())

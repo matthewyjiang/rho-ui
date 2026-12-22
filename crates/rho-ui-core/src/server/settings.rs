@@ -119,6 +119,33 @@ pub fn without_late_trust(was: &str, now: &str) -> String {
         .collect()
 }
 
+/// `saved` without what the change from `was` to `now` turns on of the
+/// guarded setting: a person's new choice, though an earlier one came too
+/// late ([`without_late_trust`]).
+pub(super) fn with_new_trust(saved: &str, was: &str, now: &str) -> String {
+    let (old, new) = (by_key(was), by_key(now));
+    let chosen = |key: &str| {
+        let line = new.get(key).filter(|_| key.ends_with(TRUST));
+        line.is_some_and(|line| old.get(key) != Some(line))
+    };
+    let lines = saved.lines().filter(|line| !chosen(key(line)));
+    lines.flat_map(|line| [line, "\n"]).collect()
+}
+
+/// The lines of `text` that say which machines' Rho trusts projects' hooks,
+/// and where those machines are; none if it trusts on none.
+pub fn trust_lines(text: &str) -> String {
+    let lines = || text.lines().map(|line| (key(line), line));
+    if !lines().any(|(key, _)| key.ends_with(TRUST)) {
+        return String::new();
+    }
+    let fields = [TRUST, ".ssh", ".bridge"];
+    lines()
+        .filter(|(key, _)| fields.iter().any(|field| key.ends_with(field)))
+        .flat_map(|(_, line)| [line, "\n"])
+        .collect()
+}
+
 /// `text` without the guarded setting, where a page or its server is from
 /// before 0.27 and `text` is written over the whole file, whatever was
 /// turned off there meanwhile.

@@ -17,8 +17,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{SinkExt as _, StreamExt as _};
-use rho_ui_core::server::settings::without_trust;
-use rho_ui_core::server::wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile};
+use rho_ui_core::server::{
+    settings::{trust_lines, without_trust},
+    wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -172,19 +174,11 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         SettingsFile::Text { text } if !joined.came_back() => Some(text.clone()),
         _ => None,
     };
-    // A file that can't be read is left out: the page has no last version
-    // of it to keep.
-    let themes = themes::folder::path()
-        .filter(|_| !joined.came_back())
-        .map_or_default(|folder| themes::folder::read(&folder))
-        .into_iter()
-        .filter_map(|file| {
-            Some(ThemeFile {
-                name: file.name,
-                text: file.text.ok()?,
-            })
-        })
-        .collect();
+    let themes = if joined.came_back() {
+        Vec::new()
+    } else {
+        theme_files()
+    };
     let snapshot = serde_json::to_string(&StateSnapshot {
         settings,
         themes,
@@ -209,6 +203,8 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
     }
     let mut look = tokio::time::interval(LOOK);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // What the snapshot said, so that one turned off since is said too.
+    let mut trusted = true;
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
@@ -216,11 +212,7 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
                 if shared.pages.lock().expect("the pages' lock").current(joined).is_none() {
                     return;
                 }
-                let Some(text) = changed_settings(shared, known.as_deref()) else {
-                    continue;
-                };
-                known = Some(text.clone());
-                if say(socket, &StateNews::Settings { text }).await.is_err() {
+                if tell_changes(shared, &mut known, &mut trusted, socket).await.is_err() {
                     break;
                 }
                 continue;
@@ -232,9 +224,11 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         let Message::Text(text) = message else {
             continue;
         };
+        let mut wrote_settings = false;
         let applied = match serde_json::from_str(&text) {
             Ok(write) => {
-                if matches!(write, StateWrite::Settings { .. }) {
+                wrote_settings = matches!(write, StateWrite::Settings { .. });
+                if wrote_settings {
                     // It ignores what it was sent while this was on its way.
                     known = None;
                 }
@@ -257,9 +251,66 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         if say(socket, &StateNews::Answer { unsaved }).await.is_err() {
             break;
         }
+        if wrote_settings {
+            // Whatever it is: the page waits for what its change made of it.
+            trusted = true;
+            if confirm_trust(shared, &mut trusted, socket).await.is_err() {
+                break;
+            }
+        }
     }
     // Everything the page sent before it closed is applied.
     let _ = socket.close().await;
+}
+
+/// The user's theme files. One that can't be read is left out: the page has
+/// no last version of it to keep.
+fn theme_files() -> Vec<ThemeFile> {
+    themes::folder::path()
+        .map_or_default(|folder| themes::folder::read(&folder))
+        .into_iter()
+        .filter_map(|file| {
+            Some(ThemeFile {
+                name: file.name,
+                text: file.text.ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Says what the settings file has now, but for what the page has
+/// (`known`), and what of trust ([`confirm_trust`]).
+async fn tell_changes(
+    shared: &Shared,
+    known: &mut Option<String>,
+    trusted: &mut bool,
+    socket: &mut WebSocket,
+) -> Result<(), axum::Error> {
+    confirm_trust(shared, trusted, socket).await?;
+    if let Some(text) = changed_settings(shared, known.as_deref()) {
+        *known = Some(text.clone());
+        say(socket, &StateNews::Settings { text }).await?;
+    }
+    Ok(())
+}
+
+/// Says which machines' Rho trusts projects' hooks by the settings file as
+/// it is now, if any does, or did when last said (`trusted`). A file that
+/// is gone, empty or can't be read trusts none.
+async fn confirm_trust(
+    shared: &Shared,
+    trusted: &mut bool,
+    socket: &mut WebSocket,
+) -> Result<(), axum::Error> {
+    let lines = match shared.settings.as_deref().map(settings::read) {
+        Some(SettingsFile::Text { text }) => trust_lines(&text),
+        _ => String::new(),
+    };
+    let before = std::mem::replace(trusted, !lines.is_empty());
+    if before || *trusted {
+        say(socket, &StateNews::HookTrust { lines }).await?;
+    }
+    Ok(())
 }
 
 async fn say(socket: &mut WebSocket, news: &StateNews) -> Result<(), axum::Error> {

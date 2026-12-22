@@ -241,6 +241,9 @@ gpui_kit::actions!(
         SearchSessions,
         /// Open settings.
         OpenSettings,
+        /// Open settings at the switch that trusts the hooks of the
+        /// projects on the machine of the session on screen.
+        OpenHookTrust,
         /// Collapse the sidebar to its rail, or open it again.
         ToggleSidebar,
         /// Show the right panel, or hide it.

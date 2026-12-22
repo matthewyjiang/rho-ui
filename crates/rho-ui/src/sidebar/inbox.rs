@@ -5,12 +5,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    div, rems, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 
 use super::{
@@ -18,10 +18,11 @@ use super::{
     MACHINE_LABEL_REMS, TITLE_REMS,
 };
 use crate::design::{space, TOOL};
-use crate::machines::MachineTag;
+use crate::machines::{MachineId, MachineTag};
 use crate::pr_mark::{mark_label, pr_mark};
 use crate::project_stack::{self, Naming, ProjectStack};
-use crate::session_list::Row;
+use crate::session_list::{DraftRow, Row};
+use crate::workspaces::Workspace;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lines {
@@ -46,22 +47,90 @@ pub(super) fn row_height(metadata: f32) -> Rems {
     )
 }
 
+/// A line under a row's title.
+pub(super) fn meta_line(theme: &Theme) -> Div {
+    h_flex()
+        .min_w_0()
+        .h(rems(LINE_REMS))
+        .gap(space::SIBLING)
+        .text_xs()
+        .text_color(theme.muted_foreground)
+}
+
+/// The branch a row's session is on.
+pub(super) fn branch_mark(name: SharedString) -> Div {
+    h_flex()
+        .min_w_0()
+        .gap(space::SIBLING)
+        .child(
+            h_flex()
+                .w(rems(LINE_REMS))
+                .flex_shrink_0()
+                .justify_center()
+                .child(Icon::new(Lucide::GitBranch).xsmall()),
+        )
+        .child(div().min_w_0().truncate().text_ellipsis_start().child(name))
+}
+
+/// The badges and names of `projects`, those of the row `element_id`, on a
+/// row of `surface`'s color.
+pub(super) fn project_names(element_id: &str, projects: &[&Workspace], surface: Hsla) -> Div {
+    let stack = ProjectStack::new(format!("{element_id}-projects"), projects, rems(LINE_REMS));
+    named(
+        stack.on(surface),
+        format!("{element_id}-project-names"),
+        project_stack::names(projects, Naming::Full),
+    )
+}
+
+/// `icon`, then `name` as element `id`.
+fn named(icon: impl IntoElement, id: String, name: SharedString) -> Div {
+    h_flex()
+        .min_w_0()
+        .when(name.is_empty(), Styled::flex_1)
+        .gap(space::SIBLING)
+        .child(icon)
+        .child(
+            div()
+                .id(SharedString::from(id))
+                .test_support()
+                .aria_label(name.clone())
+                .min_w_0()
+                .when(name.is_empty(), Styled::flex_1)
+                .truncate()
+                .font_medium()
+                .child(name),
+        )
+}
+
 impl SidebarView {
     /// Shared by the virtual list and the row. Never depend on hover or job state.
     pub(super) fn inbox_layout(&self, row: &Row, cx: &App) -> Lines {
-        let branch = self
-            .workspaces
-            .read(cx)
-            .get(row.workspace)
-            .branch
-            .as_deref();
-        let remote = !row.id.machine.is_local();
-        let (open, _) = self.widths(cx);
-        if branch.is_some_and(|name| name != "main")
-            || self.prs.read(cx).mark(&row.id).is_some()
+        if self.prs.read(cx).mark(&row.id).is_some()
             || self.list.origin(row).is_some() && row.parent.is_none()
             || self.list.lead_left_out(&row.id).is_some()
-            || remote && (branch.is_some() || row.only_heard() || open.0 < rail::DEFAULT_OPEN_REMS)
+            || row.only_heard() && !row.id.machine.is_local()
+        {
+            Lines::Detail
+        } else {
+            self.place_layout(Some(row.workspace), &row.id.machine, cx)
+        }
+    }
+
+    /// As [`Self::inbox_layout`], for a draft, which has only its place to
+    /// show.
+    pub(super) fn draft_layout(&self, draft: &DraftRow, cx: &App) -> Lines {
+        self.place_layout(draft.workspace, &draft.cwd.machine, cx)
+    }
+
+    /// The lines that a session's place needs: its branch but main, and its
+    /// machine beside a branch or in a narrow sidebar, take one of their own.
+    fn place_layout(&self, workspace: Option<usize>, machine: &MachineId, cx: &App) -> Lines {
+        let workspaces = self.workspaces.read(cx);
+        let branch = workspace.and_then(|ix| workspaces.get(ix).branch.as_deref());
+        let (open, _) = self.widths(cx);
+        if branch.is_some_and(|name| name != "main")
+            || !machine.is_local() && (branch.is_some() || open.0 < rail::DEFAULT_OPEN_REMS)
         {
             Lines::Detail
         } else {
@@ -105,14 +174,7 @@ impl SidebarView {
             .gap(space::PART)
             .py(space::SIBLING)
             .child(title);
-        let line = || {
-            h_flex()
-                .min_w_0()
-                .h(rems(LINE_REMS))
-                .gap(space::SIBLING)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-        };
+        let line = || meta_line(theme);
         let identity = self.identity(row, state, cx);
         let machine = self.inbox_machine(row, cx).or_else(|| {
             machine.filter(|_| !row.id.machine.is_local()).map(|tag| {
@@ -124,19 +186,7 @@ impl SidebarView {
                 .into_any_element()
             })
         });
-        let branch = workspace.branch.clone().map(|name| {
-            h_flex()
-                .min_w_0()
-                .gap(space::SIBLING)
-                .child(
-                    h_flex()
-                        .w(rems(LINE_REMS))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .child(Icon::new(Lucide::GitBranch).xsmall()),
-                )
-                .child(div().min_w_0().truncate().text_ellipsis_start().child(name))
-        });
+        let branch = workspace.branch.clone().map(branch_mark);
         let end = h_flex().flex_shrink_0().children(activity);
         inner = match lines {
             Lines::Compact => inner.child(
@@ -172,48 +222,14 @@ impl SidebarView {
             .into_any_element()
     }
 
-    fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> gpui_kit::Div {
-        let theme = cx.theme();
-        let client = self.list.client(row);
-        let (icon, name, id) = if let Some(name) = client {
-            (
-                Icon::new(Lucide::Plug)
-                    .xsmall()
-                    .flex_shrink_0()
-                    .into_any_element(),
-                SharedString::from(name),
-                format!("{}-client", row.element_id),
-            )
-        } else {
-            let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
-            (
-                ProjectStack::new(
-                    format!("{}-projects", row.element_id),
-                    projects,
-                    rems(LINE_REMS),
-                )
-                .on(surface(state, theme))
-                .into_any_element(),
-                project_stack::names(projects, Naming::Full),
-                format!("{}-project-names", row.element_id),
-            )
-        };
-        h_flex()
-            .min_w_0()
-            .when(name.is_empty(), Styled::flex_1)
-            .gap(space::SIBLING)
-            .child(icon)
-            .child(
-                div()
-                    .id(SharedString::from(id))
-                    .test_support()
-                    .aria_label(name.clone())
-                    .min_w_0()
-                    .when(name.is_empty(), Styled::flex_1)
-                    .truncate()
-                    .font_medium()
-                    .child(name),
-            )
+    fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> Div {
+        if let Some(name) = self.list.client(row) {
+            let icon = Icon::new(Lucide::Plug).xsmall().flex_shrink_0();
+            let id = format!("{}-client", row.element_id);
+            return named(icon, id, SharedString::from(name));
+        }
+        let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
+        project_names(&row.element_id, projects, surface(state, cx.theme()))
     }
 
     fn row_activity(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {

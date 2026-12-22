@@ -284,6 +284,8 @@ impl Daemon {
     /// After rechecking the outgoing ticket, send once on the original
     /// connection. The protocol checks the full serialized line, including
     /// links, environment and actual request ID, before writing any bytes.
+    /// A prompt refused only for the client's trust in the project's hooks
+    /// changed nothing, and goes once more with the session's.
     ///
     /// # Errors
     ///
@@ -298,8 +300,7 @@ impl Daemon {
         }
         match &prepared.request {
             Request::Prompt(params) => self
-                .client
-                .request::<methods::SessionPrompt>(params)
+                .send_prompt(params)
                 .await
                 .map(|r| UploadReceipt::Prompt(TurnId::from_wire(&r.turn))),
             Request::Steer(query) => self

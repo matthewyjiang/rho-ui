@@ -408,7 +408,9 @@ use tokio::{
     sync::watch,
 };
 
-use crate::{agent_settings::SettingValue, DaemonTarget, SessionId as UiSessionId, SessionMark};
+use crate::{
+    agent_settings::SettingValue, DaemonTarget, HookTrust, SessionId as UiSessionId, SessionMark,
+};
 
 mod auth;
 mod browser;
@@ -432,6 +434,7 @@ mod forge;
 mod git;
 mod history;
 mod hold;
+mod hook_trust;
 mod hooks_files;
 mod host;
 mod limits;
@@ -2755,6 +2758,9 @@ struct FakeSession {
     publishers: Vec<deferral::Follower>,
     /// How many times clients attached to it.
     attaches: usize,
+    /// Whether it trusts its project's hooks: as the request that opened
+    /// it, or reopened it after a restart, did; `None` until one does.
+    hook_trust: Option<HookTrust>,
     /// How many of those got only the events after their cursor.
     tails: usize,
     /// How many got the events after their last saved entry.
@@ -2870,6 +2876,7 @@ impl FakeSession {
             unreplayed: Vec::new(),
             publishers: Vec::new(),
             attaches: 0,
+            hook_trust: None,
             tails: 0,
             resumes: 0,
             prompts: 0,
@@ -3199,6 +3206,8 @@ impl FakeSession {
     /// restart or an unload: at rest, it has saved every turn, and its
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
+        // The next request to open it says anew.
+        self.hook_trust = None;
         // rho's load saves, and marks the next event live.
         self.mark_next = match self.turn {
             None if !self.subagent => self.save(),
