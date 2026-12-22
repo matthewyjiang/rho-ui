@@ -608,7 +608,6 @@ fn open_app(
 fn init(cx: &mut App, db: &StateDb) {
     gpui_kit::init(cx);
     web_keys::init(cx);
-    keys::leave_paste_to_browser(cx);
     rho_ui_widgets::init(cx);
     folder_chooser::init(cx);
     project_picker::init(cx);
@@ -663,6 +662,7 @@ fn init(cx: &mut App, db: &StateDb) {
     bind_platform_keys(cx);
     #[cfg(target_os = "macos")]
     app_menu::install(cx);
+    keys::leave_paste_to_browser(cx);
     web_keys::write_as_mac(cx);
 }
 

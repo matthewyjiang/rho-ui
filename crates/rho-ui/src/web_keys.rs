@@ -77,8 +77,6 @@ pub(crate) fn write_as_mac(cx: &mut App) {
         bindings.push(binding);
         bindings.extend(named);
     }
-    // The browser has the paste key, which a menu's Paste still names.
-    bindings.push(KeyBinding::new("⌘V->⌘V", Paste, INPUT));
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }

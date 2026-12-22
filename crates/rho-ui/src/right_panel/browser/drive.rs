@@ -839,7 +839,7 @@ impl BrowserSurface {
         if !self.driving(cx) {
             return;
         }
-        // It pastes as text the input handler gets.
+        // Its paste comes back as text, to the input handler.
         if browser_keeps(&event.keystroke, Panel::Browser, cx) {
             return;
         }

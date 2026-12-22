@@ -3,8 +3,8 @@
 //! the browser leaves it.
 
 use gpui_kit::{
-    component::notification::Notification, App, KeyBinding, Keystroke, Modifiers, NoAction,
-    OperatingSystem, PlatformTarget,
+    component::{input::Paste, notification::Notification},
+    App, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, PlatformTarget,
 };
 
 /// Whether shortcuts take Cmd, as on a Mac and on an iPad's or iPhone's
@@ -57,13 +57,22 @@ fn in_app_window() -> bool {
 
 /// In a page, leaves the paste key in text fields to the browser, over
 /// Kit's binding of it: the browser then hands the page what was copied,
-/// where reading the clipboard asks the user first. Call it after
-/// `gpui_kit::init`.
+/// where reading the clipboard asks the user first. A menu's Paste still
+/// names the key, by a binding no keyboard can send. Call it after the
+/// other bindings, as Kit shows an action's last.
 pub(crate) fn leave_paste_to_browser(cx: &mut App) {
-    if in_page(cx) {
-        let paste = if mac_keys(cx) { "cmd-v" } else { "ctrl-v" };
-        cx.bind_keys([KeyBinding::new(paste, NoAction, Some("Input"))]);
+    if !in_page(cx) {
+        return;
     }
+    let (paste, shown) = if mac_keys(cx) {
+        ("cmd-v", "⌘V->⌘V")
+    } else {
+        ("ctrl-v", "Ctrl+V->Ctrl+V")
+    };
+    cx.bind_keys([
+        KeyBinding::new(paste, NoAction, Some("Input")),
+        KeyBinding::new(shown, Paste, Some("Input")),
+    ]);
 }
 
 /// Says a menu's Paste failed: the browser didn't let the page read the
@@ -83,7 +92,8 @@ pub(crate) enum Panel {
 }
 
 /// Whether `panel` lets `keystroke` go on to the browser the app runs in:
-/// paste, reload, the address bar, tabs and windows. Never on the desktop.
+/// paste, reload and the address bar, and in a tab, the keys for tabs and
+/// windows. Never on the desktop.
 /// Off a Mac, a shell's own Ctrl keys stay the terminal's, such as Ctrl+R
 /// and Ctrl+L.
 pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bool {
@@ -92,11 +102,13 @@ pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bo
     }
     let held = keystroke.modifiers;
     let key = keystroke.key.as_str();
-    let letter = matches!(key, "v" | "r" | "l" | "t" | "n" | "w");
-    let digit = matches!(key.as_bytes(), [b'1'..=b'9']);
+    let tab = in_tab(cx);
+    let letter = matches!(key, "v" | "r" | "l") || (tab && matches!(key, "t" | "n" | "w"));
+    let digit = tab && matches!(key.as_bytes(), [b'1'..=b'9']);
     if mac_keys(cx) {
-        let tab = matches!(key, "{" | "}") || (held.alt && matches!(key, "left" | "right"));
-        return held.platform && !held.control && (letter || digit || tab || key == "q");
+        let switch = matches!(key, "{" | "}") || (held.alt && matches!(key, "left" | "right"));
+        let kept = letter || digit || (tab && switch) || matches!(key, "k" | "p" | "q");
+        return held.platform && !held.control && kept;
     }
     if key == "f5" {
         return panel == Panel::Browser;
@@ -104,11 +116,12 @@ pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bo
     if !held.control || held.alt || held.platform {
         return false;
     }
-    let tab = matches!(key, "tab" | "pageup" | "pagedown");
-    tab || match panel {
-        Panel::Terminal => letter && held.shift,
-        Panel::Browser => letter || digit,
-    }
+    let switch = tab && matches!(key, "tab" | "pageup" | "pagedown");
+    switch
+        || match panel {
+            Panel::Terminal => letter && held.shift,
+            Panel::Browser => letter || digit,
+        }
 }
 
 /// Whether the browser won't say when `keystroke`'s key comes up: on a Mac,
@@ -119,7 +132,6 @@ pub(crate) fn loses_key_up(keystroke: &Keystroke, cx: &App) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::component::input::Paste;
     use gpui_kit::{Action, KeyContext, PlatformInfo, TestAppContext, TestDispatcher};
 
     use super::*;
@@ -211,7 +223,7 @@ mod tests {
     /// The binding Kit shows for an action, its last, reads as on a Mac in
     /// a Mac's browser, and a key the page doesn't take is shown nowhere.
     #[test]
-    fn a_macs_browser_shows_macos_shortcuts() {
+    fn a_page_shows_its_computers_shortcuts() {
         let shown = |action: &dyn Action, cx: &App| {
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
@@ -224,6 +236,9 @@ mod tests {
             assert_eq!(shown(&Paste, cx).as_deref(), Some("⌘V"));
             assert_eq!(shown(&crate::NewSession, cx), None);
         });
+        page_on(OperatingSystem::Linux).update(|cx| {
+            assert_eq!(shown(&Paste, cx).as_deref(), Some("Ctrl+V"));
+        });
     }
 
     /// The panels send what runs in them every key but the browser's own,
@@ -234,13 +249,14 @@ mod tests {
         let expected = [
             (OperatingSystem::Mac, "cmd-v", [true, true]),
             (OperatingSystem::Mac, "cmd-r", [true, true]),
-            (OperatingSystem::Mac, "cmd-alt-left", [true, true]),
+            (OperatingSystem::Mac, "cmd-p", [true, true]),
             (OperatingSystem::Mac, "cmd-z", [false, false]),
             (OperatingSystem::Mac, "ctrl-r", [false, false]),
             (OperatingSystem::Mac, "v", [false, false]),
             (OperatingSystem::Linux, "ctrl-shift-v", [true, true]),
             (OperatingSystem::Linux, "ctrl-v", [false, true]),
             (OperatingSystem::Linux, "ctrl-r", [false, true]),
+            (OperatingSystem::Linux, "ctrl-p", [false, false]),
             (OperatingSystem::Linux, "ctrl-c", [false, false]),
             (OperatingSystem::Linux, "f5", [false, true]),
         ];
