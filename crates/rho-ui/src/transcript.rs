@@ -33,7 +33,7 @@ use streaming::Release;
 mod viewport;
 mod web_icons;
 
-pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, ModelLabels};
+pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use viewport::Viewport;
 
 use std::{
@@ -67,8 +67,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
-    ModelOptions, ModelRef, Row, SessionId, Timeline, ToolContent, TurnChange, TurnClock,
-    TurnInstant, TurnState, UserMessage,
+    ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent, TurnChange,
+    TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::{CONTENT_WIDTH, PROSE_WIDTH};
@@ -444,6 +444,8 @@ pub(crate) struct Transcript {
     /// ([`Self::set_handoffs`]).
     models: Option<ModelOptions>,
     listed: Rc<[ModelChoice]>,
+    /// The providers the session's machine lists, which mark those models.
+    providers: Rc<[ProviderEntry]>,
     /// The session's latest handoff, by its entry's index.
     latest_handoff: Option<usize>,
     /// The failed handoff that offers Retry, by its entry's index, and the
@@ -502,6 +504,7 @@ impl Transcript {
             feed: Feed::Replay,
             models: None,
             listed: Rc::from([]),
+            providers: Rc::from([]),
             latest_handoff: None,
             retry: None,
         }
@@ -510,12 +513,14 @@ impl Transcript {
     /// Takes what the session's handoff notices show: its `models`, as its
     /// options list them, and the models the daemon `listed` for each
     /// runtime, which name a handoff's sides and the model it stays on,
-    /// and whether its `settings` may change, which a failed one's Retry
-    /// does. A notice whose names or Retry change is measured again.
+    /// the `providers` its machine lists, which mark them, and whether its
+    /// `settings` may change, which a failed one's Retry does. A notice
+    /// whose names, marks or Retry change is measured again.
     pub(crate) fn set_handoffs(
         &mut self,
         models: Option<&ModelOptions>,
         listed: Rc<[ModelChoice]>,
+        providers: Rc<[ProviderEntry]>,
         settings: Availability,
         entries: &[Entry],
         cx: &mut App,
@@ -524,13 +529,16 @@ impl Transcript {
             .then(|| handoff::retry(entries, models.map(ModelOptions::current)))
             .flatten();
         let latest = handoff::latest(entries).map(|(ix, _)| ix);
-        let named = self.models.as_ref() == models && Rc::ptr_eq(&self.listed, &listed);
+        let named = self.models.as_ref() == models
+            && Rc::ptr_eq(&self.listed, &listed)
+            && self.providers == providers;
         if named && self.retry == retry && self.latest_handoff == latest {
             return;
         }
         if !named {
             self.models = models.cloned();
             self.listed = listed;
+            self.providers = providers;
         }
         self.latest_handoff = latest;
         self.retry = retry;
@@ -1669,9 +1677,14 @@ impl Transcript {
 }
 
 impl Transcript {
-    /// The names its handoffs give the models they move between.
+    /// The names and marks its handoffs give the models they move between.
     pub(crate) fn model_labels(&self, cx: &App) -> ModelLabels<'_> {
-        ModelLabels::new(self.models.as_ref(), &self.listed, previews::previews(cx))
+        ModelLabels::new(
+            self.models.as_ref(),
+            &self.listed,
+            &self.providers,
+            previews::previews(cx),
+        )
     }
 
     /// Handoff `ix`'s notice, `handoff`.
@@ -1994,25 +2007,20 @@ fn compaction_divider(ix: usize, compaction: Compaction, cx: &App) -> AnyElement
         .xsmall()
         .flex_shrink_0()
         .into_any_element();
+    let text = div().min_w_0().truncate().child(label.clone());
+    let color = cx.theme().muted_foreground;
     div()
         .id(SharedString::from(format!("compaction-{ix}")))
         .test_support()
-        .aria_label(label.clone())
+        .aria_label(label)
         .w_full()
-        .child(divider(mark, label, None, cx.theme().muted_foreground))
+        .child(rule_line(mark, text, None, color))
         .into_any_element()
 }
 
-/// A dashed rule across the transcript in `color`, with `mark`, one line
-/// of `label`, and maybe a `button` in its middle: a compaction's divider,
-/// and a handoff's.
-fn divider(mark: AnyElement, label: String, button: Option<AnyElement>, color: Hsla) -> AnyElement {
-    let text = div().min_w_0().truncate().child(label);
-    rule_line(mark, text, button, color)
-}
-
 /// A dashed rule across the transcript in `color`, with `mark`, `text`
-/// and maybe a `button` in its middle.
+/// and maybe a `button` in its middle: a compaction's divider, and a
+/// handoff's.
 fn rule_line(
     mark: AnyElement,
     text: impl IntoElement,

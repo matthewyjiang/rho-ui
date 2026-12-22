@@ -255,6 +255,8 @@ impl Config {
 struct ProviderSource {
     auths: Entity<Auths>,
     machine: MachineId,
+    /// As last read, empty until then: the same list until it changes.
+    entries: Rc<[ProviderEntry]>,
     _observe: Subscription,
 }
 
@@ -468,13 +470,16 @@ impl SessionSettings {
         cx: &mut Context<'_, Self>,
     ) {
         let observe = cx.observe_in(auths, window, |this, _, window, cx| {
+            this.read_providers(cx);
             this.show_catalog(window, cx);
         });
         self.providers = Some(ProviderSource {
             auths: auths.clone(),
             machine,
+            entries: Rc::from([]),
             _observe: observe,
         });
+        self.read_providers(cx);
         self.show_catalog(window, cx);
     }
 
@@ -601,15 +606,23 @@ impl SessionSettings {
             .map(ModelChoice::label)
     }
 
-    /// The providers the session's machine lists, once read.
-    fn provider_entries<'a>(&self, cx: &'a App) -> &'a [ProviderEntry] {
-        let Some(source) = &self.providers else {
-            return &[];
+    /// Takes the providers the session's machine lists, once read. While
+    /// they are read again, or can't be, the last ones stay.
+    fn read_providers(&mut self, cx: &App) {
+        let Some(source) = &mut self.providers else {
+            return;
         };
-        match source.auths.read(cx).providers(&source.machine) {
-            Some(Read::Ready(entries)) => entries,
-            _ => &[],
+        if let Some(Read::Ready(entries)) = source.auths.read(cx).providers(&source.machine) {
+            if *source.entries != **entries {
+                source.entries = Rc::from(entries.as_slice());
+            }
         }
+    }
+
+    /// The providers the session's machine lists, once read, which mark
+    /// the models; the same list until the machine lists others.
+    pub(crate) fn provider_entries(&self) -> Rc<[ProviderEntry]> {
+        (self.providers.as_ref()).map_or_else(|| Rc::from([]), |source| Rc::clone(&source.entries))
     }
 
     /// The models the daemon listed, which name a handoff's sides as the
@@ -833,7 +846,7 @@ impl SessionSettings {
             runtimes,
             queued: self.changes.queued().cloned(),
             target,
-            providers: ProviderNames(self.provider_entries(cx).to_vec()),
+            providers: ProviderNames(self.provider_entries().to_vec()),
             availability: self.allowed,
         })
     }
@@ -1340,7 +1353,7 @@ impl SessionSettings {
             runtime_options: settings.options_view(),
             room: Rc::clone(&settings.room),
         };
-        let mark = button_mark(named.model().current(), settings.provider_entries(cx), cx);
+        let mark = button_mark(named.model().current(), &settings.provider_entries(), cx);
         let room = Rc::clone(&settings.room);
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
