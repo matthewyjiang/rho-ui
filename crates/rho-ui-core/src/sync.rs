@@ -17,11 +17,13 @@
 //! `settings.rs`), the user's agent plugins (`rho/plugins/*`, in
 //! `plugins.rs`), model aliases and favorites and provider profiles
 //! (`rho/config/table/*`, in `tables.rs`), API keys and logins
-//! (`keys.rs`), MCP servers (`rho/mcp/config/*`, in `mcp.rs`), and the
-//! user's hooks file (`rho/hooks/file/*`, in `hooks.rs`). Each kind's
-//! module reads, diffs and writes it; `apply.rs` runs a plan. A view draws
-//! a group and its rows from their fields alone, so a kind added here
-//! needs no change there.
+//! (`keys.rs`), MCP servers (`rho/mcp/config/*`, in `mcp.rs`), the user's
+//! hooks file (`rho/hooks/file/*`, in `hooks.rs`), and the user's global
+//! instructions and prompt template files (`rho/instructions/file/*` and
+//! `rho/prompt_templates/*`, in `prompts.rs`). Each kind's module reads,
+//! diffs and writes it; `apply.rs` runs a plan. A view draws a group and
+//! its rows from their fields alone, so a kind added here needs no change
+//! there.
 //!
 //! Secrets, API keys and MCP servers' header, environment and stored
 //! values, never pass through rho-ui: the source daemon seals them to a one-time key the
@@ -31,11 +33,13 @@
 //! of them the sync wrote.
 
 mod apply;
+mod excerpt;
 mod hooks;
 mod journal;
 mod keys;
 mod mcp;
 mod plugins;
+mod prompts;
 mod secrets;
 mod settings;
 mod tables;
@@ -43,14 +47,15 @@ mod tables;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rho_protocol::{
-    AuthSummary, ConfigRevision, ConfigTable, McpConfigGetResponse, McpSecretSlot, Plugin,
-    SettingKey, SyncId, SyncItem,
+    AuthSummary, ConfigRevision, ConfigTable, InstructionsFileGetResponse, McpConfigGetResponse,
+    McpSecretSlot, Plugin, SettingKey, SyncId, SyncItem,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{AgentSettings, Daemon, DaemonError, HooksFileRead, TableRead};
 use plugins::{Found, PluginCopy};
+use prompts::{PromptFile, Template};
 use settings::Held;
 
 pub use apply::{apply, retry, Failure, Machines, Written};
@@ -76,6 +81,8 @@ pub enum GroupKind {
     Mcp,
     /// The user's hooks file.
     Hooks,
+    /// The user's global instructions and prompt template files.
+    Prompts,
 }
 
 impl GroupKind {
@@ -89,6 +96,7 @@ impl GroupKind {
             Self::SignIns => "Sign-ins",
             Self::Mcp => "MCP servers",
             Self::Hooks => "Hooks",
+            Self::Prompts => "Prompts",
         }
     }
 
@@ -102,6 +110,7 @@ impl GroupKind {
             Self::SignIns => "sign-ins",
             Self::Mcp => "mcp",
             Self::Hooks => "hooks",
+            Self::Prompts => "prompts",
         }
     }
 }
@@ -144,8 +153,9 @@ pub enum RowState {
     /// It syncs unless the user unchecks it.
     Checked,
     /// It can sync, but only if the user checks it: it belongs to one
-    /// machine, it removes something from the target, or it may send a
-    /// secret the target stored somewhere else ([`LeftSecrets::goes_to`]).
+    /// machine, it removes something from the target, it may send a secret
+    /// the target stored somewhere else ([`LeftSecrets::goes_to`]), or it
+    /// replaces a file the user wrote there ([`GroupKind::Prompts`]).
     Unchecked,
     /// It can't sync, and why.
     CantCopy(String),
@@ -198,16 +208,18 @@ enum Copy {
 
 impl Row {
     /// How the row starts: checked, unless it belongs to one machine,
-    /// removes something, or may send a secret of the target's elsewhere,
-    /// or it can't be copied at all.
+    /// removes something, may send a secret of the target's elsewhere or
+    /// replaces instructions or a prompt template, or it can't be copied at
+    /// all.
     pub fn state(&self) -> RowState {
+        let asks = match self.action {
+            Action::Add => false,
+            Action::Change => self.key.kind == GroupKind::Prompts,
+            Action::Remove => true,
+        };
         match &self.copy {
             Copy::Cannot(why) => RowState::CantCopy(why.clone()),
-            Copy::Write(_)
-                if self.one_machine
-                    || self.action == Action::Remove
-                    || self.redirects_a_secret() =>
-            {
+            Copy::Write(_) if self.one_machine || asks || self.redirects_a_secret() => {
                 RowState::Unchecked
             }
             Copy::Write(_) => RowState::Checked,
@@ -388,6 +400,10 @@ pub struct Side {
     auths: Part<Vec<AuthSummary>>,
     /// Its MCP servers, their secrets named without values.
     mcp: Part<McpConfigGetResponse>,
+    /// Its user's global instructions.
+    instructions: Part<InstructionsFileGetResponse>,
+    /// Its user's global prompt template files.
+    templates: Part<Vec<Template>>,
 }
 
 impl Side {
@@ -432,18 +448,20 @@ impl Side {
 /// # Errors
 ///
 /// Fails if its rho settings or plugins can't be read, or the connection
-/// is gone. A table or the hooks file that an older rho lacks, or that
-/// fails to read, is kept as such, and its rows say so.
+/// is gone. A table or file that an older rho lacks, or that fails to
+/// read, is kept as such, and its rows say so.
 pub async fn read(label: String, daemon: &Daemon) -> Result<Side, DaemonError> {
     let tables =
         futures::future::join_all(Table::ALL.map(|table| daemon.config_table(table.config())));
-    let (settings, plugins, tables, hooks, auths, mcp) = futures::join!(
+    let (settings, plugins, tables, hooks, auths, mcp, instructions, templates) = futures::join!(
         daemon.agent_settings(),
         daemon.plugins(None),
         tables,
         daemon.hooks_file(),
         daemon.auths(),
         daemon.mcp_config(),
+        daemon.instructions_file(),
+        daemon.prompt_templates(None),
     );
     let tables = Table::ALL
         .into_iter()
@@ -458,6 +476,8 @@ pub async fn read(label: String, daemon: &Daemon) -> Result<Side, DaemonError> {
         hooks: Part::of(hooks)?,
         auths: Part::of(auths.map(Some))?,
         mcp: Part::of(mcp)?,
+        instructions: Part::of(instructions)?,
+        templates: Part::of(templates.map(|listed| listed.map(Template::files)))?,
     })
 }
 
@@ -517,6 +537,7 @@ pub fn diff(source: &Side, target: &Side, secrets: &Secrets) -> Diff {
         (GroupKind::SignIns, keys::rows(source, target, secrets)),
         (GroupKind::Mcp, mcp::rows(source, target, secrets)),
         (GroupKind::Hooks, hooks::rows(source, target)),
+        (GroupKind::Prompts, prompts::rows(source, target)),
     ]
     .into_iter()
     .filter(|(_, rows)| !rows.is_empty())
@@ -543,6 +564,27 @@ impl Diff {
     pub fn initially_checked(&self) -> BTreeSet<RowKey> {
         self.rows()
             .filter(|row| row.state() == RowState::Checked)
+            .map(|row| row.key.clone())
+            .collect()
+    }
+
+    /// The rows to leave checked once the machines were read again, given
+    /// `was`, the comparison in which the user left `checked` checked: those
+    /// still listed, and each new row that starts checked. A check to
+    /// replace or remove instructions or a prompt template holds only for
+    /// what the row showed: once that changed, the user checks it again.
+    pub fn still_checked(&self, was: &Self, checked: &BTreeSet<RowKey>) -> BTreeSet<RowKey> {
+        self.rows()
+            .filter(|row| {
+                let starts = row.state() == RowState::Checked;
+                match was.rows().find(|old| old.key == row.key) {
+                    None => starts,
+                    Some(old) => {
+                        let holds = row.key.kind != GroupKind::Prompts || starts || old == *row;
+                        holds && checked.contains(&row.key)
+                    }
+                }
+            })
             .map(|row| row.key.clone())
             .collect()
     }
@@ -589,6 +631,13 @@ enum Change {
     },
     /// The user's hooks file's text; `None` when there is no file.
     Hooks {
+        before: Option<String>,
+        after: Option<String>,
+    },
+    /// The text of the user's global instructions or a prompt template,
+    /// written over `file` as it was read; `None` when there is no file.
+    Prompt {
+        file: PromptFile,
         before: Option<String>,
         after: Option<String>,
     },
@@ -684,7 +733,7 @@ impl Change {
             Self::Key { .. } => Some(Place::Keys),
             Self::Mcp { .. } => Some(Place::Mcp),
             Self::Restore { .. } => Some(Place::Journal),
-            Self::Plugin { .. } => None,
+            Self::Plugin { .. } | Self::Prompt { .. } => None,
         }
     }
 
@@ -694,7 +743,7 @@ impl Change {
             Self::Setting { before, after, .. } => before == after,
             Self::Plugin { before, after, .. } => before == after,
             Self::Entry { before, after, .. } => before == after,
-            Self::Hooks { before, after } => before == after,
+            Self::Hooks { before, after } | Self::Prompt { before, after, .. } => before == after,
             Self::Mcp {
                 before,
                 after,
@@ -727,6 +776,17 @@ impl Change {
                 first.clone_from(before);
             }
             (Self::Hooks { before, .. }, Self::Hooks { before: first, .. }) => {
+                first.clone_from(before);
+            }
+            (
+                Self::Prompt { file, before, .. },
+                Self::Prompt {
+                    file: first_file,
+                    before: first,
+                    ..
+                },
+            ) => {
+                first_file.clone_from(file);
                 first.clone_from(before);
             }
             (Self::Mcp { before, .. }, Self::Mcp { before: first, .. }) => {
@@ -882,8 +942,9 @@ impl Plan {
 
 /// What the target held before a sync wrote to it, kept so the sync can be
 /// reverted: the sync's rows, each with what it overwrote. Saved as JSON.
-/// It holds no credential rho keeps as one, but holds the hooks file word
-/// for word, so a token written into a hook's command is in it too.
+/// It holds no credential rho keeps as one, but holds the hooks file, the
+/// global instructions and prompt templates word for word, so a token
+/// written into one of them is in it too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// When the sync ran, in Unix seconds.
@@ -936,28 +997,29 @@ impl Snapshot {
         self.stopped || !self.unsettled.is_empty()
     }
 
-    /// What to keep while `pass` writes `plan` at `now`, given `kept`, the
+    /// What to keep while `pass` writes `items` at `now`, given `kept`, the
     /// snapshot from before: every row it may write, so Revert finds them
     /// if rho-ui stops as it writes, and those with stored secrets as
     /// unsettled.
-    pub fn before(
+    pub fn before<'a>(
         kept: Option<Self>,
         pass: Pass,
-        plan: &Plan,
+        items: impl IntoIterator<Item = &'a Planned>,
         sync: &SyncId,
         now: i64,
     ) -> Option<Self> {
-        let base = match pass {
+        let mut next = match pass {
             Pass::Sync => None,
             Pass::More | Pass::Retry => kept,
             Pass::Revert => return kept,
-        };
-        let mut next = base
-            .unwrap_or_else(|| Self::empty(sync, now))
-            .with(plan.items());
-        let with_stored = plan.items().filter(|item| item.change.writes_stored());
-        next.unsettled
-            .extend(with_stored.map(|item| item.key.clone()));
+        }
+        .unwrap_or_else(|| Self::empty(sync, now));
+        for item in items {
+            next = next.with([item]);
+            if item.change.writes_stored() {
+                next.unsettled.insert(item.key.clone());
+            }
+        }
         Some(next)
     }
 
@@ -965,7 +1027,7 @@ impl Snapshot {
     /// given `kept`, the snapshot from before it. A sync that wrote
     /// something replaces the last one; one that wrote nothing leaves it.
     /// More of a sync, or a retry, joins it, each row keeping what it first
-    /// overwrote, and a revert drops what it put back. A sync, or more of
+    /// overwrote, and a revert drops what it put back whole. A sync, or more of
     /// one, is [`Self::stopped`] if it stopped part way; a retry leaves
     /// that as it was. An unsettled row stays so until it lands whole or is
     /// put back. `None` when nothing is left.
@@ -993,7 +1055,7 @@ impl Snapshot {
             Pass::Revert => kept.map(|mut snapshot| {
                 snapshot
                     .items
-                    .retain(|item| !written.landed.iter().any(|landed| landed.key == item.key));
+                    .retain(|item| !written.whole().any(|landed| landed.key == item.key));
                 snapshot.stopped = false;
                 // One that failed may have lost the secret it was putting
                 // back, but for the journal.
@@ -1178,6 +1240,11 @@ pub fn review_revert(snapshot: &Snapshot, target: &Side, journal: &Journal) -> R
             Change::Hooks { before, after } => {
                 hooks::revert_row(item, [before.as_ref(), after.as_ref()], target)
             }
+            Change::Prompt {
+                file,
+                before,
+                after,
+            } => prompts::revert_row(item, file, [before.as_ref(), after.as_ref()], target),
             Change::Key { auth, replaced } => {
                 let before = if *replaced { "Its own key" } else { "No key" };
                 journal::key_row(item, auth, before, journal)

@@ -10,6 +10,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use rho_protocol::{Plugin, PluginInstallSource, PluginScope, PluginSource, PluginTarget};
 use serde::{Deserialize, Serialize};
 
+use super::apply::Unwritten;
 use super::{Action, Change, Copy, GroupKind, Planned, RevertRow, Row, RowKey};
 use crate::{Daemon, Enablement, IfExists, PluginError};
 
@@ -328,12 +329,6 @@ pub(super) async fn write(
             })
         }
     }
-}
-
-/// Why a plugin's write didn't land, and what of it is left when part did.
-pub(super) struct Unwritten {
-    pub(super) reason: String,
-    pub(super) rest: Option<Box<Change>>,
 }
 
 /// What is left of installing `after` as plugin `name` once the install

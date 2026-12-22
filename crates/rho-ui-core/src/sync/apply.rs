@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use rho_protocol::{ConfigRevision, SyncId};
 
-use super::plugins::{self, Unwritten};
 use super::{
-    hooks, journal, keys, mcp, read, settings, tables, Change, Order, Plan, Planned, Step, Store,
+    hooks, journal, keys, mcp, plugins, prompts, read, settings, tables, Change, Order, Plan,
+    Planned, Step, Store,
 };
 use crate::{Daemon, DaemonError};
 
@@ -15,9 +15,11 @@ use crate::{Daemon, DaemonError};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
     /// The rows that landed, in order, with those that landed only in part,
-    /// but for the unsettled ones.
+    /// or may have, as the connection went before the daemon said; but for
+    /// the unsettled ones.
     pub landed: Vec<Planned>,
-    /// The rows that didn't, or only in part, in order, each with why.
+    /// The rows that didn't, or only in part, or may not have, in order,
+    /// each with why.
     pub failed: Vec<Failure>,
     /// A store changed on the target since it was read, so the plan
     /// stopped there: nothing after it was written, plugins included.
@@ -82,18 +84,26 @@ pub async fn apply(machines: Machines<'_>, plan: Plan, sync: &SyncId) -> Written
             return written;
         }
     }
-    let target = machines.target;
+    let Machines { target, label, .. } = machines;
     for item in plan.unguarded {
-        // A plan keeps every other kind with its store.
-        let Change::Plugin {
-            name,
-            before,
-            after,
-        } = &item.change
-        else {
-            continue;
+        let wrote = match &item.change {
+            Change::Plugin {
+                name,
+                before,
+                after,
+            } => plugins::write(target, name, before.as_ref(), after.as_ref()).await,
+            change @ Change::Prompt { file, after, .. } => {
+                prompts::write(target, label, file, after.as_ref(), change).await
+            }
+            // A plan keeps every other kind with its store.
+            Change::Setting { .. }
+            | Change::Entry { .. }
+            | Change::Hooks { .. }
+            | Change::Key { .. }
+            | Change::Mcp { .. }
+            | Change::Restore { .. } => continue,
         };
-        match plugins::write(target, name, before.as_ref(), after.as_ref()).await {
+        match wrote {
             Ok(()) => written.landed.push(item),
             Err(Unwritten { reason, rest }) => {
                 let left = match rest {
@@ -111,6 +121,13 @@ pub async fn apply(machines: Machines<'_>, plan: Plan, sync: &SyncId) -> Written
         }
     }
     written
+}
+
+/// Why an unguarded row's write didn't land, and what of it is left when
+/// part did, or it may have.
+pub(super) struct Unwritten {
+    pub(super) reason: String,
+    pub(super) rest: Option<Box<Change>>,
 }
 
 /// A store changed on the target since it was read.
@@ -214,7 +231,9 @@ impl Written {
 /// Writes failed row `failure` again to the target, under the sync `sync`.
 /// It reads the target first: a guarded row writes against its store's
 /// revision now, and overwrites what the target holds now, which Revert
-/// then puts back.
+/// then puts back. The global instructions or a prompt template it
+/// overwrites only as they were when the row was read: one changed since is
+/// left as it is.
 pub async fn retry(machines: Machines<'_>, failure: &Failure, sync: &SyncId) -> Written {
     let fail = |reason: String| Written {
         failed: vec![Failure {
@@ -245,6 +264,11 @@ pub async fn retry(machines: Machines<'_>, failure: &Failure, sync: &SyncId) -> 
             before,
             after: after.clone(),
         }),
+        Change::Prompt {
+            file,
+            before,
+            after,
+        } => prompts::retry(&now, file, [before.as_ref(), after.as_ref()]),
         Change::Mcp {
             identity,
             before: found,
