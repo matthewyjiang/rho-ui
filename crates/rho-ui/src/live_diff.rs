@@ -149,7 +149,7 @@ mod tests {
         let settle = |cx: &mut VisualTestContext| {
             for _ in 0..10 {
                 cx.run_until_parked();
-                if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                if cx.update(Window::simulate_next_frame) == 0 {
                     return;
                 }
             }
