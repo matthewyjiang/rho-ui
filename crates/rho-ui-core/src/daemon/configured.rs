@@ -44,9 +44,8 @@ impl Daemon {
     /// The hooks files a session in `workspace` would load, the user's
     /// then the project's, each with whether it loads and the hooks it
     /// defines. Without a workspace, the user's file alone. Whether the
-    /// project's loads follows this client's environment
-    /// (`RHO_TRUST_PROJECT_HOOKS`), as for the sessions it opens. `None`
-    /// from a daemon older than the listing.
+    /// project's loads follows [`Self::hook_trust`], as for the sessions it
+    /// opens. `None` from a daemon older than the listing.
     ///
     /// # Errors
     ///
@@ -56,10 +55,8 @@ impl Daemon {
         &self,
         workspace: Option<&Path>,
     ) -> Result<Option<HooksListResponse>, DaemonError> {
-        let params = HooksListParams::new(
-            workspace.map(Path::to_path_buf),
-            ClientEnvironment::clone(&self.environment),
-        );
+        let params =
+            HooksListParams::new(workspace.map(Path::to_path_buf), self.session_environment());
         match self.client.request::<methods::HooksList>(&params).await {
             Ok(list) => Ok(Some(list)),
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
