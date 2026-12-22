@@ -2389,8 +2389,9 @@ impl RhoApp {
     }
 
     /// Opens the project window on the clone that `picker` started, over
-    /// the draft it is in. With that draft gone, over the one on screen, or
-    /// else a new one, on the clone's machine: the clone only joins its list.
+    /// the draft it is in. With that draft gone or on another machine by
+    /// now, over the one on screen, or else a new one, on the clone's
+    /// machine: the clone only joins its list.
     fn open_clone(&mut self, picker: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(clone) = self.projects.read(cx).clone_of(picker).cloned() else {
             return;
@@ -2402,10 +2403,14 @@ impl RhoApp {
             .find(|open| open.view.read(cx).picker().entity_id() == picker)
             .map(|open| open.view.clone());
         let on_screen = match &self.pane {
-            Pane::Draft(view) if view.read(cx).cwd().machine == clone.machine => Some(view.clone()),
+            Pane::Draft(view) => Some(view.clone()),
             _ => None,
         };
-        if let Some(view) = started.or(on_screen) {
+        let there = [started, on_screen]
+            .into_iter()
+            .flatten()
+            .find(|view| view.read(cx).cwd().machine == clone.machine);
+        if let Some(view) = there {
             self.show(Pane::Draft(view), window, cx);
         } else {
             let start = Some(self.new_session_start(cx))
@@ -3023,7 +3028,15 @@ impl RhoApp {
                     failure::tell("Couldn't rename the session", error.to_string(), window, cx);
                     // An open session's own title comes back over the new
                     // one, which the saved list alone wouldn't replace.
-                    let live = this.opened(&id).map(|open| open.view.read(cx).live());
+                    // One let go follows its daemon's jobs, with no live row.
+                    let live = this
+                        .opened(&id)
+                        .filter(|open| open.let_go.is_none())
+                        .map(|open| open.view.read(cx))
+                        .filter(|view| {
+                            view.is_listed() && !view.snapshot() && view.visible_root(cx).is_some()
+                        })
+                        .map(SessionView::live);
                     this.sidebar.update(cx, |sidebar, cx| {
                         if let Some(live) = live {
                             sidebar.set_live(live, cx);

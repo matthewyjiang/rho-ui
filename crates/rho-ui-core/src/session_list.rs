@@ -1686,11 +1686,9 @@ impl SessionList {
     /// since one last saw them, and how many are working, whatever the
     /// search shows.
     pub fn busy(&self) -> Busy {
-        let families = Families::of(&self.rows);
         let mut busy = Busy::default();
-        for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| row.listed()) {
-            let top = families.starter(ix).map(|top| self.rows[top].kind);
-            busy.add(row, top);
+        for row in self.rows() {
+            busy.add(row);
         }
         busy
     }
@@ -1834,23 +1832,21 @@ pub struct Busy {
     pub waiting: usize,
     /// Active sessions whose turn failed since a person last saw them.
     pub failed: usize,
-    /// Active sessions that are Done, but not those under a lead: it reads
-    /// their results itself, so the list doesn't say Done of them.
+    /// Active main sessions that are Done, as [`SectionLine::done`] counts
+    /// them, whatever the search shows.
     pub done: usize,
     /// Sessions whose turn runs, or will once it can.
     pub working: usize,
 }
 
 impl Busy {
-    /// Counts `row`'s session, in the family of a session of kind `top`,
-    /// or in none or heading its own.
-    fn add(&mut self, row: &Row, top: Option<Kind>) {
-        if row.shelf == Shelf::Active && !row.away() {
-            match row.attention() {
-                Attention::Failed => self.failed += 1,
-                Attention::Done if top != Some(Kind::Lead) => self.done += 1,
-                _ => {}
-            }
+    /// Counts `row`'s session.
+    fn add(&mut self, row: &Row) {
+        if row.shelf == Shelf::Active {
+            let failed = row.attention() == Attention::Failed;
+            self.failed += usize::from(failed && !row.away());
+            let done = matches!(row.family, Family::Top(marks) if marks.done());
+            self.done += usize::from(done);
         }
         match row.activity {
             Activity::Waiting(_) => self.waiting += 1,

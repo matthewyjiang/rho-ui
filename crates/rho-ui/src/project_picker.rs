@@ -697,14 +697,14 @@ impl ProjectPicker {
         let epoch = list.workspaces.read(cx).epoch(&machine);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
         let style = list.workspaces.read(cx).path_style(&machine);
-        let picker = cx.entity_id();
+        let running = Cloning {
+            machine: machine.clone(),
+            source: source.clone(),
+            picker: cx.entity_id(),
+        };
         let projects = self.projects.clone();
         projects.update(cx, |projects, cx| {
-            projects.clone_started(Cloning {
-                machine: machine.clone(),
-                source: source.clone(),
-                picker,
-            });
+            projects.clone_started(running.clone());
             cx.notify();
         });
         let moves = self.moves;
@@ -712,7 +712,7 @@ impl ProjectPicker {
             let cloned = cloning::clone(host, source.clone(), folder, style).await;
             let _ = cx.update(|window, cx| {
                 projects.update(cx, |projects, cx| {
-                    projects.clone_ended(picker);
+                    projects.clone_ended(&running);
                     cx.notify();
                 });
                 match cloned {

@@ -81,7 +81,7 @@ use rho_ui_core::{
 use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
-    design::{space, IconLine, OnIconLine as _, CHROME, FIELD, PANE_INSET, TOOL},
+    design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     logos,
     machines::{
         self, DaemonAction, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag, Machines,
@@ -89,7 +89,7 @@ use crate::{
     },
     motion::{Heading, Openness, Pace},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
-    projects::{Cloning, Projects},
+    projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
@@ -144,6 +144,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
+mod clones;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
 pub(crate) use elsewhere::origin_tag;
@@ -1301,7 +1302,7 @@ impl SidebarView {
     }
 
     /// Opens the box on session `id` again with `title`, which failed to
-    /// save, unless one is open there already. It takes no keyboard: the
+    /// save, unless the user has one open there. It takes no keyboard: the
     /// user may type elsewhere by now.
     pub(crate) fn rename_failed(
         &mut self,
@@ -1310,7 +1311,15 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.list.row(id).is_none() || self.renaming_mut(id).is_some() {
+        if self.list.row(id).is_none() {
+            return;
+        }
+        if let Some(open) = self.renaming_mut(id) {
+            // One the user hasn't taken up holds the last title typed.
+            let input = open.input.clone();
+            if open.unsaved && !input.focus_handle(cx).is_focused(window) {
+                input.update(cx, |input, cx| input.set_value(title, window, cx));
+            }
             return;
         }
         let list = self.cursor.focus_handle().clone();
@@ -2258,51 +2267,6 @@ impl SidebarView {
         let muted = cx.theme().muted_foreground;
         let on = (machines.tag(&machine)).map_or_default(|_| format!(" on {label}"));
         self.render_connection(&machine, (label.as_ref(), &on), status, muted, cx)
-    }
-
-    /// What the sidebar says of `clone`, which runs.
-    fn clone_line(&self, clone: &Cloning, cx: &App) -> SharedString {
-        let on = (self.machines.read(cx).tag(&clone.machine))
-            .map_or_default(|tag| format!(" on {}", tag.label));
-        format!("Cloning {}{on}…", clone.source.folder()).into()
-    }
-
-    /// A line for each clone that runs, as its project window may be
-    /// closed. It opens that window again.
-    fn render_clones(&self, window: &Window, cx: &Context<'_, Self>) -> Vec<AnyElement> {
-        let line = IconLine::of(rems(0.75), window, cx);
-        let clones = self.projects.read(cx).clones().iter();
-        clones
-            .map(|clone| {
-                let (text, picker) = (self.clone_line(clone, cx), clone.picker);
-                let id = format!("clone-{}:{}", clone.machine, clone.source.url);
-                let button = Button::new(SharedString::from(id))
-                    .ghost()
-                    .with_size(TOOL)
-                    .w_full()
-                    .justify_start()
-                    .accessibility_label(text.clone())
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(space::SIBLING)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(Icon::new(Lucide::Download).xsmall().flex_shrink_0())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .on_icon_line(line)
-                                    .child(text),
-                            ),
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SidebarEvent::OpenClone(picker));
-                    }));
-                div().px(PANE_INSET).child(button).into_any_element()
-            })
-            .collect()
     }
 
     /// The button asking for `action` on `machine`'s daemon, with element

@@ -335,28 +335,6 @@ impl SidebarView {
     }
 }
 
-impl SidebarView {
-    /// The rail's stand-in for the footer's lines of clones that run
-    /// ([`Self::render_clones`]): it names the one, or says how many, and
-    /// opens the sidebar.
-    fn clones_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
-        let label = match self.projects.read(cx).clones() {
-            [] => return None,
-            [clone] => self.clone_line(clone, cx),
-            several => format!("Cloning {} projects…", several.len()).into(),
-        };
-        let muted = cx.theme().muted_foreground;
-        let button = Button::new("rail-clones")
-            .ghost()
-            .with_size(CHROME)
-            .icon(Icon::new(Lucide::Download).text_color(muted))
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)));
-        Some(button)
-    }
-}
-
 /// Collapses the sidebar from `layout`, or opens it. Kit's
 /// `SidebarToggleButton` takes no tooltip, so this is a Button with its icons.
 pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Button {

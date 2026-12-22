@@ -57,6 +57,12 @@ impl FamilyMarks {
     pub fn asks(&self) -> bool {
         self.rank.attention == Attention::Asks
     }
+
+    /// Whether the family is Done, as its section's header counts it: a
+    /// lead by its own turn, a session by its family's.
+    pub(super) fn done(&self) -> bool {
+        self.rank.attention == Attention::Done
+    }
 }
 
 /// What the agents represented by a session are doing.

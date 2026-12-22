@@ -30,7 +30,7 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
+        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists, Pose,
         ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
         FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
         QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS, SUBAGENT_AGENT,
@@ -2747,6 +2747,11 @@ fn a_rename_that_fails_opens_again_with_its_title() {
     ui.wait_until("saved sessions in the sidebar", |window, _, _| {
         is_visible(window, "session-local-s1") && is_visible(window, "session-local-old")
     });
+    // Opened and left, so its row follows the daemon's jobs again.
+    ui.click("session-local-old");
+    ui.wait_for_session("the session to rename", |session| {
+        session.id().as_str() == "old"
+    });
     ui.click("session-local-s1");
     ui.wait_for_session("the open session", |session| {
         session.title() == Some("first")
@@ -2770,6 +2775,10 @@ fn a_rename_that_fails_opens_again_with_its_title() {
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "again");
     assert_eq!(ui.fake().title("old"), before);
+    ui.fake().pose("old", Pose::Working);
+    ui.wait_until("its work on its row", |window, _, _| {
+        is_visible(window, "session-local-old-busy")
+    });
 
     ui.click(BOX);
     ui.act(|window, cx| {

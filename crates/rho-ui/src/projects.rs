@@ -140,9 +140,13 @@ impl Projects {
         self.clones.iter().find(|clone| clone.picker == picker)
     }
 
-    /// Whether `url` is being cloned to `machine`, from any draft.
+    /// Whether the repository at `url`, however it is spelled, is being
+    /// cloned to `machine`, from any draft.
     pub(crate) fn is_cloning(&self, machine: &MachineId, url: &str) -> bool {
-        (self.clones.iter()).any(|clone| clone.machine == *machine && clone.source.url == url)
+        Source::new(url).is_some_and(|source| {
+            (self.clones.iter())
+                .any(|clone| clone.machine == *machine && clone.source.name == source.name)
+        })
     }
 
     /// Lists `clone`, which starts.
@@ -150,10 +154,9 @@ impl Projects {
         self.clones.push(clone);
     }
 
-    /// Takes the clone that `picker` started off the list, as it landed or
-    /// failed.
-    pub(crate) fn clone_ended(&mut self, picker: EntityId) {
-        self.clones.retain(|clone| clone.picker != picker);
+    /// Takes `clone` off the list, as it landed or failed.
+    pub(crate) fn clone_ended(&mut self, clone: &Cloning) {
+        self.clones.retain(|running| running != clone);
     }
 
     /// Forgets the machine's projects without touching their folders.
