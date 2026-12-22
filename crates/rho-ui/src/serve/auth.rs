@@ -176,6 +176,8 @@ mod tests {
             ("http://[::1]:8765", "[::1]:8765", true),
             ("https://box.tail1234.ts.net", "box.tail1234.ts.net", true),
             ("https://box.example", "box.example:443", true),
+            // The same `Host` straight from the page, on http's own port.
+            ("http://box.example", "box.example", true),
             ("https://box.example:8443", "box.example:8443", true),
             ("https://[fd7a::1]", "[fd7a::1]:443", true),
             // Another site, port or scheme.
