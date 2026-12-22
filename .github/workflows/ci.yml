@@ -20,13 +20,19 @@ on:
   push:
     branches: [main]
     paths-ignore: *docs
-  # Runs every job, macOS's included, on a branch: `gh workflow run ci.yml
-  # --ref <branch>`, as for a fix of what broke on macOS alone.
+  # Runs every check on a branch, and is the only event that runs macOS's:
+  # `gh workflow run ci.yml --ref <branch>`, as for a fix of what broke on
+  # macOS alone, or before a release (docs/architecture.md, "Releases").
+  # The macos-batch job below starts one on main every few merges.
   workflow_dispatch:
 
-# A new push to a PR replaces its running check; main keeps every run.
+# A new push to a PR replaces its running check. On main a push waits for
+# the one before it, and replaces one still waiting. Dispatched runs are
+# grouped apart from both, by who started them: neither a push nor a run
+# macos-batch started (as github-actions[bot]) replaces one started by hand.
+# Only a newer run by hand on the same branch does, while it still waits.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && format('{0}-{1}', github.ref, github.actor) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -36,14 +42,12 @@ env:
   CARGO_TERM_COLOR: always
 
 # One job per OS, sharing their steps (`steps: *steps`), except Windows,
-# which splits its tests over two jobs. macOS runs on pushes to main and
-# on a run dispatched by hand, never on a PR:
-# the account runs at most 5 macOS jobs at once, shared with rho, and
-# GitHub's arm64 runners were short enough to drop about 8 PR jobs in a
-# day, each after about 20 min queued. A PR is checked on Linux and
-# Windows; what breaks on macOS alone turns main red, for a fix PR. On
-# main, macOS starts beside the others rather than after Linux, so a run
-# takes as long as its slowest job, not Linux's and macOS's together.
+# which splits its tests over two jobs. macOS runs only in a dispatched
+# run, never on a PR or a push: the account runs at most 5 macOS jobs at
+# once, shared with rho and rho-mobile, and other work queued behind them
+# for up to 67 min. A PR is checked on Linux and Windows, and macos-batch
+# has main checked on macOS every few merges; what breaks there alone
+# turns that run red, for a fix PR.
 #
 # Each job stops at 90 min, not GitHub's 6 h: about twice the slowest job
 # measured, a cold Windows build of 44 min (runs 46395969979, 46399343753);
@@ -284,11 +288,12 @@ jobs:
     timeout-minutes: 90
     steps: *steps
 
-  # Its name is spelled out: a PR skips it before the matrix expands, and
-  # would list it as "matrix.os".
+  # Its name is spelled out: a PR or a push skips it before the matrix
+  # expands, and would list it as "matrix.os". macos-batch finds it by the
+  # name's start.
   macos:
     name: macos-15
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       matrix:
         os: [macos-15]
@@ -296,3 +301,63 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps: *steps
+
+  # Starts a dispatched run on main once EVERY merges have passed since the
+  # last one that macOS ran in. It counts from GitHub's list of runs, not
+  # from a number kept somewhere, so a push that was skipped or replaced, or
+  # a macOS run that was cancelled, only moves the next one to the next push.
+  # Finding no such run starts one, and an error fails this job. Pushes to
+  # main run one at a time, so two can't both start one.
+  macos-batch:
+    name: macOS batch
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # to start the run
+      contents: read
+    steps:
+      # The history, to count merges in, without old commits' files.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: tree:0
+      - name: Start a macOS run if one is due
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVERY: 8
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/ci.yml/runs?event=workflow_dispatch&branch=$GITHUB_REF_NAME&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id) \(.status) \(.head_sha) \(.html_url)"')
+
+          # The newest run whose macOS job passed, failed, or still may. One
+          # that was cancelled, or that got no runner, is "cancelled".
+          last=
+          while read -r id status sha url; do
+            [ -n "$id" ] || continue
+            result=unfinished
+            if [ "$status" = completed ]; then
+              result=$(gh api "$api/runs/$id/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name | startswith("macos-")) | .conclusion')
+            fi
+            case "$result" in
+              success | failure | unfinished) last=$sha; break ;;
+            esac
+          done <<< "$runs"
+
+          if [ -n "$last" ]; then
+            count=$(git rev-list --count --first-parent "$last..$GITHUB_SHA")
+            commits=$(git log --first-parent --format='- %h %s' "$last..$GITHUB_SHA")
+            echo "$count of $EVERY merges since the last macOS run ($result), on ${last:0:8}: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+            printf '\n%s\n\n' "$commits" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$result" = failure ]; then
+              echo "::warning::the last macOS run on $GITHUB_REF_NAME failed: $url"
+            fi
+            [ "$count" -ge "$EVERY" ] || exit 0
+          else
+            echo "Found no earlier macOS run on $GITHUB_REF_NAME." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          echo "Started a macOS run." | tee -a "$GITHUB_STEP_SUMMARY"

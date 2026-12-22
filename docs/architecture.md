@@ -99,6 +99,20 @@ What differs in a browser:
 
 A tag `vX.Y.Z` runs `.github/workflows/release.yml`. `cargo xtask dist-web` builds the gzipped web files once on Ubuntu 24.04. The Linux and macOS 15 (Apple silicon) builds download those files and embed them with `--features web`. Windows builds in parallel without them. The web job also runs `python3 scripts/package-guest.py` to write `target/rho-ui-guest-v1.zip`. It stores only the portable guest assets served by Rho under `guest-v1/`, still gzipped, with no directory entries. One job publishes this archive and the three native packages described in [Install](guide/install.md) with their SHA-256 sums in `SHA256SUMS`. The tag must name `rho-ui`'s version in `crates/rho-ui/Cargo.toml`, which About shows. A tag with a pre-release part (`v0.1.0-test.1`) makes a draft, to try the workflow without publishing. The builds share CI's setup, `.github/actions/setup`. The file `needs-rho` at the repository's root names the Rho whose `rho-protocol` the workspace builds against (Rho 3.N releases rho-protocol 1.N), and a test fails when it and `Cargo.lock` disagree. Each tag carries it, so an older Rho UI reads which Rho a newer release needs from `raw.githubusercontent.com` at that tag, with no release asset or workflow step; the Updates dialog lists every machine below it with Rho UI's update. No build is signed yet: the Mac app is signed ad hoc, so it runs, and the guide's [Install by hand](guide/install-by-hand.md) says how to open it the first time.
 
+Pushes to `main` don't run the tests on macOS; a separate run does, about every 8 merges (see [Testing](testing.md)). So before you tag a release, get a full green run on its commit. Every check runs in a dispatched CI run, macOS's included, so one that succeeded on that commit is the proof:
+
+```bash
+sha=$(git rev-parse <commit>)
+gh run list --workflow ci.yml --event workflow_dispatch --commit "$sha"
+```
+
+If it lists none that succeeded, start one. A run takes a branch's newest commit, and `main` may have moved on, so give the release commit a branch of its own, and delete it once the run is done. Merges to `main` and the macOS runs they start don't cancel or replace it.
+
+```bash
+git push origin "$sha:refs/heads/release-check"
+gh workflow run ci.yml --ref release-check
+```
+
 The Linux build links `libxcb`, `libxkbcommon` and `libxkbcommon-x11` dynamically. Ubuntu ships no static `libxkbcommon`, so linking it in would mean building it from source in the job, for a library every Linux desktop has and a server gets with one package. Built on Ubuntu 24.04, it needs glibc 2.39.
 
 Rho UI depends on libghostty-vt from git, as no release on crates.io builds Ghostty's vt-1.0.1 yet, and its build script would clone Ghostty and fetch the Zig packages Ghostty's build needs, from the network, in every build. So the shared setup (`.github/actions/ghostty`) keeps Ghostty's source, with the Zig packages libghostty-vt's native and wasm builds use in its `zig-pkg/` (five, 25 MB, which `zig build --help` with the build script's options fetches), in a GitHub Actions cache keyed by libghostty-rs's rev in `Cargo.lock`, the Zig version and that action's own file, and points `GHOSTTY_SOURCE_DIR` at it. Built from that alone, with no network, libghostty-vt built natively (release and debug) and for wasm (release, ReleaseSafe as `xtask web --dev` sets, and debug); a release fails if its build fetched a package anyway. A tag's run can restore only what its own tag or `main` saved, so it finds what `main`'s CI saved. Besides it, a release restores only mise's cache of the Rust and Zig toolchains, which `jdx/mise-action` keeps; no cargo cache, as `main` builds no release to warm one.
