@@ -6,7 +6,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use gpui_kit::{point, px, App, AsyncApp, ExternalPaths, FileDropEvent, PlatformInput, WeakEntity};
+use gpui_kit::{
+    point, px, App, AsyncApp, Entity, ExternalPaths, FileDropEvent, PlatformInput, WeakEntity,
+};
 use rho_ui_core::SelectedFile;
 use wasm_bindgen::{closure::Closure, JsCast as _, JsValue};
 use web_sys::{BeforeUnloadEvent, DataTransfer, Document, DragEvent, Event, HtmlInputElement};
@@ -137,13 +139,15 @@ pub(super) fn listen(cx: &App) {
 
 /// Whether closing the page would lose files attached and not sent.
 fn loses_files(cx: &mut App) -> bool {
-    let window = cx.windows().first().copied();
-    let app = window.and_then(|window| {
-        let root = window.downcast::<gpui_kit::base::Root>()?;
-        let view = root.read(cx).ok()?.view().clone();
-        view.downcast::<RhoApp>().ok()
-    });
-    app.is_some_and(|app| app.read(cx).reload_loses_files(cx))
+    page_app(cx).is_some_and(|app| app.read(cx).closing_loses_files(cx))
+}
+
+/// The app in the page's window.
+pub(super) fn page_app(cx: &App) -> Option<Entity<RhoApp>> {
+    let window = cx.windows().first().copied()?;
+    let root = window.downcast::<gpui_kit::base::Root>()?;
+    let view = root.read(cx).ok()?.view().clone();
+    view.downcast::<RhoApp>().ok()
 }
 
 /// The files `data` holds, folders too, so they can be refused by name.

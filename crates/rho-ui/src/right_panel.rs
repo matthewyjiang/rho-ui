@@ -1343,7 +1343,6 @@ impl RightPanel {
     }
 
     /// A replacement daemon may reuse a session key for a different checkout.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn retire(&mut self, family: &[Entity<SessionView>]) {
         self.sets.retain(|_, set| {
             !family

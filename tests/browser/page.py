@@ -57,6 +57,10 @@ class Page:
         self.tab.goto(url)
         self.wait("the page to open", lambda: self.find("open-settings"))
 
+    def reload(self):
+        self.tab.reload()
+        self.wait("the page to open again", lambda: self.find("open-settings"))
+
     def _heard(self, kind, text, source=""):
         self.console.append(f"[{kind}] {text} {source}".rstrip())
         if kind in ("error", "uncaught", "crash"):

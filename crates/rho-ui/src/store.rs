@@ -3,7 +3,7 @@
 //! everything it remembers between runs, in one SQLite database,
 //! [`StateDb`].
 
-use std::{fmt::Write as _, rc::Rc};
+use std::{cell::RefCell, fmt::Write as _, rc::Rc};
 #[cfg(not(target_family = "wasm"))]
 use std::{io, path::Path};
 
@@ -137,9 +137,10 @@ pub(crate) enum Key {
     /// The desktop window's display, normal bounds and maximization, as JSON.
     #[cfg(not(target_family = "wasm"))]
     WindowGeometry,
-    /// The last desktop session and its machine and daemon IDs, as JSON.
-    #[cfg(not(target_family = "wasm"))]
+    /// The session last on screen and its machine and daemon IDs, as JSON.
     LastSession,
+    /// The draft on screen, by its ID, in a page's own database.
+    LastDraft,
     /// `open` or `collapsed`; see [`crate::sidebar::SidebarLayout`].
     SidebarLayout,
     /// The open sidebar's width in rems; see
@@ -192,8 +193,8 @@ impl Key {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Key::WindowGeometry => "window-geometry",
-            #[cfg(not(target_family = "wasm"))]
             Key::LastSession => "last-session",
+            Key::LastDraft => "last-draft",
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
             Key::LeadsFold => "leads-fold",
@@ -224,13 +225,14 @@ impl Key {
 ///
 /// In a browser it is a copy, in memory, of the one on the server's
 /// machine, as `rho-ui serve` shares it ([`Self::from_image`]), which sends
-/// each write on to that one.
+/// each write on to that one ([`Self::forwarding`]).
 ///
 /// Cloning shares the one connection. GPUI runs everything that touches it
 /// on the main thread.
 #[derive(Clone)]
 pub(crate) struct StateDb {
-    connection: Rc<Connection>,
+    /// Borrowed mutably only to make its image.
+    connection: Rc<RefCell<Connection>>,
     /// Where each write goes besides, as SQL with its values in it.
     forward: Option<Rc<dyn Fn(String)>>,
 }
@@ -238,7 +240,7 @@ pub(crate) struct StateDb {
 impl std::fmt::Debug for StateDb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StateDb")
-            .field("path", &self.connection.path())
+            .field("path", &self.connection.borrow().path())
             .field("forwards", &self.forward.is_some())
             .finish()
     }
@@ -295,24 +297,35 @@ impl StateDb {
         Ok(connection)
     }
 
-    /// A copy in memory of the database whose `image` [`image`] made,
-    /// which sends each write to `forward` too, as SQL with its values in
-    /// it: a browser's, whose writes go to the server's.
+    /// A copy in memory of the database whose `image` [`image`] made.
     #[cfg_attr(
         not(any(target_family = "wasm", test)),
-        expect(dead_code, reason = "only a browser shares the database")
+        expect(dead_code, reason = "only a browser loads an image")
     )]
-    pub(crate) fn from_image(
-        image: &[u8],
-        forward: impl Fn(String) + 'static,
-    ) -> rusqlite::Result<Self> {
+    pub(crate) fn from_image(image: &[u8]) -> rusqlite::Result<Self> {
         let mut connection = Connection::open_in_memory()?;
         connection.deserialize_read_exact(rusqlite::MAIN_DB, image, image.len(), false)?;
         set_up(&mut connection)?;
-        Ok(Self {
+        Ok(Self::wrap(connection))
+    }
+
+    /// This database, sending each write to `forward` too, as SQL with its
+    /// values in it: to the server's, or to the tab's storage.
+    #[cfg_attr(
+        not(any(target_family = "wasm", test)),
+        expect(dead_code, reason = "only a browser's go elsewhere")
+    )]
+    pub(crate) fn forwarding(self, forward: impl Fn(String) + 'static) -> Self {
+        Self {
             forward: Some(Rc::new(forward)),
-            ..Self::wrap(connection)
-        })
+            ..self
+        }
+    }
+
+    /// [`image`] of it.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn image(&self, leave_out: &str) -> rusqlite::Result<Vec<u8>> {
+        image(&mut self.connection.borrow_mut(), leave_out)
     }
 
     /// A database in memory, gone when rho-ui quits.
@@ -325,7 +338,7 @@ impl StateDb {
 
     fn wrap(connection: Connection) -> Self {
         Self {
-            connection: Rc::new(connection),
+            connection: Rc::new(RefCell::new(connection)),
             forward: None,
         }
     }
@@ -343,17 +356,15 @@ impl StateDb {
 
     /// Runs one write, for [`Self::together`].
     pub(crate) fn try_execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<()> {
-        let written = self
-            .connection
-            .prepare_cached(sql)
-            .and_then(|mut statement| {
-                statement.execute(params)?;
-                // The statement with its values in it, as SQLite writes them:
-                // integers, text quoted, blobs in hex. The schema has no REAL,
-                // which this would round to 15 digits (see the test
-                // `no_column_holds_a_real_which_a_shared_copy_would_round`).
-                Ok(statement.expanded_sql())
-            })?;
+        let connection = self.connection.borrow();
+        let written = connection.prepare_cached(sql).and_then(|mut statement| {
+            statement.execute(params)?;
+            // The statement with its values in it, as SQLite writes them:
+            // integers, text quoted, blobs in hex. The schema has no REAL,
+            // which this would round to 15 digits (see the test
+            // `no_column_holds_a_real_which_a_shared_copy_would_round`).
+            Ok(statement.expanded_sql())
+        })?;
         if let (Some(sql), Some(forward)) = (written, &self.forward) {
             forward(sql);
         }
@@ -367,7 +378,8 @@ impl StateDb {
         reason = "rho-ui has no log; stderr reaches the terminal or the journal"
     )]
     pub(crate) fn together(&self, write: impl FnOnce(&Self) -> rusqlite::Result<()>) -> bool {
-        let written = self.connection.unchecked_transaction().and_then(|all| {
+        let connection = self.connection.borrow();
+        let written = connection.unchecked_transaction().and_then(|all| {
             write(self)?;
             all.commit()
         });
@@ -402,7 +414,8 @@ impl StateDb {
         params: impl Params,
         row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<Vec<T>> {
-        let mut statement = self.connection.prepare_cached(sql)?;
+        let connection = self.connection.borrow();
+        let mut statement = connection.prepare_cached(sql)?;
         let rows = statement.query_map(params, row)?;
         rows.collect()
     }
@@ -482,22 +495,33 @@ fn set_up(connection: &mut Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Leaves out of an [`image`] what the user hasn't sent.
+#[cfg(any(unix, test))]
+pub(crate) const WITHOUT_UNSENT: &str = "DELETE FROM unsent; DELETE FROM unsent_attachments;";
+
+/// Leaves out of an [`image`] what is attached to messages not sent, which
+/// can come to megabytes, and the messages that are nothing else.
+#[cfg(target_family = "wasm")]
+pub(crate) const WITHOUT_ATTACHMENTS: &str =
+    "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = '';";
+
 /// `connection`'s database as one image, as SQLite serializes it, for
-/// [`StateDb::from_image`] to load: what `rho-ui serve` sends a browser.
+/// [`StateDb::from_image`] to load: what `rho-ui serve` sends a browser, or
+/// what a page keeps in its tab.
 /// The image says rollback journal, not WAL, as one in memory can't use
 /// a WAL: bytes 18 and 19 of the header are the write and read versions,
-/// 1 for rollback and 2 for WAL. It leaves out what the desktop app's user
-/// hasn't sent: a browser shows none of it, and its images can come to
-/// megabytes.
-#[cfg(any(unix, test))]
-pub(crate) fn image(connection: &mut Connection) -> rusqlite::Result<Vec<u8>> {
+/// 1 for rollback and 2 for WAL. `leave_out` runs on it first, and it has no
+/// room for what that or an earlier write deleted.
+#[cfg(any(unix, target_family = "wasm", test))]
+pub(crate) fn image(connection: &mut Connection, leave_out: &str) -> rusqlite::Result<Vec<u8>> {
     let mut image = connection.serialize(rusqlite::MAIN_DB)?.to_vec();
     if let Some(versions) = image.get_mut(18..20) {
         versions.copy_from_slice(&[1, 1]);
     }
     let mut copy = Connection::open_in_memory()?;
     copy.deserialize_read_exact(rusqlite::MAIN_DB, image.as_slice(), image.len(), false)?;
-    copy.execute_batch("DELETE FROM unsent; DELETE FROM unsent_attachments; VACUUM;")?;
+    copy.execute_batch(leave_out)?;
+    copy.execute_batch("VACUUM")?;
     Ok(copy.serialize(rusqlite::MAIN_DB)?.to_vec())
 }
 
@@ -629,7 +653,7 @@ mod tests {
         server
             .execute_batch("INSERT INTO kv (key, value) VALUES ('sidebar-layout', 'collapsed')")
             .expect("a row in the WAL");
-        // Which stays with the desktop app: see `image`.
+        // Which stays with the desktop app.
         server
             .execute_batch(
                 "INSERT INTO unsent (owner, machine, text, maybe_sent) \
@@ -639,11 +663,12 @@ mod tests {
             )
             .expect("an unsent message");
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let copy = StateDb::from_image(&image(&mut server).expect("an image"), {
-            let sent = Rc::clone(&sent);
-            move |sql| sent.borrow_mut().push(sql)
-        })
-        .expect("the copy loads");
+        let copy = StateDb::from_image(&image(&mut server, WITHOUT_UNSENT).expect("an image"))
+            .expect("the copy loads")
+            .forwarding({
+                let sent = Rc::clone(&sent);
+                move |sql| sent.borrow_mut().push(sql)
+            });
         assert_eq!(copy.get(Key::SidebarLayout).as_deref(), Some("collapsed"));
         for unsent in ["unsent", "unsent_attachments"] {
             let rows = copy.query(&format!("SELECT owner FROM {unsent}"), [], |row| {

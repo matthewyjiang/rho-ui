@@ -70,6 +70,66 @@ fn the_last_session_replays_without_joining() {
     assert_eq!(local.prompts("old"), 0);
 }
 
+/// A page that reloads is as it was, from its tab's own database: with the
+/// session on screen and what was typed there, then with the draft on
+/// screen. Nothing of it is sent, reaches the database the page shares, or
+/// shows in another tab.
+#[test]
+fn a_page_that_reloads_is_as_it_was() {
+    let daemon = machine();
+    let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+    let page = |own: &StateDb| {
+        let machines = Machines {
+            dir: Some(LaunchDir::Default(None)),
+            tab: Some(own.clone()),
+            ..Machines::default()
+        };
+        Harness::open_on("reload", daemon.target(), None, machines, shared.clone())
+    };
+    let mut ui = page(&tab);
+    ui.click("session-local-old");
+    ui.wait_for_session("its history", |session| session.entries().len() > 20);
+    ui.type_in("typed in a session");
+    drop(ui);
+
+    let mut ui = page(&tab);
+    ui.wait_for_session("its history again", |session| session.entries().len() > 20);
+    assert_eq!(ui.composer_text(), "typed in a session");
+    assert_eq!(daemon.attaches("old"), 2, "it goes on in the session");
+    ui.click("new-session");
+    ui.wait_until("a draft", |_, _, app| app.draft().is_some());
+    ui.type_in("typed in a draft");
+    drop(ui);
+
+    let mut ui = page(&tab);
+    ui.wait_until("the draft again", |_, _, app| app.draft().is_some());
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let draft = app.read(cx).draft().expect("the draft is on screen");
+        assert_eq!(
+            draft.read(cx).composer_prompt(cx).text(),
+            "typed in a draft"
+        );
+    });
+    drop(ui);
+    assert_eq!(daemon.prompts("old"), 0);
+
+    let mut other = page(&StateDb::in_memory());
+    other.wait_until("the sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    let app = other.app.clone();
+    other.cx.update(|cx| {
+        let app = app.read(cx);
+        assert!(app.draft().is_none() && app.active_session().is_none());
+    });
+    let kept = shared.query("SELECT owner FROM unsent", [], |row| {
+        row.get::<_, String>(0)
+    });
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(shared.get(Key::LastSession), None);
+}
+
 /// A late listing must not replace a new draft, even if it has no text.
 #[test]
 fn a_draft_wins_over_late_restore() {

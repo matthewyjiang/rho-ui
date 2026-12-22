@@ -35,7 +35,7 @@
     <div id="loading">Loading rho-ui…</div>
     <!-- Modal, so the dead canvas can neither keep the focus nor take it back. -->
     <dialog id="stopped" role="alertdialog" aria-labelledby="stopped-why">
-      <p id="stopped-why">Rho UI stopped working. <span>Reloading loses text you haven't sent.</span></p>
+      <p id="stopped-why">Rho UI stopped working. <span>Reloading loses files you haven't sent.</span></p>
       <button onclick="location.reload()">Reload</button>
     </dialog>
     <script>
@@ -89,7 +89,7 @@
       const blank = (why) => {
         dialog.classList.add("blank");
         document.getElementById("stopped-why").firstChild.textContent =
-          "Rho UI lost its graphics. What was on this page couldn't be kept. ";
+          "Rho UI lost its graphics. ";
         stopped(why);
       };
       // GPUI says that it can't draw in a bare paragraph of its own.
@@ -110,6 +110,8 @@
       }).observe(document.body, { childList: true });
       const trapped = (event, error) => {
         if (!(error instanceof WebAssembly.RuntimeError)) return;
+        // For `src/web/tab.rs`.
+        globalThis.rhoUiStopped = true;
         if (reported) event.preventDefault();
         stopped(panic ?? `WebAssembly trapped: ${error.message}`);
       };

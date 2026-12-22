@@ -81,6 +81,28 @@ def test_a_shortcut_hides_the_sidebar(page):
     page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
 
 
+def test_a_reload_keeps_the_session_and_what_is_typed(page, daemon):
+    open_session(page)
+    page.type("not sent yet")
+    page.wait("the text", lambda: page.value("composer") == "not sent yet")
+    page.reload()
+    page.wait("the text again", lambda: page.value("composer") == "not sent yet")
+    page.wait("the history again", lambda: page.says("Done."))
+    assert daemon.prompts("tally") == 0
+
+
+def test_a_page_that_stopped_as_it_opened_reopens_nothing(page):
+    open_session(page)
+    page.type("not sent yet")
+    page.wait("the text", lambda: page.value("composer") == "not sent yet")
+    # As a panic within the first seconds leaves it.
+    page.tab.evaluate("rhoUiStopped = true; sessionStorage.setItem('rho-ui-tab-starting', '')")
+    page.reload()
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
+    page.wait_still("the sidebar", lambda: page.find("session-local-tally"))
+    assert not page.find("composer")
+
+
 def test_the_wheel_scrolls_its_distance(page):
     page.click("toggle-settled")
     page.click("session-local-old")

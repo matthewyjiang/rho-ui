@@ -9,12 +9,14 @@ use std::{
     path::Path,
 };
 
-use rho_ui_core::fake_daemon::{FakeDaemon, Script};
+use rho_ui_core::fake_daemon::{FakeDaemon, MeshMethods, Script};
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
     let folder = std::env::args_os().nth(1).expect("the session's folder");
     let fake = FakeDaemon::start(Script {
+        // So it has an identity, which a reloaded page knows it again by.
+        mesh: MeshMethods::Served,
         // "old" is long enough to scroll.
         replay_turns: 20,
         ..Script::default()
