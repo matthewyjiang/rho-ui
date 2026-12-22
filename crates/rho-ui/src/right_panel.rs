@@ -42,6 +42,7 @@ mod browser;
 mod context;
 mod diff;
 mod files;
+mod follow;
 mod history;
 mod hooks;
 mod pull_request;
@@ -55,6 +56,7 @@ use std::{cmp::Ordering, collections::HashMap};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
@@ -537,6 +539,8 @@ enum Reload {
     Shown,
     /// Its turn ended.
     TurnEnded,
+    /// Its view caught up after missing some of it, maybe a turn's end.
+    CaughtUp,
 }
 
 /// Which way [`RightPanel::cycle_terminals`] goes.
@@ -898,9 +902,10 @@ impl RightPanel {
         self.sync_shown(cx);
     }
 
-    /// Reads `session`'s surfaces again whenever `view`'s turn ends, and
-    /// its Context and Hooks again on any change to `view`'s live state
-    /// while their latest read may predate the session's load (see
+    /// Reads `session`'s surfaces again whenever `view`'s turn ends or it
+    /// catches up after its connection dropped, and its Context and Hooks
+    /// again on any change to `view`'s live state while their latest read
+    /// may predate the session's load (see
     /// [`ContextSurface::may_predate_load`]). Coming back to a session the
     /// app let go reads before the session is followed again, and that
     /// read's answer, that the session isn't loaded, can land after the
@@ -915,6 +920,7 @@ impl RightPanel {
         let session = session.clone();
         cx.subscribe(view, move |this, _, event: &SessionEvent, cx| match event {
             SessionEvent::Saved => this.reload(&session, Reload::TurnEnded, cx),
+            SessionEvent::CaughtUp => this.reload(&session, Reload::CaughtUp, cx),
             // What the model can't be sent changes with it.
             SessionEvent::ModelChanged => {
                 let Some(set) = this.sets.get(&session) else {
@@ -1431,6 +1437,36 @@ impl RightPanel {
         })
     }
 
+    /// What the Diff surface draws at the top of its view, a line or a
+    /// file's path, and the files it shows folded, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Diff(diff) => Some(diff.read(cx).place(cx)),
+            _ => None,
+        })
+    }
+
+    /// The first line the Files surface's preview draws whole, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_top_line(&self, cx: &App) -> Option<String> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Files(files) => files.read(cx).top_line(cx),
+            _ => None,
+        })
+    }
+
+    /// Why the last read of what the Diff surface shows failed, or of the
+    /// file open in Files, over what an earlier one found, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn stale(&self, cx: &App) -> Option<SharedString> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Diff(diff) => diff.read(cx).stale(),
+            Tab::Files(files) => files.read(cx).stale(),
+            _ => None,
+        })
+    }
+
     /// Why the Files surface's last listing failed, if it did, for UI
     /// tests.
     #[cfg(test)]
@@ -1916,6 +1952,37 @@ fn refresh_button(id: &'static str, at: RefreshAt) -> Button {
             .tooltip("Refresh"),
         RefreshAt::Message => button.outline().label("Refresh"),
     }
+}
+
+/// Why the last read of surface `id` failed, over what an earlier one
+/// found, and Retry, as `retry` sets it up.
+fn failed_read(
+    id: &'static str,
+    why: SharedString,
+    retry: impl FnOnce(Button) -> Button,
+) -> AnyElement {
+    let part = |part: &str| SharedString::from(format!("{id}-{part}"));
+    v_flex()
+        .flex_shrink_0()
+        .px_4()
+        .py_2()
+        .gap(space::PART)
+        .child(
+            div()
+                .id(part("failed-notice"))
+                .test_support()
+                .child(Alert::warning(part("failed"), why).small()),
+        )
+        .child(
+            h_flex().justify_end().child(retry(
+                Button::new(part("retry"))
+                    .outline()
+                    .with_size(TOOL)
+                    .icon(IconName::RotateCw)
+                    .label("Retry"),
+            )),
+        )
+        .into_any_element()
 }
 
 impl Render for RightPanel {

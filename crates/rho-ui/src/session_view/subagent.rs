@@ -223,6 +223,7 @@ impl SessionView {
     /// again: its parent may have followed it up meanwhile, and the user's
     /// next message attaches again.
     pub(crate) fn let_go(&mut self, _cx: &mut Context<'_, Self>) {
+        self.let_go = true;
         if self.is_subagent() && self.writer == Writer::User {
             self.writer = Writer::Run;
         }

@@ -3514,7 +3514,7 @@ impl RhoApp {
                     this.discard_side_chat(&id, window, cx);
                 }
                 // The right panel's Context reads it again.
-                SessionEvent::ModelChanged => {}
+                SessionEvent::ModelChanged | SessionEvent::CaughtUp => {}
             },
         );
         if view.read(cx).is_listed() && view.read(cx).visible_root(cx).is_some() {
@@ -3802,6 +3802,24 @@ impl RhoApp {
     /// shows, for UI tests.
     pub(crate) fn open_file(&self, cx: &App) -> Option<(String, String)> {
         self.panel.read(cx).open_file(cx)
+    }
+    /// What the right panel's Diff surface draws at the top of its view, a
+    /// line or a file's path, and the files it shows folded, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
+        self.panel.read(cx).diff_place(cx)
+    }
+    /// The first line the right panel's Files surface's preview draws whole,
+    /// for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_top_line(&self, cx: &App) -> Option<String> {
+        self.panel.read(cx).file_top_line(cx)
+    }
+    /// Why the last read of the Diff surface's changes, or of the file open
+    /// in Files, failed, over what an earlier one found, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn panel_stale(&self, cx: &App) -> Option<SharedString> {
+        self.panel.read(cx).stale(cx)
     }
     /// Why the right panel's Files surface's last listing failed, if it
     /// did, for UI tests.

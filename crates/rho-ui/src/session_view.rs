@@ -159,6 +159,10 @@ pub(crate) enum SessionEvent {
     /// The saved session changed (a prompt was accepted or a turn ended);
     /// reload the session list.
     Saved,
+    /// The view follows the session again and is caught up with it, after
+    /// it may have missed some, such as a turn's end, which [`Self::Saved`]
+    /// then never told.
+    CaughtUp,
     /// Open the session of a subagent this one started, nested under it.
     OpenSubagent {
         session: SessionId,
@@ -383,6 +387,12 @@ pub(crate) struct SessionView {
     /// connection ended goes again at once if one answered since it went,
     /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
+    /// Whether the view may have missed something of the session since it
+    /// was last caught up; see [`SessionEvent::CaughtUp`].
+    missed: bool,
+    /// Whether the app let the session go, off screen, and hasn't followed
+    /// it again.
+    let_go: bool,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -561,6 +571,8 @@ impl SessionView {
             opening: None,
             link: Link::Following,
             attachments: 0,
+            missed: false,
+            let_go: false,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1480,12 +1492,15 @@ impl SessionView {
     ) -> Option<Follow> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
+        // The panel reads as the session shows again, unless it can't yet.
+        let shown_again = std::mem::take(&mut self.let_go) && self.link == Link::Following;
         self.link = Link::Following;
         cx.notify();
         if !self.follows_again() {
             return None;
         }
         self.unloaded = false;
+        self.missed = !shown_again;
         self.follow_asked();
         self.reported = None;
         self.command_refresh.reattached();
@@ -1844,6 +1859,9 @@ impl SessionView {
                 cx.emit(SessionEvent::Saved);
             }
             None => {}
+        }
+        if std::mem::take(&mut self.missed) {
+            cx.emit(SessionEvent::CaughtUp);
         }
         if let Some(mcp) = &self.mcp {
             let refused = self.unavailable(Capability::McpReload);

@@ -299,7 +299,7 @@ pub(super) fn open_old_on_box(
 
 /// Gives the machine whose home is `home` a `rho` whose
 /// `daemon status --json` reports `fake`'s socket.
-fn install_rho(home: &std::path::Path, fake: &FakeDaemon) {
+pub(super) fn install_rho(home: &std::path::Path, fake: &FakeDaemon) {
     std::fs::create_dir_all(home.join(".local/bin")).expect("a home");
     rho_ui_core::fake_daemon::write_program(
         &home.join(".local/bin/rho"),
