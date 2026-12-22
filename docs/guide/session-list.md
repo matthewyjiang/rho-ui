@@ -2,7 +2,7 @@
 title: Active, snoozed and settled
 ---
 
-Each machine's Rho daemon keeps whether a session is pinned, snoozed or settled, so every Rho UI connected to it shows the same. Another Rho UI shows a change at once when the session is on its screen or working there. Otherwise it shows the change when it next reads the machine's sessions, as it does when it connects and when a session's work starts or ends.
+Each machine's Rho daemon keeps whether a session is pinned, snoozed or settled, so every Rho UI connected to it shows the same. Another Rho UI shows a change at once when the session is on its screen or working there. Otherwise it shows the change when it next reads the machine's sessions: when its window comes to the front, when a session's work there starts or ends, and about once a minute while the window is visible, less often over a slow connection or with more than 1,000 sessions. A hidden window catches up when you return to it.
 
 - **A week of quiet settles a session.** A session you haven't marked is active for a week after its last activity, then settled, so the sidebar doesn't fill with old history. This goes by the daemon's record of the session, so every Rho UI agrees. A session with work under way always shows as active.
 - **A session you settled comes back** when it has new activity. Restoring or unpinning a session, or a snooze that ends, keeps it active for a week from then.

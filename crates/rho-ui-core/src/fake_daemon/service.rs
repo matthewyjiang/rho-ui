@@ -2093,6 +2093,12 @@ impl Service for Fake {
         &self,
         params: SessionMarkParams,
     ) -> Result<SessionMarkResponse, RpcError> {
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::SessionChanges)
+            .arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         if state.session_lists == SessionLists::Plain {
             return Err(RpcError::new(
@@ -2140,6 +2146,12 @@ impl Service for Fake {
         &self,
         params: SessionRenameParams,
     ) -> Result<SessionRenameResponse, RpcError> {
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::SessionChanges)
+            .arrive();
+        hold::released(wait).await?;
         let title = params.title.trim();
         if title.is_empty() || title.chars().any(char::is_control) {
             return Err(RpcError::new(
@@ -2624,7 +2636,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         workflow_run: None,
         result_pending: false,
         created_at: 0,
-        updated_at: session.updated_at,
+        updated_at: session.state_changed.unwrap_or(session.updated_at),
         error: None,
         queue: session.queue,
         worktree: session.worktree.clone(),

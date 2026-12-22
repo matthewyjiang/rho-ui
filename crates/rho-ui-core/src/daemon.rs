@@ -24,6 +24,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashSet},
     io,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -608,6 +609,12 @@ impl OpenWith {
 /// rho's built-in agent that runs a goal through other sessions it starts,
 /// by id. Its sessions are leads.
 pub const LEAD_AGENT: &str = "lead";
+
+/// How many sessions a page of the list asks for: the most rho serves
+/// ([`SessionListParams::limit`]). It scans every saved
+/// session for each page: listing 1,500 took a daemon a second of CPU at
+/// its default of 100, and 0.2 s at this, in answers of under 400 KB.
+const SESSIONS_PAGE: NonZeroU32 = NonZeroU32::new(1000).expect("not zero");
 
 /// What [`Daemon::list_sessions`] lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1569,25 +1576,26 @@ impl Daemon {
     where
         M: methods::Method<Params = SessionListParams>,
     {
-        let page = async |cursor| {
+        let page = async |cursor, limit| {
             let params = SessionListParams {
                 cwd: None,
                 cursor,
-                limit: None,
+                limit,
             };
             Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
         };
-        let (listing, mut next) = page(None).await?;
+        let (listing, mut next) = page(None, Some(SESSIONS_PAGE)).await?;
         if next.is_none() {
             return Ok(listing);
         }
         let mut sessions = listing.sessions;
         while let Some(cursor) = next {
-            let (more, after) = page(Some(cursor)).await?;
+            let (more, after) = page(Some(cursor), Some(SESSIONS_PAGE)).await?;
             sessions.extend(more.sessions);
             next = after;
         }
-        let (first, _) = page(None).await?;
+        // Rho's own page size, 100, holds all that was saved meanwhile.
+        let (first, _) = page(None, None).await?;
         let mut listed = HashSet::new();
         let mut sessions: Vec<_> = first
             .sessions

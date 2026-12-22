@@ -66,6 +66,10 @@ pub enum Answers {
     /// released, as a busy daemon's answer comes late: it says what was so
     /// when it was asked.
     Reports,
+    /// `rho/session/rename` and `rho/session/mark`, saved and answered once
+    /// released, as by a daemon slow to get to them: a list read meanwhile
+    /// says what was saved before.
+    SessionChanges,
     /// The pages of `rho/session/list` and `rho/session/list_detailed`,
     /// read as they are asked but answered once released, as a busy
     /// daemon's list comes late: it says what was saved when it was asked.
@@ -142,7 +146,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 39]);
+pub(super) struct Holds([Hold; 40]);
 
 // Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
@@ -187,6 +191,7 @@ impl Holds {
             Answers::Statuses => 33,
             Answers::RuntimeLists => 34,
             Answers::RuntimeInstalls => 35,
+            Answers::SessionChanges => 39,
             Answers::ModelLists => 38,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
