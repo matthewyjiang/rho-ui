@@ -145,6 +145,7 @@ mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
 mod recorded;
+mod remote_machines;
 mod restore;
 mod runtime_options;
 mod runtime_switch;
@@ -324,7 +325,7 @@ struct Harness {
 /// How a test's app reaches a remote machine: a bridge machine the fake
 /// bridge its address names, with the test's keychain, its heartbeat on
 /// `bridge_clock`; an ssh machine the fake ssh server `remote_ssh` lists
-/// for it, or else the fake daemon `remote_sockets` lists, or a socket that
+/// for its host, or else the fake daemon `remote_sockets` lists, or a socket that
 /// isn't there. Never ssh.
 fn fake_remote(
     keychain: Keychain,
@@ -334,7 +335,7 @@ fn fake_remote(
     rho: Option<PathBuf>,
 ) -> crate::app::RemoteTargets {
     Rc::new(move |remote: &RemoteMachine| {
-        let id = remote.id.as_str();
+        let reached = remote.host();
         if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
             let mut targets = remote.targets(&keychain);
             if let DaemonTarget::Bridge(target) = &mut targets.daemon {
@@ -342,7 +343,7 @@ fn fake_remote(
             }
             return Some(targets);
         }
-        if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| host == id) {
+        if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| *host == reached) {
             return Some(Targets {
                 daemon: DaemonTarget::Ssh(target.clone()),
                 rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
@@ -350,7 +351,7 @@ fn fake_remote(
         }
         let socket = remote_sockets
             .iter()
-            .find(|(host, _)| host == id)
+            .find(|(host, _)| *host == reached)
             .map_or_else(
                 || PathBuf::from("/nonexistent/rho.sock"),
                 |(_, socket)| socket.clone(),

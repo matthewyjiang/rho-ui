@@ -84,8 +84,8 @@ use crate::{
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     logos,
     machines::{
-        self, DaemonAction, KnownDaemons, MachineId, MachineStatus, MachineTag, Machines, Place,
-        Presence, SessionKey,
+        self, DaemonAction, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag, Machines,
+        Place, Presence, SessionKey, Unreached,
     },
     motion::{Heading, Openness, Pace},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
@@ -1943,18 +1943,21 @@ impl SidebarView {
 
     fn render_list(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         if self.list.is_empty() {
-            let connecting = self
-                .machines
-                .read(cx)
-                .troubles()
-                .any(|(_, status, _)| *status == MachineStatus::Connecting);
             let message = if !self.list.query().is_empty() || !self.list.filter().is_empty() {
                 "No matching sessions"
-            } else if connecting {
-                "Connecting…"
             } else {
-                "No sessions yet"
+                match self.machines.read(cx).listings() {
+                    Listings::Connecting => "Connecting…",
+                    Listings::Loading => "Loading sessions…",
+                    Listings::In => "No sessions yet",
+                    Listings::Missing => "",
+                }
             };
+            let message = div()
+                .id("sessions-empty")
+                .test_support()
+                .aria_label(message)
+                .child(message);
             return Empty::new()
                 .header(EmptyHeader::new().description(EmptyDescription::new().child(message)))
                 .into_any_element();
@@ -2059,8 +2062,9 @@ impl SidebarView {
         (label, on): (&str, &str),
         status: &MachineStatus,
         restart_runs: Option<&str>,
-        muted: Hsla,
+        cx: &App,
     ) -> Option<AnyElement> {
+        let muted = cx.theme().muted_foreground;
         let reconnect = || self.reconnect_button(machine);
         let restart = || {
             let action = DaemonAction::Restart(machine.clone());
@@ -2101,18 +2105,10 @@ impl SidebarView {
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
             }
-            MachineStatus::Failed(why) => error(
-                "unreachable",
-                format!("Can't reach {label}"),
-                why.clone(),
-                vec![reconnect()],
-            ),
-            MachineStatus::Refused(why) => error(
-                "unreachable",
-                format!("Can't reach {label}"),
-                why.to_string().into(),
-                vec![reconnect()],
-            ),
+            MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
+                let Unreached { title, why } = self.machines.read(cx).unreached(machine)?;
+                error("unreachable", title, why.into(), vec![reconnect()])
+            }
             MachineStatus::Stopped => h_flex()
                 .px(PANE_INSET)
                 .gap(space::SIBLING)
@@ -2212,7 +2208,8 @@ impl SidebarView {
         // Where rho-ui couldn't get through: its link is down, or it
         // couldn't connect. Not a refusal, which is the user's to fix
         // however the machine is.
-        let cant_reach = outage.is_some() || matches!(status, MachineStatus::Failed(_));
+        let cant_reach = outage.is_some()
+            || matches!(status, MachineStatus::Offline(_) | MachineStatus::Failed(_));
         match (elsewhere::presence(machines, machine, cx), outage) {
             (Presence::Asleep(at), _) if cant_reach => {
                 Some(self.render_asleep(machine, named.0, at, muted))
@@ -2236,7 +2233,7 @@ impl SidebarView {
                     MachineStatus::Ready { version, .. } => installs.restart_runs(machine, version),
                     _ => None,
                 };
-                self.render_status(machine, named, status, restart_runs, muted)
+                self.render_status(machine, named, status, restart_runs, cx)
             }
             _ => None,
         }

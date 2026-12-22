@@ -6,10 +6,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    h_flex, menu::PopupMenuItem, notification::Notification, ActiveTheme as _, Icon, Sizable as _,
-    WindowExt as _,
-};
+use gpui_kit::component::{h_flex, menu::PopupMenuItem, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
@@ -19,6 +16,7 @@ use rho_ui_core::{Daemon, DaemonId};
 use super::rows::section;
 use super::{list, SettingsView};
 use crate::confirm::{Confirmation, Stakes};
+use crate::failure;
 use crate::machines::{KnownDaemons, MachineId};
 use crate::words::listed;
 
@@ -77,10 +75,8 @@ impl SettingsView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.read_all_links(cx);
                 if let Err(why) = removed {
-                    window.push_notification(
-                        Notification::error(format!("{via} couldn't remove {label}: {why}")),
-                        cx,
-                    );
+                    let title = format!("{via} couldn't remove {label}");
+                    failure::tell(title, why.to_string(), window, cx);
                 }
             });
         })

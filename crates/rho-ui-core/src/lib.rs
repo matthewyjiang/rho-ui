@@ -76,7 +76,9 @@ pub use child::{Child, ChildRole};
 pub use completion::{
     mcp_command, named_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention,
 };
-pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT};
+pub use connection::{
+    Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
+};
 #[cfg(not(target_family = "wasm"))]
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 #[cfg(not(target_family = "wasm"))]

@@ -126,7 +126,9 @@ pub(super) fn about_page(
                     row(field, Some(machines::NEWER_DAEMON.into()))
                 }
                 None | Some(MachineStatus::Connecting) => row(muted("Connecting…"), None),
-                Some(MachineStatus::Failed(why)) => row(muted("Can't reach"), Some(why.clone())),
+                Some(MachineStatus::Offline(why) | MachineStatus::Failed(why)) => {
+                    row(muted("Can't reach"), Some(why.clone()))
+                }
                 Some(MachineStatus::Refused(why)) => {
                     row(muted("Can't reach"), Some(why.to_string().into()))
                 }

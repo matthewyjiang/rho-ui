@@ -56,10 +56,9 @@ use gpui_kit::component::{
     label::Label,
     list::{ListDelegate, ListEvent, ListItem, ListState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
-    notification::Notification,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
-    Size, WindowExt as _,
+    Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -71,6 +70,7 @@ use gpui_kit::{
 
 use rho_ui_core::{Checkout, Kind};
 
+use crate::failure;
 use crate::{
     badge::Badge,
     cloning::{self, Source},
@@ -696,7 +696,8 @@ impl ProjectPicker {
     /// at a time in this picker, though another draft's can clone the same
     /// repository into the same folder at once: the later one then takes
     /// the finished clone, or fails saying the folder is taken or the clone
-    /// incomplete. A failure says git's or ssh's words.
+    /// incomplete. A failure says git's or ssh's words, even once the draft
+    /// this picker is in is gone.
     fn clone_repo(&mut self, source: Source, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         if list.cloning.is_some() {
@@ -711,16 +712,18 @@ impl ProjectPicker {
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let cloned = cloning::clone(host, source.clone(), folder, style).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.set_cloning(None, cx);
-                match cloned {
-                    Ok(path) => this.landed(Place::new(machine, path), epoch, moves, window, cx),
-                    Err(why) => window.push_notification(
-                        Notification::error(why).title(format!("Couldn't clone {}", source.name)),
-                        cx,
-                    ),
+            let _ = this.update(cx, |this, cx| this.set_cloning(None, cx));
+            match cloned {
+                Ok(path) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.landed(Place::new(machine, path), epoch, moves, window, cx);
+                    });
                 }
-            });
+                Err(why) => {
+                    let title = format!("Couldn't clone {}", source.name);
+                    let _ = cx.update(|window, cx| failure::tell(title, why, window, cx));
+                }
+            }
         })
         .detach();
     }
@@ -839,26 +842,19 @@ impl ProjectPicker {
         let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let found = folders::resolve(host, folder.path.clone()).await;
-            let _ = this.update_in(cx, |this, window, cx| match found {
+            let why = match found {
                 Ok(Some(found)) => {
-                    this.landed(
-                        Place::new(folder.machine, found.root),
-                        epoch,
-                        moves,
-                        window,
-                        cx,
-                    );
+                    let root = Place::new(folder.machine, found.root);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.landed(root, epoch, moves, window, cx);
+                    });
+                    return;
                 }
-                Ok(None) => window.push_notification(
-                    Notification::error(format!("Couldn't open {}", folder.path.display()))
-                        .title("Couldn't add the project"),
-                    cx,
-                ),
-                Err(why) => window.push_notification(
-                    Notification::error(format!("Couldn't read {label}'s folders: {why}"))
-                        .title("Couldn't add the project"),
-                    cx,
-                ),
+                Ok(None) => format!("Couldn't open {}", folder.path.display()),
+                Err(why) => format!("Couldn't read {label}'s folders: {why}"),
+            };
+            let _ = cx.update(|window, cx| {
+                failure::tell("Couldn't add the project", why, window, cx);
             });
         })
         .detach();

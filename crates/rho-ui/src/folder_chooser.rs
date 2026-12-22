@@ -31,7 +31,6 @@ use gpui_kit::component::{
     kbd::Kbd,
     list::{List, ListEvent, ListItem, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    notification::Notification,
     scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
@@ -50,6 +49,7 @@ mod list;
 
 use list::{message, Contents, FolderList, Mark};
 
+use crate::failure;
 use crate::{
     design::{self, pill, space, Pill as _},
     folders::{self, PathStyle, Subfolder},
@@ -212,10 +212,7 @@ pub(crate) fn open(
     let Some(start) = start else {
         let why = machines::unreachable_note(machines.read(cx), &machine)
             .unwrap_or_else(|| "The machine didn't report its home folder.".to_owned());
-        window.push_notification(
-            Notification::error(why).title("Couldn't browse folders"),
-            cx,
-        );
+        failure::tell("Couldn't browse folders", why, window, cx);
         return;
     };
     let view = cx.new(|cx| {
@@ -1042,7 +1039,7 @@ impl FolderChooser {
         // its reason alone.
         let (title, detail) = match status {
             _ if connecting => (why.clone(), None),
-            Some(MachineStatus::Failed(reason)) => (
+            Some(MachineStatus::Offline(reason) | MachineStatus::Failed(reason)) => (
                 format!("Can't reach {label}"),
                 Some(sentence(reason.as_ref())),
             ),

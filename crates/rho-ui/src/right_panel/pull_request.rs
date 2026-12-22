@@ -27,11 +27,10 @@ use gpui_kit::component::{
     alert::Alert,
     h_flex,
     input::TextareaState,
-    notification::Notification,
     skeleton::Skeleton,
     spinner::Spinner,
     text::{TextView, TextViewState, TextViewStyle},
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -52,6 +51,7 @@ use self::{
 };
 use super::{message_with_action, Visibility};
 use crate::design::space;
+use crate::failure;
 use crate::{
     design::IconLine,
     machines::SessionKey,
@@ -248,7 +248,7 @@ impl PullRequestSurface {
             });
             if let Some(why) = why.filter(|_| !seen.unwrap_or(false)) {
                 let _ = cx.update(|window, cx| {
-                    window.push_notification(Notification::error(why).title(failed), cx);
+                    failure::tell(failed, why, window, cx);
                 });
             }
         })
