@@ -186,6 +186,64 @@ fn nothing_goes_twice_when_the_link_drops_with_a_message_behind() {
     assert_eq!(ui.composer_text(), "");
 }
 
+/// The last message can be answered while its link still counts as
+/// stalled. The one behind it then waits for the link too: a steer has no
+/// key, so one lost with the link could not go again without the risk of
+/// going twice.
+#[cfg(unix)]
+#[test]
+fn a_message_behind_one_answered_during_a_stall_goes_once() {
+    use rho_ui_core::REDIAL_WAIT;
+
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-behind-stalled", Script::default());
+    remote.hold(Answers::PromptAnswers);
+    ui.send("list files");
+    ui.wait_until("its turn's question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    send_behind(&mut ui, "and sort them");
+    sshd.unreachable();
+    sshd.seem_stalled();
+    ui.wait_until("the stall", |window, _, _| {
+        is_visible(window, "link-notice")
+    });
+    remote.release(Answers::PromptAnswers);
+    ui.wait_until("the second waiting for the link", |window, _, _| {
+        is_visible(window, "take-back-waiting")
+    });
+    assert!(ui.session().held().is_none(), "the first was answered");
+
+    sshd.cut();
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "the second held for the turn",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            ui.session().held().is_some()
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(remote.steers("old"), []);
+    ui.click("approval-allow-once");
+    ui.wait_for_daemon("the second's turn", |_| remote.prompts("old") == 2);
+    ui.wait_for_session("it in the transcript", |session| {
+        sent(session, "and sort them") == 1
+    });
+    assert_eq!(sent(&ui.session(), "list files"), 1);
+    assert_eq!(ui.composer_text(), "");
+}
+
+/// How many times the transcript has the message `text`.
+#[cfg(unix)]
+fn sent(session: &Session, text: &str) -> usize {
+    (session.entries().iter())
+        .filter(|entry| matches!(entry, Entry::User(user) if user.text() == text))
+        .count()
+}
+
 /// Opens saved session `old` of a daemon on this machine.
 fn open_old(name: &'static str) -> Harness {
     let mut ui = Harness::start(name, Script::default());

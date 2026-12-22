@@ -256,6 +256,13 @@ impl FakeSshd {
         self.clock.silence();
     }
 
+    /// Has the clients of every connection open now count it stalled while
+    /// it still passes bytes, until [`Self::resume`]: the moment a dark link
+    /// is back and its client reads what came before noticing.
+    pub fn seem_stalled(&self) {
+        self.clock.silence();
+    }
+
     /// Lets every connection [`Self::stall`] darkened pass bytes again.
     pub fn resume(&self) {
         self.clock.resume();
