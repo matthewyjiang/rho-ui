@@ -2,6 +2,8 @@
 //! WebSocket of its own, opened per use, as an ssh session channel is: one
 //! per script or daemon connection.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{DaemonError, Redial};
@@ -82,13 +84,14 @@ pub enum Ending {
 /// messages from the client are [`StateWrite`]s, which the server applies
 /// in order; it closes once the client has closed and it applied them all.
 /// The server's later messages are [`StateNews`] as JSON text: an answer to
-/// each write, the settings file when it changes, and which machines'
-/// projects' hooks it trusts.
+/// each write, the settings file and the custom themes when they change, and
+/// which machines' projects' hooks it trusts.
 ///
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
 /// page's old connection, whose last writes may yet arrive, and sends the
-/// settings alone.
+/// settings alone. One that takes [`StateNews::Themes`] says which it
+/// has: `themes=`[`themes_digest`].
 pub const STATE: &str = "/state";
 
 /// What `/state` sends first.
@@ -104,7 +107,16 @@ pub struct StateSnapshot {
     /// As in [`StateNews::HookTrust`].
     #[serde(default)]
     pub trust_offs: u64,
+    /// The folder the custom themes are in, to show a person. A server from
+    /// before [`StateWrite::Theme`] gives none, and takes no theme.
+    #[serde(default)]
+    pub themes_folder: Option<String>,
 }
+
+/// The longest theme file a page may add, in bytes: over five times the
+/// largest bundled one, `catppuccin.json`, which holds four themes in
+/// 23,359.
+pub const MAX_THEME_BYTES: usize = 128 * 1024;
 
 /// A custom theme file: a `.json` file in the `themes` folder beside the
 /// settings file.
@@ -112,8 +124,25 @@ pub struct StateSnapshot {
 pub struct ThemeFile {
     /// Its name in the folder.
     pub name: String,
-    /// Its text.
+    /// Its text; empty if it is `unreadable`.
     pub text: String,
+    /// Why it couldn't be read, if it couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+}
+
+/// A number that differs once `files` do, for a page to say what it has. It
+/// is the same on every platform: no length goes in, as a `usize` is smaller
+/// in a browser.
+#[must_use]
+pub fn themes_digest(files: &[ThemeFile]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for file in files {
+        file.name.hash(&mut hasher);
+        file.text.hash(&mut hasher);
+        file.unreadable.as_deref().unwrap_or("").hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The settings file, as read.
@@ -163,6 +192,12 @@ pub enum StateWrite {
         #[serde(default)]
         trust_offs: u64,
     },
+    /// Adds a custom theme file. The server checks it and names it; the
+    /// answer says why it wasn't added.
+    Theme {
+        /// The file's text, [`MAX_THEME_BYTES`] at most.
+        text: String,
+    },
 }
 
 /// What the server says after the state.
@@ -192,4 +227,12 @@ pub enum StateNews {
         #[serde(default)]
         trust_offs: u64,
     },
+    /// The custom themes changed.
+    Themes {
+        /// The files now.
+        themes: Vec<ThemeFile>,
+    },
+    /// Something a newer server says, which this version passes over.
+    #[serde(other)]
+    Unknown,
 }

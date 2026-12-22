@@ -10,6 +10,7 @@
 use std::{collections::HashMap, fmt, rc::Rc};
 
 use gpui_kit::component::{try_parse_color, ThemeConfig, ThemeConfigColors, ThemeSet};
+use rho_ui_core::server::wire::MAX_THEME_BYTES;
 use serde_json::{Map, Value};
 
 use super::default_name;
@@ -34,6 +35,9 @@ pub(crate) enum Problem {
     Extends { theme: String, base: String },
     /// These themes extend each other, round to the first.
     Loop(Vec<String>),
+    /// It is this many bytes, more than a page may add
+    /// ([`super::too_long`]).
+    TooLong(usize),
 }
 
 impl fmt::Display for Problem {
@@ -66,6 +70,12 @@ impl fmt::Display for Problem {
                 )
             }
             Self::Loop(names) => write!(f, "{} extend each other.", names.join(" → ")),
+            Self::TooLong(bytes) => write!(
+                f,
+                "It's {} KB; a theme added from a browser can be {} KB at most.",
+                bytes.div_ceil(1024),
+                MAX_THEME_BYTES / 1024
+            ),
         }
     }
 }
@@ -176,7 +186,7 @@ pub(crate) fn load(
                 warnings: Vec::new(),
             };
             for theme in themes {
-                let (config, warnings) = resolver.theme(&theme.name, &mut Vec::new())?;
+                let (config, warnings) = resolver.theme(&theme.name)?;
                 parsed.themes.push(config);
                 parsed.warnings.extend(warnings);
             }
@@ -213,44 +223,53 @@ fn read(text: &str) -> Result<Vec<Raw>, Problem> {
         .collect()
 }
 
+/// A theme with its base under it, and its warnings.
+type Resolved = (Rc<ThemeConfig>, Vec<String>);
+
 /// Resolves `extends`, each theme once.
 struct Resolver<'a> {
     raw: HashMap<&'a str, &'a Raw>,
     known: Known<'a>,
-    done: HashMap<String, (Rc<ThemeConfig>, Vec<String>)>,
+    done: HashMap<&'a str, Resolved>,
 }
 
-impl Resolver<'_> {
-    /// The custom theme `name` with its base under it, and its warnings.
-    /// `path` is the themes on the way here, to find a loop.
-    fn theme(
-        &mut self,
-        name: &str,
-        path: &mut Vec<String>,
-    ) -> Result<(Rc<ThemeConfig>, Vec<String>), Problem> {
-        if let Some(done) = self.done.get(name) {
-            return Ok(done.clone());
+impl<'a> Resolver<'a> {
+    /// The custom theme `name`, and first the ones it extends, base by base:
+    /// a loop, as a file from a page can chain thousands.
+    fn theme(&mut self, name: &'a str) -> Result<Resolved, Problem> {
+        let mut chain: Vec<&str> = Vec::new();
+        let mut next = Some(name);
+        while let Some(name) = next.filter(|name| !self.done.contains_key(name)) {
+            let Some(raw) = self.raw.get(name).copied() else {
+                break;
+            };
+            if let Some(start) = chain.iter().position(|seen| *seen == name) {
+                let names = chain[start..].iter().chain([&name]);
+                return Err(Problem::Loop(names.map(ToString::to_string).collect()));
+            }
+            chain.push(name);
+            next = raw.value.get("extends").and_then(Value::as_str);
         }
+        for name in chain.into_iter().rev() {
+            let resolved = self.resolve(name)?;
+            self.done.insert(name, resolved);
+        }
+        Ok(self.done[name].clone())
+    }
+
+    /// The custom theme `name`, whose base is done if it is a custom one.
+    fn resolve(&self, name: &str) -> Result<Resolved, Problem> {
         let raw = self.raw[name];
-        if let Some(start) = path.iter().position(|seen| seen == name) {
-            let mut names = path.split_off(start);
-            names.push(name.to_owned());
-            return Err(Problem::Loop(names));
-        }
         let mut warnings = Vec::new();
         let mut merged = match raw.value.get("extends") {
             None => raw.value.clone(),
             Some(Value::String(base)) => {
-                let base_config = if self.raw.contains_key(base.as_str()) {
-                    path.push(name.to_owned());
-                    let base = self.theme(base, path)?.0;
-                    path.pop();
-                    base
-                } else {
-                    (self.known)(base).ok_or_else(|| Problem::Extends {
+                let base_config = match self.done.get(base.as_str()) {
+                    Some((config, _)) => Rc::clone(config),
+                    None => (self.known)(base).ok_or_else(|| Problem::Extends {
                         theme: name.to_owned(),
                         base: base.clone(),
-                    })?
+                    })?,
                 };
                 let mut merged =
                     serde_json::to_value(&*base_config).expect("a theme is plain JSON");
@@ -274,9 +293,7 @@ impl Resolver<'_> {
             config.highlight =
                 (self.known)(default_name(config.mode)).and_then(|own| own.highlight.clone());
         }
-        let done = (Rc::new(config), warnings);
-        self.done.insert(name.to_owned(), done.clone());
-        Ok(done)
+        Ok((Rc::new(config), warnings))
     }
 }
 
@@ -501,6 +518,21 @@ mod tests {
         let light = &themes.get("rho Light").expect("bundled").config;
         assert_eq!(syntax(plain), syntax(light));
         assert!(mine.warnings.is_empty(), "{:?}", mine.warnings);
+    }
+
+    /// However many themes extend one another, and whichever end is read
+    /// first: a page's file can chain thousands, on a thread's small stack.
+    #[test]
+    fn a_long_chain_reads_from_either_end() {
+        let mut chain = vec![r#"{"name": "0", "extends": "rho Light"}"#.to_owned()];
+        chain.extend((1..200).map(|n| format!(r#"{{"name": "{n}", "extends": "{}"}}"#, n - 1)));
+        for _ in 0..2 {
+            chain.reverse();
+            let text = format!(r#"{{"themes": [{}]}}"#, chain.join(","));
+            let parsed = load_all(&[&text]).remove(0).expect("reads");
+            assert_eq!(parsed.themes.len(), 200);
+            assert!(parsed.themes.iter().all(|theme| !theme.mode.is_dark()));
+        }
     }
 
     /// What Kit would pass over without a word, and the fonts and sizes

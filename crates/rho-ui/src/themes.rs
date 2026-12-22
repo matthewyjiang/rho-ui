@@ -19,9 +19,10 @@ pub(crate) use match_colors::MatchColors;
 
 use std::rc::Rc;
 
+use futures::{future::LocalBoxFuture, FutureExt as _};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use gpui_kit::{App, BorrowAppContext as _, Global, Hsla, SharedString};
-use rho_ui_core::server::wire::ThemeFile;
+use rho_ui_core::server::wire::{ThemeFile, MAX_THEME_BYTES};
 
 use crate::{
     settings::Settings,
@@ -121,7 +122,7 @@ impl From<ThemeFile> for CustomText {
     fn from(file: ThemeFile) -> Self {
         Self {
             name: file.name,
-            text: Ok(file.text),
+            text: file.unreadable.map_or(Ok(file.text), Err),
         }
     }
 }
@@ -227,7 +228,6 @@ impl Themes {
     /// Reads the theme file `text`, or why it couldn't be read, as if it
     /// were added to the folder: its themes may extend any on offer, and
     /// take no name of theirs.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn check(
         &self,
         text: Result<&str, String>,
@@ -298,13 +298,85 @@ pub(crate) fn watched(cx: &App) -> Option<&std::path::Path> {
     }
 }
 
+/// What a page has of the custom themes folder on the machine `rho-ui serve`
+/// runs on; `None` if that is too old to take a theme.
+pub(crate) struct ServerThemes(pub(crate) Option<ServerFolder>);
+
+impl Global for ServerThemes {}
+
+/// That folder, which a page adds themes to through the server.
+pub(crate) struct ServerFolder {
+    /// To show a person.
+    pub(crate) path: SharedString,
+    /// Sends the server a theme file, and says why it wasn't added.
+    pub(crate) add: Rc<dyn Fn(String) -> LocalBoxFuture<'static, Result<(), String>>>,
+}
+
+/// Why a page can't add the theme file `text`, if it is too long.
+fn too_long(text: &str) -> Option<custom::Problem> {
+    (text.len() > MAX_THEME_BYTES).then_some(custom::Problem::TooLong(text.len()))
+}
+
+/// Reads the theme file `text`, or why it couldn't be read, as [`add`] would
+/// add it: a page's may only be so long.
+pub(crate) fn check_to_add(
+    text: Result<&str, String>,
+    cx: &App,
+) -> Result<custom::Parsed, custom::Problem> {
+    let long = text.as_ref().ok().and_then(|text| too_long(text));
+    match long.filter(|_| cx.has_global::<ServerThemes>()) {
+        Some(problem) => Err(problem),
+        None => cx.global::<Themes>().check(text),
+    }
+}
+
+/// Adds the theme file `text`, whose first theme is `name`, to the custom
+/// themes folder: this machine's at once, or the server's.
+///
+/// # Errors
+///
+/// Says why it wasn't added, in words for people.
+pub(crate) fn add(
+    name: &str,
+    text: String,
+    cx: &mut App,
+) -> LocalBoxFuture<'static, Result<(), String>> {
+    let server = cx.try_global::<ServerThemes>();
+    if let Some(folder) = server.and_then(|server| server.0.as_ref()) {
+        return (folder.add)(text);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let added = folder::add(name, &text, cx)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    #[cfg(target_family = "wasm")]
+    let added = {
+        let _ = name;
+        Err("nothing is saved in this page".to_owned())
+    };
+    futures::future::ready(added).boxed_local()
+}
+
+/// Puts `files` on offer in place of the custom themes before, and shows the
+/// chosen themes anew.
+#[cfg(target_family = "wasm")]
+pub(crate) fn take_over(files: Vec<ThemeFile>, cx: &mut App) {
+    CustomThemes::Files(files).load(cx);
+    cx.global::<Settings>().clone().apply(cx);
+}
+
 /// Where the user's own themes come from.
 pub(crate) enum CustomThemes {
     /// The custom themes folder on this machine, watched.
     #[cfg(not(target_family = "wasm"))]
     Folder(std::path::PathBuf),
-    /// These files: in the browser, what the server read from its folder;
-    /// none where there's no config folder.
+    /// What the server read from its folder, and that to add to.
+    #[cfg(target_family = "wasm")]
+    Server {
+        files: Vec<ThemeFile>,
+        folder: Option<ServerFolder>,
+    },
+    /// These files; none where there's no config folder.
     Files(Vec<ThemeFile>),
 }
 
@@ -321,6 +393,11 @@ impl CustomThemes {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Self::Folder(path) => folder::watch(path, cx),
+            #[cfg(target_family = "wasm")]
+            Self::Server { files, folder } => {
+                cx.set_global(ServerThemes(folder));
+                Self::Files(files).load(cx);
+            }
             Self::Files(files) => {
                 let files = files.into_iter().map(CustomText::from).collect();
                 cx.update_global(|themes: &mut Themes, _| themes.load_custom(files));
@@ -359,25 +436,17 @@ pub(crate) fn preview(theme: Rc<ThemeConfig>, cx: &mut App) {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Look {
     pub(crate) background: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) sidebar: Hsla,
     pub(crate) border: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) foreground: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) muted: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) secondary: Hsla,
     pub(crate) primary: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) green: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) red: Hsla,
     pub(crate) keyword: Hsla,
     pub(crate) string: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) function: Hsla,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) comment: Hsla,
 }
 
@@ -396,25 +465,17 @@ impl Look {
         };
         Self {
             background: resolved.background,
-            #[cfg(not(target_family = "wasm"))]
             sidebar: resolved.sidebar,
             border: resolved.border,
-            #[cfg(not(target_family = "wasm"))]
             foreground: resolved.foreground,
-            #[cfg(not(target_family = "wasm"))]
             muted: resolved.muted_foreground,
-            #[cfg(not(target_family = "wasm"))]
             secondary: resolved.secondary,
             primary: resolved.primary,
-            #[cfg(not(target_family = "wasm"))]
             green: resolved.green,
-            #[cfg(not(target_family = "wasm"))]
             red: resolved.red,
             keyword: token("keyword"),
             string: token("string"),
-            #[cfg(not(target_family = "wasm"))]
             function: token("function"),
-            #[cfg(not(target_family = "wasm"))]
             comment: token("comment"),
         }
     }

@@ -253,6 +253,10 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     assert_eq!(away.redial(), Redial::Again, "{away:?}");
 }
 
+/// How long a download may take to begin or end before a test fails: a
+/// tripwire, as either takes milliseconds.
+const DOWNLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A server that goes silent with nothing closed, as the network under a
 /// page does while a laptop sleeps, stalls the page's connection, and
 /// flows again once it answers. A guest page it was downloading there ends
@@ -286,9 +290,19 @@ fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
     let (daemon, mut events) =
         block_on(Daemon::connect(DaemonTarget::Server(server.target()))).expect("connects");
     let asked = daemon.clone();
-    let download =
-        std::thread::spawn(move || block_on(asked.prepare_guest(&GuestPackSource::Newest, || ())));
-    std::fs::read(began).expect("the download begins");
+    let (tell, told) = std::sync::mpsc::channel();
+    let started = tell.clone();
+    std::thread::spawn(move || {
+        let ended = block_on(asked.prepare_guest(&GuestPackSource::Newest, || ()));
+        let _ = tell.send(Some(ended));
+    });
+    std::thread::spawn(move || {
+        std::fs::read(began).expect("the download begins");
+        let _ = started.send(None);
+    });
+    let next = || told.recv_timeout(DOWNLOAD_WAIT).expect("the download");
+    let early = next();
+    assert!(early.is_none(), "it ended before it began: {early:?}");
     signal("-STOP");
     let stalled = |event: &DaemonEvent| matches!(event, DaemonEvent::Stalled { .. });
     let flowing = |event: &DaemonEvent| matches!(event, DaemonEvent::Flowing);
@@ -297,9 +311,9 @@ fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
     block_on(until(&mut events, flowing));
     // One that waited on ends too, and otherwise.
     std::fs::write(gate, "\n").expect("the download ends");
-    let ended = download.join().expect("no panic");
+    let ended = next();
     assert!(
-        matches!(ended, Err(GuestPackError::Interrupted(_))),
+        matches!(ended, Some(Err(GuestPackError::Interrupted(_)))),
         "{ended:?}"
     );
     drop(daemon);
@@ -761,11 +775,63 @@ fn hears(page: &mut SharedState, text: &str) -> u64 {
         loop {
             match page.news.next().await.expect("news of the settings") {
                 SharedNews::Settings { text: now, writes } if now == text => break writes,
-                SharedNews::Settings { .. } | SharedNews::HookTrust => {}
-                SharedNews::Unsaved(why) => panic!("not saved: {why:?}"),
+                SharedNews::Settings { .. } | SharedNews::HookTrust | SharedNews::Themes(_) => {}
+                other => panic!("no other news: {other:?}"),
             }
         }
     })
+}
+
+/// A theme one page adds is a file in the server's folder, and every page
+/// hears of it. One that is refused says why, and another app's edit reaches
+/// the pages too, also one whose connection was away.
+#[test]
+fn a_theme_one_page_adds_reaches_every_page() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let folder = home.join(".config/rho-ui/themes");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let mut pages = [proxied, server.target()]
+        .map(|target| block_on(target.open_state()).expect("the state loads"));
+    assert_eq!(pages[0].themes_folder.as_deref(), folder.to_str());
+
+    let ink = r##"{"themes": [{"name": "Ink", "colors": {"background": "#14161c"}}]}"##;
+    let themes = |text: &str| {
+        SharedNews::Themes(vec![wire::ThemeFile {
+            name: "ink.json".to_owned(),
+            text: text.to_owned(),
+            unreadable: None,
+        }])
+    };
+    let add = |text: &str| block_on(pages[0].writer.add_theme(text.to_owned()));
+    assert_eq!(add(ink), Ok(()));
+    let refused = add(&format!("{ink} "));
+    assert!(refused.is_err(), "its name is taken");
+    for page in &mut pages {
+        // A look may come while the file is written.
+        while block_on(page.news.next()).expect("news of it") != themes(ink) {}
+    }
+
+    // As one from a tool that gives every file the same time.
+    let ink_file = folder.join("ink.json");
+    let time = std::fs::metadata(&ink_file).and_then(|file| file.modified());
+    let edited = ink.replace("14161c", "1b2a3a");
+    std::fs::write(&ink_file, &edited).expect("an edit");
+    let file = std::fs::File::open(&ink_file).expect("the file");
+    file.set_modified(time.expect("its time"))
+        .expect("set back");
+    for page in &mut pages {
+        // A look may come while the file is written.
+        while block_on(page.news.next()).expect("news of the edit") != themes(&edited) {}
+    }
+
+    // One made while a page's connection was away is all it hears.
+    let last = ink.replace("14161c", "2c1b3a");
+    proxy.cut_during(|| std::fs::write(&ink_file, &last).expect("an edit"));
+    let news = block_on(pages[0].news.next()).expect("news of the last edit");
+    assert_eq!(news, themes(&last));
 }
 
 /// Trust in projects' hooks that a person turned off stays off, though a

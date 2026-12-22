@@ -2,6 +2,9 @@
 //! file. rho-ui reads it at start and watches it, so a file saved there
 //! shows at once; adding a theme writes a new file into it.
 
+#[cfg(unix)]
+pub(crate) mod served;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -52,7 +55,7 @@ pub(crate) fn read(folder: &Path) -> Vec<CustomText> {
 }
 
 /// The folder being watched, while it is: what the Appearance page opens
-/// and adds themes to. The browser has none.
+/// and adds themes to. The browser has a [`super::ServerThemes`].
 pub(crate) struct Folder {
     pub(crate) path: PathBuf,
     /// Watches the folder until dropped; `None` where its parent can't be
@@ -239,25 +242,33 @@ pub(crate) fn add(name: &str, text: &str, cx: &mut App) -> io::Result<PathBuf> {
         .try_global::<Folder>()
         .map(|folder| folder.path.clone())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no themes folder"))?;
+    let path = write_new(&folder, name, text)?;
+    reload(cx);
+    Ok(path)
+}
+
+/// Writes `text` to a new file in `folder` named after `name`, never over
+/// another or through a link by that name, and leaves none if it can't write
+/// it all. Returns its path.
+fn write_new(folder: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
     let stem = slug(name);
     for n in 1.. {
         let path = match n {
             1 => folder.join(format!("{stem}.json")),
             n => folder.join(format!("{stem}-{n}.json")),
         };
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        match file {
-            Ok(mut file) => {
-                io::Write::write_all(&mut file, text.as_bytes())?;
-                reload(cx);
-                return Ok(path);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
+        };
+        let written = io::Write::write_all(&mut file, text.as_bytes());
+        drop(file);
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
         }
+        return Ok(path);
     }
     unreachable!("some number is free")
 }

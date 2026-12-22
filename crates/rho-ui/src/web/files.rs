@@ -6,31 +6,31 @@
 
 use std::cell::{Cell, RefCell};
 
-use gpui_kit::{
-    point, px, App, AsyncApp, Entity, ExternalPaths, FileDropEvent, PlatformInput, WeakEntity,
-};
+use gpui_kit::{point, px, App, AsyncApp, Entity, ExternalPaths, FileDropEvent, PlatformInput};
 use rho_ui_core::SelectedFile;
 use wasm_bindgen::{closure::Closure, JsCast as _, JsValue};
 use web_sys::{BeforeUnloadEvent, DataTransfer, Document, DragEvent, Event, HtmlInputElement};
 
-use crate::{app::RhoApp, composer::ComposerState};
+use crate::app::RhoApp;
 
 thread_local! {
     /// The page's one file input, kept in it: iOS forgets what was chosen
     /// in one that isn't.
     static PICKER: RefCell<Option<HtmlInputElement>> = const { RefCell::new(None) };
-    /// The composer the picker was last opened for.
-    static CHOOSING: RefCell<Option<WeakEntity<ComposerState>>> = const { RefCell::new(None) };
+    /// What takes the files the picker was last opened for.
+    static CHOOSING: RefCell<Option<TakeFiles>> = const { RefCell::new(None) };
     /// What was dropped, for the box it was dropped on to take.
     static DROPPED: RefCell<Vec<SelectedFile>> = const { RefCell::new(Vec::new()) };
     /// Files are being dragged over the page, as GPUI knows.
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Opens the browser's file picker, whose files `composer` attaches. A
-/// browser opens it only in a click's or key's own handler.
-pub(crate) fn choose(composer: WeakEntity<ComposerState>, cx: &App) {
-    CHOOSING.set(Some(composer));
+type TakeFiles = Box<dyn FnOnce(Vec<SelectedFile>, &mut App)>;
+
+/// Opens the browser's file picker, whose files `take` gets. A browser opens
+/// it only in a click's or key's own handler.
+pub(crate) fn choose(take: impl FnOnce(Vec<SelectedFile>, &mut App) + 'static, cx: &App) {
+    CHOOSING.set(Some(Box::new(take)));
     PICKER.with_borrow_mut(|picker| {
         if picker.is_none() {
             *picker = add_picker(cx);
@@ -62,12 +62,9 @@ fn add_picker(cx: &App) -> Option<HtmlInputElement> {
         });
         // Else choosing the same file again would change nothing.
         chosen.set_value("");
-        let composer = CHOOSING.take();
-        app.update(|cx| {
-            if let Some(composer) = composer.and_then(|composer| composer.upgrade()) {
-                composer.update(cx, |composer, cx| composer.attach_files(files, cx));
-            }
-        });
+        if let Some(take) = CHOOSING.take() {
+            app.update(|cx| take(files, cx));
+        }
     });
     Some(picker)
 }
