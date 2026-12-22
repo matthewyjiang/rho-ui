@@ -43,8 +43,9 @@ use crate::{
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The slowest a theme may go to the server before the connection counts as
-/// lost, in bytes a second: GPRS, at 40 kbit/s. The largest then has 31 s.
-const SLOWEST: u64 = 5_000;
+/// lost, in bytes a millisecond: GPRS, at 40 kbit/s. The largest then has
+/// 31 s.
+const SLOWEST: usize = 5;
 
 /// The state on the server's machine, as it was when opened, and where to
 /// send changes to it.
@@ -534,10 +535,11 @@ impl Outbox {
     /// How long the themes it sends take over the slowest link ([`SLOWEST`]).
     fn themes_on_the_way(&self) -> Duration {
         let bytes = self.waiting.iter().map(|change| match &change.write {
-            StateWrite::Theme { text } => text.len() as u64,
+            StateWrite::Theme { text } => text.len(),
             StateWrite::Sql { .. } | StateWrite::Settings { .. } => 0,
         });
-        Duration::from_millis(bytes.sum::<u64>() * 1000 / SLOWEST)
+        let millis = bytes.sum::<usize>() / SLOWEST;
+        Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
     }
 
     /// Whether a change of the settings is under way.
