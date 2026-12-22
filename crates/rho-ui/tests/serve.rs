@@ -783,8 +783,8 @@ fn hears(page: &mut SharedState, text: &str) -> u64 {
 }
 
 /// A theme one page adds is a file in the server's folder, and every page
-/// has it, the one that added it before it hears that it's in. One that is
-/// refused says why, and another app's edit reaches the pages too.
+/// hears of it. One that is refused says why, and another app's edit reaches
+/// the pages too, also one whose connection was away.
 #[test]
 fn a_theme_one_page_adds_reaches_every_page() {
     let dir = tempfile::tempdir().expect("a temporary directory");
