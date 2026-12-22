@@ -8,10 +8,10 @@ use std::{
 };
 
 #[cfg(unix)]
-use rho_ui_core::{fake_daemon::HostMethods, Shells, MAX_SHELLS};
+use rho_ui_core::{fake_daemon::HostMethods, MAX_SHELLS};
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Script},
-    Daemon, DaemonError, DaemonEvents, ForgeFetchError, Host, HostError, HostFile,
+    Daemon, DaemonError, DaemonEvents, ForgeFetchError, Host, HostError, HostFile, Shells,
 };
 use smol::block_on;
 
@@ -40,7 +40,6 @@ async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Host) {
 
 /// A connection to `fake`, kept open while its daemon and events are,
 /// and its terminals.
-#[cfg(unix)]
 async fn connect_shells(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Shells) {
     let (daemon, events, _) = connect(fake).await;
     let shells = daemon
@@ -329,8 +328,7 @@ fn a_shell_runs_through_the_daemon() {
             let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), variables);
             shell.control.resize(100, 30);
             // 3 MiB of `#` (`\043`, which the echoed command and a temporary
-            // folder's name lack). Exiting before all of it came could lose
-            // output still on its way, so the shell exits once it did.
+            // folder's name lack).
             shell.input.write(
                 b"echo \"size=$(stty size)\"; echo \"pwd=$(pwd)\"; echo \"given=$RHO_UI_GIVEN\"; echo \"term=$TERM\"; \
               head -c 3145728 /dev/zero | tr '\\0' '\\043'; echo DONE-$((6*7))\n",
@@ -361,25 +359,32 @@ fn a_shell_runs_through_the_daemon() {
 }
 
 /// A shell's last words come before its end, though the daemon took none
-/// of them until the shell exited, and a job it left in the background,
-/// which its exit doesn't stop, holds the terminal open.
-#[cfg(unix)]
+/// of them until the shell exited. On Unix a job it left in the
+/// background, which its exit doesn't stop, holds the terminal open; on
+/// Windows its console stays open until the fake closes it.
 #[test]
 fn a_shells_last_words_come_before_its_end() {
     let work = tempfile::tempdir().expect("a temporary folder");
-    // The job ends once the folder goes, with the test.
-    std::fs::write(work.path().join("held"), "").expect("the folder takes a file");
-    let program = work.path().join("shell");
-    rho_ui_core::fake_daemon::write_program(
-        &program,
-        "#!/bin/sh\ntrap '' HUP\nwhile [ -e held ]; do sleep 1; done &\nprintf 'last words'\n",
-    );
     let fake = FakeDaemon::start(Script::default());
-    fake.set_shell(&program);
+    #[cfg(unix)]
+    {
+        // The job ends once the folder goes, with the test.
+        std::fs::write(work.path().join("held"), "").expect("the folder takes a file");
+        let program = work.path().join("shell");
+        rho_ui_core::fake_daemon::write_program(
+            &program,
+            "#!/bin/sh\ntrap '' HUP\nwhile [ -e held ]; do sleep 1; done &\nprintf 'last-words'\n",
+        );
+        fake.set_shell(&program);
+    }
     fake.take_shell_output_after_exit();
     block_on(async {
         let (_daemon, _events, shells) = connect_shells(&fake).await;
         let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
+        // The console first asks where its cursor is, and waits to be told.
+        // The echoed command lacks what it prints.
+        #[cfg(windows)]
+        shell.input.write(b"\x1b[1;1Recho last-^words& exit\r\n");
         let printed = within(SHELL_WAIT, "the end of its output", async {
             let mut printed = Vec::new();
             while let Some(bytes) = shell.output.recv().await {
@@ -391,7 +396,13 @@ fn a_shells_last_words_come_before_its_end() {
         within(SHELL_WAIT, "the shell's end", shell.ended.wait())
             .await
             .expect("the shell exits");
-        assert_eq!(String::from_utf8_lossy(&printed), "last words");
+        let printed = String::from_utf8_lossy(&printed);
+        // A Windows console draws its screen around it.
+        if cfg!(windows) {
+            assert!(printed.contains("last-words"), "{printed:?}");
+        } else {
+            assert_eq!(printed, "last-words");
+        }
     });
 }
 

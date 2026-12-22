@@ -13,10 +13,10 @@
 //!
 //! [`FakeSshd::stall`] makes every connection open then go quiet both
 //! ways and count as stalled, as a link that went dark for a while does,
-//! while new ones work, as after a wifi handoff; [`FakeSshd::resume`] brings them back, and
-//! [`FakeSshd::cut`] drops them. [`FakeSshd::unreachable`] drops each new
-//! connection at once, as a host the network can't reach, until
-//! [`FakeSshd::reachable`].
+//! while new ones work, as after a wifi handoff; [`FakeSshd::resume`]
+//! brings them back, and [`FakeSshd::cut`] drops them.
+//! [`FakeSshd::unreachable`] drops each new connection at once, as a host
+//! the network can't reach, until [`FakeSshd::reachable`].
 //!
 //! [`FakeSshd::target`] reaches it with a client set up as the test asks:
 //! which `known_hosts` file vouches for the host, and which key files it
@@ -226,7 +226,9 @@ impl FakeSshd {
 
     /// Makes every connection open now pass nothing either way, as a link
     /// that went dark, for long enough that their clients count them
-    /// stalled, until [`Self::resume`]; connections made after work.
+    /// stalled, until [`Self::resume`]; connections made after work. For a
+    /// test whose connections are all open: one still being opened may end
+    /// up on either side.
     pub fn stall(&self) {
         self.set_links(LinkState::DARK);
         self.clock.silence();

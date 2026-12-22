@@ -270,7 +270,8 @@ impl FakeBridge {
 
     /// Makes every WebSocket open now go quiet both ways, answering no
     /// ping, for long enough that those on [`Self::heartbeat_clock`] count
-    /// as stalled. New ones work.
+    /// as stalled. New ones work. For a test whose WebSockets are all open:
+    /// one still being opened may end up on either side.
     pub fn stall(&self) {
         for dark in lock(&self.links).iter() {
             dark.send_replace(true);
