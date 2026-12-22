@@ -14,6 +14,8 @@ mod copy;
 mod notifications;
 mod paste;
 mod reduce_motion;
+#[cfg(feature = "browser-test")]
+mod seen;
 mod typing;
 
 use std::{borrow::Cow, rc::Rc, time::Duration};
@@ -147,6 +149,8 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
             copy::init(cx);
             reduce_motion::init(cx);
             typing::init(cx);
+            #[cfg(feature = "browser-test")]
+            seen::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
                 cx.update(|cx| {

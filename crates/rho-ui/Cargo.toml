@@ -122,6 +122,9 @@ rust-embed = { version = "8", features = ["interpolate-folder-path"], optional =
 # Builds the web build in target/web-gz, which `cargo xtask dist` makes,
 # into `rho-ui serve`.
 web = ["dep:rust-embed"]
+# The page tells the browser test (tests/browser) where its elements are
+# (src/web/seen.rs). Only `cargo xtask web --test` can build it.
+browser-test = []
 
 [lints]
 workspace = true

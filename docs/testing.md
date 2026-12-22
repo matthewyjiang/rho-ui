@@ -10,7 +10,32 @@ CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy --all-ta
 
 A test that can't run on Windows says so on the test itself. `#[cfg_attr(windows, ignore = "…")]` means it should run there once its reason is fixed: Rho UI still does the thing with a POSIX `sh` script, or the test scripts one. `#[cfg(unix)]` means it doesn't apply there: symlinks, a Unix socket, and the remote machine's scripts, which a test's fake ssh server runs with `sh`. A feature that reads a machine does so through its daemon's host calls, which the fake daemon serves on the test's own files and repositories, so it runs on Windows too. The check of an installed Rho is the exception: its fake `rho` is an `sh` script; that a missing Rho checks as missing runs everywhere.
 
-On Linux, CI also runs clippy on the web build, for `wasm32-unknown-unknown` (`cargo xtask clippy-web`; see [In a browser](architecture.md#in-a-browser)). `crates/rho-ui/tests/serve.rs` runs `rho-ui serve` as a program in a temporary home, with a fake daemon behind a fake `rho`, and reaches it with rho-ui-core's own server link, as the page does: the daemon and scripts; the desktop app's settings and state database, shared; a remote machine, which `fake_sshd` plays and the server reaches through an ssh config that a wrapper `ssh` on its `PATH` hands `ssh -G`; and that only a page holding the token gets through. No test drives the page in a browser; check that by hand with `cargo xtask web` and `cargo run -p rho-ui -- serve`.
+On Linux, CI also runs clippy on the web build, for `wasm32-unknown-unknown` (`cargo xtask clippy-web`; see [In a browser](architecture.md#in-a-browser)). `crates/rho-ui/tests/serve.rs` runs `rho-ui serve` as a program in a temporary home, with a fake daemon behind a fake `rho`, and reaches it with rho-ui-core's own server link, as the page does: the daemon and scripts; the desktop app's settings and state database, shared; a remote machine, which `fake_sshd` plays and the server reaches through an ssh config that a wrapper `ssh` on its `PATH` hands `ssh -G`; and that only a page holding the token gets through. The browser test, below, opens the page itself.
+
+The `web page in Chromium` job opens the web build in a headless Chromium, on `rho-ui serve` in front of the fake daemon (`tests/browser`), and fails on any panic, uncaught exception or error in the console, or a page that stopped. Run it with [uv](https://docs.astral.sh/uv/), on Linux or macOS; a change to the page needs only the first command and the last:
+
+```bash
+cargo xtask web --test
+cargo build --profile ci --bin rho-ui --example browser-test-daemon
+cd tests/browser
+uv run playwright install chromium --only-shell
+uv run pytest               # one step: uv run pytest -k terminal
+```
+
+Each step is a function in `tests/browser/test_page.py` with a page, a machine and a daemon of its own. To add one, do what the user does, then wait for its effect, never for a time:
+
+```python
+def test_files_opens(page):
+    open_session(page, "files")
+    page.click("files-entry-tally.py")
+    page.wait_drawn("files-text")
+```
+
+- `page` finds elements by the `ElementId` the headless UI tests use, not by position (`page.py`). An element that isn't one of Kit's controls needs `.test_support()`.
+- `page.says` finds text on screen, `daemon` what the daemon got, such as `daemon.prompts("tally")`, and `machine.folder` the session's files. Something new to ask the daemon is a line in `daemon.rs`.
+- `@on_each_computer` runs a step twice, with the browser saying it is on Linux and on a Mac; `page.press("Mod+c")` presses Ctrl or Cmd to match.
+
+A step leaves its last screenshot, the console, and the server's and daemon's output in `target/browser-test/`, which CI uploads as `browser-test` when one fails. The page is built with CI's profile and says where its elements are (`crates/rho-ui/src/web/seen.rs`); no other build does. It draws in software, in Chromium alone, so check Safari, Firefox and a real GPU by hand, with `cargo xtask web` and `cargo run -p rho-ui -- serve`.
 
 CI also builds `rho-ui-core` as the iOS app does, without its default features (see [Dependencies](architecture.md#dependencies)). The `rho-ui-core (bridge only)` job runs on Linux for every pull request: clippy on the library and on its tests, then its unit tests and `tests/bridge.rs`, which cover what only that build does, a bridge's token handed in with no keychain built and `ws://` without LAN trust. The tests build with `test-support`, which turns `local` back on for the fake daemon, so in that job only the library's clippy covers a build without `local`. The macOS job checks the same build for iOS (`cargo check --target aarch64-apple-ios`), where code and dependencies gated on the OS build differently; like the rest of macOS, it runs only in dispatched runs: those the `macOS batch` job starts on `main`, and those started by hand. The `rho-ui-core (bridge only)` job also checks the build for Android (`cargo check --target aarch64-linux-android`), with `test-support` and without, as the Android app's tests run the fake daemon on the phone.
 
