@@ -210,6 +210,8 @@ fn find_stays_on_a_match_above_a_body_still_parsing() {
 #[cfg(unix)]
 #[test]
 fn find_says_when_a_remote_output_was_not_loaded() {
+    use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
+
     let (remote, id) = daemon(Shows::Plain);
     let (_dir, remote, _sshd, mut ui) = reconnect::open_box("find-remote", remote);
     let ix = open(&mut ui, &format!("session-box-{id}"));
@@ -231,8 +233,14 @@ fn find_says_when_a_remote_output_was_not_loaded() {
     // Scrolled away from and asked for again at once, the only match comes
     // back, though its text was just asked for that range.
     ui.act(|window, cx| {
-        let up = gpui_kit::point(px(0.), px(2000.));
-        window.scroll(SharedString::from(format!("output-text-{ix}")), up, cx);
+        // Over line 780: the output's middle is out of view.
+        let prompt = window.find_by_label("Prompt").bounds();
+        let wheel = ScrollEvent {
+            position: point(prompt.center().x, prompt.top() - window.rem_size() * 5.),
+            delta: ScrollDelta::Pixels(point(px(0.), px(2000.))),
+            ..ScrollEvent::default()
+        };
+        window.dispatch_event(wheel.to_platform_input(), cx);
         window.render_frame(cx);
         assert!(!line_780_shows(window, ix), "scrolled away");
         window.press("enter", cx);
