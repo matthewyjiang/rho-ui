@@ -65,7 +65,7 @@ fn listen(shift: Rc<Cell<bool>>) {
             let composing = Composing {
                 key: &key,
                 key_code: event.key_code(),
-                is_composing: event.is_composing(),
+                active: event.is_composing(),
                 held: Modifiers {
                     control: event.ctrl_key(),
                     platform: event.meta_key(),

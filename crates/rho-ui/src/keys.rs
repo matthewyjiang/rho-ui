@@ -160,7 +160,8 @@ pub(crate) fn browser_types(keystroke: &Keystroke, cx: &App) -> bool {
 pub(crate) struct Composing<'a> {
     pub(crate) key: &'a str,
     pub(crate) key_code: u32,
-    pub(crate) is_composing: bool,
+    /// Whether the browser says a composition is under way.
+    pub(crate) active: bool,
     /// Cmd and Ctrl alone.
     pub(crate) held: Modifiers,
 }
@@ -179,7 +180,7 @@ impl Composing<'_> {
         // A shortcut is the app's still, whatever is being composed, but not
         // one with Enter: that would send the unfinished text.
         let shortcut = self.key != "Enter" && (self.held.platform || (self.held.control && !took));
-        (self.is_composing || took) && !shortcut
+        (self.active || took) && !shortcut
     }
 }
 
@@ -357,7 +358,7 @@ mod tests {
 
     /// While composing, Enter is the input method's whatever is held with
     /// it, or it would send the unfinished text; other shortcuts are the
-    /// app's.
+    /// app's, unless the input method took them.
     #[test]
     fn an_input_method_takes_enter_from_every_shortcut() {
         let (none, cmd, ctrl) = (
@@ -367,7 +368,7 @@ mod tests {
         );
         // The key, its code, whether the browser says it is composing, what
         // is held, and whether the input method takes it.
-        for (key, key_code, is_composing, held, taken) in [
+        for (key, key_code, active, held, taken) in [
             ("Enter", 229, true, none, true),
             ("Enter", 229, true, cmd, true),
             ("Enter", 13, true, cmd, true),
@@ -377,6 +378,8 @@ mod tests {
             ("Escape", 229, true, none, true),
             ("f", 229, true, cmd, false),
             ("b", 66, true, ctrl, false),
+            // Such as Ctrl+N, down an input method's list of words.
+            ("n", 229, true, ctrl, true),
             // Not composing.
             ("Enter", 13, false, none, false),
             ("Enter", 13, false, cmd, false),
@@ -385,10 +388,10 @@ mod tests {
             let pressed = Composing {
                 key,
                 key_code,
-                is_composing,
+                active,
                 held,
             };
-            let case = format!("{key} {key_code}, composing {is_composing}, {held:?}");
+            let case = format!("{key} {key_code}, composing {active}, {held:?}");
             assert_eq!(pressed.takes_key(), taken, "{case}");
         }
     }
