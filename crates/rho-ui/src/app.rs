@@ -576,7 +576,8 @@ pub(crate) struct RhoApp {
     /// as the user opens sessions by hand.
     sessions: Vec<OpenSession>,
     /// The draft on screen, if any, those left with a message, the one
-    /// left last at the end, and those whose discard can be undone. An empty draft goes once it is left.
+    /// left last at the end, and those whose discard can be undone. An
+    /// empty draft goes once it is left.
     drafts: Vec<OpenDraft>,
     pane: Pane,
     limits: Option<limits::Limits>,

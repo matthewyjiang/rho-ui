@@ -225,6 +225,33 @@ fn a_discarded_draft_sends_nothing() {
     assert_eq!(ui.fake().prompts(session.id.as_str()), 0, "nothing sent");
 }
 
+/// A setting reset while the keyboard is in its box stays reset: the box
+/// shows the default, and doesn't write its old text back as it loses the
+/// keyboard.
+#[test]
+fn a_setting_reset_from_its_own_box_stays_reset() {
+    let fake = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open("ask-reset", fake.target(), None, Projects::default());
+    let timeout_is =
+        |seconds| fake.agent_setting("tools.shell_timeout") == Some(SettingValue::Integer(seconds));
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("shell timeout", cx));
+    click_label(&mut ui, "Shell timeout");
+    ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
+    ui.act(|window, cx| window.input("90", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the timeout saved", |_, _, _| timeout_is(90));
+
+    ui.click("reset");
+    ui.click("confirm-ok");
+    ui.wait_until("the timeout reset", |_, _, _| timeout_is(120));
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.settle();
+    assert!(timeout_is(120), "the box wrote its old text back");
+}
+
 /// Closing a terminal that runs a program asks, naming it. One whose
 /// program ended while another tab showed, so its name is old, closes at
 /// once: its machine is asked again first.
@@ -280,15 +307,42 @@ fn a_terminal_running_a_program_asks_before_it_closes() {
     });
     assert!(!asking(&mut ui), "nothing to lose");
 
-    // Confirmed, it closes and its program ends.
+    // One whose program started once another tab showed still has its
+    // shell's name, and asks too. Confirmed, it closes and the program ends.
+    let held = dir.path().join("held");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&held)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo made the pipe");
     ui.click("panel-surfaces");
     click_menu_item(&mut ui, "Terminal");
     ui.wait_for_shell();
     ui.click("terminal");
-    ui.input_method(|input, cx| input.commit_text("sleep 300", cx));
+    let command = format!("read go < {}; cat {}", pipe.display(), held.display());
+    ui.input_method(|input, cx| input.commit_text(&command, cx));
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_for_label("panel-tab-terminal-2", "sleep");
-    ui.act(|window, cx| window.press(key("ctrl-shift-w", "cmd-w"), cx));
+    // Past the polls that name the shell.
+    let look = |ui: &mut Harness| {
+        for _ in 0..6 {
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.settle();
+        }
+    };
+    look(&mut ui);
+    let shell = ui.label("panel-tab-terminal-2");
+    ui.click("panel-tab-files");
+    look(&mut ui);
+    std::fs::write(&pipe, "go\n").expect("the shell reads the pipe");
+    // Opens once `cat` has it open, and holds `cat` until it is dropped.
+    let _held = std::fs::File::create(&held).expect("cat reads the pipe");
+    assert_eq!(
+        ui.label("panel-tab-terminal-2"),
+        shell,
+        "still its old name"
+    );
+    ui.act(|window, cx| window.hover("panel-tab-terminal-2", cx));
+    ui.click("close-panel-tab-terminal-2");
     ui.click("confirm-ok");
     ui.wait_for_daemon("no shell left", |fake| fake.running_shells() == 0);
 }

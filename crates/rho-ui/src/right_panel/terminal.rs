@@ -458,6 +458,13 @@ impl TerminalView {
             .filter(|program| !program::is_shell(program))
     }
 
+    /// Whether a program other than a shell may run, so closing asks the
+    /// daemon first: the last name says so, or it says a shell but may be
+    /// old, as the terminal isn't on screen to be asked about.
+    fn may_run(&self) -> bool {
+        self.running().is_some() || (self.foreground.is_some() && !self.drawn)
+    }
+
     /// [`Self::running`], asking the daemon again first, as a terminal not
     /// drawn keeps an old name. A daemon that takes longer than the name
     /// may lag anyway ([`FOREGROUND_POLL`]) leaves the last one.

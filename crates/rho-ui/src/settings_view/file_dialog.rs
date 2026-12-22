@@ -1,8 +1,9 @@
 //! A file of a machine's Rho as text, in a dialog over Settings, read and,
 //! where the user may change it, written whole through that machine's
 //! daemon, which checks the text before it writes it; the dialog shows why
-//! it refused. Closing it over unsaved edits asks first. MCP & hooks' Edit file… opens the user's hooks file in one,
-//! and Agents opens an agent's definition file in one ([`super::agents`]).
+//! it refused. Closing it over unsaved edits asks first. MCP & hooks' Edit
+//! file… opens the user's hooks file in one, and Agents opens an agent's
+//! definition file in one ([`super::agents`]).
 
 use std::rc::Rc;
 
@@ -166,12 +167,17 @@ impl FileEditor {
             }
             .ask(window, cx, move |window, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    this.closed = true;
-                    window.close_dialog(cx);
+                    this.close(window, cx);
                 });
             });
         }
         !edited
+    }
+
+    /// Closes the dialog, which is the one on top.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.closed = true;
+        window.close_dialog(cx);
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -200,8 +206,7 @@ impl FileEditor {
                 match result {
                     Outcome::Done(_) if this.closed => {}
                     Outcome::Done(_) => {
-                        this.closed = true;
-                        window.close_dialog(cx);
+                        this.close(window, cx);
                     }
                     Outcome::Failed(why) => this.phase = Phase::Editing(read, Some(why)),
                 }
@@ -238,8 +243,7 @@ impl Render for FileEditor {
                         .disabled(saving)
                         .on_click(move |_, window, cx| {
                             let _ = cancel.update(cx, |this, cx| {
-                                this.closed = true;
-                                window.close_dialog(cx);
+                                this.close(window, cx);
                             });
                         }),
                 )

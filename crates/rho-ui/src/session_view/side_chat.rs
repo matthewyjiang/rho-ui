@@ -139,13 +139,17 @@ impl SessionView {
     /// question asked first; `None` when it holds nothing under way, and
     /// closes at once.
     pub(crate) fn unfinished(&self, cx: &App) -> Option<&'static str> {
-        // Until the replay is in, the state may be a past turn's.
+        // Until the replay is in, the session's state may be a past turn's.
+        // A message still going out is this client's own.
         let ready = matches!(self.loading, Loading::Ready);
         let session = &self.session;
         let asks = session.state() == &RunState::NeedsAction || !session.inputs().is_empty();
         if ready && asks {
             Some("It's waiting for your answer.")
-        } else if self.opening.is_some() || (ready && self.is_busy()) {
+        } else if self.opening.is_some()
+            || self.outgoing.is_some()
+            || (ready && session.state().is_busy())
+        {
             Some("Its turn is still running.")
         } else if self.composer.read(cx).has_message(cx) {
             Some("It has a message you haven't sent.")

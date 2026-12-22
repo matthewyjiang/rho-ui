@@ -10,8 +10,9 @@
 //! it runs. Side chat opens one for each fork of the session the app makes
 //! and follows (see [`crate::session_view`]); closing its tab deletes the
 //! fork. Closing a tab asks first when that would cut something short
-//! ([`RightPanel::ask_to_close`]). Pull request opens one, named for the number of the PR it shows,
-//! and switches between the session's PRs in place; the others open one.
+//! ([`RightPanel::ask_to_close`]). Pull request opens one, named for the
+//! number of the PR it shows, and switches between the session's PRs in
+//! place; the others open one.
 //! Agents lists the session's children, the subagents it runs and the
 //! sessions it started, and a lead's pull requests below them. Brief is a
 //! lead's alone ([`rho_ui_core::Kind`]): its `brief.md`. Context shows how full the session's

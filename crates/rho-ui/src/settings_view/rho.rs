@@ -428,6 +428,7 @@ impl SettingsView {
                     "go back to their defaults",
                 ),
             };
+            let view = cx.weak_entity();
             Confirmation {
                 icon: Lucide::Undo2,
                 stakes: Stakes::Loss,
@@ -435,12 +436,34 @@ impl SettingsView {
                 consequence: format!("{} {go}.", listed(&labels)).into(),
                 confirm: "Reset".into(),
             }
-            .ask(window, cx, move |_, cx| {
-                for setting in settings {
+            .ask(window, cx, move |window, cx| {
+                for setting in &settings {
                     setting.reset(cx);
                 }
+                let _ = view.update(cx, |this, cx| this.show_reset(&settings, window, cx));
             });
         });
+    }
+
+    /// Shows the defaults in the text boxes of `reset`, even in the one
+    /// with the keyboard: it would write its old text back as it loses it.
+    fn show_reset(
+        &mut self,
+        reset: &[SettingRef],
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let machine = self.rho_machine(cx);
+        let Some(Loaded::Ready(settings)) = self.rho.settings.read(cx).loaded(&machine) else {
+            return;
+        };
+        for (key, _, text) in text_settings(settings) {
+            let input = self.rho.inputs.iter().find(|input| input.key == key);
+            if let Some(input) = input.filter(|_| reset.iter().any(|setting| setting.key == key)) {
+                let state = input.state.clone();
+                state.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+        }
     }
 
     /// Whether the user's file sets `setting`, called `label`, and what

@@ -295,28 +295,28 @@ impl TerminalTab {
         cx.notify();
     }
 
-    /// Closes `what`: at once, unless a program other than a shell ran
-    /// there when its daemon last named one. Then it asks the daemon again,
-    /// and the user if one still runs.
+    /// Closes `what`: at once, unless a program other than a shell may run
+    /// there ([`TerminalView::may_run`]). Then it asks the daemon again, and
+    /// the user if one does.
     pub(crate) fn ask_to_close(
         &mut self,
         what: Closing,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let running: Vec<Entity<TerminalView>> = self
+        let unsure: Vec<Entity<TerminalView>> = self
             .panes
             .iter()
             .filter(|pane| what == Closing::Tab || what == Closing::Pane(pane.id))
             .filter_map(|pane| pane.view.read(cx).terminal())
-            .filter(|terminal| terminal.read(cx).running().is_some())
+            .filter(|terminal| terminal.read(cx).may_run())
             .cloned()
             .collect();
-        if running.is_empty() {
+        if unsure.is_empty() {
             self.close(what, window, cx);
             return;
         }
-        let asked: Vec<_> = running
+        let asked: Vec<_> = unsure
             .iter()
             .map(|terminal| terminal.update(cx, |terminal, cx| terminal.still_running(cx)))
             .collect();

@@ -997,12 +997,16 @@ fn set_rho(id: &MachineId, rho: String, cx: &mut App) {
     );
 }
 
+/// Whether machine `id` is reached over its WebSocket bridge.
+fn is_bridge(id: &MachineId, cx: &App) -> bool {
+    cx.global::<Settings>()
+        .machine(id.as_str())
+        .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }))
+}
+
 /// Removes machine `id`, and its bridge token from the keychain.
 fn remove_machine(id: &MachineId, cx: &mut App) {
-    let bridge = cx
-        .global::<Settings>()
-        .machine(id.as_str())
-        .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }));
+    let bridge = is_bridge(id, cx);
     update(cx, |settings| {
         settings.machines.retain(|machine| machine.id != *id);
     });
