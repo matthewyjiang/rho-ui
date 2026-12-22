@@ -125,6 +125,7 @@ mod message_times;
 mod model_groups;
 mod models;
 mod motion;
+mod narrow_window;
 mod new_session;
 mod older;
 mod onboarding;

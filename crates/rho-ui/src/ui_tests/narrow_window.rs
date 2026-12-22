@@ -1,0 +1,128 @@
+//! A window under 720 px wide, as a phone's: the sidebar
+//! and the right panel lie over the page.
+
+use gpui_kit::{point, MouseButton};
+
+use super::*;
+
+const PHONE: (f32, f32) = (390., 844.);
+const ROW: &str = "session-local-s1";
+const BESIDE: &str = "beside-side";
+
+/// A phone's window, with a session listed.
+fn start(name: &'static str) -> Harness {
+    let mut ui = Harness::start(name, Script::default());
+    ui.wait_until("saved sessions", |window, _, _| is_visible(window, ROW));
+    scale_window(&mut ui, 100, PHONE);
+    ui
+}
+
+fn shows(ui: &mut Harness, id: &'static str) -> bool {
+    let mut shows = false;
+    ui.act(|window, _| shows = is_visible(window, id));
+    shows
+}
+
+/// Presses the page in the strip a side over it leaves, at `x`.
+fn press_beside(ui: &mut Harness, x: f32) {
+    let at = point(px(x), px(400.));
+    ui.act(|window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    ui.settle();
+}
+
+/// Whether the page has the keyboard in its composer; else it is in none of
+/// its fields, which would raise a phone's own keyboard.
+fn composer_has_keyboard(ui: &mut Harness) -> bool {
+    let app = ui.app.clone();
+    let mut focused = false;
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session");
+        let view = view.read(cx);
+        focused = view.composer_focus_handle(cx).is_focused(window);
+        assert!(focused || view.view_focus_handle().is_focused(window));
+    });
+    focused
+}
+
+/// The open sidebar lies over the page, which keeps its place, and picking
+/// a session shows that on the page.
+#[test]
+fn the_sidebar_lies_over_a_narrow_page_until_a_session_is_picked() {
+    let mut ui = start("narrow-sidebar");
+    assert!(shows(&mut ui, "sidebar-rail"), "the page comes first");
+    ui.toggle_pane("toggle-sidebar");
+    assert_eq!(ui.bounds_of("sidebar").size.width, px(342.));
+    shots(&mut ui, "sidebar");
+
+    ui.click(ROW);
+    ui.settle();
+    assert!(shows(&mut ui, "sidebar-rail") && !shows(&mut ui, BESIDE));
+    assert!(!composer_has_keyboard(&mut ui));
+    let page = ui.bounds_of("session-view");
+    assert_eq!((page.left(), page.right()), (px(48.), px(390.)));
+    shots(&mut ui, "page");
+    ui.toggle_pane("toggle-sidebar");
+    assert_eq!(ui.bounds_of("session-view"), page, "under the sidebar");
+    // The session on screen, picked again, is still somewhere to go.
+    ui.click(ROW);
+    ui.settle();
+    assert!(!shows(&mut ui, BESIDE));
+}
+
+/// One side at a time lies over the page and keeps the keyboard. A press
+/// beside it and Escape each shut it, the keyboard goes back to the page,
+/// and none of it is saved.
+#[test]
+fn a_side_over_a_narrow_page_shuts_beside_it_and_on_escape() {
+    let mut ui = start("narrow-panel");
+    ui.toggle_pane("toggle-sidebar");
+    ui.click(ROW);
+    ui.settle();
+    ui.toggle_panel_key();
+    let panel = ui.bounds_of("right-panel");
+    assert_eq!((panel.left(), panel.right()), (px(48.), px(390.)));
+    shots(&mut ui, "panel");
+    ui.act(|window, cx| window.press("secondary-b", cx));
+    ui.settle();
+    assert!(shows(&mut ui, ROW) && !shows(&mut ui, "right-panel"));
+
+    press_beside(&mut ui, 370.);
+    assert!(!shows(&mut ui, BESIDE), "a press beside it shuts it");
+    assert!(!composer_has_keyboard(&mut ui));
+
+    ui.toggle_panel_key();
+    // Files has no field, so the keyboard isn't given one under the panel.
+    ui.click("open-surface-files");
+    ui.settle();
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    assert!(!shows(&mut ui, "right-panel"), "Escape shuts it");
+    assert!(composer_has_keyboard(&mut ui));
+    for key in [Key::SidebarLayout, Key::RightPanel] {
+        assert_eq!(ui.state.get(key), None, "saved for the desktop too");
+    }
+}
+
+/// Why nothing is there is said on the page, as the sidebar that says it is
+/// shut.
+#[test]
+fn a_narrow_page_says_why_it_has_no_connection() {
+    let mut ui = start("narrow-lost");
+    ui.fake().crash();
+    ui.wait_until("the crash", |window, _, _| {
+        is_visible(window, "sidebar-rail") && is_visible(window, "retry-local")
+    });
+    shots(&mut ui, "page");
+    let alert = ui.bounds_of("unreachable-local");
+    assert!(
+        alert.left() >= px(48.) && alert.right() <= px(390.),
+        "{alert:?}"
+    );
+    let hellos = ui.fake().hellos();
+    ui.click("retry-local");
+    ui.wait_for_daemon("Reconnect to dial", |fake| fake.hellos() > hellos);
+}

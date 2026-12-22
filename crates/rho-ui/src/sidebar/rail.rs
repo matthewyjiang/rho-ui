@@ -24,7 +24,7 @@ use crate::{
     session_list::Busy,
     store::{Key, StateDb},
     window_chrome,
-    window_fit::{Choice, Push, Side, Squeeze},
+    window_fit::{Choice, Push, Room, Side, Squeeze},
 };
 
 /// How much of the sidebar shows.
@@ -54,6 +54,13 @@ impl Layout {
         match self {
             Layout::Open => Layout::Rail,
             Layout::Rail => Layout::Open,
+        }
+    }
+
+    fn toward(self) -> Toward {
+        match self {
+            Layout::Open => Toward::Open,
+            Layout::Rail => Toward::Shut,
         }
     }
 }
@@ -98,21 +105,30 @@ impl SidebarLayout {
         }
     }
 
-    /// As laid out: as the user left it, unless the window collapses it.
+    /// As laid out: as the user left it, unless the window collapses it or
+    /// is narrow.
     pub(super) fn current(&self) -> Layout {
-        match self.squeeze.push() {
-            Push::Pushed => Layout::Rail,
-            Push::Kept => self.current,
+        if self.squeeze.shows(self.current.toward()) {
+            Layout::Open
+        } else {
+            Layout::Rail
         }
+    }
+
+    /// What the window does to it.
+    pub(super) fn squeeze(&self) -> Squeeze {
+        self.squeeze
+    }
+
+    /// See [`Squeeze::set_room`].
+    pub(super) fn set_room(&mut self, room: Room) -> bool {
+        self.squeeze.set_room(room)
     }
 
     /// How far open it is drawn, as it opens or shuts, and where it is
     /// headed.
     pub(super) fn openness(&self) -> (Openness, Heading) {
-        let toward = match self.current() {
-            Layout::Open => Toward::Open,
-            Layout::Rail => Toward::Shut,
-        };
+        let toward = self.current().toward();
         let pace = self.squeeze.pace();
         (self.openness.clone(), Heading { toward, pace })
     }
@@ -168,9 +184,13 @@ impl SidebarLayout {
     }
 
     /// Collapses the sidebar as laid out, or opens it, held open against a
-    /// narrow window, and saves which.
+    /// narrow window, and saves which. Over the page, it saves nothing.
     pub(super) fn toggle(&mut self) {
-        self.current = self.current().toggled();
+        let next = self.current().toggled();
+        if self.squeeze.turn_over(next.toward()) {
+            return;
+        }
+        self.current = next;
         match self.current {
             Layout::Open => self.squeeze.opened(),
             Layout::Rail => self.squeeze.closed(),
@@ -387,5 +407,21 @@ mod tests {
         assert_eq!(SidebarLayout::load(&db).current, Layout::Rail);
         layout.toggle();
         assert_eq!(SidebarLayout::load(&db).current, Layout::Open);
+    }
+
+    /// A phone shares its settings with the desktop, so what it opens and
+    /// shuts over the page is neither saved nor kept in a wider window.
+    #[test]
+    fn a_narrow_window_keeps_the_layout_as_the_user_left_it() {
+        let db = StateDb::in_memory();
+        let mut layout = SidebarLayout::load(&db);
+        layout.toggle();
+        layout.set_room(Room::Page);
+        assert_eq!(layout.current(), Layout::Rail, "shut to begin with");
+        layout.toggle();
+        assert_eq!(layout.current(), Layout::Open, "over the page");
+        assert_eq!(SidebarLayout::load(&db).current, Layout::Rail);
+        layout.set_room(Room::Sides);
+        assert_eq!(layout.current(), Layout::Rail);
     }
 }

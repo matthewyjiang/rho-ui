@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::{Action, App, AppContext as _, Context, ParentElement as _, Styled as _, Window};
 
 use super::{Pane, RhoApp};
-use crate::right_panel::{OpenSurface, PanelLayout, Surface};
+use crate::right_panel::{OpenSurface, Surface};
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, OpenSettings,
     SearchSessions, ToggleRightPanel, ToggleSidebar,
@@ -44,7 +44,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        PanelLayout::show(cx);
+        self.reveal_panel(window, cx);
         self.panel
             .update(cx, |panel, cx| panel.pick(surface, window, cx));
     }
