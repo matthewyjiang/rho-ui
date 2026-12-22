@@ -1,8 +1,10 @@
 //! The Agents surface's view: it reads the sidebar's rows and the PRs each
 //! time it draws, and keeps its folded part's state.
 
+mod keys;
 mod lead;
 
+use self::keys::RowId;
 use super::parts::{ask_row, header_type, part, part_header, question_text, row};
 use super::{Agent, Part, Stage};
 use crate::right_panel::{message, Surface};
@@ -10,10 +12,12 @@ use rho_ui_core::{Kind, PullRequestId};
 use std::collections::HashSet;
 
 use crate::{
+    in_view::InView,
     logos,
     machines::SessionKey,
     pr_mark::state_icon,
     pull_requests::PullRequests,
+    row_keys::RowCursor,
     session_list::{AskLine, Progress, Rollup, Row, SessionList, Stream},
     sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
@@ -21,31 +25,65 @@ use crate::{
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{AccordionTrigger, ScrollBounce, TestSupportExt as _};
 use gpui_kit::component::{
-    scroll::ScrollableElement as _, v_flex, ActiveTheme as _, GlobalState, Icon, IconName,
-    InteractiveElementExt as _, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
+    button::Button, scroll::ScrollableElement as _, v_flex, ActiveTheme as _, GlobalState, Icon,
+    IconName, InteractiveElementExt as _, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, rems, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
+
+/// Something a part lists: a row the keyboard goes to, or a plain line.
+struct Item {
+    /// What the row is, and its accessible name.
+    row: Option<(RowId, SharedString)>,
+    /// Whether it sits in under the row above it.
+    nested: bool,
+    element: AnyElement,
+}
+
+impl Item {
+    fn row(id: RowId, name: SharedString, element: impl IntoElement) -> Self {
+        Self {
+            row: Some((id, name)),
+            nested: false,
+            element: element.into_any_element(),
+        }
+    }
+
+    fn line(element: impl IntoElement) -> Self {
+        Self {
+            row: None,
+            nested: false,
+            element: element.into_any_element(),
+        }
+    }
+
+    fn nested(self) -> Self {
+        Self {
+            nested: true,
+            ..self
+        }
+    }
+}
 
 /// Each part's rows, from the session's children as they are now.
 #[derive(Default)]
 struct Rows {
-    needs_you: Vec<AnyElement>,
-    workstreams: Vec<AnyElement>,
-    in_progress: Vec<AnyElement>,
+    needs_you: Vec<Item>,
+    workstreams: Vec<Item>,
+    in_progress: Vec<Item>,
     /// The leads a lead started, which are no agents of its own.
-    leads: Vec<AnyElement>,
-    finished: Vec<AnyElement>,
+    leads: Vec<Item>,
+    finished: Vec<Item>,
     /// How many agents and workstreams are finished, workers aside.
     finished_count: usize,
 }
 
 impl Rows {
-    fn push(&mut self, stage: Stage, row: AnyElement) {
+    fn push(&mut self, stage: Stage, row: Item) {
         match stage {
             Stage::NeedsYou => self.needs_you.push(row),
             Stage::InProgress => self.in_progress.push(row),
@@ -53,23 +91,6 @@ impl Rows {
                 self.finished_count += 1;
                 self.finished.push(row);
             }
-        }
-    }
-}
-
-/// Whether a folded part shows its rows, and its header, a Tab stop. It
-/// lives as long as its tab: the panel keeps a session's tabs while the app
-/// runs, unless the user closes one.
-struct Folded {
-    shows: Disclosure,
-    focus: FocusHandle,
-}
-
-impl Folded {
-    fn new(cx: &mut Context<'_, AgentsSurface>) -> Self {
-        Self {
-            shows: Disclosure::Folded,
-            focus: cx.focus_handle(),
         }
     }
 }
@@ -82,12 +103,19 @@ pub(in crate::right_panel) struct AgentsSurface {
     /// Lists the session's children, and opens them.
     sidebar: Entity<SidebarView>,
     prs: Entity<PullRequests>,
-    finished: Folded,
+    /// Whether the finished part shows its rows. It lives as long as its
+    /// tab: the panel keeps a session's tabs while the app runs, unless the
+    /// user closes one.
+    finished: Disclosure,
     filters: lead::Filters,
     board: bool,
     /// Kept here, as Kit's own scroll area forgets where it was while
     /// another session's panel shows.
-    scroll: ScrollHandle,
+    scroll: InView<RowId>,
+    /// The row the keyboard is at.
+    cursor: RowCursor<RowId>,
+    /// The rows it walks, as last drawn.
+    walked: Vec<RowId>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -108,10 +136,12 @@ impl AgentsSurface {
             kind,
             sidebar,
             prs,
-            finished: Folded::new(cx),
+            finished: Disclosure::Folded,
             filters: lead::Filters::default(),
             board: false,
-            scroll: ScrollHandle::new(),
+            scroll: InView::default(),
+            cursor: RowCursor::new(cx),
+            walked: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -154,22 +184,31 @@ impl AgentsSurface {
     }
 
     /// What session `id` comes to, `rollup`, in its row `row_id`. The number
-    /// it says, `pr`'s, opens that pull request.
+    /// it says, `pr`'s, opens that pull request; Tab goes to it from the
+    /// row the keyboard is at.
     fn rollup(
+        &self,
         id: &SessionKey,
         row_id: &SharedString,
         rollup: Rollup,
         pr: Option<PullRequestId>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let here = self.cursor.at() == Some(&RowId::Session(id.clone()));
         let id = id.clone();
         let open = pr.map(|pr| {
-            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_pull_request(&id, &pr, cx))
+            let open = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // The row under it opens the session.
+                cx.stop_propagation();
+                this.open_pull_request(&id, &pr, cx);
+            });
+            move |button: Button| button.tab_stop(here).on_click(open)
         });
         sidebar::rollup_line(row_id, rollup, open, cx.theme())
     }
 
     fn agent_state(
+        &self,
         agent: &Agent,
         row_id: &SharedString,
         cx: &Context<'_, Self>,
@@ -177,7 +216,7 @@ impl AgentsSurface {
         match &agent.pr {
             Some(pr) => {
                 let id = Some(pr.id.clone());
-                Some(Self::rollup(&agent.id, row_id, pr.rollup, id, cx))
+                Some(self.rollup(&agent.id, row_id, pr.rollup, id, cx))
             }
             None => agent
                 .status
@@ -188,18 +227,18 @@ impl AgentsSurface {
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
     /// is doing, as a child's row in the sidebar says them. It opens the
     /// agent.
-    fn render_agent(agent: &Agent, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_agent(&self, agent: &Agent, cx: &Context<'_, Self>) -> Item {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
         let ends = sidebar::ends_mark(&row_id, agent.child.role(), cx.theme()).into_any_element();
         let marks = logos::runtime_mark(&row_id, agent.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
-        let state = Self::agent_state(agent, &row_id, cx);
+        let state = self.agent_state(agent, &row_id, cx);
         let id = agent.id.clone();
-        row(&row_id, ends, agent.title.clone(), marks, state, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-            .into_any_element()
+        let row = row(&row_id, ends, agent.title.clone(), marks, state, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
+        Item::row(RowId::Session(agent.id.clone()), agent.title.clone(), row)
     }
 }
 
@@ -248,7 +287,7 @@ impl AgentsSurface {
                         if let Some(agent) =
                             Agent::of(row, prs).filter(|agent| self.filters.matches(agent, prs))
                         {
-                            rows.push(agent.stage(), Self::card(&agent, row, parent, cx));
+                            rows.push(agent.stage(), self.card(&agent, row, parent, cx));
                         }
                     }
                 } else {
@@ -270,9 +309,9 @@ impl AgentsSurface {
                 Agent::of(row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
             {
                 let item = if lead && self.board {
-                    Self::card(&agent, row, None, cx)
+                    self.card(&agent, row, None, cx)
                 } else {
-                    Self::render_agent(&agent, cx)
+                    self.render_agent(&agent, cx)
                 };
                 rows.push(agent.stage(), item);
             }
@@ -286,17 +325,17 @@ impl AgentsSurface {
 
     /// The row of `lead`, which this lead started: its title and what it
     /// does itself, whatever is under it. It opens the lead.
-    fn lead_row(lead: &Row, cx: &Context<'_, Self>) -> AnyElement {
+    fn lead_row(lead: &Row, cx: &Context<'_, Self>) -> Item {
         let row_id = SharedString::from(format!("agents-item-{}", lead.id));
         let glyph = glyph_mark(sidebar::LEAD_ICON, cx);
         let state = lead
             .status()
             .map(|status| sidebar::status_mark(&row_id, status, cx.theme()));
         let id = lead.id.clone();
-        let title = lead.display_title().into();
-        row(&row_id, glyph, title, Vec::new(), state, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-            .into_any_element()
+        let title = SharedString::from(lead.display_title());
+        let row = row(&row_id, glyph, title.clone(), Vec::new(), state, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
+        Item::row(RowId::Session(lead.id.clone()), title, row)
     }
 
     /// The finished part's header over its `count` rows, which fold away
@@ -305,27 +344,25 @@ impl AgentsSurface {
         &self,
         count: usize,
         rows: Vec<AnyElement>,
-        window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let header = self.render_fold(count, window, cx);
-        part(Part::Finished.id(), header, self.finished.shows, |_, _| {
-            rows
-        })
+        let header = self.draw(self.render_fold(count, cx), cx);
+        part(Part::Finished.id(), header, self.finished, |_, _| rows)
     }
 
     /// A request under the lead that waits on the person: the question over
     /// who asks. It opens the asking session.
-    fn render_ask(&self, list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_ask(&self, list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> Item {
         let asker = list.row_at(line.row);
         let row_id = SharedString::from(format!("agents-ask-{}-{}", asker.id, line.ask));
         let question = sidebar::question(&asker.asks[line.ask]);
         let id = asker.id.clone();
-        ask_row(&row_id, question, asker.display_title().into(), cx)
+        let who = asker.display_title().into();
+        let row = ask_row(&row_id, question.clone(), who, cx)
             // Among the board's cards, it looks like one.
             .when(self.board, |row| row.py_2().bg(cx.theme().background))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
+        Item::row(RowId::Ask(asker.id.clone(), line.ask), question, row)
     }
 
     /// `stream`'s row, its rollup at its right, then its workers' rows, set
@@ -336,7 +373,7 @@ impl AgentsSurface {
         stream: &Stream,
         prs: &PullRequests,
         cx: &Context<'_, Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<Item> {
         let theme = cx.theme();
         let head = list.row_at(stream.row);
         let matches = |row| {
@@ -362,15 +399,16 @@ impl AgentsSurface {
                 (rollup, shown.map(|link| link.id.clone()))
             };
             let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
-            Self::tree_row(head, glyph, rollup, pr, cx)
+            self.tree_row(head, glyph, rollup, pr, cx)
         } else if workers.peek().is_some() {
-            div()
-                .px_2()
-                .truncate()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(SharedString::from(head.display_title()))
-                .into_any_element()
+            Item::line(
+                div()
+                    .px_2()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(head.display_title())),
+            )
         } else {
             return Vec::new();
         };
@@ -383,8 +421,7 @@ impl AgentsSurface {
                 None => (glyph_mark(Lucide::Circle, cx), None),
             };
             let rollup = worker.rollup(sidebar::pr_state(prs, &worker.id));
-            let row = Self::tree_row(worker, lead, rollup, pr, cx);
-            div().pl(rems(NEST_REMS)).child(row).into_any_element()
+            self.tree_row(worker, lead, rollup, pr, cx).nested()
         });
         std::iter::once(head_row).chain(workers).collect()
     }
@@ -393,40 +430,33 @@ impl AgentsSurface {
     /// it runs on, and its `rollup` at its right, whose number is `pr`'s. It
     /// opens the session.
     fn tree_row(
+        &self,
         session: &Row,
         lead: AnyElement,
         rollup: Rollup,
         pr: Option<PullRequestId>,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Item {
         let row_id = SharedString::from(format!("agents-item-{}", session.id));
-        let state = Self::rollup(&session.id, &row_id, rollup, pr, cx);
+        let state = self.rollup(&session.id, &row_id, rollup, pr, cx);
         let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
         let id = session.id.clone();
-        row(
-            &row_id,
-            lead,
-            session.display_title().into(),
-            marks,
-            Some(state),
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-        .into_any_element()
+        let title = SharedString::from(session.display_title());
+        let row = row(&row_id, lead, title.clone(), marks, Some(state), cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
+        Item::row(RowId::Session(session.id.clone()), title, row)
     }
 }
 
 impl AgentsSurface {
     /// "› Finished · 12": the finished part's header over its `count`
-    /// rows, which a click, or Enter or Space while it has the keyboard,
-    /// opens or folds.
-    fn render_fold(&self, count: usize, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
-        let Folded { shows, focus } = &self.finished;
-        let open = shows.is_open();
-        let label = format!("{} · {count}", Part::Finished.label());
+    /// rows, which a click, or Enter at it, opens or folds.
+    fn render_fold(&self, count: usize, cx: &Context<'_, Self>) -> Item {
+        let open = self.finished.is_open();
+        let label = SharedString::from(format!("{} · {count}", Part::Finished.label()));
         let chevron = if open {
             IconName::ChevronDown
         } else {
@@ -436,33 +466,20 @@ impl AgentsSurface {
         let view = cx.weak_entity();
         let header = AccordionTrigger::new(Part::Finished.id())
             .open(open)
-            .track_focus(focus)
-            .tab_index(0)
             .aria_label(label.clone())
             .h_flex()
             .gap_1()
-            // The focus ring hugs the label, with room around it, and the
-            // label lines up with the other parts' headers.
-            .self_start()
-            .px_1()
-            .ml_neg_1()
-            .rounded(cx.theme().radius)
             .cursor_pointer()
             .hover(move |style| style.text_color(foreground))
-            // As Kit's Button does: a press neither moves the keyboard here
-            // nor starts selecting text, so only Tab focuses the header.
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
+            // As Kit's Button does: a press doesn't start selecting text.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 GlobalState::suppress_text_selection(cx);
             })
-            .when(focus.is_focused(window), |this| {
-                this.focus_ring_style(window, cx)
-            })
             .child(Icon::new(chevron).xsmall())
-            .child(label)
+            .child(label.clone())
             .on_change(move |open, _, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    this.finished.shows = if open {
+                    this.finished = if open {
                         Disclosure::Open
                     } else {
                         Disclosure::Folded
@@ -470,15 +487,18 @@ impl AgentsSurface {
                     cx.notify();
                 });
             });
-        header_type(header, cx).into_any_element()
+        Item::row(RowId::Finished, label, header_type(header, cx))
     }
 }
 
 impl AgentsSurface {
-    fn content(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+    fn content(&mut self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        self.follow_keyboard(window);
         let rows = self.rows(cx);
         let lead = self.kind == Kind::Lead;
         let filtered = lead && self.filters.active();
+        let folds = !filtered && !(lead && self.board);
+        self.follow_rows(&rows, folds);
         if rows.needs_you.is_empty()
             && rows.workstreams.is_empty()
             && rows.in_progress.is_empty()
@@ -494,8 +514,17 @@ impl AgentsSurface {
                 None,
             );
         }
+        let draw = |items: Vec<Item>| -> Vec<AnyElement> {
+            let items = items.into_iter();
+            items.map(|item| self.draw(item, cx)).collect()
+        };
         if lead && self.board {
-            return self.scrolled(lead::board(rows, cx), cx);
+            let lanes = [
+                (Part::NeedsYou, draw(rows.needs_you)),
+                (Part::InProgress, draw(rows.in_progress)),
+                (Part::Finished, draw(rows.finished)),
+            ];
+            return self.scrolled(lead::board(lanes, cx), window, cx);
         }
         let open = [
             (Part::NeedsYou, rows.needs_you),
@@ -506,45 +535,62 @@ impl AgentsSurface {
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())
         .map(|(shown, rows)| {
+            let rows = draw(rows);
             let header = part_header(shown.id(), shown.label(), cx);
             part(shown.id(), header, Disclosure::Open, |_, _| rows)
         });
         let mut parts: Vec<AnyElement> = open.collect();
         if rows.finished_count > 0 {
+            let finished = draw(rows.finished);
             if filtered {
                 let id = Part::Finished.id();
                 let header = part_header(id, Part::Finished.label(), cx);
-                parts.push(part(id, header, Disclosure::Open, |_, _| rows.finished));
+                parts.push(part(id, header, Disclosure::Open, |_, _| finished));
             } else {
-                parts.push(self.render_folded(rows.finished_count, rows.finished, window, cx));
+                parts.push(self.render_folded(rows.finished_count, finished, cx));
             }
         }
-        let list = v_flex()
-            .id("agents")
-            .test_support()
-            .gap_4()
-            .px_4()
-            .py_3()
-            .children(parts);
-        self.scrolled(list.into_any_element(), cx)
+        let list = v_flex().id("agents").gap_4().px_4().py_3().children(parts);
+        self.scrolled(list, window, cx)
     }
 
-    /// `content` scrolling under Kit's scrollbar: its `overflow_y_scrollbar`
-    /// taken apart, to keep the scroll handle.
-    fn scrolled(&self, content: AnyElement, cx: &Context<'_, Self>) -> AnyElement {
+    /// `item` as its part shows it: a row the keyboard goes to says where
+    /// it is drawn, and is highlighted while the keyboard is at it.
+    fn draw(&self, item: Item, cx: &Context<'_, Self>) -> AnyElement {
+        let Some((id, name)) = item.row else {
+            return item.element;
+        };
+        let row = v_flex()
+            .id(id.element_id())
+            .aria_label(name)
+            .child(item.element);
+        let row = self.cursor.mark(self.scroll.note(row, id.clone()), &id, cx);
+        if item.nested {
+            div().pl(rems(NEST_REMS)).child(row).into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+
+    /// `list`, which the keyboard walks, scrolling under Kit's scrollbar: its
+    /// `overflow_y_scrollbar` taken apart, to keep the scroll handle.
+    fn scrolled(&self, list: Stateful<Div>, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let scroll = &self.scroll.scroll;
+        let list = list.aria_label(Surface::Agents.label());
+        let list = self.cursor.list(list, Self::row_key, window, cx);
         let area = div()
             .id("agents-scroll")
             .size_full()
-            .track_scroll(&self.scroll)
+            .track_scroll(scroll)
             .overflow_y_scroll()
             .lock_scroll_axis()
-            .child(content);
+            .child(list.test_support());
         let bounce = (ElementId::View(cx.entity_id()), "agents-bounce");
         div()
             .relative()
             .size_full()
-            .child(ScrollBounce::new(bounce, &self.scroll, area))
-            .vertical_scrollbar(&self.scroll)
+            .child(ScrollBounce::new(bounce, scroll, area))
+            .vertical_scrollbar(scroll)
             .into_any_element()
     }
 }

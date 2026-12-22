@@ -1,7 +1,7 @@
 //! Walking a list's rows with the keyboard. The list is one Tab stop: the
-//! arrows move a highlight through its rows, Enter opens the highlighted
-//! one, and Shift+F10 or the menu key opens its menu. The list's search box
-//! can take the same keys, so the user needn't leave it.
+//! arrows move a highlight through its rows, Enter or Space opens the
+//! highlighted one, and Shift+F10 or the menu key opens its menu. The list's search box
+//! can take the same keys but Space, so the user needn't leave it.
 //!
 //! A view keeps a [`RowCursor`] over its rows' keys and gives it the rows
 //! again whenever they change ([`RowCursor::follow`]). As it renders, it
@@ -9,16 +9,19 @@
 //! [`RowCursor::mark`]. It hears the keys through [`RowCursor::list`]
 //! on the list and [`listen`] on a search box.
 //! Kit's `List` does this only for rows it draws itself, all one height.
+//! Kit's `Tree` keeps its own selection, which the cursor then takes
+//! ([`RowCursor::set`]), and folds by its own actions, sent to the
+//! highlighted row ([`RowCursor::act`]).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{menu::ShowContextMenu, ActiveTheme as _};
 use gpui_kit::{
-    div, App, Context, FocusHandle, InteractiveElement, KeyBinding, ParentElement, Role,
+    div, Action, App, Context, FocusHandle, InteractiveElement, KeyBinding, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window,
 };
 
 /// A key a list of rows takes, and the action it is bound to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, gpui_kit::Action)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
 #[action(namespace = rho_ui, no_json)]
 pub(crate) enum RowKey {
     Previous,
@@ -33,6 +36,10 @@ pub(crate) enum RowKey {
 
 /// The key context of a list, and of a search box that walks one.
 const CONTEXT: &str = "Rows";
+
+/// The list's own key context beside [`CONTEXT`]: a search box types what
+/// is bound here.
+const LIST_CONTEXT: &str = "RowList";
 
 /// Binds the keys. Kit's single-line input passes these on, so they work
 /// from a search box. Call it after `gpui_kit::init`, whose Shift+F10 it
@@ -52,6 +59,7 @@ pub(crate) fn init(cx: &mut App) {
         ]
         .map(|(key, action)| KeyBinding::new(key, action, Some(CONTEXT))),
     );
+    cx.bind_keys([KeyBinding::new("space", RowKey::Open, Some(LIST_CONTEXT))]);
 }
 
 /// Has `element`, a search box's frame, hand `act` the keys that walk the
@@ -126,10 +134,13 @@ impl<K: Clone + PartialEq> RowCursor<K> {
     /// Goes to row `ix` of `rows`, or the last if there are fewer.
     pub(crate) fn go_to(&mut self, ix: usize, rows: &[K]) {
         let ix = ix.min(rows.len().saturating_sub(1));
-        self.at = rows.get(ix).map(|key| At {
-            key: key.clone(),
-            ix,
-        });
+        self.set(rows.get(ix).map(|key| (ix, key.clone())));
+    }
+
+    /// Goes to a row, given as its place and key, or to none, as something
+    /// else that keeps the rows says.
+    pub(crate) fn set(&mut self, at: Option<(usize, K)>) {
+        self.at = at.map(|(ix, key)| At { key, ix });
     }
 
     /// Goes to the next of `rows`, or from none, the first.
@@ -195,7 +206,8 @@ impl<K: Clone + PartialEq> RowCursor<K> {
             .on_any_mouse_down(|_, window, _| window.prevent_default());
         // Not for a text box in a row, which has Enter and Escape of its own.
         if self.list.is_focused(window) {
-            listen(list, act, cx)
+            // The later context replaces the one `listen` sets.
+            listen(list, act, cx).key_context(format!("{CONTEXT} {LIST_CONTEXT}").as_str())
         } else {
             list
         }
@@ -228,6 +240,12 @@ impl<K: Clone + PartialEq> RowCursor<K> {
     /// Opens the context menu of the highlighted row, if it is drawn and has
     /// one.
     pub(crate) fn open_menu(&self, window: &mut Window, cx: &mut App) {
-        self.row.dispatch_action(&ShowContextMenu, window, cx);
+        self.act(&ShowContextMenu, window, cx);
+    }
+
+    /// Sends `action` to the highlighted row, and on to what is around it,
+    /// if the row is drawn.
+    pub(crate) fn act(&self, action: &dyn Action, window: &mut Window, cx: &mut App) {
+        self.row.dispatch_action(action, window, cx);
     }
 }

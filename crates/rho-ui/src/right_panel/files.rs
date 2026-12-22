@@ -11,6 +11,7 @@
 //! line, even one outside the folder, in one of the session's added
 //! directories.
 
+pub(super) mod keys;
 mod markdown;
 
 use std::{
@@ -55,6 +56,7 @@ use crate::{
     folders::{self, NoHost, ReadError},
     machines::Place,
     path_links::Located,
+    row_keys::RowCursor,
     workspaces::{tilde, Workspaces},
 };
 
@@ -151,6 +153,8 @@ pub(super) struct FilesSurface {
     /// The session's folder.
     place: Place,
     tree: Entity<TreeState>,
+    /// The row the keyboard is at, which the tree selects.
+    cursor: RowCursor<SharedString>,
     /// The folders opened in the tree, which a new list keeps open.
     expanded: HashSet<SharedString>,
     status: Status,
@@ -168,7 +172,7 @@ pub(super) struct FilesSurface {
     /// Shows the open file; made at the first render that needs it, as
     /// making one takes a window.
     editor: Option<Entity<EditorState>>,
-    _expansions: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl FilesSurface {
@@ -180,16 +184,23 @@ impl FilesSurface {
         cx.on_release(|this: &mut Self, cx| this.release_preview(cx))
             .detach();
         let tree = cx.new(|cx| TreeState::new(cx));
-        let expansions = cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, _| {
-            match event {
-                TreeEvent::Expanded(id) => this.expanded.insert(id.clone()),
-                TreeEvent::Collapsed(id) => this.expanded.remove(id),
-            };
-        });
+        let subscriptions = [
+            cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, _| {
+                match event {
+                    TreeEvent::Expanded(id) => this.expanded.insert(id.clone()),
+                    TreeEvent::Collapsed(id) => this.expanded.remove(id),
+                };
+            }),
+            cx.observe(&tree, |this: &mut Self, _, cx| {
+                this.follow_selection(cx);
+                cx.notify();
+            }),
+        ];
         let mut this = Self {
             workspaces,
             place,
             tree,
+            cursor: RowCursor::new(cx),
             expanded: HashSet::new(),
             status: Status::Loading,
             listing: Files::default(),
@@ -198,7 +209,7 @@ impl FilesSurface {
             open: None,
             revealing: None,
             editor: None,
-            _expansions: expansions,
+            _subscriptions: subscriptions,
         };
         this.reload(cx);
         this
@@ -494,14 +505,17 @@ impl FilesSurface {
     }
 
     /// The tree of files; a click on a file opens it.
-    fn render_tree(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_tree(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
-        tree(&self.tree, move |_, entry, _, _, _| {
-            render_entry(entry, &view, muted)
-        })
-        .flex_1()
-        .min_h_0()
+        let tree = tree(&self.tree, move |_, entry, _, _, cx| {
+            let row = render_entry(entry, &view, muted);
+            match view.upgrade() {
+                Some(view) => view.read(cx).cursor.mark(row, &entry.item().id, cx),
+                None => row,
+            }
+        });
+        self.keyed(div().id("files-tree").size_full().child(tree), window, cx)
     }
 
     fn render_preview(
@@ -710,12 +724,15 @@ fn render_entry(
     let indent = 0.75 + f32::from(depth);
     let row = ListItem::new(SharedString::from(format!("files-entry-{}", item.id)))
         .accessibility_label(item.label.clone())
-        .pl(rems(indent))
-        .pr_2()
-        .py_0p5()
+        .p_0()
         .text_sm()
         .child(
+            // Padded here, not on the row, so the keyboard's highlight goes
+            // around all of it.
             h_flex()
+                .pl(rems(indent))
+                .pr_2()
+                .py_0p5()
                 .gap_2()
                 .min_w_0()
                 .child(Icon::new(icon).small().text_color(muted))
@@ -733,6 +750,7 @@ fn render_entry(
 
 impl Render for FilesSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.follow_keyboard(window, cx);
         let browser = match &self.status {
             Status::Loading => message(
                 "Reading the files…",
@@ -764,7 +782,7 @@ impl Render for FilesSurface {
                         )))
                     } else {
                         list.child(self.render_summary(window, cx))
-                            .child(self.render_tree(cx))
+                            .child(self.render_tree(window, cx))
                     }
                 })
                 .into_any_element(),

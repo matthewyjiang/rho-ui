@@ -2,7 +2,7 @@
 //! where it belongs, never the rollup of its whole workstream.
 
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     Selectable as _,
@@ -128,7 +128,7 @@ impl AgentsSurface {
                     .tooltip(switch)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.board = !this.board;
-                        this.scroll = ScrollHandle::new();
+                        this.scroll = InView::default();
                         cx.notify();
                     })),
             )
@@ -137,14 +137,15 @@ impl AgentsSurface {
     /// `agent`'s card, from its `row`: its title, its workstream's under a
     /// `parent`, what it asks the person, and its state. It opens the agent.
     pub(super) fn card(
+        &self,
         agent: &Agent,
         row: &Row,
         parent: Option<&Row>,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Item {
         let row_id: SharedString = format!("agents-item-{}", agent.id).into();
         let id = agent.id.clone();
-        let state = Self::agent_state(agent, &row_id, cx);
+        let state = self.agent_state(agent, &row_id, cx);
         // The job list can still hold a request its open view saw answered.
         let waits = matches!(agent.status, Some(Status::NeedsYou(_)));
         let asks = row.asks.iter().filter(|_| waits);
@@ -152,8 +153,9 @@ impl AgentsSurface {
             question_text(format!("{row_id}-ask-{ix}").into(), sidebar::question(ask))
         });
         let asks: Vec<_> = asks.collect();
-        Button::new(row_id)
+        let card = Button::new(row_id)
             .ghost()
+            .tab_stop(false)
             .h_auto()
             .w_full()
             .accessibility_label(agent.title.clone())
@@ -177,20 +179,14 @@ impl AgentsSurface {
                     .children(asks)
                     .children(state),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
+        Item::row(RowId::Session(agent.id.clone()), agent.title.clone(), card)
     }
 }
 
-pub(super) fn board(rows: Rows, cx: &App) -> AnyElement {
-    let lanes = [
-        (Part::NeedsYou, rows.needs_you),
-        (Part::InProgress, rows.in_progress),
-        (Part::Finished, rows.finished),
-    ]
-    .into_iter()
-    .filter(|(_, cards)| !cards.is_empty())
-    .map(|(part, cards)| {
+pub(super) fn board(lanes: [(Part, Vec<AnyElement>); 3], cx: &App) -> Stateful<Div> {
+    let lanes = lanes.into_iter().filter(|(_, cards)| !cards.is_empty());
+    let lanes = lanes.map(|(part, cards)| {
         v_flex()
             .min_w_0()
             .flex_grow(1.)
@@ -205,11 +201,9 @@ pub(super) fn board(rows: Rows, cx: &App) -> AnyElement {
     });
     h_flex()
         .id("agents-board")
-        .test_support()
         .flex_wrap()
         .items_start()
         .p_3()
         .gap_3()
         .children(lanes)
-        .into_any_element()
 }
