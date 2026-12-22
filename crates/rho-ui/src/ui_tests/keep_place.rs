@@ -326,7 +326,7 @@ fn changes_catch_up_after_a_dropped_link_and_outlive_a_failed_read() {
         Some(local),
         Machines {
             settings,
-            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
             ..Machines::default()
         },
     );
