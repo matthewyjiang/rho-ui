@@ -48,9 +48,14 @@ pub const NO_KEY: &str =
 /// What a page is told that a server of another version refuses.
 const UPDATED: &str = "Rho UI was updated. Reload this page.";
 
+/// What a page is told whose own address isn't the one its requests name to
+/// the server, as when a proxy in front puts another `Host` in.
+const CHANGED_HOST: &str = "A proxy in front of Rho UI changed the Host header. Set it to \
+                                pass Host on as the browser sent it, then reload this page.";
+
 /// Whether `why` is what a page is told that the server refused for good.
 pub fn refused_page(why: &str) -> bool {
-    [OLD_LINK, NO_KEY, UPDATED].contains(&why)
+    [OLD_LINK, NO_KEY, UPDATED, CHANGED_HOST].contains(&why)
 }
 
 /// A machine reached through `rho-ui serve`.

@@ -274,9 +274,9 @@ impl ServerTarget {
         on_io(async move {
             let failed = |why: &dyn std::fmt::Display| {
                 let name = server.name();
-                DaemonError::Unreachable(format!(
-                    "couldn't load Rho UI's state through {name}: {why}"
-                ))
+                let why = format!("couldn't load Rho UI's state through {name}: {why}");
+                // Some reasons are whole sentences, and this is part of one.
+                DaemonError::Unreachable(why.trim_end_matches('.').to_owned())
             };
             let (mut socket, snapshot) = Box::pin(open(&server, None, &[]))
                 .await

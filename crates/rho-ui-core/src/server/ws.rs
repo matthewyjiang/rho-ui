@@ -7,7 +7,7 @@
 use futures::future::poll_fn;
 
 pub(crate) use self::imp::{Receive, Send};
-use super::ServerTarget;
+use super::{wire::HOST_HEADER, ServerTarget};
 use crate::{connection::CONNECT_TIMEOUT, exec::within};
 
 /// Why a WebSocket didn't open, in words for people.
@@ -19,6 +19,18 @@ pub(crate) enum Unopened {
     Refused(String),
     /// The server refuses this page for good: what the page is told.
     Page(&'static str),
+}
+
+impl Unopened {
+    /// What an answer with `status` tells the page, if the server refuses it
+    /// for good; `has` says whether the answer has a header.
+    fn page(status: u16, has: impl Fn(&str) -> bool) -> Option<Self> {
+        match status {
+            403 if has(HOST_HEADER) => Some(Self::Page(super::CHANGED_HOST)),
+            409 => Some(Self::Page(super::UPDATED)),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for Unopened {
@@ -100,14 +112,14 @@ mod imp {
         connect_async,
         tungstenite::{
             client::IntoClientRequest as _,
-            http::{header, HeaderValue, StatusCode},
+            http::{header, HeaderValue},
             Error, Message,
         },
         MaybeTlsStream, WebSocketStream,
     };
 
     use super::{Closed, Frame, Unopened};
-    use crate::server::{ServerTarget, UPDATED};
+    use crate::server::ServerTarget;
 
     type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -136,10 +148,11 @@ mod imp {
             header(server.protocols().join(", "))?,
         );
         let (socket, _) = connect_async(request).await.map_err(|error| match error {
-            Error::Http(answer) if answer.status() == StatusCode::CONFLICT => {
-                Unopened::Page(UPDATED)
+            Error::Http(ref answer) => {
+                let has = |name: &str| answer.headers().contains_key(name);
+                Unopened::page(answer.status().as_u16(), has)
+                    .unwrap_or_else(|| Unopened::Refused(error.to_string()))
             }
-            Error::Http(_) => Unopened::Refused(error.to_string()),
             _ => Unopened::Away(error.to_string()),
         })?;
         let (send, receive) = socket.split();
@@ -223,7 +236,7 @@ mod imp {
     use super::{Closed, Frame, Unopened};
     use crate::server::{
         wire::{PULSE, VERSION_HEADER},
-        ServerTarget, UPDATED,
+        ServerTarget,
     };
 
     /// Sends on the browser's WebSocket, which queues what it can't send
@@ -267,31 +280,36 @@ mod imp {
             return Ok(opened);
         }
         let refused = || Unopened::Refused(format!("the server refused {url}"));
-        match ask(server).await {
+        let answer = ask(server).await;
+        match answer.as_ref().map(web_sys::Response::status) {
             Some(401) => Err(refused()),
-            Some(409) => Err(Unopened::Page(UPDATED)),
-            // A server from before `PULSE` can't say. The try before may
-            // have failed just before the network came back.
-            Some(404) => dial(url, server).await?.ok_or_else(refused),
-            _ => Err(Unopened::Away("the browser couldn't connect".to_owned())),
+            // A server from before `PULSE` can't say, and takes no POST. The
+            // try before may have failed just before the network came back.
+            Some(404 | 405) => dial(url, server).await?.ok_or_else(refused),
+            _ => Err(answer
+                .and_then(|answer| {
+                    let has = |name: &str| answer.headers().has(name).unwrap_or(false);
+                    Unopened::page(answer.status(), has)
+                })
+                .unwrap_or_else(|| Unopened::Away("the browser couldn't connect".to_owned()))),
         }
     }
 
-    /// The status `server`, the page's own, answers when asked whether it
+    /// What `server`, the page's own, answers when asked whether it
     /// takes this page; `None` if it can't be reached.
-    async fn ask(server: &ServerTarget) -> Option<u16> {
+    async fn ask(server: &ServerTarget) -> Option<web_sys::Response> {
         let headers = js_sys::Object::new();
         let bearer = format!("Bearer {}", server.token);
         let _ = js_sys::Reflect::set(&headers, &"authorization".into(), &bearer.into());
         let version = server.version.as_str().into();
         let _ = js_sys::Reflect::set(&headers, &VERSION_HEADER.into(), &version);
         let request = RequestInit::new();
-        request.set_method("HEAD");
+        // A browser names the page's origin on a POST, not on a HEAD.
+        request.set_method("POST");
         request.set_cache(RequestCache::NoStore);
         request.set_headers(&headers);
         let asked = web_sys::window()?.fetch_with_str_and_init(PULSE, &request);
-        let response: web_sys::Response = JsFuture::from(asked).await.ok()?.dyn_into().ok()?;
-        Some(response.status())
+        JsFuture::from(asked).await.ok()?.dyn_into().ok()
     }
 
     /// One try at the WebSocket at `url`: `None` if it failed.

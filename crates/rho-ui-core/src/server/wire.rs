@@ -36,6 +36,15 @@ pub fn version_protocol(version: &str) -> String {
 /// [`PULSE`], as [`version_protocol`] does on a WebSocket.
 pub const VERSION_HEADER: &str = "rho-ui-version";
 
+/// The header on a 409 that names the state databases the server's version
+/// reads, as [`UpdateStatus::schema`] does, for a page that slept through
+/// the update: one that reads others would start its own over empty.
+pub const SCHEMA_HEADER: &str = "rho-ui-schema";
+
+/// The header that marks a 403 as the server's own, for a page whose
+/// `Origin` isn't the `Host` asked: a proxy in front may refuse with one too.
+pub const HOST_HEADER: &str = "rho-ui-host";
+
 /// The query key that names a remote machine: on [`SCRIPT`] and
 /// [`SOCKET`], `machine=HOST` does the work on ssh host `HOST` instead,
 /// which the server reaches as the desktop app on its machine would.
@@ -56,9 +65,16 @@ pub const SOCKET: &str = "/socket";
 
 /// Answers each text message with it, so a page knows its server still
 /// listens. A browser lets a page send no ping of WebSocket's own, nor
-/// says why a WebSocket failed: a plain request here, with the token as its
-/// `Authorization: Bearer`, is answered 401 if the server refuses it, and
-/// 409 if the server is of another version than [`VERSION_HEADER`] names.
+/// says why a WebSocket failed: a POST here, with the token as its
+/// `Authorization: Bearer`, is answered as a WebSocket is. 401 is for any
+/// request without the token, and says nothing else. With it, 403, marked
+/// with [`HOST_HEADER`], is for a page whose `Origin` isn't the `Host` asked,
+/// as behind a proxy that changed that. 409, with [`SCHEMA_HEADER`], is for
+/// one whose version, in [`VERSION_HEADER`], isn't the server's. 204 is for a
+/// page it takes.
+///
+/// Pages of other versions ask it, and only they get the 409: change how it
+/// is asked and what it answers only by adding to it.
 pub const PULSE: &str = "/pulse";
 
 /// How a [`SCRIPT`] ended, and what it wrote to stderr.
