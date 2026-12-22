@@ -29,6 +29,7 @@ use rho_ui_core::{
 
 use super::{
     owner::Owner,
+    report_read::previous_state,
     report_read::{Placeholder, ReportRead},
 };
 use crate::design::space;
@@ -292,7 +293,7 @@ impl Render for ContextSurface {
             || self
                 .owner
                 .view(cx)
-                .is_some_and(|view| view.read(cx).is_busy());
+                .is_some_and(|view| view.read(cx).turn_runs());
         // Kit's scrollbar takes the scrolled element's ID: the page's, which
         // UI tests find, goes inside it.
         let page = v_flex()
@@ -302,7 +303,7 @@ impl Render for ContextSurface {
             .py_3()
             .gap_4()
             .text_sm()
-            .children(turn_runs.then(|| previous(cx)))
+            .children(turn_runs.then(|| previous_state("context-previous", cx)))
             .child(
                 v_flex()
                     .gap(space::PART)
@@ -316,30 +317,6 @@ impl Render for ContextSurface {
             .child(page)
             .into_any_element()
     }
-}
-
-/// Says that the numbers are from before the turn that runs, as Hooks does
-/// of its own.
-fn previous(cx: &App) -> impl IntoElement {
-    h_flex()
-        .id("context-previous")
-        .test_support()
-        .items_start()
-        .gap(space::PART)
-        .text_xs()
-        .text_color(cx.theme().warning)
-        .child(
-            Icon::new(Lucide::TriangleAlert)
-                .xsmall()
-                .flex_shrink_0()
-                .mt_0p5(),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child("Turn running; showing previous state."),
-        )
 }
 
 /// The tokens in use against the window, with a tick where automatic

@@ -198,12 +198,8 @@ impl PathLinks {
     /// link's menu offers it.
     pub(crate) fn file_in(&self, root: &Path, path: &str) -> FileLink {
         let absolute = format!("{}/{path}", slashed_root(root));
-        let path = match within(&self.roots[0], &absolute) {
-            Some(relative) => relative.to_owned(),
-            None => absolute,
-        };
         self.file_link(&Located(Target {
-            path,
+            path: self.in_folder(absolute),
             line: None,
             column: None,
         }))
@@ -226,14 +222,19 @@ impl PathLinks {
     /// `None` until it is known to be a file.
     pub(crate) fn resolve(&self, target: &Target) -> Option<Located> {
         let file = self.file(&target.path)?;
-        let path = match within(&self.roots[0], &file) {
-            Some(relative) => relative.to_owned(),
-            None => file,
-        };
         Some(Located(Target {
-            path,
+            path: self.in_folder(file),
             ..target.clone()
         }))
+    }
+
+    /// The file `absolute` as a link opens it: from the session's folder
+    /// if that holds it.
+    fn in_folder(&self, absolute: String) -> String {
+        match within(&self.roots[0], &absolute) {
+            Some(relative) => relative.to_owned(),
+            None => absolute,
+        }
     }
 
     /// Checks the files those of `paths`, as written, may name that

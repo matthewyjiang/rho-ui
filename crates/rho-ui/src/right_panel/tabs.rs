@@ -152,6 +152,8 @@ pub(super) struct TabSet {
     scroll: ScrollHandle,
     /// Where the selected tab was last scrolled into view.
     in_view: Rc<Cell<Option<InView>>>,
+    /// How far the row scrolls, as last drawn.
+    overflow: Rc<Cell<Pixels>>,
     /// Where the header drew its tabs, which the selected tab's mark slides
     /// between.
     pub(super) spots: TabSpots,
@@ -226,6 +228,7 @@ impl TabSet {
             active: None,
             scroll: ScrollHandle::new(),
             in_view: Rc::default(),
+            overflow: Rc::default(),
             spots: TabSpots::new(SharedString::from(mark)),
             next_terminal: 1,
             next_side_chat: 1,
@@ -396,6 +399,7 @@ impl TabSet {
         let panel = cx.entity_id();
         let selected = self.active.and_then(|key| Some((key, self.position(key)?)));
         let (scroll, in_view) = (self.scroll.clone(), Rc::clone(&self.in_view));
+        let overflow = Rc::clone(&self.overflow);
         div()
             .min_w_0()
             // Kit's only row that fades where it is cut off.
@@ -409,6 +413,11 @@ impl TabSet {
             )
             // After the row, so it reads where this frame laid the tabs out.
             .on_prepaint(move |_, window, _| {
+                // Kit fades by how far the row scrolled a frame ago.
+                let last = scroll.max_offset().x;
+                if overflow.replace(last) != last {
+                    window.on_next_frame(move |_, cx| cx.notify(panel));
+                }
                 let now = selected.and_then(|(key, index)| InView::of(key, index, &scroll));
                 if in_view.replace(now) == now {
                     return;

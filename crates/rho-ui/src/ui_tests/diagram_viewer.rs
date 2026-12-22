@@ -3,10 +3,9 @@
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{px, size};
 use rho_ui_core::{fake_daemon::Script, Entry, RunState};
 
-use super::{is_visible, shots, Harness};
+use super::{is_visible, scale_window, shots, Harness};
 
 /// A diagram scaled down to fit its message opens in the lightbox, by a
 /// click or the keyboard, where it shows larger.
@@ -36,20 +35,22 @@ fn a_wide_diagram_opens_larger() {
     // The dialog fades in.
     ui.cx.advance_clock(Duration::from_secs(1));
     let column = ui.bounds_of(wide).size.width;
-    // It follows the theme while open.
     shots(&mut ui, "opened");
     ui.act(|window, cx| window.press("1", cx));
     assert!(ui.bounds_of("lightbox-picture").size.width > column);
+    let redraw = Duration::from_millis(200);
+    ui.cx.advance_clock(redraw);
     shots(&mut ui, "full-size");
     ui.act(|window, cx| window.press("+", cx));
     ui.act(|window, cx| window.press("+", cx));
+    ui.cx.advance_clock(redraw);
     shots(&mut ui, "zoomed");
     ui.act(|window, cx| window.press("0", cx));
-    ui.act(|window, _| window.resize(size(px(600.), px(700.))));
+    scale_window(&mut ui, 100, (600., 700.));
+    ui.cx.advance_clock(redraw);
     ui.settle();
     ui.shot("narrow");
-    ui.act(|window, _| window.resize(size(px(1200.), px(800.))));
-    ui.settle();
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.act(|window, cx| window.press("escape", cx));
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the lightbox closed", |window, _, _| {

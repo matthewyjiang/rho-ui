@@ -1,6 +1,7 @@
 //! A picture, or a drawing such as a diagram ([`drawing`]), at full size in
-//! a dialog over the window, its caption under
-//! it. It opens fitted to the dialog, never larger than its own pixels.
+//! a dialog over the window, its caption under it. It opens fitted to the
+//! dialog, never larger than its full size: a picture's own pixels, or the
+//! size a drawing is made at.
 //! The buttons, the mouse wheel, a pinch, a double click, and the keys
 //! `+`, `-`, `0` (fit) and `1` (full size) zoom it, around the pointer
 //! where there is one; a trackpad's scroll and a drag move it.
@@ -21,8 +22,8 @@ use gpui_kit::{
     canvas, div, img, point, px, size, AnyElement, App, AppContext as _, Bounds, Context,
     ElementId, FocusHandle, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels,
-    Point, Render, RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    Point, Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
+    StyledImage as _, Window,
 };
 
 use self::drawing::{Drawing, Sharp};
@@ -44,8 +45,8 @@ const STAGE_SHARE: Size<f32> = Size {
 /// stage (1), and a caption of at most two lines of small text (2.5).
 const CHROME_REMS: f32 = 7.5;
 
-/// The most a picture zooms in: 16 screen pixels to one of its own, close
-/// enough to tell its pixels apart.
+/// The most a picture zooms in: 16 times its full size, close enough to
+/// tell an image's pixels apart.
 const MAX_SCALE: f32 = 16.;
 
 /// How much one press of a zoom button or key zooms.
@@ -170,7 +171,8 @@ impl Lightbox {
         }
     }
 
-    /// The picture's size in its own pixels.
+    /// The picture's full size: an image's in its own pixels, a drawing's
+    /// in the window's.
     fn natural(&self) -> Size<f32> {
         let (width, height) = match &self.picture {
             Picture::Image(image) => image.pixels(),
@@ -524,12 +526,13 @@ impl RenderOnce for Thumbnail {
             cx.focus_handle().tab_stop(true)
         });
         let focus = focus.read(cx).clone();
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(picture.label())
-            .test_support()
+        gpui_kit::base::Button::new(id)
+            .accessibility_label(picture.label())
             .track_focus(&focus)
+            // Kit's centers its content and sets its lines tight; a
+            // thumbnail lays out as it would without the button.
+            .block()
+            .line_height(window.line_height())
             .rounded(cx.theme().radius)
             .when(focus.is_focused(window), |this| {
                 this.focus_ring_style(window, cx)

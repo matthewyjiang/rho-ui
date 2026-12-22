@@ -10,7 +10,7 @@ A path in a message or a tool call links to its file when it's a file inside the
 
 ## Opening in another app
 
-A file link's right-click menu also opens the file in this machine's app for its kind. A remote session's file opens as a copy, read whole from its machine into Rho UI's cache (see [Where things are kept](./files)).
+The right-click menu of a file link, or of a file in Files or Changes, also opens the file in this machine's app for its kind. A remote session's file opens as a copy, read whole from its machine into Rho UI's cache (see [Where things are kept](./files)).
 
 - **The copy is read-only**, since an edit to it would never reach the machine.
 - **Opening the same file again replaces it**, and Rho UI deletes a copy a day after it was made.

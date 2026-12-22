@@ -1,24 +1,34 @@
 //! A drawing in the lightbox, such as a diagram: an SVG, drawn again at
 //! each size it is zoomed to, as a picture of it scaled up would blur.
 
-use std::{rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    size, App, AppContext as _, Context, DevicePixels, Image, ImageSource, ParsedSvg, Pixels,
-    RenderImage, SharedString, Size, SvgSize, Task, Window,
+    size, App, AppContext as _, Context, DevicePixels, Image, ImageSource, Pixels, RenderImage,
+    SharedString, Size, SvgSize, Task, Window,
 };
 
 use super::Lightbox;
 
-/// The longest side a drawing is drawn at, in the screen's pixels: what
-/// GPUI caps an SVG's picture at (its `rasterize_tree`'s `MAX_SIZE`).
-const MAX_SIDE: f32 = 8192.;
+/// The longest side a drawing is drawn at, in the screen's pixels, and the
+/// most pixels, 64 MiB of them. GPUI draws an SVG no longer than this (its
+/// `rasterize_tree`'s `MAX_SIZE`), and desktop GPUs take a texture as
+/// long. In a debug build a chart of seven boxes took 0.4 s to draw with
+/// this many pixels, and 3 ms at 1080 × 60. Past either, the picture is
+/// scaled up.
+#[cfg(not(target_family = "wasm"))]
+const LIMITS: (f32, f32) = (8192., 16_777_216.);
 
-/// The most pixels a drawing is drawn with, 64 MiB of them. In a debug
-/// build a chart of seven boxes took 0.4 s to draw with this many, off the
-/// UI thread, and 3 ms at 1080 × 60. Past it, the picture is scaled up.
-const MAX_PIXELS: f32 = 16_777_216.;
+/// The web page draws on its one thread, which stops for as long, and may
+/// be on a phone's GPU, whose longest texture can be 4096: a quarter of the
+/// pixels, which took 0.1 s on the desktop.
+#[cfg(target_family = "wasm")]
+const LIMITS: (f32, f32) = (4096., 4_194_304.);
+
+/// How long a zoom rests before the drawing is drawn again: longer than
+/// between two notches of a turning wheel, so a zoom draws once.
+const REST: Duration = Duration::from_millis(150);
 
 /// Gives an SVG in a theme's colors.
 pub(crate) type InTheme = Rc<dyn Fn(&Theme) -> Arc<Image>>;
@@ -34,16 +44,15 @@ pub(crate) struct Drawing {
     pub(crate) label: SharedString,
 }
 
-/// A drawing's latest picture. One is drawn at a time, off the UI thread,
-/// while the one before it shows, scaled.
+/// A drawing's latest picture. The next is drawn off the UI thread, but on
+/// the web, while this one shows, scaled.
 #[derive(Default)]
 pub(super) struct Sharp {
-    /// The SVG last read, to draw at other sizes.
-    parsed: Option<(Arc<Image>, Arc<ParsedSvg>)>,
     picture: Option<Arc<RenderImage>>,
     /// The SVG and size last asked for, drawn or not.
     asked: Option<(Arc<Image>, Size<DevicePixels>)>,
-    drawing: Option<Task<()>>,
+    /// The picture being drawn; a newer one replaces it.
+    task: Option<Task<()>>,
 }
 
 impl Sharp {
@@ -83,35 +92,32 @@ impl Lightbox {
     ) {
         let want = picture_size(shown, window.scale_factor());
         let asked = Some((Arc::clone(svg), want));
-        if self.sharp.drawing.is_some() || self.sharp.asked == asked {
+        if self.sharp.asked == asked {
             return;
         }
-        self.sharp.asked = asked;
+        let before = std::mem::replace(&mut self.sharp.asked, asked);
+        let zoomed = before.is_some_and(|(of, _)| of == *svg);
         let renderer = cx.svg_renderer();
-        let (parsed, svg) = (self.sharp.parsed.clone(), Arc::clone(svg));
+        let svg = Arc::clone(svg);
+        let executor = cx.background_executor().clone();
         let drawn = cx.background_spawn(async move {
-            let tree = match parsed {
-                Some((of, tree)) if of == svg => tree,
-                _ => Arc::new(renderer.parse_svg(svg.bytes()).ok()?),
-            };
-            let picture = renderer
-                .render_parsed(&tree, SvgSize::ExactSize(want))
-                .ok()?;
-            Some(((svg, tree), picture))
+            if zoomed {
+                executor.timer(REST).await;
+            }
+            let tree = renderer.parse_svg(svg.bytes()).ok()?;
+            renderer.render_parsed(&tree, SvgSize::ExactSize(want)).ok()
         });
-        self.sharp.drawing = Some(cx.spawn_in(window, async move |this, cx| {
+        self.sharp.task = Some(cx.spawn_in(window, async move |this, cx| {
             let drawn = drawn.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.sharp.drawing = None;
+                this.sharp.task = None;
                 // One GPUI can't draw keeps the picture it has.
-                if let Some((parsed, picture)) = drawn {
-                    this.sharp.parsed = Some(parsed);
+                if let Some(picture) = drawn {
                     if let Some(old) = this.sharp.picture.replace(picture) {
                         cx.drop_image(old, Some(window));
                     }
+                    cx.notify();
                 }
-                // Drawn again, if it was zoomed on meanwhile.
-                cx.notify();
             });
         }));
     }
@@ -124,13 +130,14 @@ fn picture_size(shown: Size<Pixels>, scale: f32) -> Size<DevicePixels> {
         f32::from(shown.width) * scale,
         f32::from(shown.height) * scale,
     );
-    let fits = (MAX_SIDE / width.max(height))
-        .min((MAX_PIXELS / (width * height)).sqrt())
+    let (max_side, max_pixels) = LIMITS;
+    let fits = (max_side / width.max(height))
+        .min((max_pixels / (width * height)).sqrt())
         .min(1.);
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "at most MAX_SIDE; f32 has no TryFrom to i32"
+        reason = "at most the longest side; f32 has no TryFrom to i32"
     )]
     let side = |length: f32| DevicePixels((length * fits).round().max(1.) as i32);
     size(side(width), side(height))

@@ -176,7 +176,8 @@ impl DiffSurface {
             .and_then(|range| follow_range(&range, old.files(), &files));
         let spot = Spot::of(old, self.top_header.borrow().as_ref().map(|(_, path)| path))
             .and_then(|spot| spot.follow(old.files(), &files));
-        let focused = old.focus_handle(cx).is_focused(window);
+        // On a file's header too, which goes with the old state.
+        let focused = old.focus_handle(cx).contains_focused(window, cx);
         self.state = cx.new(|cx| {
             let mut state = DiffState::new(files, cx);
             state.set_files_collapsed(folded, true, cx);
@@ -296,7 +297,7 @@ impl DiffSurface {
         }
         let forget = Rc::clone(&self.top_header);
         let header = Header {
-            top: Rc::clone(&self.top_header),
+            topmost: Rc::clone(&self.top_header),
             repository: self.patch.top.clone(),
             owner: self.owner.clone(),
             changes: self.state.focus_handle(cx),
@@ -314,7 +315,9 @@ impl DiffSurface {
                         &self.state,
                         Diff::new(&self.state)
                             .soft_wrap(true)
-                            .render_header(move |file, window, cx| header.render(file, window, cx))
+                            .render_header(move |file, window, cx| {
+                                file_header(file, &header, window, cx)
+                            })
                             .size_full(),
                     )),
             )
@@ -445,7 +448,7 @@ fn line_counts(added: usize, deleted: usize, cx: &App) -> impl gpui_kit::Styled 
 /// What the files' headers share.
 struct Header {
     /// Which is drawn above the others, as each notes.
-    top: TopHeader,
+    topmost: TopHeader,
     /// The repository's top folder, which the files' paths are from.
     repository: PathBuf,
     owner: Owner,
@@ -453,87 +456,94 @@ struct Header {
     changes: FocusHandle,
 }
 
-impl Header {
-    /// `file`'s header: its path (old → new for a rename), lines added in
-    /// green and removed in red, as the summary above shows them, and how the
-    /// file changed when it was added, deleted or renamed. It is a Tab stop,
-    /// for the keyboard to open its menu.
-    fn render(&self, file: &DiffFile, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let name: SharedString = match (file.original_path(), file.modified_path()) {
-            (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
-            _ => file.path().clone(),
-        };
-        let status = match file.status() {
-            DiffFileStatus::Added => Some("Added"),
-            DiffFileStatus::Deleted => Some("Deleted"),
-            DiffFileStatus::Renamed => Some("Renamed"),
-            DiffFileStatus::Copied => Some("Copied"),
-            _ if file.is_binary() => Some("Binary"),
-            _ => None,
-        };
-        let counted = file.additions() + file.deletions() > 0;
-        let whole = name.clone();
-        let (top, path) = (Rc::clone(&self.top), file.path().clone());
-        let (repository, owner) = (self.repository.clone(), self.owner.clone());
-        let changes = self.changes.clone();
-        let menu_path = path.clone();
-        let id = SharedString::from(format!("diff-file-{path}"));
-        let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
-            cx.focus_handle().tab_stop(true)
-        });
-        let focus = focus.read(cx).clone();
-        let theme = cx.theme();
-        h_flex()
-            .id(id)
-            .test_support()
-            .role(Role::Group)
-            .aria_label(name.clone())
-            .track_focus(&focus)
-            .rounded(theme.radius)
-            .when(focus.is_focused(window), |this| {
-                this.focus_ring_style(window, cx)
-            })
-            // A click goes on taking the keyboard to the changes, to scroll
-            // them.
-            .on_any_mouse_down(move |_, window, cx| {
-                window.focus(&changes, cx);
-                window.prevent_default();
-            })
-            .on_prepaint(move |bounds, _, _| {
-                let mut top = top.borrow_mut();
-                if top.as_ref().is_none_or(|(y, _)| bounds.top() < *y) {
-                    *top = Some((bounds.top(), path));
-                }
-            })
-            .w_full()
-            .min_w_0()
-            .gap(space::SIBLING)
-            .child(
-                div()
-                    .id(name.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    // Keep the filename and, on a rename, the destination.
-                    .text_ellipsis_start()
-                    .font_semibold()
-                    .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
-                    .child(name),
-            )
-            .children(status.map(|status| {
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(status)
-            }))
-            .when(counted, |this| {
-                this.child(line_counts(file.additions(), file.deletions(), cx))
-            })
-            .context_menu(move |menu, _, cx| owner.file_menu(&repository, &menu_path, menu, cx))
-    }
+/// `file`'s header: its path (old → new for a rename), lines added in
+/// green and removed in red, as the summary above shows them, and how the
+/// file changed when it was added, deleted or renamed. It is a Tab stop,
+/// for the keyboard to open its menu.
+fn file_header(
+    file: &DiffFile,
+    header: &Header,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let name: SharedString = match (file.original_path(), file.modified_path()) {
+        (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
+        _ => file.path().clone(),
+    };
+    let status = match file.status() {
+        DiffFileStatus::Added => Some("Added"),
+        DiffFileStatus::Deleted => Some("Deleted"),
+        DiffFileStatus::Renamed => Some("Renamed"),
+        DiffFileStatus::Copied => Some("Copied"),
+        _ if file.is_binary() => Some("Binary"),
+        _ => None,
+    };
+    let counted = file.additions() + file.deletions() > 0;
+    let whole = name.clone();
+    let (top, path) = (Rc::clone(&header.topmost), file.path().clone());
+    let (repository, owner) = (header.repository.clone(), header.owner.clone());
+    let changes = header.changes.clone();
+    let menu_path = path.clone();
+    // A file git no longer tracks but that is still there is listed twice:
+    // deleted, and added.
+    let id = SharedString::from(match file.status() {
+        DiffFileStatus::Deleted => format!("diff-file-deleted-{path}"),
+        _ => format!("diff-file-{path}"),
+    });
+    let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
+        cx.focus_handle().tab_stop(true)
+    });
+    let focus = focus.read(cx).clone();
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Group)
+        .aria_label(name.clone())
+        .track_focus(&focus)
+        .rounded(theme.radius)
+        .when(focus.is_focused(window), |this| {
+            this.focus_ring_style(window, cx)
+        })
+        // A click goes on taking the keyboard to the changes, to scroll
+        // them.
+        .on_any_mouse_down(move |_, window, cx| {
+            window.focus(&changes, cx);
+            window.prevent_default();
+        })
+        .on_prepaint(move |bounds, _, _| {
+            let mut top = top.borrow_mut();
+            if top.as_ref().is_none_or(|(y, _)| bounds.top() < *y) {
+                *top = Some((bounds.top(), path));
+            }
+        })
+        .w_full()
+        .min_w_0()
+        .gap(space::SIBLING)
+        .child(
+            div()
+                .id(name.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                // Keep the filename and, on a rename, the destination.
+                .text_ellipsis_start()
+                .font_semibold()
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+                .child(name),
+        )
+        .children(status.map(|status| {
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(status)
+        }))
+        .when(counted, |this| {
+            this.child(line_counts(file.additions(), file.deletions(), cx))
+        })
+        .context_menu(move |menu, _, cx| owner.file_menu(&repository, &menu_path, menu, cx))
 }
-
 impl Render for DiffSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if matches!(self.status, Status::Ready { .. }) {

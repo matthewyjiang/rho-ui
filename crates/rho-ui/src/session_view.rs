@@ -1385,9 +1385,14 @@ impl SessionView {
         self.takes_messages() && self.composer_mode().takes_input()
     }
 
+    /// Whether a turn runs.
+    pub(crate) fn turn_runs(&self) -> bool {
+        self.session.state().is_busy()
+    }
+
     /// Whether a turn runs, or a prompt is on its way to start one.
-    pub(crate) fn is_busy(&self) -> bool {
-        self.outgoing.is_some() || self.session.state().is_busy()
+    fn is_busy(&self) -> bool {
+        self.outgoing.is_some() || self.turn_runs()
     }
 
     /// Whether the user stopped the running turn, which has yet to end.
