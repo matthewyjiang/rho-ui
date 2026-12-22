@@ -423,7 +423,7 @@ fn a_draft_moved_to_another_machine_opens_on_rho() {
 
 /// Opens "old"'s settings panel on the sessions it starts, once the
 /// daemon has listed its runtimes: the session's own list folds the others.
-fn open_started_tab(ui: &mut Harness) {
+pub(super) fn open_started_tab(ui: &mut Harness) {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-old")
     });

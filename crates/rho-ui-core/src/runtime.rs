@@ -52,6 +52,17 @@ impl Runtime {
         (self != Self::Rho).then_some(self)
     }
 
+    /// rho's built-in agent, by id, that a session on it runs as unless the
+    /// session names another.
+    pub(crate) fn session_agent(self) -> &'static str {
+        match self {
+            Self::Rho => "default",
+            Self::ClaudeCode => "claude-cli",
+            Self::Antigravity => "antigravity",
+            Self::Devin => "devin",
+        }
+    }
+
     /// `None` for a runtime a newer daemon added.
     pub fn from_wire(runtime: AgentRuntime) -> Option<Self> {
         match runtime {

@@ -861,6 +861,16 @@ impl SessionSettings {
         }
     }
 
+    /// rho's own models: those the session's options offer while it runs on
+    /// rho, else those the daemon lists, none until it has.
+    fn rho_models(&self) -> &[ModelChoice] {
+        match (self.runtime(), &self.shown, &self.runtimes) {
+            (Runtime::Rho, Some(shown), _) => shown.model().available(),
+            (_, _, RuntimeList::Listed(listed)) => &listed.rho_models,
+            _ => &[],
+        }
+    }
+
     /// The session's runtime: as its engine says, else the one it was
     /// opened on.
     pub(crate) fn runtime(&self) -> Runtime {
@@ -889,8 +899,7 @@ impl SessionSettings {
     }
 
     /// What the sessions this one starts open with, as the controls show
-    /// it, while the session can start any: an agent of another runtime
-    /// starts none of rho's sessions.
+    /// it, while the session can start any, which its engine says.
     fn started_controls(&self) -> Option<&StartedSessionDefaults> {
         self.started_shown
             .as_ref()
@@ -898,8 +907,8 @@ impl SessionSettings {
     }
 
     /// What the panel shows of `started`: why the runtime it runs on can't
-    /// run here, if it can't, with the install that changes that, and the
-    /// levels they can reason at.
+    /// run here, if it can't, with the install that changes that, the
+    /// levels they can reason at, and the modes they can open in.
     fn started_view(&self, started: &StartedSessionDefaults, cx: &App) -> started::Shown {
         let info = (started.runtime()).and_then(|runtime| self.runtime_info(runtime));
         started::Shown {
@@ -921,7 +930,23 @@ impl SessionSettings {
                 })
             }),
             levels: self.started_levels(started, cx),
+            modes: self.started_modes(started),
         }
+    }
+
+    /// The modes the sessions it starts can be chosen to open in: those
+    /// their runtime takes. On the session's own runtime these are the
+    /// session's, which leave out a mode the config can't run, and so they
+    /// are where the daemon doesn't say.
+    fn started_modes(&self, started: &StartedSessionDefaults) -> Vec<PermissionMode> {
+        let own = (self.shown.as_ref())
+            .and_then(SessionOptions::permission_mode)
+            .map_or(&[][..], Choices::available);
+        (started.runtime())
+            .filter(|runtime| *runtime != self.runtime())
+            .and_then(|runtime| self.runtime_info(runtime)?.permission_modes())
+            .unwrap_or(own)
+            .to_vec()
     }
 
     /// The levels the sessions it starts can be chosen to reason at: those
@@ -944,9 +969,12 @@ impl SessionSettings {
             Some(model) => Some(model.clone()),
             None => self.config.as_ref().and_then(|config| config.model(cx)),
         };
-        let offered = self.shown.as_ref()?.model().available();
         let levels = model
-            .and_then(|model| offered.iter().find(|choice| *choice.model() == model))
+            .and_then(|model| {
+                self.rho_models()
+                    .iter()
+                    .find(|choice| *choice.model() == model)
+            })
             .and_then(ModelChoice::reasoning)
             .map_or(&ReasoningLevel::ALL[..], |levels| levels);
         (!levels.is_empty()).then(|| levels.to_vec())
@@ -1004,7 +1032,8 @@ impl SessionSettings {
                     .config
                     .as_ref()
                     .and_then(|config| config.model(cx))
-                    .map(|config| started::model_name(&config, model.available())),
+                    .map(|config| started::model_name(&config, self.rho_models())),
+                rho_models: self.rho_models().to_vec(),
             },
             None => Target::Session,
         };

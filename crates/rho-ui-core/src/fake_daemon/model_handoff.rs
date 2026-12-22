@@ -47,7 +47,7 @@ use tokio::sync::oneshot;
 
 use super::{
     runtime_options::{mode_label, mode_labels, mode_refusal},
-    runtimes::{agent_modes, model_runtime},
+    runtimes::{model_runtime, takes},
     FakeDaemon, FakeSession, Turn, COMPACTED,
 };
 use crate::{PermissionMode, Runtime, SessionId as UiSessionId};
@@ -262,10 +262,10 @@ impl FakeSession {
             return None;
         }
         let mode = self.settings.mode;
-        let available = agent_modes(runtime);
+        let available = takes(runtime);
         if available
             .iter()
-            .any(|&takes| strictness(takes) <= strictness(mode))
+            .any(|&taken| strictness(taken) <= strictness(mode))
         {
             return None;
         }

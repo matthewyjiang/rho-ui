@@ -2323,11 +2323,12 @@ impl Daemon {
             .await
     }
 
-    /// Gives session `id`, which has chosen nothing for the sessions it
-    /// starts, the parts `wanted` chose, such as another session's: the
-    /// mode, then the runtime and model, then the reasoning level, from a
-    /// daemon that [takes one](DaemonInfo::chooses_started_reasoning). An
-    /// unknown mode, runtime or level is not copied.
+    /// Gives session `id`, whose choice for the sessions it starts is
+    /// `current`, the parts of `wanted` that differ, such as another
+    /// session's, a part not chosen included: the mode, then the runtime
+    /// and model, then the reasoning level, from a daemon that
+    /// [takes one](DaemonInfo::chooses_started_reasoning). An unknown mode,
+    /// runtime or level is not copied.
     ///
     /// # Errors
     ///
@@ -2336,40 +2337,33 @@ impl Daemon {
     pub async fn match_started_session_defaults(
         &self,
         id: &SessionId,
+        current: &StartedSessionDefaults,
         wanted: &StartedSessionDefaults,
     ) -> Result<(), DaemonError> {
-        match wanted.mode() {
-            StartedMode::Chosen(mode) => {
-                self.set_started_session_default(
-                    id,
-                    StartedSessionChange::PermissionMode(Some(mode)),
-                )
-                .await?;
-            }
-            StartedMode::Default | StartedMode::Unknown => {
-                // Nothing chosen, or a mode this client can't name.
-            }
+        let mode = match wanted.mode() {
+            StartedMode::Chosen(mode) => Some(Some(mode)),
+            StartedMode::Default => Some(None),
+            StartedMode::Unknown => None,
         }
-        // rho's loop on the config's model is what nothing chosen means.
-        let chosen = match (wanted.runtime(), wanted.model()) {
-            (Some(Runtime::Rho), None) | (None, _) => None,
-            (Some(runtime), model) => Some(StartedSessionChange::Model {
+        .filter(|_| wanted.mode() != current.mode())
+        .map(StartedSessionChange::PermissionMode);
+        let model = wanted
+            .runtime()
+            .filter(|_| (wanted.runtime(), wanted.model()) != (current.runtime(), current.model()))
+            .map(|runtime| StartedSessionChange::Model {
                 runtime,
-                model: model.cloned(),
-            }),
-        };
-        if let Some(change) = chosen {
-            self.set_started_session_default(id, change).await?;
+                model: wanted.model().cloned(),
+            });
+        let reasoning = match wanted.reasoning() {
+            StartedReasoning::Chosen(level) => Some(Some(level)),
+            StartedReasoning::Default => Some(None),
+            StartedReasoning::Unknown => None,
         }
-        match wanted.reasoning() {
-            StartedReasoning::Chosen(level) if self.info().chooses_started_reasoning() => {
-                self.set_started_session_default(id, StartedSessionChange::Reasoning(Some(level)))
-                    .await?;
-            }
-            // Nothing chosen, a level this client can't name, or a daemon
-            // that takes none.
-            StartedReasoning::Chosen(_) | StartedReasoning::Default | StartedReasoning::Unknown => {
-            }
+        .filter(|_| wanted.reasoning() != current.reasoning())
+        .filter(|_| self.info().chooses_started_reasoning())
+        .map(StartedSessionChange::Reasoning);
+        for change in [mode, model, reasoning].into_iter().flatten() {
+            self.set_started_session_default(id, change).await?;
         }
         Ok(())
     }

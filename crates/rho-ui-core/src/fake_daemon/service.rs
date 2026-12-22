@@ -257,8 +257,10 @@ pub(super) fn detailed(
     .with_parent_address(session.parent_address.clone())
     .with_started_by_machine(session.started_by_machine.clone());
     match runtimes {
-        RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch => row.on_engine(session.engine()),
         RuntimeMethods::Absent => row,
+        RuntimeMethods::Listed | RuntimeMethods::ClaudeDelegates | RuntimeMethods::BeforeSwitch => {
+            row.on_engine(session.engine())
+        }
     }
 }
 
@@ -1394,7 +1396,9 @@ impl Service for Fake {
             runtime_options: query.runtime_options,
         };
         let engine = match state.runtimes {
-            RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
+            RuntimeMethods::Listed
+            | RuntimeMethods::ClaudeDelegates
+            | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
                 query.params.agent.as_deref(),
                 state.antigravity,

@@ -14,8 +14,8 @@
 //!
 //! The same list picks the model of the sessions a session starts
 //! ([`Target::Started`]): `Default`, which leaves them on the config's
-//! model, then the models the session offers, which the daemon takes for
-//! them.
+//! model, then rho's models, whatever runs the session, then those of the
+//! other runtimes the daemon takes for them.
 //!
 //! Every row keeps two lanes: a glyph slot as wide as the search field's
 //! icon, at its edge, and the text after it, where the search field's text
@@ -161,6 +161,8 @@ pub(super) enum Target {
         runtime: Option<Runtime>,
         model: Option<ModelRef>,
         default: Option<SharedString>,
+        /// What rho's loop runs them on.
+        rho_models: Vec<ModelChoice>,
         runtimes: StartedRuntimes,
     },
 }
@@ -323,17 +325,21 @@ impl Catalog {
         match &self.target {
             Target::Session => self.own_sections(),
             Target::Started {
-                default, runtimes, ..
-            } => self.started_sections(default.clone(), *runtimes),
+                default,
+                rho_models,
+                runtimes,
+                ..
+            } => self.started_sections(default.clone(), rho_models, *runtimes),
         }
     }
 
-    /// `Default`, then the models the session offers, which the daemon
-    /// takes for the sessions it starts on rho's loop; then, from a daemon
-    /// that runs them on others, each other runtime's.
+    /// `Default`, then rho's models, which the daemon takes for the
+    /// sessions it starts on rho's loop; then, from a daemon that runs them
+    /// on others, each other runtime's.
     fn started_sections(
         &self,
         default: Option<SharedString>,
+        rho_models: &[ModelChoice],
         runtimes: StartedRuntimes,
     ) -> Vec<Section> {
         let rho = |model: &ModelRef| {
@@ -353,10 +359,14 @@ impl Catalog {
             Section {
                 heading: Some(Heading {
                     runtime: Runtime::Rho,
-                    state: HeadingState::Open,
+                    // A session on another runtime has them with the list.
+                    state: match self.runtimes {
+                        Listing::Loading if rho_models.is_empty() => HeadingState::Loading,
+                        _ => HeadingState::Open,
+                    },
                 }),
                 rows: Vec::new(),
-                groups: by_provider(&self.own, &self.providers, rho),
+                groups: by_provider(rho_models, &self.providers, rho),
             },
         ];
         if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {
