@@ -2455,16 +2455,20 @@ impl RhoApp {
         view
     }
 
-    /// Shows a draft for a lead that goes on from the one in `lost`, whose
-    /// `runtime` lost its conversation: in the same folder, where its brief
-    /// is, with the same projects, on the same runtime.
-    fn continue_lead(
+    /// Shows a draft on `runtime` for what goes on from `lost`, whose
+    /// conversation it lost: a session in the same project, or for a lead, a
+    /// lead in the same folder, where its brief is, with the same projects.
+    fn start_fresh(
         &mut self,
         lost: &Entity<SessionView>,
         runtime: Runtime,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if lost.read(cx).agent_kind() != Some(Kind::Lead) {
+            self.new_draft(Kind::Session, Some(runtime), None, window, cx);
+            return;
+        }
         let (cwd, projects) = {
             let lost = lost.read(cx);
             (lost.cwd().clone(), lost.added_dirs().to_vec())
@@ -4075,14 +4079,7 @@ impl RhoApp {
                 // Only the session on screen shows its title bar, so the
                 // new one starts in its project.
                 SessionEvent::NewSession => this.new_session_here(window, cx),
-                SessionEvent::StartFresh(runtime)
-                    if view.read(cx).agent_kind() == Some(Kind::Lead) =>
-                {
-                    this.continue_lead(view, *runtime, window, cx);
-                }
-                SessionEvent::StartFresh(runtime) => {
-                    this.new_draft(Kind::Session, Some(*runtime), None, window, cx);
-                }
+                SessionEvent::StartFresh(runtime) => this.start_fresh(view, *runtime, window, cx),
                 SessionEvent::FollowAgain => {
                     let id = view.read(cx).key();
                     this.reattach(&id, window, cx);

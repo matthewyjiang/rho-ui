@@ -115,7 +115,7 @@ fn a_lead_starts_on_the_claude_code_model_picked() {
         session.agent() == Some(LEAD_AGENT)
             && session.engine().runtime() == Some(Runtime::ClaudeCode)
             && session.options().map(|now| now.model().current()) == Some(&opus)
-            && session.entries().len() > 0
+            && !session.entries().is_empty()
     });
     let id = ui.session().id().to_string();
     let folder = platform::canonicalize(&rho_home.path().join("leads/fix-the-parser"))
