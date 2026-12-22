@@ -2,14 +2,15 @@
 //! with an orchestrator and two workers: only the lead calls, for itself
 //! and for a request under it.
 
-use rho_ui_core::fake_daemon::Pose;
+use rho_ui_core::{fake_daemon::Pose, DaemonId};
 
 use super::*;
 
 const STEP: Duration = Duration::from_secs(1);
 
 /// Lead "lead", over orchestrator "orch" and its workers "w1" and "w2",
-/// with the focus in another window.
+/// and "stray", whose starter isn't listed, with the focus in another
+/// window.
 fn away_from_a_lead() -> (Harness, tempfile::TempDir) {
     let home = tempfile::tempdir().expect("a rho home");
     let folder = home.path().join("leads").join("lead");
@@ -20,7 +21,14 @@ fn away_from_a_lead() -> (Harness, tempfile::TempDir) {
     daemon.set_agent("orch", "orchestrator");
     daemon.start_session("orch", "w1", "Write the parser", Started::Idle);
     daemon.start_session("orch", "w2", "Test the parser", Started::Idle);
-    keep(&daemon, &["s1"]);
+    let elsewhere = DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID");
+    daemon.start_from(
+        (&elsewhere, "gone"),
+        "stray",
+        "Fix the lexer",
+        Started::Idle,
+    );
+    keep(&daemon, &["s1", "stray"]);
     let machines = Machines {
         rho_home: Some(home.path().to_path_buf()),
         ..Machines::default()
@@ -33,10 +41,12 @@ fn away_from_a_lead() -> (Harness, tempfile::TempDir) {
     (ui, home)
 }
 
-/// Runs a turn of session `id` from start to end, as the lead's row says.
+/// Runs a turn of session `id` from start to end, as its own row or
+/// the lead's says.
 fn run_a_turn(ui: &mut Harness, id: &str) {
+    let busy = format!("session-local-{id}-busy");
     let working = |ui: &mut Harness| {
-        ui.label("session-local-lead-busy").is_some()
+        ui.label(busy.clone()).is_some()
             || ui
                 .label("session-local-lead-activity")
                 .is_some_and(|says| says.contains("working"))
@@ -61,7 +71,8 @@ fn told(ui: &mut Harness) -> (usize, Vec<(String, String)>) {
 }
 
 /// A worker's or an orchestrator's finished turn is its starter's to read,
-/// so it calls no one; the lead's own does.
+/// so it calls no one; the lead's own does, and so does that of a session
+/// whose starter isn't listed, which is in the sidebar itself.
 #[test]
 fn only_a_main_sessions_finished_turn_calls() {
     let (mut ui, _home) = away_from_a_lead();
@@ -73,7 +84,10 @@ fn only_a_main_sessions_finished_turn_calls() {
         "Ship the parser".to_owned(),
         "session-local-lead".to_owned(),
     );
-    assert_eq!(told(&mut ui), (1, vec![lead]), "the lead finished");
+    assert_eq!(told(&mut ui), (1, vec![lead.clone()]), "the lead finished");
+    run_a_turn(&mut ui, "stray");
+    let stray = ("Fix the lexer".to_owned(), "session-local-stray".to_owned());
+    assert_eq!(told(&mut ui), (2, vec![lead, stray]), "the stray finished");
 }
 
 /// A request under a lead that only the user can answer calls once, as the

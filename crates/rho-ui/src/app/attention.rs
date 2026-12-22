@@ -21,18 +21,19 @@ use crate::{
     attention::{self, Call, Called, Notifier, Watch},
     machines::{MachineId, SessionKey},
     pull_requests::Focus,
-    session_list::Family,
+    session_list::{Family, Row},
     settings::Settings,
     shelf::Shelf,
+    sidebar::SidebarView,
 };
 
 /// How long the first session to want the user waits for others, to go in
 /// one notification with them. A session that isn't open here changes on
 /// the daemon's jobs, pushed as they change or polled every [`JobFeed::POLL`]
 /// from a daemon before rho 3.10, so sessions that call together, as a
-/// lead that ends its turn and one of its workers that asks, land at most one
-/// poll apart: two polls catch them, and a notification
-/// two seconds late costs nothing to someone away from the window.
+/// lead that ends its turn and one of its workers that asks, land at most
+/// one poll apart: two polls catch them, and a notification two seconds
+/// late costs nothing to someone away from the window.
 const COALESCE: Duration = JobFeed::POLL.saturating_mul(2);
 
 /// What [`RhoApp`] keeps to tell the user of sessions that want them.
@@ -62,6 +63,14 @@ impl Attention {
             notifier,
         }
     }
+}
+
+/// The main session that session `id`'s `call` reaches the user as, if it
+/// does: a request under a main session calls as that one's, while a turn
+/// that ends there is its starter's to read.
+fn calls_as<'a>(sidebar: &'a SidebarView, id: &SessionKey, call: Call) -> Option<&'a Row> {
+    let main = sidebar.list().main_session(id)?;
+    (call == Call::NeedsYou || main.id == *id).then_some(main)
 }
 
 impl RhoApp {
@@ -109,14 +118,7 @@ impl RhoApp {
         let sends = cx.global::<Settings>().notifications;
         // Dropped here and not from what the watch takes: a child whose
         // starter goes, and which is then a main session, isn't news.
-        calls.retain(|(id, call)| {
-            let is_main = || {
-                sidebar
-                    .row(id)
-                    .is_some_and(|row| matches!(row.family, Family::Top(_)))
-            };
-            sends.sends(*call) && (*call == Call::NeedsYou || is_main())
-        });
+        calls.retain(|(id, call)| sends.sends(*call) && calls_as(sidebar, id, *call).is_some());
         if calls.is_empty() {
             return;
         }
@@ -143,13 +145,11 @@ impl RhoApp {
         let mut called: Vec<Called> = Vec::new();
         let mut listed = HashSet::new();
         for (id, call) in batch {
-            let Some((row, main)) = sidebar.row(&id).zip(sidebar.list().main_session(&id)) else {
+            let Some((row, main)) = sidebar.row(&id).zip(calls_as(sidebar, &id, call)) else {
                 continue;
             };
-            // A starter listed since the call leaves its child's Done quiet.
-            let calls = call == Call::NeedsYou || row.id == main.id;
             let stands = Call::of(row.status()) == Some(call) && sends.sends(call);
-            if calls && stands && listed.insert(&main.id) {
+            if stands && listed.insert(&main.id) {
                 called.push(Called {
                     row: row.element_id.as_ref().into(),
                     title: main.title().into(),
