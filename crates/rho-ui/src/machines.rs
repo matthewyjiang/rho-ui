@@ -383,8 +383,8 @@ pub(crate) enum MachineStatus {
     /// Its daemon refused rho-ui for speaking a newer protocol: rho-ui must
     /// be updated, or restarted if it was updated while it ran.
     NewerDaemon,
-    /// The network failed the connection; why, in ssh's or the bridge's
-    /// words. rho-ui keeps trying, in the background.
+    /// The network failed the connection; why, in ssh's, the bridge's
+    /// or `rho-ui serve`'s words. rho-ui keeps trying, in the background.
     Offline(SharedString),
     /// Couldn't connect, or the connection closed; why, in rho's or ssh's
     /// words. rho-ui waits for the user's Reconnect.

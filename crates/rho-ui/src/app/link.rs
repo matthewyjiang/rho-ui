@@ -112,13 +112,13 @@ impl RhoApp {
         }
     }
 
-    /// Tries `machine`, which the network kept rho-ui from reaching, again
-    /// in the background until a connection gets through, starting its
-    /// daemon if none runs, as the try that failed did. Each wait is twice
-    /// the last, from [`REDIAL_WAIT`] up to [`RETRY_WAIT_MOST`]. Meanwhile
-    /// the machine says why the last try failed, and Reconnect tries at once
-    /// ([`Self::connect_now`], which starts this over if it fails). A try that fails by more than
-    /// the network ends it too, for the user to fix.
+    /// Tries `machine`, which the network kept rho-ui from reaching, again in
+    /// the background until a connection gets through, starting its daemon if
+    /// none runs, as the try that failed did. Each wait is twice the last,
+    /// from [`REDIAL_WAIT`] up to [`RETRY_WAIT_MOST`]. Meanwhile the machine
+    /// says why the last try failed, and Reconnect tries at once
+    /// ([`Self::connect_now`], which starts this over if it fails). A try
+    /// that fails by more than the network ends it too, for the user to fix.
     pub(super) fn keep_trying(
         &mut self,
         machine: &MachineId,
