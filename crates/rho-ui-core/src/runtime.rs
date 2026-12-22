@@ -13,11 +13,13 @@ use std::collections::HashMap;
 use std::fmt;
 
 use rho_protocol::{AgentRuntime, RpcError, SessionCapability, SessionCapabilityStatus};
+use serde::{Deserialize, Serialize};
 
 use crate::{ModelChoice, ModelRef, PermissionMode};
 
 /// What runs a session's turns.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Runtime {
     /// rho's own loop, on any model the session's auth reaches: what a
     /// session runs on unless one asks for another.

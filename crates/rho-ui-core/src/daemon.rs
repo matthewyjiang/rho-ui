@@ -44,10 +44,10 @@ use rho_protocol::{
     SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
     SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
     SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
-    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionPromptParams,
-    SessionRenameParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
-    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
-    UnsteerOutcome,
+    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
+    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSteerQuery,
+    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
+    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -93,7 +93,6 @@ mod configured;
 mod devices;
 #[cfg(local)]
 pub(crate) mod export;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod guest;
 mod history;
 mod hooks_config;
@@ -531,6 +530,12 @@ impl DaemonInfo {
         ]
         .iter()
         .all(|feature| self.features.contains(feature))
+    }
+
+    /// Whether an MCP server's stored secrets can be sealed from it and to
+    /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
+    pub(crate) fn copies_stored_secrets(&self) -> bool {
+        self.features.contains(&DaemonFeature::StoredMcpSecrets)
     }
 
     /// Whether it updates the rho it runs from, for a person's frontend
@@ -1006,7 +1011,6 @@ pub struct Daemon {
     browser_watches: SharedRoutes,
     /// Why the machine's last guest pack download failed, if it did; held
     /// while one runs (`guest_pack.rs`).
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
 }
 
@@ -1305,7 +1309,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
-        #[cfg(not(target_family = "wasm"))]
         guest_install: Arc::default(),
     };
     // Each event with when it happened, and a card with what it is about.
@@ -2513,6 +2516,26 @@ impl Daemon {
             .request::<methods::SessionConfigure>(&params)
             .await?;
         Ok(())
+    }
+
+    /// Whether the daemon has anything saved as session `id`.
+    /// [`Self::list_sessions`] leaves out more than the deleted ones: a
+    /// subagent's, or one whose folder isn't there now.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon is too old to say, or the connection is gone.
+    pub async fn has_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
+        let params = SessionOwnedParams::new(id.to_wire());
+        match self.client.request::<methods::SessionOwned>(&params).await {
+            Ok(_) => Ok(true),
+            Err(ClientError::Rpc { error, .. })
+                if error.error_code() == Some(ErrorCode::SessionNotFound) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Deletes a saved session for good, unless a client follows it: the

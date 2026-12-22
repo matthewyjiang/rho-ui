@@ -60,12 +60,13 @@ mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
 mod share;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(test)]
+pub(crate) use share::AsPage;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
+mod unsent;
 #[cfg(not(target_family = "wasm"))]
 mod uploads;
 mod waiting;
@@ -119,10 +120,10 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
-    composer::{Composer, ComposerMode, ComposerState, McpLink},
+    composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
-    link_menu::{self, LinkMenu, MenuLink, Pick},
+    link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -178,7 +179,8 @@ pub(crate) enum SessionEvent {
     /// Open another session on this one's machine, such as one this one
     /// started, from a card about it.
     GoToSession(SessionId),
-    /// Show a session above this one, from the title bar.
+    /// Show a session: one above this one, from the title bar, or this
+    /// one, from a notice that outlasts it on screen.
     Show(WeakEntity<SessionView>),
     /// Go back to the session above this one, from the title bar.
     Back,
@@ -1012,7 +1014,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
-            InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
+            event if composer::sends(event, cx) => self.send(window, cx),
             InputEvent::Change => self.message_changed(cx),
             _ => {}
         }
@@ -1040,7 +1042,6 @@ impl SessionView {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_attachment(&self) -> Option<(&str, u64)> {
         (self.link == Link::Following && !self.unloaded && matches!(self.loading, Loading::Ready))
             .then_some((
@@ -1872,9 +1873,7 @@ impl SessionView {
 
     /// Warns that the message just put back in the composer may have run.
     fn warn_maybe_sent(&self, cx: &mut Context<'_, Self>) {
-        let why = "This may have been sent. Check the conversation before sending it again.";
-        self.composer
-            .update(cx, |composer, cx| composer.refuse(why.into(), cx));
+        self.composer.update(cx, ComposerState::warn_maybe_sent);
     }
 
     /// Puts the steers a turn dropped, unread, back in the composer.
@@ -2647,8 +2646,10 @@ impl SessionView {
         });
         let machine = &self.workspace.read(cx).place().machine;
         let home = self.workspace.table().read(cx).home(machine);
+        let links = self.transcript.links().clone();
         self.card = inputs.first().cloned().map(|request| {
-            let card = cx.new(|cx| InputCard::new(request, queue, home.as_deref(), window, cx));
+            let card =
+                cx.new(|cx| InputCard::new(request, queue, home.as_deref(), links, window, cx));
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
@@ -2781,19 +2782,20 @@ impl SessionView {
         let surface = panel.read(cx).surface().to_owned();
         let store = self.surfaces.store_mut();
         match event {
+            SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 store.write(&surface, binding, value.clone());
             }
             SurfaceEvent::Act { target, action } => {
                 let acted = store.act(&surface, target, action);
-                for url in &acted.open {
-                    cx.open_url(url);
-                }
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
                 if let Some(action) = acted.send {
                     self.send_surface_action(action, panel.downgrade(), window, cx);
+                }
+                for url in acted.open {
+                    self.open_url(url, cx);
                 }
             }
         }
@@ -2979,6 +2981,11 @@ impl SessionView {
         links.update(cx, |_, cx| cx.emit(LinksEvent::Url(url)));
     }
 
+    /// The links of its messages, whose clicks and menus it answers.
+    pub(crate) fn links(&self) -> &Entity<PathLinks> {
+        self.transcript.links()
+    }
+
     /// What the session can do with a link: whether its files and
     /// `localhost` are another machine's, and whether its Browser panel
     /// opens pages, and is the person's to open them in.
@@ -2986,8 +2993,15 @@ impl SessionView {
         let agent_browses = self.browser().is_some_and(|browser| {
             browser.driver == BrowserDriver::Agent && browser.state == BrowserState::Running
         });
+        let runs = if self.machines.read(cx).in_page() {
+            Runs::BehindPage
+        } else if self.transcript.links().read(cx).machine().is_local() {
+            Runs::Here
+        } else {
+            Runs::Remote
+        };
         link_menu::Here {
-            remote: !self.transcript.links().read(cx).machine().is_local(),
+            runs,
             browser: self.daemon.info().has_browser(),
             agent_browses,
         }
@@ -3027,6 +3041,34 @@ impl SessionView {
             }
             Pick::Panel(request) => cx.emit(SessionEvent::Panel(request)),
             Pick::Desktop(act) => link_menu::act(act, self.transcript.links(), window, cx),
+            Pick::Elsewhere { url, panel } => {
+                let host = link_menu::host_of(&url);
+                let says = format!("{host} is on the session's machine, not on this computer.");
+                let mut notice =
+                    Notification::warning(says).id1::<Pick>(("elsewhere", cx.entity_id()));
+                if panel {
+                    let view = cx.entity().downgrade();
+                    notice = notice.action(move |_, _, cx| {
+                        let (view, url) = (view.clone(), url.clone());
+                        let open = cx.listener(move |notice, _: &ClickEvent, window, cx| {
+                            let pick = Pick::Panel(PanelRequest::Page(url.clone()));
+                            let _ = view.update(cx, |this, cx| {
+                                // Another session may be on screen by now,
+                                // whose browser this would take.
+                                let here = cx.entity().downgrade();
+                                cx.emit(SessionEvent::Show(here));
+                                this.pick(pick, window, cx);
+                            });
+                            notice.dismiss(window, cx);
+                        });
+                        Button::new("open-elsewhere")
+                            .outline()
+                            .label("Open in Browser panel")
+                            .on_click(open)
+                    });
+                }
+                window.push_notification(notice, cx);
+            }
         }
     }
 

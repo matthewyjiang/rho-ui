@@ -1,6 +1,7 @@
 //! The daemon owns the grant. Only the creating dialog ever holds its URL.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::{SelectableText, TestSupportExt as _};
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
@@ -30,6 +31,22 @@ mod pack;
 
 pub(crate) struct GuestOrigins(pub(crate) StateDb);
 impl Global for GuestOrigins {}
+
+/// Makes a headless test's app a page: only GPUI's other test context can
+/// set the platform.
+#[cfg(test)]
+pub(crate) struct AsPage;
+#[cfg(test)]
+impl Global for AsPage {}
+
+/// [`crate::keys::in_page`], or a test's page.
+fn in_page(cx: &App) -> bool {
+    #[cfg(test)]
+    if cx.has_global::<AsPage>() {
+        return true;
+    }
+    crate::keys::in_page(cx)
+}
 
 struct Host {
     machine: String,
@@ -69,6 +86,8 @@ enum Panel {
 
 enum LinkCopy {
     Available(String),
+    /// In a page, once asked to copy: the link as text ([`Form::copy_in_page`]).
+    Shown(String),
     Copied,
     Unavailable,
 }
@@ -117,7 +136,7 @@ impl Request {
                 match status.active {
                     Some(grant) if grant.id == id => Ok(Reply::Copy(grant)),
                     _ => Err(DaemonError::Refused(
-                        "That link ended or was replaced. Nothing was copied.".into(),
+                        "That link ended or was replaced. It won’t work.".into(),
                     )
                     .into()),
                 }
@@ -231,13 +250,17 @@ impl Form {
         if matches!(self.panel, Panel::Invalidated) {
             return;
         }
-        self.panel = match (&action, &mut self.panel) {
+        // The grant whose link a page has copied, and shows on while this
+        // checks it.
+        let mut shown = None;
+        match (&action, &mut self.panel) {
+            (Request::Copy(id), Panel::Active(_, LinkCopy::Shown(_))) => shown = Some(id.clone()),
             (Request::Copy(_), Panel::Active(_, LinkCopy::Available(url))) => {
-                Panel::Copying(std::mem::take(url))
+                self.panel = Panel::Copying(std::mem::take(url));
             }
             (Request::Copy(_), _) => return,
-            _ => Panel::Pending,
-        };
+            _ => self.panel = Panel::Pending,
+        }
         self.access = Access::View;
         cx.notify();
         let daemon = self.daemon.clone();
@@ -257,6 +280,14 @@ impl Form {
                     this.panel = Panel::Invalidated;
                     cx.notify();
                     return;
+                }
+                if let Some(id) = shown {
+                    // Only a failure changes what a page shows, unless it
+                    // has gone on to something else.
+                    let still = matches!(&this.panel, Panel::Active(grant, _) if grant.id == id);
+                    if result.is_ok() || !still {
+                        return;
+                    }
                 }
                 this.panel = match result {
                     Ok(Reply::Created(created)) => {
@@ -292,6 +323,21 @@ impl Form {
         }
         let origin = self.origin.read(cx).value().trim().to_owned();
         self.request(Request::Create(origin, self.access), cx);
+    }
+
+    /// Copies the link in a page, before the grant is checked: a browser
+    /// allows it only within a few seconds of the click, or during it. It
+    /// doesn't say when it refused, so the link stays until the dialog closes.
+    fn copy_in_page(&mut self, cx: &mut Context<'_, Self>) {
+        let Panel::Active(_, copy) = &mut self.panel else {
+            return;
+        };
+        let (LinkCopy::Available(url) | LinkCopy::Shown(url)) = copy else {
+            return;
+        };
+        let url = std::mem::take(url);
+        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+        *copy = LinkCopy::Shown(url);
     }
 
     fn setup(&self, cx: &Context<'_, Self>) -> AnyElement {
@@ -370,28 +416,44 @@ impl Form {
                 }
             }));
         let mut actions = h_flex().justify_between().child(revoke);
-        let note = match copy {
-            LinkCopy::Available(_) => {
-                actions = actions.child(
-                    Button::new("share-copy")
-                        .primary()
-                        .icon(IconName::Copy)
-                        .accessibility_label("Copy link")
-                        .tooltip("Copy link")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.connected(cx) {
-                                return;
-                            }
-                            if let Panel::Active(grant, _) = &this.panel {
-                                this.request(Request::Copy(grant.id.clone()), cx);
-                            }
-                        })),
-                );
-                "Copy once before closing. Sharing continues after you quit."
-            }
-            LinkCopy::Copied => "Copied. Sharing continues after you quit.",
-            LinkCopy::Unavailable => "Need a new link? Revoke this one first.",
+        let (note, link) = match copy {
+            LinkCopy::Available(_) => (
+                "Copy once before closing. Sharing continues after you quit.",
+                None,
+            ),
+            LinkCopy::Shown(url) => (
+                "Didn’t copy? Select the link before closing. Sharing continues after you quit.",
+                Some(
+                    div()
+                        .id("share-link")
+                        .test_support()
+                        .aria_label("Guest link")
+                        .child(SelectableText::new("share-link-text", url.clone())),
+                ),
+            ),
+            LinkCopy::Copied => ("Copied. Sharing continues after you quit.", None),
+            LinkCopy::Unavailable => ("Need a new link? Revoke this one first.", None),
         };
+        if matches!(copy, LinkCopy::Available(_) | LinkCopy::Shown(_)) {
+            actions = actions.child(
+                Button::new("share-copy")
+                    .primary()
+                    .icon(IconName::Copy)
+                    .accessibility_label("Copy link")
+                    .tooltip("Copy link")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.connected(cx) {
+                            return;
+                        }
+                        if in_page(cx) {
+                            this.copy_in_page(cx);
+                        }
+                        if let Panel::Active(grant, _) = &this.panel {
+                            this.request(Request::Copy(grant.id.clone()), cx);
+                        }
+                    })),
+            );
+        }
         v_flex()
             .gap(space::GROUP)
             .child(
@@ -401,6 +463,7 @@ impl Form {
                     .child(grant.origin.clone())
                     .child(format!("{access} · {expiry}")),
             )
+            .children(link)
             .child(div().text_color(cx.theme().muted_foreground).child(note))
             .child(actions)
             .into_any_element()

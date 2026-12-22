@@ -15,16 +15,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 
 use rho_ui_core::HostFile;
 
-use super::{message, RightPanel};
+use super::{links::TabLinks, message};
 use crate::{
     folders::{self, ReadError},
-    machines::{Place, SessionKey},
-    pull_requests::PullRequests,
+    link_menu,
+    machines::Place,
     web_link,
     workspaces::Workspaces,
 };
@@ -58,44 +58,20 @@ enum Shown {
     Failed(SharedString),
 }
 
-/// Where the brief's links open: a pull request of the lead's in its
-/// panel, as one in its transcript does, and any other web page in the
-/// browser.
-#[derive(Clone)]
-pub(super) struct BriefLinks {
-    panel: WeakEntity<RightPanel>,
-    prs: Entity<PullRequests>,
-    /// The lead.
-    session: SessionKey,
-}
-
-impl BriefLinks {
-    pub(super) fn new(
-        panel: WeakEntity<RightPanel>,
-        prs: Entity<PullRequests>,
-        session: SessionKey,
-    ) -> Self {
-        Self {
-            panel,
-            prs,
-            session,
-        }
-    }
-
-    /// Opens `url`. A click with a modifier held always goes to the
-    /// browser.
-    fn open(&self, url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
-        let to_panel = web_link::opens(event) && !event.modifiers().modified();
-        let pr = to_panel
-            .then(|| self.prs.read(cx).at_url(&self.session, url))
-            .flatten();
-        let Some(id) = pr else {
-            web_link::open(url, event, window, cx);
-            return;
-        };
-        let _ = self.panel.update(cx, |panel, cx| {
-            panel.show_pull_request(&id, window, cx);
-        });
+/// Opens `url`, a link of the brief, as one in the lead's messages does;
+/// a click with a modifier held takes a pull request to the browser.
+fn open_link(
+    links: &TabLinks,
+    url: &SharedString,
+    event: &ClickEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let modified = event.modifiers().modified() && web_link::opens(event);
+    if modified && !link_menu::is_loopback(url) {
+        web_link::open(url, event, window, cx);
+    } else {
+        links.open(url, event, window, cx);
     }
 }
 
@@ -104,7 +80,7 @@ pub(super) struct BriefSurface {
     workspaces: Entity<Workspaces>,
     /// The lead's folder, which holds its brief.
     place: Place,
-    links: BriefLinks,
+    links: TabLinks,
     shown: Shown,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
@@ -114,7 +90,7 @@ impl BriefSurface {
     pub(super) fn new(
         workspaces: Entity<Workspaces>,
         place: Place,
-        links: BriefLinks,
+        links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let mut this = Self {
@@ -197,7 +173,7 @@ impl BriefSurface {
 /// last read `failed`, why.
 fn render_text(
     view: &Entity<TextViewState>,
-    links: &BriefLinks,
+    links: &TabLinks,
     failed: Option<&SharedString>,
 ) -> AnyElement {
     let links = links.clone();
@@ -225,7 +201,7 @@ fn render_text(
                         div().text_sm().child(
                             TextView::new(view)
                                 .on_link_click(move |url, event, window, cx| {
-                                    links.open(url, event, window, cx);
+                                    open_link(&links, url, event, window, cx);
                                 })
                                 .selectable(true),
                         ),
