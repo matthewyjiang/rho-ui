@@ -1605,6 +1605,7 @@ impl RhoApp {
             SidebarEvent::NewLead => self.new_lead(window, cx),
             SidebarEvent::OpenDraft(id) => self.open_draft(*id, window, cx),
             SidebarEvent::DiscardDraft(id) => self.discard_draft(*id, window, cx),
+            SidebarEvent::OpenClone(picker) => self.open_clone(*picker, window, cx),
             SidebarEvent::Delete { id } => self.delete_session(id.clone(), window, cx),
             SidebarEvent::Rename { id, title } => {
                 self.rename_session(id.clone(), title.clone(), window, cx);
@@ -2461,6 +2462,45 @@ impl RhoApp {
         }
     }
 
+    /// Opens the project window on the clone that `picker` started, over
+    /// the draft it is in. With that draft gone or on another machine by
+    /// now, over the one on screen, or else a new one, on the clone's
+    /// machine: the clone only joins its list.
+    fn open_clone(&mut self, picker: EntityId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(clone) = self.projects.read(cx).clone_of(picker).cloned() else {
+            return;
+        };
+        let started = self
+            .drafts
+            .iter()
+            .filter(|open| open.standing != Standing::Discarded)
+            .find(|open| open.view.read(cx).picker().entity_id() == picker)
+            .map(|open| open.view.clone());
+        let on_screen = match &self.pane {
+            Pane::Draft(view) => Some(view.clone()),
+            _ => None,
+        };
+        let there = [started, on_screen]
+            .into_iter()
+            .flatten()
+            .find(|view| view.read(cx).cwd().machine == clone.machine);
+        if let Some(view) = there {
+            self.show(Pane::Draft(view), window, cx);
+        } else {
+            let start = Some(self.new_session_start(cx))
+                .filter(|start| *start.machine() == clone.machine)
+                .unwrap_or(Pick::NoProject(clone.machine));
+            self.make_draft(Kind::Session, None, start, window, cx);
+        }
+        self.choose_draft_project(window, cx);
+        if let Pane::Draft(view) = &self.pane {
+            let picker = view.read(cx).picker().clone();
+            picker.update(cx, |picker, cx| {
+                picker.show_clone(&clone.source, window, cx);
+            });
+        }
+    }
+
     /// The user left `draft`. With a message, it stays, listed in the
     /// sidebar as the one left last; without, it goes, and with it its
     /// session.
@@ -3060,6 +3100,7 @@ impl RhoApp {
     /// saved list again: it holds the new title, or on failure the old one,
     /// which the sidebar showed before the rename. While the machine isn't
     /// connected the user is told, and the sidebar keeps the old title.
+    /// Either failure opens the row's box again with `title`.
     fn rename_session(
         &mut self,
         id: SessionKey,
@@ -3069,6 +3110,9 @@ impl RhoApp {
     ) {
         let Some(daemon) = self.daemon(&id.machine).cloned() else {
             self.not_connected(&id.machine, "Couldn't rename the session", window, cx);
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.rename_failed(&id, title, window, cx);
+            });
             return;
         };
         self.drop_sessions_read(&id.machine);
@@ -3077,6 +3121,15 @@ impl RhoApp {
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
                     failure::tell("Couldn't rename the session", error.to_string(), window, cx);
+                    // An open session's own title comes back over the new
+                    // one, which the saved list alone wouldn't replace.
+                    let live = this.opened(&id).map(|open| open.view.read(cx).live());
+                    this.sidebar.update(cx, |sidebar, cx| {
+                        if let Some(live) = live.filter(|_| sidebar.list().is_live(&id)) {
+                            sidebar.set_live(live, cx);
+                        }
+                        sidebar.rename_failed(&id, title, window, cx);
+                    });
                 }
                 this.refresh_sessions(&id.machine, cx);
             });

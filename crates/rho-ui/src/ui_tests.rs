@@ -30,7 +30,7 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
+        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists, Pose,
         ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
         FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
         QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS, SUBAGENT_AGENT,
@@ -2742,6 +2742,83 @@ fn the_row_menu_renames_pins_and_copies_a_session() {
     assert_eq!(copied.as_deref(), Some("s1"));
 }
 
+/// A title that fails to save, as the daemon refuses it or isn't connected,
+/// opens its row's box again with that title, and leaves the keyboard where
+/// the user types by then. A click in the box and Enter save it.
+#[test]
+fn a_rename_that_fails_opens_again_with_its_title() {
+    const BOX: &str = "session-local-old-rename";
+    let mut ui = Harness::start("rename-failed", Script::default());
+    ui.wait_until("saved sessions in the sidebar", |window, _, _| {
+        is_visible(window, "session-local-s1") && is_visible(window, "session-local-old")
+    });
+    // Opened and left, so its row follows the daemon's jobs again.
+    ui.click("session-local-old");
+    ui.wait_for_session("the session to rename", |session| {
+        session.id().as_str() == "old"
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("the open session", |session| {
+        session.title() == Some("first")
+    });
+    let rename = |ui: &mut Harness, title: &str| {
+        ui.act(|window, cx| window.right_click("session-local-old", cx));
+        click_label(ui, "Rename…");
+        ui.act(|window, cx| {
+            window.input(title, cx);
+            window.press("enter", cx);
+        });
+    };
+    let before = ui.fake().title("old");
+    // Rho takes no control characters in a title.
+    rename(&mut ui, "Parser\u{7}");
+    ui.type_in("hel");
+    ui.wait_until("the box again", |window, _, _| is_visible(window, BOX));
+    ui.act(|window, cx| window.input("lo", cx));
+    assert_eq!(ui.composer_text(), "hello", "the keyboard stays");
+    // Past the notice's motion.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "again");
+    assert_eq!(ui.fake().title("old"), before);
+    ui.fake().pose("old", Pose::Working);
+    ui.wait_until("its work on its row", |window, _, _| {
+        is_visible(window, "session-local-old-busy")
+    });
+
+    ui.click(BOX);
+    ui.act(|window, cx| {
+        window.press("end", cx);
+        window.press("backspace", cx);
+        window.input(" work", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_for_daemon("the title saved", |fake| {
+        fake.title("old").as_deref() == Some("Parser work")
+    });
+    ui.wait_until("the box gone", |window, _, _| !is_visible(window, BOX));
+
+    ui.fake().crash();
+    ui.wait_until("the crash", |window, _, _| {
+        is_visible(window, "retry-local")
+    });
+    rename(&mut ui, "Lexer work");
+    ui.wait_until("the box again", |window, _, _| is_visible(window, BOX));
+    let hellos = ui.fake().hellos();
+    ui.click("retry-local");
+    ui.wait_for_daemon("back", |fake| fake.hellos() > hellos);
+    // Listed at work again, the row has gone below the one at rest.
+    ui.wait_until("its work again", |window, _, _| {
+        is_visible(window, "session-local-old-busy")
+    });
+    // The row's menu, as the keyboard opens too, goes on with that title.
+    ui.act(|window, cx| window.right_click("session-local-old", cx));
+    click_label(&mut ui, "Rename…");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the other title saved", |fake| {
+        fake.title("old").as_deref() == Some("Lexer work")
+    });
+}
+
 /// Snoozing a session that started others saves the mark of each in the
 /// daemon, so another rho-ui shows the whole family snoozed. Pinning the
 /// snoozed starter brings the family back, as Restore does.
@@ -3224,7 +3301,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
     );
     let (second, _) = leave_a_draft(&mut ui, "rename the crate");
     ui.act(|window, cx| window.hover(second.clone(), cx));
-    ui.shot("listed");
+    shots(&mut ui, "listed");
 
     ui.click("discard-draft");
     ui.wait_until("the second draft gone", |window, _, _| {
@@ -5904,6 +5981,11 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
     ui.wait_for_label("session-local-tui-1-done", "Done");
     assert!(ended_unseen(&ui), "the daemon holds it Done");
     ui.shot("done");
+    // Collapsed, the sidebar still shows it.
+    ui.toggle_pane("toggle-sidebar");
+    ui.wait_for_label("rail-done", "1 session done");
+    shots(&mut ui, "done-rail");
+    ui.toggle_pane("rail-done");
 
     // Opening it tells the daemon it was seen.
     ui.click("session-local-tui-1");

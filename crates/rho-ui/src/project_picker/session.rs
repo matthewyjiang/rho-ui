@@ -145,6 +145,19 @@ impl ProjectPicker {
         });
     }
 
+    /// Shows `source`, which is being cloned, in the project window, if it
+    /// is open. One whose URL is no search shows on its project's row.
+    pub(crate) fn show_clone(
+        &mut self,
+        source: &Source,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.window_open && Source::typed(&source.url).is_some() {
+            self.search(&source.url, window, cx);
+        }
+    }
+
     /// Forgets the project window the user closed without picking, and the
     /// projects checked in it, so a clone landing later doesn't start in
     /// them.
@@ -640,7 +653,7 @@ impl ProjectList {
         // until the clone lands.
         let cloning = workspace
             .origin()
-            .filter(|origin| self.clones(origin))
+            .filter(|origin| self.clones(origin, cx))
             .map(|_| Self::cloning_tag(cx));
         let unread = self.unread_mark(workspace, &element_id(&root), cx);
         let projects = self.projects.clone();
