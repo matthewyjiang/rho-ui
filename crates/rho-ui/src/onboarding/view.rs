@@ -19,9 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, svg, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, svg, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use std::rc::Rc;
 
@@ -325,10 +325,7 @@ impl Ui {
                 (
                     Vec::new(),
                     Some(notice),
-                    Some(self.read_again(|onboarding, machine, cx| {
-                        let auths = &onboarding.auths;
-                        auths.update(cx, |auths, cx| auths.read_providers(machine, cx));
-                    })),
+                    Some(self.read_providers_again(cx)),
                 )
             }
         };
@@ -396,17 +393,12 @@ impl Ui {
         .into_any_element()
     }
 
-    /// Try again, which has `read` ask for a list that failed.
-    fn read_again(
-        &self,
-        read: impl Fn(&Onboarding, &MachineId, &mut Context<'_, Onboarding>) + 'static,
-    ) -> Button {
-        let (onboarding, machine) = (self.onboarding.clone(), self.machine.clone());
-        Button::new("onboarding-retry")
-            .label("Try again")
-            .on_click(move |_, _, cx| {
-                onboarding.update(cx, |onboarding, cx| read(onboarding, &machine, cx));
-            })
+    /// Reads the providers again, after a list that failed.
+    fn read_providers_again(&self, cx: &App) -> Button {
+        let (auths, machine) = (self.onboarding.read(cx).auths.clone(), self.machine.clone());
+        try_again().on_click(move |_, _, cx| {
+            auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
+        })
     }
 
     /// The row of an agent found on the machine, which can't be picked
@@ -592,7 +584,7 @@ impl Ui {
             Listing::Ready(models) => models,
             Listing::Reading => return unlisted(title, pending(None, cx), None),
             Listing::Failed(why) => {
-                let retry = self.read_again(Onboarding::read_models);
+                let retry = try_again().on_click(self.on(Event::Continue));
                 return unlisted(title, pending(Some(why), cx), Some(retry));
             }
         };
@@ -672,6 +664,11 @@ impl Ui {
             .child(self.primary("Done", cx))
             .into_any_element()
     }
+}
+
+/// Asks again for a list that failed.
+fn try_again() -> Button {
+    Button::new("onboarding-retry").label("Try again")
 }
 
 /// A step with nothing to list: the [`pending`] `notice` why, and `retry`

@@ -50,7 +50,8 @@ struct MachineSettings {
     /// Whether they show changes that didn't save, until they are read
     /// again: their revision is old too, so writes wait.
     stale: bool,
-    /// Who waits for the first read to end, landed or not.
+    /// Who waits for the read shown as [`Loaded::Reading`] to end, landed
+    /// or not.
     readers: Vec<oneshot::Sender<()>>,
     read_task: Task<()>,
     write_task: Task<()>,

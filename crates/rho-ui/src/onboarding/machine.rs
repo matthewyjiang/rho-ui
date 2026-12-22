@@ -59,13 +59,7 @@ pub(crate) struct Facts {
     pub(crate) model: Model,
     /// The auth profiles with credentials, by ID.
     pub(crate) signed_in: BTreeSet<String>,
-    /// The models the daemon lists, in its order: each provider's default
-    /// first among its own. They are read with the model, and kept current
-    /// as sign-ins change them.
-    pub(crate) models: Vec<ModelRef>,
-    /// Whether the daemon couldn't list them. It says nothing more of them
-    /// until it is asked again ([`Effect::ReadModels`]).
-    pub(crate) models_failed: bool,
+    pub(crate) models: Models,
     /// The agents found on the machine, in the daemon's order; `None` while
     /// they are being read.
     pub(crate) agents: Option<Vec<Agent>>,
@@ -80,7 +74,27 @@ pub(crate) struct Facts {
     pub(crate) reopened: bool,
 }
 
+/// The models the daemon lists, which are read with the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Models {
+    Reading,
+    /// In its order: each provider's default first among its own. Kept
+    /// current as sign-ins change them.
+    Listed(Vec<ModelRef>),
+    /// It couldn't list them, and says nothing more of them until it is
+    /// asked again ([`Effect::ReadModels`]).
+    Failed,
+}
+
 impl Facts {
+    /// The models listed so far.
+    fn models(&self) -> &[ModelRef] {
+        match &self.models {
+            Models::Listed(models) => models,
+            Models::Reading | Models::Failed => &[],
+        }
+    }
+
     /// Whether what says where to go past the install has been read.
     fn is_read(&self) -> bool {
         self.model != Model::Unread && self.agents.is_some()
@@ -373,7 +387,10 @@ pub(crate) enum Scope {
     /// Every model the daemon lists, when no provider was picked here.
     All,
     /// The models `method` of `provider` reaches, just signed in to.
-    SignedIn { provider: Provider, method: Method },
+    SignedIn {
+        provider: Box<Provider>,
+        method: Method,
+    },
 }
 
 impl Scope {
@@ -404,7 +421,8 @@ pub(crate) enum Save {
 /// What happened: the user's moves, and the answers to the [`Effect`]s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
-    /// The step's primary action: Get started, Install, Continue, Done.
+    /// The step's primary action: Get started, Install, Continue, Try
+    /// again, Done.
     Continue,
     Back,
     ToggleMore,
@@ -580,7 +598,7 @@ fn to_install(facts: &Facts) -> Option<Step> {
 fn past_install(facts: &Facts) -> Option<Step> {
     if facts.model == Model::Chosen {
         None
-    } else if facts.models.is_empty() || !facts.agents().is_empty() {
+    } else if facts.models().is_empty() || !facts.agents().is_empty() {
         Some(Step::providers(facts.first_agent()))
     } else {
         Some(model_step(Scope::All, facts))
@@ -590,7 +608,7 @@ fn past_install(facts: &Facts) -> Option<Step> {
 /// The model step listing `scope`, with its first model picked.
 fn model_step(scope: Scope, facts: &Facts) -> Step {
     Step::Model {
-        picked: scope.first_in(&facts.models),
+        picked: scope.first_in(facts.models()),
         scope,
         save: Save::Idle,
     }
@@ -599,6 +617,7 @@ fn model_step(scope: Scope, facts: &Facts) -> Step {
 /// The model step for the models `method` of `provider` reaches, once
 /// signed in.
 fn signed_in(provider: Provider, method: Method, facts: &Facts) -> Step {
+    let provider = Box::new(provider);
     model_step(Scope::SignedIn { provider, method }, facts)
 }
 
@@ -631,15 +650,15 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Op
         debug_assert_eq!(effect, None, "a move out of a login asks nothing else");
         return (after, Some(Effect::CancelLogin));
     }
-    if facts.models_failed && !was_model && matches!(after, Some(Step::Model { .. })) {
+    if facts.models == Models::Failed && !was_model && matches!(after, Some(Step::Model { .. })) {
         debug_assert_eq!(effect, None, "a move to the models asks nothing else");
         return (after, Some(Effect::ReadModels));
     }
     (after, effect)
 }
 
-/// [`next`], before stopping a login it leaves. An event that means nothing
-/// at `step` leaves it.
+/// [`next`], before what it adds to a move: stopping a login, or reading
+/// the models again. An event that means nothing at `step` leaves it.
 #[expect(
     clippy::too_many_lines,
     reason = "one match over every step and event is the point"
@@ -767,6 +786,10 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             picked: Some(model),
             save: Save::Idle,
         }),
+        // Try again.
+        (step @ Step::Model { .. }, Event::Continue) if facts.models == Models::Failed => {
+            (Some(step), Some(Effect::ReadModels))
+        }
         (
             Step::Model {
                 scope,
@@ -808,8 +831,8 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             Event::FactsChanged,
         ) => to(Step::Model {
             picked: picked
-                .filter(|model| facts.models.contains(model))
-                .or_else(|| scope.first_in(&facts.models)),
+                .filter(|model| facts.models().contains(model))
+                .or_else(|| scope.first_in(facts.models())),
             scope,
             save,
         }),
@@ -821,7 +844,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 ..
             },
             Event::Back,
-        ) => to(sign_in(provider, method, Entry::Again)),
+        ) => to(sign_in(*provider, method, Entry::Again)),
         // Signed in already, so back to the providers, none picked.
         (
             Step::Model {

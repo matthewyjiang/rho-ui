@@ -1847,13 +1847,6 @@ impl FakeDaemon {
         self.service.lock().hooks_files.project(workspace)
     }
 
-    /// Fails the next `count` `rho/model/list` requests. As with rho's
-    /// daemon, a client whose request failed hears of no change to the
-    /// models until it asks again.
-    pub fn fail_model_lists(&self, count: usize) {
-        self.service.lock().failed_model_lists = count;
-    }
-
     /// Lists `models`, each a `(model, label)` of provider `fake`, as the
     /// models a model setting may take, as a sign-in to another provider
     /// changes them: every client that read them hears of it.
@@ -4168,8 +4161,6 @@ struct State {
     newer: bool,
     /// How many `rho/provider/list` requests have yet to fail.
     failed_provider_lists: usize,
-    /// How many `rho/model/list` requests have yet to fail.
-    failed_model_lists: usize,
     /// How many saved-session lists have yet to fail.
     failed_session_lists: usize,
     /// How many `rho/session/background/list` requests have yet to fail.
@@ -4421,7 +4412,6 @@ impl State {
             extra_jobs: Vec::new(),
             config: FakeConfig::new(script.conversation_model),
             failed_provider_lists: script.failed_provider_lists,
-            failed_model_lists: 0,
             failed_session_lists: script.failed_session_lists,
             failed_job_reads: script.failed_job_reads,
             config_files: FakeConfigFiles::default(),
