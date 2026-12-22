@@ -169,7 +169,7 @@ fn a_tap_closes_a_failure_that_fits_a_narrow_window() {
 }
 
 /// Whether the element is drawn within the dialog's width.
-fn is_in_settings(window: &Window, id: &'static str) -> bool {
+pub(super) fn is_in_settings(window: &Window, id: &'static str) -> bool {
     let dialog = window.find("settings-view").bounds();
     let shown = window.find(id).bounds();
     is_visible(window, id) && shown.left() >= dialog.left() && shown.right() <= dialog.right()

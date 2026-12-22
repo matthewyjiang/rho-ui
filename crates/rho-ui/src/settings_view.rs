@@ -4,7 +4,7 @@
 //! applies at once and is saved. rho-ui's own settings come first, kept in
 //! its settings file: Appearance, whose themes are in [`appearance`] and
 //! [`theme_picker`], Notifications, the Machines page in [`machines`],
-//! which also syncs settings between machines, and the forge CLIs on each
+//! which also syncs settings between machines, and the forges of each
 //! machine in [`source_control`].
 //! Then come rho's own: each machine's sign-ins to providers, in
 //! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
@@ -202,7 +202,7 @@ pub(crate) struct AppState {
     pub(crate) sidebar: Entity<SidebarView>,
     /// Each machine's home folder, which paths show as `~`.
     pub(crate) workspaces: Entity<Workspaces>,
-    /// The forge CLIs on each machine.
+    /// Each machine's forges.
     pub(crate) forges: Entity<Forges>,
     /// Each machine's rho, for About: installing and updating.
     pub(crate) installs: Entity<Installs>,
@@ -361,7 +361,7 @@ impl SettingsView {
                 workspaces.clone(),
                 cx,
             ),
-            source_control: SourceControlFields::new(&machines, workspaces, forges, cx),
+            source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
             providers: ProvidersFields::new(&machines, auths, &panel, cx),
             worktrees: WorktreesFields::new(&machines, worktrees, sidebar, cx),
@@ -402,7 +402,7 @@ impl SettingsView {
         self.providers
             .auths
             .update(cx, |auths, cx| auths.refresh(machine, cx));
-        self.source_control.check(machine, cx);
+        self.source_control.read(machine, cx);
         self.worktrees.check(machine, cx);
         self.configured.read(machine, cx);
     }
@@ -1092,7 +1092,7 @@ impl Render for SettingsView {
         let appearance = front.page(self.appearance_page(front, cx));
         let notifications = front.page(notifications_page(front, cx));
         let machines = front.page(Self::machines_page(front, cx));
-        let source_control = self.source_control_page(window, cx);
+        let source_control = self.source_control_page(cx);
         let providers = self.providers_page(window, cx);
         let worktrees = self.worktrees_page(cx);
         let rho = self.rho_page(window, cx);

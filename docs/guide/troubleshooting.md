@@ -20,7 +20,7 @@ macOS shows them only for the installed `Rho.app`, not a binary run from a termi
 
 ## Signing in to `gh` again doesn't help
 
-A token in `GH_TOKEN` or a similar variable wins over `gh`'s sign-in. Change the variable. See [GitHub and gh](./github).
+A token in `GH_TOKEN` or a similar variable wins over `gh`'s sign-in. Change the variable. See [Source control](./source-control).
 
 ## A remote machine can't store keys
 

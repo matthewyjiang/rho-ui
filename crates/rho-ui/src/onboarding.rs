@@ -37,11 +37,12 @@ use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
 use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, Model, RhoSettings};
+use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
     Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Models,
-    Place, Provider, Rho, Scope,
+    Place, Presence, Provider, Rho, Scope,
 };
 
 /// What the setup opened from a failed draft must suit.
@@ -84,7 +85,10 @@ struct Found {
     machine: MachineId,
     /// `None` while they are being read.
     agents: Option<Vec<Agent>>,
-    _read: Task<()>,
+    /// The failed draft whose user waits for them, to open the onboarding
+    /// again.
+    reopen: Option<Stuck>,
+    read: Task<()>,
 }
 
 impl EventEmitter<OnboardingEvent> for Onboarding {}
@@ -95,10 +99,12 @@ pub(crate) struct Onboarding {
     rho_settings: Entity<RhoSettings>,
     auths: Entity<Auths>,
     installs: Entity<Installs>,
+    /// The installs of the agents' programs, shared with the model pickers.
+    agent_installs: Entity<RuntimeInstalls>,
     machines: Entity<Machines>,
     found: Vec<Found>,
     journeys: Vec<Under>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 /// One provider the provider step lists.
@@ -125,7 +131,9 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let agent_installs = RuntimeInstalls::shared(cx);
         let subscriptions = [
+            cx.subscribe_in(&agent_installs, window, Self::on_agent_install),
             cx.observe_in(&rho_settings, window, |this, _, window, cx| {
                 this.sync(window, cx);
             }),
@@ -142,6 +150,7 @@ impl Onboarding {
             rho_settings,
             auths,
             installs,
+            agent_installs,
             machines,
             found: Vec::new(),
             journeys: Vec::new(),
@@ -193,25 +202,67 @@ impl Onboarding {
             let listed = daemon.list_runtimes().await;
             let runtimes = listed.ok().flatten().unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
-                previews::note(&runtimes, cx);
-                if let Some(found) = this.found.iter_mut().find(|found| found.machine == id) {
-                    found.agents = Some(runtimes.iter().filter_map(agent).collect());
-                }
-                if reopen.is_some() && this.under(&id).is_none() {
-                    if let Some(journey) = machine::reopen(&this.facts_for(&id, reopen, cx)) {
-                        this.begin(id, journey, reopen, window, cx);
-                    }
-                }
-                this.sync(window, cx);
-                cx.notify();
+                this.runtimes_listed(&id, &runtimes, window, cx);
             });
         });
         self.found.retain(|found| found.machine != *machine);
         self.found.push(Found {
             machine: machine.clone(),
             agents: None,
-            _read: read,
+            reopen,
+            read,
         });
+    }
+
+    /// Takes `runtimes` as `machine`'s daemon lists them now, in place of
+    /// what an earlier read found or has yet to: see [`Self::find_agents`].
+    fn runtimes_listed(
+        &mut self,
+        machine: &MachineId,
+        runtimes: &[RuntimeInfo],
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        previews::note(runtimes, cx);
+        let Some(found) = self.found.iter_mut().find(|f| f.machine == *machine) else {
+            return;
+        };
+        found.agents = Some(agents_in(runtimes, found.agents.as_deref()));
+        found.read = Task::ready(());
+        let reopen = found.reopen.take();
+        if reopen.is_some() && self.under(machine).is_none() {
+            if let Some(journey) = machine::reopen(&self.facts_for(machine, reopen, cx)) {
+                self.begin(machine.clone(), journey, reopen, window, cx);
+            }
+        }
+        self.sync(window, cx);
+        cx.notify();
+    }
+
+    /// An agent's install started or ended, here or in a model picker: once
+    /// one worked, takes the runtimes as listed after it.
+    fn on_agent_install(
+        &mut self,
+        _: &Entity<RuntimeInstalls>,
+        event: &InstallChanged,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(Fetched::Listed(runtimes, _)) = &event.listed {
+            let settings = self.rho_settings.read(cx);
+            let on = |machine: &MachineId| {
+                settings
+                    .daemon(machine)
+                    .is_some_and(|daemon| event.on.is_of(&daemon))
+            };
+            let machine = (self.found.iter().map(|found| &found.machine)).find(|m| on(m));
+            if let Some(machine) = machine.cloned() {
+                self.runtimes_listed(&machine, runtimes, window, cx);
+            }
+            return;
+        }
+        self.sync(window, cx);
+        cx.notify();
     }
 
     /// `machine`'s journey, while it needs one.
@@ -328,7 +379,8 @@ impl Onboarding {
                 .found
                 .iter()
                 .find(|found| found.machine == *machine)
-                .and_then(|found| found.agents.clone()),
+                .and_then(|found| found.agents.clone())
+                .map(|agents| self.with_attempts(agents, machine, cx)),
         };
         let models = match self.listed(machine, cx) {
             Listing::Ready(models) => {
@@ -361,6 +413,21 @@ impl Onboarding {
             remembered: SetupAgents::of(machine, cx).is_some(),
             reopened: reopened.is_some(),
         }
+    }
+
+    /// `agents` of `machine`, those missing with how installing each goes.
+    fn with_attempts(&self, mut agents: Vec<Agent>, machine: &MachineId, cx: &App) -> Vec<Agent> {
+        let Some(daemon) = self.rho_settings.read(cx).daemon(machine) else {
+            return agents;
+        };
+        for (runtime, under_way) in self.agent_installs.read(cx).attempts(&daemon) {
+            for agent in agents.iter_mut().filter(|agent| agent.runtime == runtime) {
+                if let Presence::Missing { attempt, .. } = &mut agent.presence {
+                    *attempt = Some(under_way.clone());
+                }
+            }
+        }
+        agents
     }
 
     /// The providers `machine`'s provider step lists, as rho offers them:
@@ -634,6 +701,12 @@ impl Onboarding {
                     .update(cx, |settings, cx| settings.read_again(machine, cx));
             }
             Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
+            Effect::InstallAgent(agent) => {
+                if let Some(daemon) = self.rho_settings.read(cx).daemon(machine) {
+                    self.agent_installs
+                        .update(cx, |installs, cx| installs.start(agent, daemon, cx));
+                }
+            }
             Effect::UseAgent(agent) => {
                 SetupAgents::set(machine, Some(agent), cx);
                 cx.emit(OnboardingEvent::AgentChosen(machine.clone()));
@@ -756,14 +829,38 @@ impl Onboarding {
     }
 }
 
-/// The agent `info` lists, if it can run on its machine.
-fn agent(info: &RuntimeInfo) -> Option<Agent> {
-    if info.unavailable().is_some() {
-        return None;
-    }
-    Some(Agent {
-        runtime: info.runtime().external()?,
-        preview: info.preview(),
-        modes: info.permission_modes().map(<[_]>::to_vec),
-    })
+/// The agents `runtimes` list: those the machine has, then those it lacks
+/// that its daemon can install. One that `before` offered to install and that
+/// still can't run, as without Node.js, stays, to say why; any other the
+/// machine can't run is left out.
+fn agents_in(runtimes: &[RuntimeInfo], before: Option<&[Agent]>) -> Vec<Agent> {
+    let was_offered = |runtime| {
+        before
+            .unwrap_or_default()
+            .iter()
+            .any(|agent| agent.runtime == runtime && agent.presence != Presence::Found)
+    };
+    let mut agents: Vec<Agent> = runtimes
+        .iter()
+        .filter_map(|info| {
+            let runtime = info.runtime().external()?;
+            let presence = match (info.unavailable(), info.install()) {
+                (None, _) => Presence::Found,
+                (Some(_), Some(command)) => Presence::Missing {
+                    command: command.to_owned(),
+                    attempt: None,
+                },
+                (Some(why), None) if was_offered(runtime) => Presence::Unusable(why.to_owned()),
+                (Some(_), None) => return None,
+            };
+            Some(Agent {
+                runtime,
+                preview: info.preview(),
+                modes: info.permission_modes().map(<[_]>::to_vec),
+                presence,
+            })
+        })
+        .collect();
+    agents.sort_by_key(|agent| agent.presence != Presence::Found);
+    agents
 }

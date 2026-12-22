@@ -22,7 +22,7 @@ fn with_agents() -> Script {
 
 /// Has rho open new sessions in `mode`: Bypass is its own default, where
 /// the fake's is Auto.
-fn open_in(daemon: &FakeDaemon, mode: &str) {
+pub(super) fn open_in(daemon: &FakeDaemon, mode: &str) {
     daemon.edit_agent_setting(
         "behavior.permission_mode",
         SettingValue::Text(mode.to_owned()),
@@ -31,13 +31,13 @@ fn open_in(daemon: &FakeDaemon, mode: &str) {
 
 /// Whether a row of the provider step is the one picked.
 #[derive(Clone, Copy)]
-enum Row {
+pub(super) enum Row {
     Picked,
     Unpicked,
 }
 
 /// Waits for row `id` of the provider step, as `row` says.
-fn wait_for_row(ui: &mut Harness, id: &str, row: Row) {
+pub(super) fn wait_for_row(ui: &mut Harness, id: &str, row: Row) {
     let radio = format!("{id}-radio");
     let picked = matches!(row, Row::Picked);
     ui.wait_until("the row", |window, _, _| {
@@ -49,7 +49,7 @@ fn wait_for_row(ui: &mut Harness, id: &str, row: Row) {
 
 /// Waits for the draft on screen to follow a session on `runtime`, on
 /// `machine`.
-fn wait_for_draft(ui: &mut Harness, machine: &MachineId, runtime: Runtime) {
+pub(super) fn wait_for_draft(ui: &mut Harness, machine: &MachineId, runtime: Runtime) {
     ui.wait_until("the draft's session", |window, cx, app| {
         !is_visible(window, "onboarding")
             && app.draft().is_some_and(|draft| {
@@ -63,7 +63,7 @@ fn wait_for_draft(ui: &mut Harness, machine: &MachineId, runtime: Runtime) {
 }
 
 /// This machine and `workstation`, whose daemon is `remote`.
-fn with_workstation(remote: &FakeDaemon) -> Machines {
+pub(super) fn with_workstation(remote: &FakeDaemon) -> Machines {
     let DaemonTarget::Socket(socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };

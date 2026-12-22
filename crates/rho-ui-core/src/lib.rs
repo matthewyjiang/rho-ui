@@ -214,12 +214,12 @@ pub use rho_protocol::{
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as
 /// rho-protocol has them.
 pub use rho_protocol::{
-    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestCheck, PullRequestCheckStatus,
-    PullRequestDetail, PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod,
-    PullRequestMergeable, PullRequestPost, PullRequestRead, PullRequestReview, PullRequestRollup,
-    PullRequestState, PullRequestSummary, PullRequestTarget, PullRequestThread,
-    PullRequestThreadState, PullRequestTrouble, PullRequestVerdict, SessionPullRequestLinkResponse,
-    SessionPullRequestShowResponse, SessionPullRequests,
+    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestActionKind, PullRequestCheck,
+    PullRequestCheckStatus, PullRequestDetail, PullRequestId, PullRequestLinkOrigin,
+    PullRequestMergeMethod, PullRequestMergeable, PullRequestPost, PullRequestRead,
+    PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTarget,
+    PullRequestThread, PullRequestThreadState, PullRequestTrouble, PullRequestVerdict,
+    SessionPullRequestLinkResponse, SessionPullRequestShowResponse, SessionPullRequests,
 };
 /// A session's browser, as [`Session::browser`] keeps it, a watch's frames
 /// and cursors, as [`BrowserWatch`] hands them on, and the element a
@@ -258,11 +258,12 @@ pub use rho_protocol::{
     DeviceClientId, InvalidClientId, PendingRemoval, PendingRevoke, PendingRevokeState,
     RevokePendingOn, VouchRefusal, VouchedPairing,
 };
-/// What a machine's `gh` is, and what to do to a pull request with it, as
-/// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,
-/// as rho-protocol has them.
+/// What a machine's forges are, and what to do to a pull request through
+/// one, as [`Host::forges`] and [`Host::gh_status`] answer and
+/// [`Host::act_on_pull_request`] takes, as rho-protocol has them.
 pub use rho_protocol::{
-    ForgePullRequestAction, GhAccount, GhAuth, GhFoundBy, GhState, GhStatus, GhTokenSource,
+    ForgeKind, ForgePullRequestAction, ForgeSource, ForgeState, GhAccount, GhAuth, GhFoundBy,
+    GhState, GhStatus, GhTokenSource, ListedForge,
 };
 /// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.

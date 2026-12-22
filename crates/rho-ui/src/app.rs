@@ -597,7 +597,7 @@ pub(crate) struct RhoApp {
     onboarding: Entity<Onboarding>,
     /// rho-ui's and every Rho's updates, which the footer and About offer.
     updates: Entity<Updates>,
-    /// The forge CLIs on each machine, for Settings and pull requests.
+    /// Each machine's forges, for Settings and pull requests.
     forges: Entity<Forges>,
     /// The pull requests the right panel shows, and the sidebar and the
     /// title bar mark.
@@ -1137,7 +1137,7 @@ impl RhoApp {
         connection.awaited = None;
         let epoch = connection.epoch;
         self.reattach_all(machine, window, cx);
-        // Its CLIs may have changed while it was away; check them afresh
+        // Its forges may have changed while it was away; list them afresh
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));
@@ -4215,7 +4215,8 @@ impl RhoApp {
         if self.limits.is_some() || !cx.global::<Settings>().machines.is_empty() {
             return None;
         }
-        let onboarding = onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)?;
+        let onboarding =
+            onboarding::view::render(&self.onboarding, &MachineId::local(), None, window, cx)?;
         Some(
             div()
                 .relative()
@@ -4272,10 +4273,10 @@ impl RhoApp {
             Pane::Draft(view) => {
                 let machine = &view.read(cx).request().0.machine;
                 let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(machine));
-                onboarding::view::render(&self.onboarding, machine, chip, cx)
+                onboarding::view::render(&self.onboarding, machine, chip, window, cx)
             }
             Pane::Empty => {
-                onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)
+                onboarding::view::render(&self.onboarding, &MachineId::local(), None, window, cx)
             }
             Pane::Session(_) => None,
         };

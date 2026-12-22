@@ -1,7 +1,8 @@
 //! The onboarding's screens: one per [`Step`], large type on an empty
 //! page, a Back at the top left where the step has one, and the journey's
 //! progress dots at the bottom. A step's list scrolls in what the window
-//! leaves it, between the title and the step's buttons. They draw the
+//! leaves it, between the title and the step's buttons; in a window too
+//! short for that, the provider step scrolls whole. They draw the
 //! step and send the user's events to [`Onboarding`]; they decide nothing.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -9,8 +10,10 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     input::{Input, InputGroup, InputState},
+    popover::Popover,
     radio::Radio,
     scroll::ScrollableElement as _,
     spinner::Spinner,
@@ -28,18 +31,23 @@ use std::rc::Rc;
 use rho_ui_core::{provider_mark, Mark as Logo, ModelRef, PermissionMode, Runtime};
 
 use super::machine::{
-    Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Provider,
-    Save, Scope, SignIn, Step,
+    Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Presence,
+    Provider, Save, Scope, SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
-use crate::session_settings::runtime_id;
+use crate::session_settings::{runtime_id, Attempt};
 use crate::sign_in::{browser_elsewhere, prompt_details};
 
 /// The column every step's content sits in.
 const COLUMN: gpui_kit::Rems = gpui_kit::Rems(28.);
+
+/// The window height under which the provider step scrolls whole: its title,
+/// machine chip, buttons and dots take up to 25.5rem, with the title on two
+/// lines, and a row 4.4rem. The smallest window is 30rem tall unscaled.
+const SHORT: gpui_kit::Rems = gpui_kit::Rems(30.);
 
 /// `machine`'s onboarding, filling its parent; nothing once it has none.
 /// `chip` names a remote machine above the step.
@@ -47,6 +55,7 @@ pub(crate) fn render(
     onboarding: &Entity<Onboarding>,
     machine: &MachineId,
     chip: Option<SharedString>,
+    window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
     let state = onboarding.read(cx);
@@ -59,6 +68,8 @@ pub(crate) fn render(
     };
     let back = state.moves(machine, &Event::Back, cx);
     let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
+    let short = matches!(step, Step::Provider { .. })
+        && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
@@ -76,6 +87,22 @@ pub(crate) fn render(
         } => ui.models(scope, picked.as_ref(), save, cx),
         Step::Ready { model } => ui.ready(model, cx),
     };
+    let column = v_flex()
+        .w_full()
+        .max_w(COLUMN)
+        .min_h_0()
+        .gap(rems(1.25))
+        .when(centered, gpui_kit::Styled::items_center)
+        .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
+        .child(body);
+    let column = if short {
+        column
+            .overflow_y_scrollbar()
+            .id(SharedString::from(format!("onboarding-short-{machine}")))
+            .into_any_element()
+    } else {
+        column.into_any_element()
+    };
     let theme = cx.theme();
     Some(
         // The step takes what the dots leave it, so a list's rows scroll
@@ -92,18 +119,11 @@ pub(crate) fn render(
                     .min_h_0()
                     .items_center()
                     .when(centered, gpui_kit::Styled::justify_center)
-                    .when(!centered, |this| this.pt(rems(6.)))
+                    .when(!centered, |this| {
+                        this.pt(rems(if short { 3.5 } else { 6. }))
+                    })
                     .px(rems(2.))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(COLUMN)
-                            .min_h_0()
-                            .gap(rems(1.25))
-                            .when(centered, gpui_kit::Styled::items_center)
-                            .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
-                            .child(body),
-                    ),
+                    .child(column),
             )
             .child(
                 h_flex()
@@ -302,11 +322,19 @@ impl Ui {
     fn providers(&self, more: bool, picked: Option<&Picked>, cx: &App) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
         let facts = onboarding.facts(&self.machine, cx);
-        let agents: Vec<AnyElement> = facts
-            .agents()
-            .iter()
-            .map(|agent| self.agent_row(agent, facts.mode, picked, cx))
-            .collect();
+        let agent = match picked {
+            Some(Picked::Agent(runtime)) => facts.agents().iter().find(|a| a.runtime == *runtime),
+            Some(Picked::Provider(_)) | None => None,
+        };
+        // Why the one picked didn't install goes under its row, where it
+        // scrolls with the list: it takes no room from the buttons.
+        let mut agents: Vec<AnyElement> = Vec::new();
+        for listed in facts.agents() {
+            agents.push(self.agent_row(listed, facts.mode, picked, cx));
+            if agent == Some(listed) {
+                agents.extend(install_failed(listed, cx));
+            }
+        }
         let title = if agents.is_empty() {
             "Choose a provider"
         } else {
@@ -332,10 +360,6 @@ impl Ui {
         let notice = match notice {
             Some(notice) if agents.is_empty() => return unlisted(title, notice, retry),
             notice => notice,
-        };
-        let proceed = match picked {
-            Some(Picked::Agent(runtime)) => format!("Continue with {}", runtime.name()),
-            Some(Picked::Provider(_)) | None => "Continue".to_owned(),
         };
         let others = choices.iter().any(|choice| !choice.popular);
         let rows = choices
@@ -388,9 +412,30 @@ impl Ui {
         .child(
             actions()
                 .children(retry.map(Button::outline))
-                .child(self.primary(proceed, cx)),
+                .child(self.proceed(agent, cx)),
         )
         .into_any_element()
+    }
+
+    /// The provider step's primary button, for the `agent` picked, if one
+    /// is: installs it where it is missing.
+    fn proceed(&self, agent: Option<&Agent>, cx: &App) -> Button {
+        let Some(agent) = agent else {
+            return self.primary("Continue", cx);
+        };
+        let name = agent.runtime.name();
+        match &agent.presence {
+            Presence::Missing { attempt, .. } => match attempt {
+                None => self.primary(format!("Install {name}"), cx),
+                Some(Attempt::Running) => {
+                    busy_button(self.primary(format!("Installing {name}…"), cx))
+                }
+                Some(Attempt::Failed(_)) => self.primary("Try installing again", cx),
+            },
+            Presence::Found | Presence::Unusable(_) => {
+                self.primary(format!("Continue with {name}"), cx)
+            }
+        }
     }
 
     /// Reads the providers again, after a list that failed.
@@ -401,8 +446,8 @@ impl Ui {
         })
     }
 
-    /// The row of an agent found on the machine, which can't be picked
-    /// where new sessions open in a `mode` it doesn't take.
+    /// The row of an agent, which can't be picked where it can't run or new
+    /// sessions open in a `mode` it doesn't take.
     fn agent_row(
         &self,
         agent: &Agent,
@@ -412,7 +457,7 @@ impl Ui {
     ) -> AnyElement {
         let runtime = agent.runtime;
         let mark = match picked {
-            _ if !agent.takes(mode) => Mark::Blocked,
+            _ if !agent.is_pickable(mode) => Mark::Blocked,
             Some(Picked::Agent(picked)) if *picked == runtime => Mark::Picked,
             _ => Mark::Unpicked,
         };
@@ -722,6 +767,65 @@ fn problem(why: String, cx: &App) -> impl IntoElement {
         .child(div().min_w_0().child(why))
 }
 
+/// Where installing `agent` failed: why, the command that does it by hand,
+/// and what the installer printed, which opens over the step: it can be long.
+fn install_failed(agent: &Agent, cx: &App) -> Option<AnyElement> {
+    let Presence::Missing {
+        command,
+        attempt: Some(Attempt::Failed(failure)),
+    } = &agent.presence
+    else {
+        return None;
+    };
+    let step = v_flex()
+        .flex_shrink_0()
+        .gap(space::SIBLING)
+        .child(problem(failure.why.to_string(), cx))
+        .child(
+            h_flex()
+                .gap(space::SIBLING)
+                .child(
+                    Clipboard::new("onboarding-install-copy")
+                        .small()
+                        .label("Copy command")
+                        .value(SharedString::from(command.clone())),
+                )
+                .when_some(failure.output.clone(), |this, output| {
+                    this.child(
+                        Popover::new("onboarding-install-details")
+                            .trigger(
+                                Button::new("onboarding-install-output")
+                                    .ghost()
+                                    .small()
+                                    .label("Details"),
+                            )
+                            .content(move |_, window, cx| {
+                                installer_output(output.clone(), window, cx)
+                            }),
+                    )
+                }),
+        )
+        .into_any_element();
+    Some(step)
+}
+
+/// What an installer printed, which scrolls, no larger than the window
+/// has room for.
+fn installer_output(output: SharedString, window: &Window, cx: &App) -> impl IntoElement {
+    let room = window.viewport_size();
+    let tallest = rems(14.)
+        .to_pixels(window.rem_size())
+        .min(room.height * 0.5);
+    div()
+        .id("onboarding-install-printed")
+        .test_support()
+        .w(COLUMN)
+        .max_w(room.width * 0.85)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .child(v_flex().max_h(tallest).child(output).overflow_y_scrollbar())
+}
+
 /// A spinner and what is under way.
 fn waiting(text: &'static str, cx: &App) -> impl IntoElement {
     h_flex()
@@ -740,8 +844,8 @@ fn methods_line(provider: &Provider) -> SharedString {
 
 /// What a person should know of `agent` before picking it: only what the
 /// daemon says and where it signs in and runs, as rho can't tell whether it
-/// is signed in. Where the session would open in a `mode` it doesn't take, why
-/// it can't be picked.
+/// is signed in; for one missing, how installing it goes. Where the session
+/// would open in a `mode` it doesn't take, why it can't be picked.
 fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     let modes = agent.modes.as_deref().unwrap_or_default();
     let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
@@ -752,6 +856,18 @@ fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     if let (false, Some(mode)) = (agent.takes(mode), mode) {
         let mode = mode.label();
         return format!("Runs only in {named}; the session would open in {mode}").into();
+    }
+    match &agent.presence {
+        Presence::Found => {}
+        Presence::Missing { attempt, .. } => {
+            return match attempt {
+                None => "Not installed",
+                Some(Attempt::Running) => "Installing…",
+                Some(Attempt::Failed(_)) => "Couldn't install",
+            }
+            .into()
+        }
+        Presence::Unusable(why) => return why.clone().into(),
     }
     let devin = agent.runtime == Runtime::Devin;
     let facts = [

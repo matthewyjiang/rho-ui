@@ -3,7 +3,8 @@ use super::*;
 const WIDGET: &str = "pr-github.com/acme/widgets#12";
 const OTHER: &str = "pr-github.com/acme/tools#12";
 
-fn resize(ui: &mut Harness, to: f32) {
+/// Drags the right panel's left edge to `to`, in px from the window's left.
+pub(super) fn resize(ui: &mut Harness, to: f32) {
     ui.act(|window, cx| {
         let panel = window.find("right-panel").bounds();
         let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);

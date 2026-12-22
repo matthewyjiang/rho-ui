@@ -16,7 +16,7 @@ const OPUS: &str = "model-claude-code/opus";
 
 /// How an install fails: why, then the end of npm's output, as npm 11 ends
 /// one whose folder it can't write.
-const DENIED: &str = "npm could not write to /home/ada/.rho/runtimes/claude-agent-acp
+pub(super) const DENIED: &str = "npm could not write to /home/ada/.rho/runtimes/claude-agent-acp
 npm error code EACCES
 npm error syscall mkdir
 npm error path /home/ada/.rho/runtimes/claude-agent-acp/lib

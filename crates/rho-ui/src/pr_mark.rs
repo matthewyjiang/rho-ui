@@ -32,6 +32,8 @@ enum Checks {
     Running,
     Passing,
     Failing,
+    /// The forge couldn't tell, or a value a newer rho sends.
+    Unknown,
 }
 
 impl Checks {
@@ -45,8 +47,8 @@ impl Checks {
             PullRequestRollup::Pending => Some(Self::Running),
             PullRequestRollup::Passing => Some(Self::Passing),
             PullRequestRollup::Failing => Some(Self::Failing),
-            // No checks, or a value a newer rho sends.
-            _ => None,
+            PullRequestRollup::None => None,
+            _ => Some(Self::Unknown),
         }
     }
 
@@ -55,10 +57,11 @@ impl Checks {
             Self::Running => "checks running",
             Self::Passing => "checks passing",
             Self::Failing => "checks failing",
+            Self::Unknown => "checks unknown",
         }
     }
 
-    /// Its dot: a ring while they run, filled once they end, green or
+    /// Its dot: a ring while they run or are unknown, filled once they end, green or
     /// red. A dot and no icon, as a check or a cross beside a number reads
     /// as done or as remove, and it stays apart from the state's icon.
     fn dot(self, theme: &Theme) -> Div {
@@ -67,6 +70,7 @@ impl Checks {
             Self::Running => dot.border_1().border_color(theme.warning),
             Self::Passing => dot.bg(theme.success),
             Self::Failing => dot.bg(theme.danger),
+            Self::Unknown => dot.border_1().border_color(theme.muted_foreground),
         }
     }
 }

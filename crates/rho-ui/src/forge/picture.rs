@@ -1,6 +1,6 @@
 //! Pictures from the web that a forge's pages show: the people who post
 //! and the images in a pull request's text. Each is fetched by the daemon
-//! of the machine whose CLI reads the forge (`rho/forge/fetch`): the one
+//! of the machine that reads the forge (`rho/forge/fetch`): the one
 //! sure to reach it, as rho-ui itself may not.
 //!
 //! That machine may sit in a private network, and anyone who can comment
@@ -12,20 +12,12 @@
 //! that needs a sign-in doesn't load, and the person's initials show
 //! instead.
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use gpui_kit::{BackgroundExecutor, Image};
 use rho_ui_core::Host;
 
 use crate::attachments::ImagePreview;
-
-/// The forge a fetch is for: its host, and the `gh` that signs in there,
-/// if one is: one its check found signed in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Forge {
-    pub(crate) host: String,
-    pub(crate) gh: Option<PathBuf>,
-}
 
 /// The scheme and authority `url` starts with, as `https` and
 /// `github.com`; none for a path, as `/a?to=https://b` is.
@@ -90,8 +82,8 @@ pub(crate) mod test {
 
     /// A server of pictures over HTTP on this machine, until the tests end.
     /// A path such as `/shot-640x320.png` gets a PNG of that size, `/gone`
-    /// paths a 404, and any other a 72 px PNG; each of a colour of the
-    /// path's own.
+    /// paths a 404, `/login` paths a page to sign in on, and any other a
+    /// 72 px PNG; each of a colour of the path's own.
     pub(crate) struct Pictures {
         /// Such as `http://127.0.0.1:4000`.
         pub(crate) address: String,
@@ -142,6 +134,12 @@ pub(crate) mod test {
                     let head =
                         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     stream.write_all(head.as_bytes()).unwrap();
+                    continue;
+                }
+                if path.starts_with("/login") {
+                    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\
+                                  Connection: close\r\n\r\n<html>";
+                    stream.write_all(answer.as_bytes()).unwrap();
                     continue;
                 }
                 let (width, height) = size(&path).unwrap_or((72, 72));
