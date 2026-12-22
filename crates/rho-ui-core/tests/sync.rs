@@ -933,6 +933,53 @@ fn a_sync_over_a_dead_connection_keeps_the_last_one() {
     });
 }
 
+/// A file edited by hand between two passes of one sync, as after the app
+/// quit during the first, is what Revert puts back, not the older text the
+/// first pass saved.
+#[test]
+fn a_revert_keeps_a_hand_edit_made_between_two_passes() {
+    for file in ["AGENTS.md", "review.md", "hooks.toml"] {
+        let write = |fake: &FakeDaemon, text: &str| match file {
+            "hooks.toml" => fake.edit_hooks_file(Some(text)),
+            _ => edit(fake, file, Some(text.as_bytes())),
+        };
+        let text = |fake: &FakeDaemon| match file {
+            "AGENTS.md" => fake.instructions_file(),
+            "hooks.toml" => fake.hooks_file().map(String::into_bytes),
+            _ => fake.prompt_files().remove(file),
+        };
+        let (laptop, target) = (with_prompts(&[]), with_prompts(&[]));
+        write(&laptop, "version = 1\n# first\n");
+        write(&target, "version = 1\n# old\n");
+        block_on(async {
+            let (from, _from_events) = connect(&laptop).await;
+            let (to, _to_events) = connect(&target).await;
+            let diff = diffed(&from, &to).await;
+            let every = diff.rows().map(|row| row.key.clone()).collect();
+            let plan = diff.plan(&every);
+            // The app quit before it wrote.
+            let kept = Snapshot::before(None, Pass::Sync, plan.items(), &sync_id(), 0);
+
+            write(&target, "version = 1\n# by hand\n");
+            write(&laptop, "version = 1\n# second\n");
+            let written = sync_all(&diffed(&from, &to).await, &from, &to).await;
+            assert_eq!(failed_ids(&written), Vec::<&str>::new());
+            assert_eq!(text(&target), text(&laptop));
+            let kept =
+                Snapshot::after(kept, Pass::More, &written, &sync_id(), 1).expect("it wrote");
+            let now = read("box", &to).await;
+            let plan = sync::review_revert(&kept, &now, &Journal::none()).plan(&BTreeSet::new());
+            sync::apply(reverting(&to), plan, &sync_id()).await;
+            let left = text(&target);
+            assert_eq!(
+                left.as_deref(),
+                Some(&b"version = 1\n# by hand\n"[..]),
+                "{file}"
+            );
+        });
+    }
+}
+
 /// The machines read again, as after a sync that stopped part way, keep the
 /// user's checks, but one given to a prompt lapses once the row would
 /// replace something else than it showed.

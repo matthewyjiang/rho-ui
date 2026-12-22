@@ -764,7 +764,9 @@ impl Change {
     }
 
     /// This change, then `later` to the same thing: what this one
-    /// overwrote, and what `later` left.
+    /// overwrote, and what `later` left. A file `later` found holding
+    /// neither what this one overwrote nor what it wrote was edited by hand
+    /// in between: then that edit is what was overwritten.
     fn then(&self, later: &Self) -> Self {
         let mut combined = later.clone();
         match (self, &mut combined) {
@@ -777,17 +779,23 @@ impl Change {
             (Self::Entry { before, .. }, Self::Entry { before: first, .. }) => {
                 first.clone_from(before);
             }
-            (Self::Hooks { before, .. }, Self::Hooks { before: first, .. }) => {
+            (Self::Hooks { before, after }, Self::Hooks { before: first, .. })
+                if first == before || first == after =>
+            {
                 first.clone_from(before);
             }
             (
-                Self::Prompt { file, before, .. },
+                Self::Prompt {
+                    file,
+                    before,
+                    after,
+                },
                 Self::Prompt {
                     file: first_file,
                     before: first,
                     ..
                 },
-            ) => {
+            ) if first == before || first == after => {
                 first_file.clone_from(file);
                 first.clone_from(before);
             }
@@ -800,7 +808,8 @@ impl Change {
                     replaced: first, ..
                 },
             ) => *first = *replaced,
-            // Rows of the same key are of the same kind.
+            // Rows of the same key are of the same kind, so this is a file
+            // edited in between.
             _ => {}
         }
         combined
