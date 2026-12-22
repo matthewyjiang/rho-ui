@@ -101,6 +101,12 @@ fn a_worker_on_another_machine_counts_once() {
         );
     });
     ui.shot("search");
+
+    // Its starter is on this machine, which Back crosses to.
+    ui.click("session-mac-worker");
+    ui.wait_for_session("the worker", |session| session.id().as_str() == "worker");
+    ui.click("title-back");
+    ui.wait_for_session("its starter", |session| session.id().as_str() == "s1");
 }
 
 /// The mac's link, asleep since `since`, in Unix seconds.

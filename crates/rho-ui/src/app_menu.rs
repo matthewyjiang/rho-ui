@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::{
-    FilterSessions, FindInTranscript, FocusPrompt, NewLead, NewSession, OpenSettings, Quit,
+    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, OpenSettings, Quit,
     SearchSessions, ShowCommands, ToggleRightPanel, ToggleSidebar,
 };
 
@@ -80,6 +80,7 @@ pub(crate) fn install(cx: &mut App) {
         ]),
         Menu::new("View").items([
             MenuItem::action("Command Palette…", ShowCommands),
+            MenuItem::action("Back", GoBack),
             MenuItem::action("Focus Prompt", FocusPrompt),
             MenuItem::action("Filter Sessions", FilterSessions),
             MenuItem::separator(),

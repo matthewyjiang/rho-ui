@@ -155,6 +155,17 @@ fn bind_app_keys(cx: &mut App) {
             ["ctrl-k", "ctrl-p", "ctrl-l"].map(|key| KeyBinding::new(key, NoAction, Some(context))),
         );
     }
+    // Each platform's Back. Kit's text fields bind Cmd+[ on macOS to
+    // outdent, which the composer passes up; off macOS, Alt+Left is free in
+    // them, and the shell's and the page's own.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([shortcut("cmd-[", GoBack, Some("RhoApp"), cx)]);
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+    cx.bind_keys([
+        shortcut("alt-left", GoBack, Some("RhoApp"), cx),
+        KeyBinding::new("alt-left", NoAction, Some("Terminal")),
+        KeyBinding::new("alt-left", NoAction, Some(BROWSER_KEY_CONTEXT)),
+    ]);
     // `secondary` is Cmd on macOS and Ctrl elsewhere.
     cx.bind_keys([
         shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
@@ -180,6 +191,8 @@ gpui_kit::actions!(
         ShowCommands,
         /// Filter sessions by title or name.
         FilterSessions,
+        /// Go back to the session above the one on screen.
+        GoBack,
         /// Return to the main prompt.
         FocusPrompt,
         /// Stop the running turn in the focused session.

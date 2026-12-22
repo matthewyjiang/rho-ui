@@ -18,16 +18,16 @@ use crate::{
     work::Disclosure,
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{AccordionTrigger, TestSupportExt as _};
+use gpui_kit::base::{AccordionTrigger, ScrollBounce, TestSupportExt as _};
 use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex, ActiveTheme as _, GlobalState, Icon, IconName,
     Sizable as _, Size, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window,
+    div, relative, rems, AnyElement, App, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
 
 /// Each part's rows, from the session's children as they are now.
@@ -82,6 +82,9 @@ pub(in crate::right_panel) struct AgentsSurface {
     finished: Folded,
     filters: lead::Filters,
     board: bool,
+    /// Kept here, as Kit's own scroll area forgets where it was while
+    /// another session's panel shows.
+    scroll: ScrollHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -105,6 +108,7 @@ impl AgentsSurface {
             finished: Folded::new(cx),
             filters: lead::Filters::default(),
             board: false,
+            scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -429,11 +433,7 @@ impl AgentsSurface {
             );
         }
         if lead && self.board {
-            return div()
-                .size_full()
-                .overflow_y_scrollbar()
-                .child(lead::board(rows, cx))
-                .into_any_element();
+            return self.scrolled(lead::board(rows, cx), cx);
         }
         let open = [
             (Part::NeedsYou, rows.needs_you),
@@ -456,8 +456,6 @@ impl AgentsSurface {
                 parts.push(self.render_folded(rows.finished_count, rows.finished, window, cx));
             }
         }
-        // Kit's scrollbar takes the scrolled element's ID: the list's, which
-        // UI tests find, goes inside it.
         let list = v_flex()
             .id("agents")
             .test_support()
@@ -465,10 +463,24 @@ impl AgentsSurface {
             .px_4()
             .py_3()
             .children(parts);
-        div()
+        self.scrolled(list.into_any_element(), cx)
+    }
+
+    /// `content` scrolling under Kit's scrollbar: its `overflow_y_scrollbar`
+    /// taken apart, to keep the scroll handle.
+    fn scrolled(&self, content: AnyElement, cx: &Context<'_, Self>) -> AnyElement {
+        let area = div()
+            .id("agents-scroll")
             .size_full()
-            .overflow_y_scrollbar()
-            .child(list)
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .child(content);
+        let bounce = (ElementId::View(cx.entity_id()), "agents-bounce");
+        div()
+            .relative()
+            .size_full()
+            .child(ScrollBounce::new(bounce, &self.scroll, area))
+            .vertical_scrollbar(&self.scroll)
             .into_any_element()
     }
 }

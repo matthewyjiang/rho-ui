@@ -127,6 +127,7 @@ impl AgentsSurface {
                     .tooltip(switch)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.board = !this.board;
+                        this.scroll = ScrollHandle::new();
                         cx.notify();
                     })),
             )

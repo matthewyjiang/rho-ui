@@ -13,7 +13,7 @@ use gpui_kit::{Action, App, AppContext as _, ParentElement as _, Styled as _, Wi
 
 use super::{Pane, RhoApp};
 use crate::{
-    FilterSessions, FindInTranscript, FocusPrompt, NewLead, NewSession, OpenSettings,
+    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, OpenSettings,
     SearchSessions, ToggleRightPanel, ToggleSidebar,
 };
 
@@ -45,6 +45,9 @@ impl RhoApp {
             ("Filter sessions", &FilterSessions),
             ("Search sessions", &SearchSessions),
         ];
+        if self.has_back(cx) {
+            commands.push(("Back", &GoBack));
+        }
         if self.limits.is_none() && matches!(self.pane, Pane::Session(_)) {
             commands.push(("Find in transcript", &FindInTranscript));
         }

@@ -56,6 +56,7 @@ use rho_ui_core::{
 };
 
 mod attention;
+mod back;
 mod commands;
 mod daemon_control;
 #[cfg(not(target_family = "wasm"))]
@@ -1458,13 +1459,20 @@ impl RhoApp {
                 title,
                 kind,
             } => {
-                self.open_session(id.clone(), cwd.clone(), title.clone(), *kind, window, cx);
+                self.open_from_screen(id, window, cx, |this, window, cx| {
+                    let title = title.clone();
+                    this.open_session(id.clone(), cwd.clone(), title, *kind, window, cx);
+                });
             }
             SidebarEvent::OpenSubagent { id, parent, title } => {
-                self.open_listed_subagent(id, parent, title.clone(), window, cx);
+                self.open_from_screen(id, window, cx, |this, window, cx| {
+                    this.open_listed_subagent(id, parent, title.clone(), window, cx);
+                });
             }
             SidebarEvent::Agents(id) => {
-                self.open_listed(id, window, cx);
+                self.open_from_screen(id, window, cx, |this, window, cx| {
+                    this.open_listed(id, window, cx);
+                });
                 // An offline machine can leave the previous session on screen.
                 if matches!(&self.pane, Pane::Session(view) if view.read(cx).key() == *id) {
                     self.show_panel(&PanelRequest::Surface(Surface::Agents), window, cx);
@@ -2452,7 +2460,9 @@ impl RhoApp {
             query,
             at,
         } = hit;
-        self.open_session(key.clone(), cwd, title, kind, window, cx);
+        self.open_from_screen(&key, window, cx, |this, window, cx| {
+            this.open_session(key.clone(), cwd, title, kind, window, cx);
+        });
         if let Some(view) = self.opened(&key).map(|open| open.view.clone()) {
             view.update(cx, |view, cx| view.find_at(&query, at, window, cx));
         }
@@ -3406,6 +3416,16 @@ impl RhoApp {
         .detach();
     }
 
+    /// Opens session `id` as its row in the sidebar does, or says why not.
+    fn go_to_session(&self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) {
+            let note =
+                Notification::error("It isn't in the session list: it may have been deleted.")
+                    .title("Couldn't open the session");
+            window.push_notification(note, cx);
+        }
+    }
+
     /// Adds `view` to the open sessions. The sidebar lists it, unless it is
     /// a subagent's or a side chat.
     fn insert_session(
@@ -3458,18 +3478,12 @@ impl RhoApp {
                     }
                 }
                 SessionEvent::OpenSubagent { session, title } => {
-                    this.open_subagent(view, session.clone(), title.clone(), window, cx);
+                    this.open_own_subagent(view, session, title.clone(), window, cx);
                 }
-                // As its row in the sidebar opens it.
+                SessionEvent::Back => this.go_back(window, cx),
                 SessionEvent::GoToSession(id) => {
                     let id = SessionKey::new(view.read(cx).key().machine, id.clone());
-                    if !this.sidebar.update(cx, |sidebar, cx| sidebar.open(&id, cx)) {
-                        let note = Notification::error(
-                            "It isn't in the session list: it may have been deleted.",
-                        )
-                        .title("Couldn't open the session");
-                        window.push_notification(note, cx);
-                    }
+                    this.go_to_session(&id, window, cx);
                 }
                 SessionEvent::Show(target) => {
                     // A side chat shows in the panel, beside its session.
@@ -3917,6 +3931,11 @@ impl Render for RhoApp {
             .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
                 this.filter_sessions(window, cx);
             }))
+            .when(self.has_back(cx), |root| {
+                root.on_action(cx.listener(|this, _: &crate::GoBack, window, cx| {
+                    this.go_back(window, cx);
+                }))
+            })
             .when(self.has_prompt(cx), |root| {
                 root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
                     this.focus_pane(window, cx);

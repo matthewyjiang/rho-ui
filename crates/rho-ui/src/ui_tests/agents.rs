@@ -66,6 +66,8 @@ fn the_starters_menu_opens_agents_including_subagents() {
         assert!(is_visible(window, "title-parent-0"));
         assert!(!is_visible(window, "session-local-sub-1"), "still unlisted");
     });
+    ui.click("title-back");
+    ui.wait_for_session("its parent", |session| session.id().as_str() == "new-1");
 }
 
 /// The element ID of the card of the child linking session `child`, in

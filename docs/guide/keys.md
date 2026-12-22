@@ -13,6 +13,7 @@ On desktop, type part of a command in the palette, then use the arrows and <kbd>
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name, even with a session open |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt without changing the draft |
+| <kbd>Alt</kbd>+<kbd>Left</kbd>, or <kbd>Cmd</kbd>+<kbd>[</kbd> on macOS | Back from a child session |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New session |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>B</kbd> | Collapse or open the sidebar |
@@ -52,7 +53,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 ## Terminal
 
-The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>, for the shell rather than the app. Off macOS, the terminal and embedded browser also keep the three palette and focus shortcuts above.
+The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>, for the shell rather than the app. Off macOS, the terminal and embedded browser also keep <kbd>Alt</kbd>+<kbd>Left</kbd> and the three palette and focus shortcuts above.
 
 | Linux and Windows | macOS | Action |
 | --- | --- | --- |

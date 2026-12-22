@@ -49,6 +49,7 @@
 //! bar. What ended before the session attached comes from the daemon, which
 //! keeps each session's ended work ([`Session::ended_background`]).
 
+mod back;
 mod command_refresh;
 mod find_bar;
 mod header_menu;
@@ -103,6 +104,7 @@ use rho_ui_core::{
     TurnInstant, TurnState, Unsteered,
 };
 
+use self::back::BackRoute;
 use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
 use self::side_chat::{side_question, Discarding};
@@ -168,6 +170,8 @@ pub(crate) enum SessionEvent {
     GoToSession(SessionId),
     /// Show a session above this one, from the title bar.
     Show(WeakEntity<SessionView>),
+    /// Go back to the session above this one, from the title bar.
+    Back,
     /// Start a new session in this one's project, from the title bar.
     NewSession,
     /// Show something of this session's in the right panel.
@@ -300,6 +304,22 @@ struct PendingFind {
     at: Option<Location>,
 }
 
+/// What the sidebar's list says of a session, kept in its view to redraw
+/// that only when it changes: the view is cached, and the sidebar's redraws
+/// don't redraw it.
+#[derive(Default)]
+struct Listed {
+    /// Whether it lists a child of the session, which the ⋯ menu offers
+    /// Agents for; see [`SessionView::sync_children`].
+    has_children: bool,
+    /// The linked machine that started the session for an outside agent
+    /// there, with the MCP server token it called with, as the sidebar's
+    /// row says; see [`SessionView::sync_origin`].
+    origin: Option<Origin>,
+    /// Where Back goes; see [`SessionView::back`].
+    route: BackRoute,
+}
+
 pub(crate) struct SessionView {
     #[cfg(unix)]
     share: share::Share,
@@ -340,13 +360,8 @@ pub(crate) struct SessionView {
     session_list: Option<(Entity<SidebarView>, Subscription)>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
-    /// Whether the sidebar lists a child of the session, which the ⋯ menu
-    /// offers Agents for; see [`Self::sync_children`].
-    has_children: bool,
-    /// The linked machine that started the session for an outside agent
-    /// there, with the MCP server token it called with, as the sidebar's
-    /// row says; see [`Self::sync_origin`].
-    origin: Option<Origin>,
+    /// What the sidebar's list says of the session.
+    listed: Listed,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
     /// How tall the view was drawn last, which caps the card's height.
@@ -538,8 +553,7 @@ impl SessionView {
             session_list: None,
             #[cfg(not(target_family = "wasm"))]
             owner: None,
-            has_children: false,
-            origin: None,
+            listed: Listed::default(),
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
@@ -833,12 +847,14 @@ impl SessionView {
             this.sync_runtime(cx);
             this.sync_children(cx);
             this.sync_origin(cx);
+            this.sync_back(cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
         self.sync_children(cx);
         self.sync_origin(cx);
+        self.sync_back(cx);
         self
     }
 
@@ -850,8 +866,8 @@ impl SessionView {
             return;
         };
         let has = sidebar.read(cx).list().has_children(&self.key());
-        if has != self.has_children {
-            self.has_children = has;
+        if has != self.listed.has_children {
+            self.listed.has_children = has;
             cx.notify();
         }
     }
@@ -3453,6 +3469,12 @@ impl SessionView {
         let mut bar = TitleBar::new(&self.projects(cx), self.title())
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
+        if let Some(back) = self.back(cx) {
+            let this = this.clone();
+            bar = bar.back(&back.title, move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(SessionEvent::Back));
+            });
+        }
         if !self.in_no_project(cx) {
             bar = bar.on_project({
                 let this = this.clone();
@@ -3496,7 +3518,7 @@ impl SessionView {
     /// started for an outside agent there ([`Self::origin`],
     /// [`origin_tag`]), whole, as the PR pill beside it is.
     fn render_origin(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let origin = self.origin.as_ref()?;
+        let origin = self.listed.origin.as_ref()?;
         let machines = self.machines.read(cx);
         let tag = origin_tag("title-from".into(), origin, machines, cx.theme());
         Some(tag.flex_shrink_0().into_any_element())
@@ -3513,8 +3535,8 @@ impl SessionView {
         let origin = sidebar
             .row(&self.key())
             .and_then(|row| sidebar.list().origin(row));
-        if origin != self.origin {
-            self.origin = origin;
+        if origin != self.listed.origin {
+            self.listed.origin = origin;
             cx.notify();
         }
     }
