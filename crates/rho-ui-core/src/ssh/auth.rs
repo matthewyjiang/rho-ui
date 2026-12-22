@@ -29,7 +29,8 @@ use russh::{
 
 use super::{
     config::{AgentKeys, IdentityAgent, Resolved, Skipped},
-    host_key::Verifier,
+    connection::is_link_failure,
+    host_key::{Refusal, Verifier},
 };
 use crate::daemon::DaemonError;
 
@@ -359,9 +360,11 @@ pub(super) async fn sign_in(
     let ended = handle.is_closed();
     // A connection that ended gives `Ok` only if the host said it
     // disconnects, as sshd does once it refused `MaxAuthTries` keys. That
-    // is a refusal: trying again would spend all of those tries each time,
-    // and may get the user's address blocked.
-    let link_failed = ended && handle.await.is_err();
+    // is a refusal, as is a host with no way left to sign in: trying again
+    // would spend all of those tries each time, and may get the user's
+    // address blocked.
+    let link_failed =
+        ended && matches!(handle.await, Err(Refusal::Ssh(error)) if is_link_failure(&error));
     let why = match closed {
         Some(error) if link_failed || !ended => {
             format!("the connection to {host} closed while signing in: {error}")

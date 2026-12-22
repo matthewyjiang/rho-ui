@@ -450,7 +450,7 @@ impl Connection {
 
 /// Whether `error` is the link failing, which connecting again may get
 /// past, rather than the host refusing.
-fn is_link_failure(error: &russh::Error) -> bool {
+pub(super) fn is_link_failure(error: &russh::Error) -> bool {
     matches!(
         error,
         russh::Error::IO(_)

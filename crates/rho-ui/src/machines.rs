@@ -1137,8 +1137,10 @@ impl Machines {
             .zip(server)
             .is_some_and(|(remote, server)| {
                 let both_down = remote.outage.is_some() && server.outage.is_some();
-                let failed_alike = matches!(remote.status, MachineStatus::Failed(_))
-                    && remote.status == server.status;
+                let failed_alike = matches!(
+                    remote.status,
+                    MachineStatus::Offline(_) | MachineStatus::Failed(_)
+                ) && remote.status == server.status;
                 both_down || failed_alike
             })
     }
@@ -1178,6 +1180,15 @@ mod tests {
             wrong(&machines),
             std::slice::from_ref(&local),
             "both links are down"
+        );
+
+        let offline = MachineStatus::Offline("no answer".into());
+        machines.set_status(&local, offline.clone());
+        machines.set_status(&devbox, offline);
+        assert_eq!(
+            wrong(&machines),
+            std::slice::from_ref(&local),
+            "neither was reached"
         );
 
         let failed = |why: &'static str| MachineStatus::Failed(why.into());
