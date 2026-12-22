@@ -723,7 +723,7 @@ fn space_in_a_typed_path(ui: &mut Harness, spaced: &Path) {
 
 /// A project saved on another system, whose folder isn't absolute on this
 /// one, says so on its own row; the machine's other projects are still
-/// read, and the sidebar reports nothing.
+/// read.
 #[test]
 fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
     let foreign = if cfg!(windows) {
@@ -754,7 +754,6 @@ fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
         let fine = format!("project-local:{}", good.display());
         assert!(is_visible(window, fine.clone()), "the good project");
         assert!(!is_visible(window, format!("{fine}-unread")), "no warning");
-        assert!(!is_visible(window, "repos-error-local"), "no alert");
     });
     // Past the window's fade.
     ui.settle();

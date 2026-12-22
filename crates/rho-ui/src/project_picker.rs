@@ -1495,7 +1495,11 @@ impl ProjectList {
             .test_support()
             .flex_shrink_0()
             .aria_label(why.clone())
-            .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                Tooltip::new(why.clone())
+                    .max_w(rems(UNREAD_TIP_REMS))
+                    .build(window, cx)
+            })
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .xsmall()
@@ -1791,6 +1795,11 @@ fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
             }
         })
 }
+
+/// The widest [`ProjectList::unread_mark`]'s tooltip gets, in rems: under
+/// half of rho-ui's narrowest window, 720 px, at a 16 px rem, so it fits
+/// beside the pointer.
+const UNREAD_TIP_REMS: f32 = 20.;
 
 /// Tile side shared by project badges and folder tiles in picker rows.
 const TILE_REMS: f32 = 1.75;

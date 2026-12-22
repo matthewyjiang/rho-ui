@@ -597,12 +597,12 @@ impl Workspaces {
                     // A path travels as UTF-8; one other fails the whole call.
                     // Whether it is absolute is the daemon's to say, by its
                     // machine's rules, not this one's: on Windows, or in a
-                    // browser, no Unix path is. Every workspace's is absolute,
-                    // as daemons report them and typed paths are refused
-                    // otherwise. One saved on another system may not be: rho
-                    // answers it with why ([`Workspace::unread`]), and one
-                    // before 3.28 fails every read of its machine, which the
-                    // sidebar then says.
+                    // browser, no Unix path is. Most are absolute, as
+                    // daemons report them and typed paths are refused
+                    // otherwise, but a project saved on another system may
+                    // not be: rho answers it with why
+                    // ([`Workspace::unread`]). A rho before 3.28 fails every
+                    // read of its machine for it, which the sidebar then says.
                     .filter(|&ix| self.list[ix].cwd().to_str().is_some())
                     .collect();
                 (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))
