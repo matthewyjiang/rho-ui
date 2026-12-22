@@ -42,8 +42,6 @@ struct MachineSettings {
     id: MachineId,
     daemon: Daemon,
     loaded: Loaded,
-    /// Whether its models are being listed again, as the user asked.
-    relisting: bool,
     /// Changes made while a write was in flight, sent together once it
     /// returns.
     queued: Vec<Write>,
@@ -56,6 +54,8 @@ struct MachineSettings {
     /// or not.
     readers: Vec<oneshot::Sender<()>>,
     read_task: Task<()>,
+    /// Lists its models again, as the user asked, while under way.
+    models_task: Option<Task<()>>,
     write_task: Task<()>,
 }
 
@@ -276,12 +276,12 @@ impl RhoSettings {
             id: machine.clone(),
             daemon,
             loaded: Loaded::Reading,
-            relisting: false,
             queued: Vec::new(),
             in_flight: Vec::new(),
             stale: false,
             readers: Vec::new(),
             read_task: Task::ready(()),
+            models_task: None,
             write_task: Task::ready(()),
         });
         self.read(machine, cx);
@@ -308,18 +308,40 @@ impl RhoSettings {
     /// Whether `machine`'s models are being listed again
     /// ([`Self::list_models_again`]).
     pub(crate) fn is_relisting(&self, machine: &MachineId) -> bool {
-        self.entry(machine).is_some_and(|entry| entry.relisting)
+        self.entry(machine)
+            .is_some_and(|entry| entry.models_task.is_some())
     }
 
-    /// Lists `machine`'s models again as the user asks, by reading its
-    /// settings, which stay as they are meanwhile: the daemon says nothing
-    /// more of models it couldn't list until it is asked again.
+    /// Lists `machine`'s models again as the user asks: the daemon says
+    /// nothing more of models it couldn't list until it is asked again.
+    /// Its settings stay, and may change, meanwhile; those that couldn't
+    /// be read are read again whole.
     pub(crate) fn list_models_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        if let Some(entry) = self.entry_mut(machine) {
-            entry.relisting = true;
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        if matches!(entry.loaded, Loaded::Ready(_)) {
+            let daemon = entry.daemon.clone();
+            let id = machine.clone();
+            entry.models_task = Some(cx.spawn(async move |this, cx| {
+                let models = daemon.setting_models().await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(entry) = this.entry_mut(&id) else {
+                        return;
+                    };
+                    entry.models_task = None;
+                    // Without a connection, its settings go too.
+                    if let (Loaded::Ready(settings), Ok(models)) = (&mut entry.loaded, models) {
+                        settings.set_models(models);
+                    }
+                    cx.notify();
+                });
+            }));
+        } else {
+            entry.loaded = Loaded::Reading;
             self.read(machine, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// Reads `machine`'s settings afresh. What is shown stays until they
@@ -340,7 +362,6 @@ impl RhoSettings {
                     return;
                 };
                 entry.stale = false;
-                entry.relisting = false;
                 entry.loaded = match read {
                     Ok(mut settings) => {
                         // Still on their way, so still shown.

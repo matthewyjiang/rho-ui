@@ -162,7 +162,8 @@ fn an_agent_the_mode_rules_out_cannot_be_picked() {
 }
 
 /// While a model list that failed is read again, the mode new sessions open
-/// in still rules agents out, one there and one to install alike.
+/// in still rules agents out, one there and one to install alike. A change of
+/// it meanwhile outlasts the read.
 #[test]
 fn the_mode_rules_agents_out_while_models_are_read_again() {
     let daemon = FakeDaemon::start(with_agents());
@@ -179,10 +180,10 @@ fn the_mode_rules_agents_out_while_models_are_read_again() {
     ui.wait_until("the list failed", |window, _, _| {
         is_usable(window, "onboarding-retry")
     });
-    ui.fake().hold(Answers::ConfigReads);
+    ui.fake().hold(Answers::ModelLists);
     ui.click("onboarding-retry");
     ui.wait_for_daemon("the models asked for again", |fake| {
-        fake.waiting(Answers::ConfigReads) == 1
+        fake.waiting(Answers::ModelLists) == 1
     });
     ui.wait_until("them being read", |window, _, _| {
         !is_visible(window, "onboarding-problem")
@@ -206,6 +207,19 @@ fn the_mode_rules_agents_out_while_models_are_read_again() {
         // The provider signed in to stays the one picked.
         wait_for_row(&mut ui, "onboarding-provider-0", Row::Picked);
     }
+
+    open_in(ui.fake(), "plan");
+    let antigravity = "onboarding-agent-antigravity-radio";
+    ui.wait_until("Antigravity on offer", move |window, _, _| {
+        is_usable(window, antigravity)
+    });
+    ui.fake().fail_model_lists(0);
+    ui.fake().release(Answers::ModelLists);
+    next(&mut ui);
+    wait_for_models(&mut ui);
+    ui.click("onboarding-back");
+    wait_for_row(&mut ui, "onboarding-agent-antigravity", Row::Unpicked);
+    ui.act(|window, _| assert!(is_usable(window, antigravity)));
 }
 
 /// A remote machine offers its own agents, not this one's, and the draft

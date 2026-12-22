@@ -2434,24 +2434,36 @@ impl Daemon {
             namespace: ConfigNamespace::Agent,
         };
         let read = self.client.request::<methods::ConfigGet>(&params).await?;
+        let models = self.setting_models().await?;
+        Ok(AgentSettings::new(schema, read, models))
+    }
+
+    /// The models a model setting may take, listed afresh, for
+    /// [`AgentSettings::set_models`]: what [`Self::agent_settings`] reads
+    /// of them, without the settings.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the connection is gone. [`ListedModels`] says why a daemon
+    /// can't list them.
+    pub async fn setting_models(&self) -> Result<ListedModels, DaemonError> {
         let params = ModelListParams {
             environment: ClientEnvironment::clone(&self.environment),
         };
-        let models = match self
+        match self
             .client
             .request::<methods::ModelListMethod>(&params)
             .await
         {
-            Ok(models) => ListedModels::Listed(models),
+            Ok(models) => Ok(ListedModels::Listed(models)),
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => {
-                ListedModels::Unsupported
+                Ok(ListedModels::Unsupported)
             }
             Err(error) => match DaemonError::from(error) {
-                DaemonError::Closed => return Err(DaemonError::Closed),
-                error => ListedModels::Failed(error.to_string()),
+                DaemonError::Closed => Err(DaemonError::Closed),
+                error => Ok(ListedModels::Failed(error.to_string())),
             },
-        };
-        Ok(AgentSettings::new(schema, read, models))
+        }
     }
 
     /// Writes `changes` to the user's own `config.toml`, all of them or

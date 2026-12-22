@@ -128,11 +128,14 @@ pub enum Answers {
     /// `rho/runtime/install`, over once released, as npm's is on a slow
     /// link.
     RuntimeInstalls,
+    /// `rho/model/list`, read and answered once released, as when a
+    /// provider is slow to answer.
+    ModelLists,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 36]);
+pub(super) struct Holds([Hold; 37]);
 
 // Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
@@ -177,6 +180,7 @@ impl Holds {
             Answers::Statuses => 33,
             Answers::RuntimeLists => 34,
             Answers::RuntimeInstalls => 35,
+            Answers::ModelLists => 36,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,
