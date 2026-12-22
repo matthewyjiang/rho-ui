@@ -93,7 +93,7 @@ pub(super) fn toolbar(
                     .icon(Lucide::Unlink)
                     .accessibility_label(label)
                     .tooltip(label)
-                    .on_click(cx.listener(|this, _, _, cx| this.unlink(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.unlink(window, cx))),
             )
         })
         .when(asks, |this| this.child(refresh_button(cx)));
@@ -136,6 +136,15 @@ pub(super) fn toolbar(
                 }),
         )
         .child(tools)
+}
+
+/// The PR `id` names on one line, with its host unless that is github.com.
+pub(super) fn full_name(id: &PullRequestId) -> String {
+    if id.host.eq_ignore_ascii_case("github.com") {
+        id.to_string()
+    } else {
+        format!("{}/{id}", id.host)
+    }
 }
 
 /// The PR `id` names: its repository, then its number.

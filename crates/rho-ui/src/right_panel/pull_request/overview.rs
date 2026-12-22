@@ -9,10 +9,15 @@ use gpui_kit::component::{
     Icon, IconName, Selectable as _,
 };
 use gpui_kit::{Anchor, Focusable as _, WeakEntity};
-use rho_ui_core::{PullRequestLinkOrigin, PullRequestState};
+use rho_ui_core::{PullRequestLinkOrigin, PullRequestRollup, PullRequestState, PullRequestTrouble};
 
-use super::*;
-use crate::{design::CHROME, pr_mark::state_shown, pull_requests::Choice, session_list::Status};
+use super::{header::full_name, *};
+use crate::{
+    design::{CHROME, TOOL},
+    pr_mark::state_shown,
+    pull_requests::Choice,
+    session_list::Status,
+};
 
 pub(super) struct Overview {
     search: Entity<InputState>,
@@ -263,11 +268,11 @@ impl PullRequestSurface {
             empty(&choices, &reading, cx)
         } else {
             let list = if overview.board {
-                board(&rows, cx)
+                board(&rows, &self.under_way, cx)
             } else {
                 v_flex()
                     .px_2()
-                    .children(rows.iter().map(|pr| card(pr, cx)))
+                    .children(rows.iter().map(|pr| card(pr, &self.under_way, cx)))
                     .into_any_element()
             };
             overview
@@ -291,24 +296,29 @@ impl PullRequestSurface {
                         .flex_shrink_0()
                         .px_3()
                         .py_2()
-                        .justify_between()
-                        .child(link_button(cx))
-                        .child(
-                            Button::new("pr-reload")
-                                .ghost()
-                                .with_size(CHROME)
-                                .icon(IconName::RotateCw)
-                                .accessibility_label("Refresh pull requests")
-                                .tooltip("Refresh pull requests")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.prs.update(cx, |prs, cx| {
-                                        prs.list_now(&this.session.machine, cx);
-                                    });
-                                })),
-                        ),
+                        .child(link_button(cx)),
                 )
             })
             .into_any_element()
+    }
+
+    /// Has the daemon read linked PR `id`, whose summary it couldn't, again.
+    fn retry(&mut self, id: PullRequestId, cx: &mut Context<'_, Self>) {
+        self.pr_mut(&id).retrying = true;
+        let shown = Shown {
+            session: self.session.clone(),
+            which: Which::Linked(id.clone()),
+        };
+        let read = self.prs.update(cx, |prs, cx| prs.read_again(shown, cx));
+        cx.spawn(async move |this, cx| {
+            read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pr_mut(&id).retrying = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 
@@ -326,28 +336,88 @@ fn group(pr: &Choice<'_>) -> StatusGroup {
 fn title<'a>(pr: &Choice<'a>) -> &'a str {
     match pr.summary {
         Some(summary) => &summary.title,
-        None if pr.link.is_some_and(|link| link.trouble.is_some()) => "Summary unavailable",
+        None if pr.trouble.is_some() => "Summary unavailable",
         None => "Loading summary…",
     }
 }
 
-fn card(pr: &Choice<'_>, cx: &Context<'_, PullRequestSurface>) -> Button {
+/// How an open PR's CI stands, in the Agents tab's words: a merged or
+/// closed one's is history, and one with no checks has none.
+fn ci(pr: &PullRequestSummary, cx: &App) -> Option<(&'static str, Lucide, gpui_kit::Hsla)> {
+    let theme = cx.theme();
+    if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
+        return None;
+    }
+    match pr.rollup {
+        PullRequestRollup::Failing => Some(("CI failing", Lucide::CircleX, theme.danger)),
+        PullRequestRollup::Pending => {
+            Some(("CI running", Lucide::CircleDashed, theme.muted_foreground))
+        }
+        PullRequestRollup::Passing => Some(("CI passed", Lucide::CircleCheck, theme.success)),
+        // No checks, or a value a newer rho sends.
+        _ => None,
+    }
+}
+
+/// Whether reading a link again may end `trouble`: not a pause, which ends
+/// by itself, nor one a newer rho sends.
+fn retry_helps(trouble: &PullRequestTrouble) -> bool {
+    matches!(
+        trouble,
+        PullRequestTrouble::NotInstalled
+            | PullRequestTrouble::SignedOut { .. }
+            | PullRequestTrouble::NotFound { .. }
+            | PullRequestTrouble::Failed { .. }
+    )
+}
+
+/// A PR's row, which opens it: its title, state, name and CI. One whose
+/// summary couldn't be read says why, beside Retry where that may help.
+fn card(
+    pr: &Choice<'_>,
+    under_way: &HashMap<PrKey, PrState>,
+    cx: &Context<'_, PullRequestSurface>,
+) -> Div {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
     let id = pr.id.clone();
     let (state, icon, color) = look(group(pr), cx);
-    let repo = if id.host.eq_ignore_ascii_case("github.com") {
-        id.to_string()
-    } else {
-        format!("{}/{id}", id.host)
-    };
+    let repo = full_name(&id);
     let title = title(pr);
-    let label = format!("{repo}  {title} · {state}");
-    Button::new(SharedString::from(format!("pr-{}/{id}", id.host)))
+    let ci = pr.summary.and_then(|pr| ci(pr, cx));
+    let mut label = format!("{repo}  {title} · {state}");
+    if let Some((words, ..)) = ci {
+        label.push_str(" · ");
+        label.push_str(words);
+    }
+    if let Some(why) = &pr.trouble {
+        label.push_str(" · ");
+        label.push_str(why);
+    }
+    let unread = pr.trouble.clone().filter(|_| pr.summary.is_none());
+    let retry = pr
+        .link
+        .filter(|link| link.summary.is_none())
+        .and_then(|link| link.trouble.as_ref())
+        .is_some_and(retry_helps)
+        .then(|| {
+            let id = id.clone();
+            let retrying = under_way.get(&PrKey::of(&id)).is_some_and(|pr| pr.retrying);
+            Button::new(SharedString::from(format!("pr-retry-{}/{id}", id.host)))
+                .outline()
+                .with_size(TOOL)
+                .label("Retry")
+                .loading(retrying)
+                .on_click(cx.listener(move |this, _, _, cx| this.retry(id.clone(), cx)))
+        });
+    let open = Button::new(SharedString::from(format!("pr-{}/{id}", id.host)))
         .ghost()
         .h_auto()
-        .w_full()
+        .flex_1()
+        .min_w_0()
         .px_2()
         .py_2()
-        .rounded(cx.theme().radius)
+        .rounded(theme.radius)
         .accessibility_label(label.clone())
         .tooltip(label)
         .child(
@@ -360,25 +430,54 @@ fn card(pr: &Choice<'_>, cx: &Context<'_, PullRequestSurface>) -> Button {
                     h_flex()
                         .gap_1()
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(muted)
                         .child(Icon::new(icon).small().text_color(color).flex_shrink_0())
                         .child(div().min_w_0().truncate().child(repo))
-                        .when(
-                            pr.link.is_some_and(|link| link.trouble.is_some())
-                                && pr.summary.is_some(),
-                            |this| this.child("· Stale"),
-                        ),
-                ),
+                        .when_some(ci, |this, (words, icon, color)| {
+                            this.child("·").child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .gap_1()
+                                    .text_color(color)
+                                    .child(Icon::new(icon).xsmall())
+                                    .child(words),
+                            )
+                        })
+                        .when(pr.trouble.is_some() && pr.summary.is_some(), |this| {
+                            this.child("· Stale")
+                        }),
+                )
+                .when_some(unread, |this, why| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .whitespace_normal()
+                            .text_left()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(why),
+                    )
+                }),
         )
-        .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)))
+        .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)));
+    h_flex()
+        .w_full()
+        .gap(space::SIBLING)
+        .rounded(theme.radius)
+        .child(open)
+        .children(retry.map(|retry| div().flex_shrink_0().pr_2().child(retry)))
 }
 
-fn board(rows: &[&Choice<'_>], cx: &Context<'_, PullRequestSurface>) -> AnyElement {
+fn board(
+    rows: &[&Choice<'_>],
+    under_way: &HashMap<PrKey, PrState>,
+    cx: &Context<'_, PullRequestSurface>,
+) -> AnyElement {
     let lanes = GROUPS.into_iter().filter_map(|status| {
         let cards: Vec<_> = rows
             .iter()
             .filter(|pr| group(pr) == status)
-            .map(|pr| card(pr, cx).bg(cx.theme().background))
+            .map(|pr| card(pr, under_way, cx).bg(cx.theme().background))
             .collect();
         if cards.is_empty() {
             return None;

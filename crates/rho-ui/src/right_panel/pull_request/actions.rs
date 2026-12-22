@@ -11,15 +11,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Task,
+    div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Window,
 };
 
 use rho_ui_core::{
-    PullRequestDetail, PullRequestMergeMethod, PullRequestMergeable, PullRequestState,
+    PullRequestCheck, PullRequestCheckStatus, PullRequestDetail, PullRequestId,
+    PullRequestMergeMethod, PullRequestMergeable, PullRequestState,
 };
 
-use super::PullRequestSurface;
+use super::{header::full_name, PrState, PullRequestSurface};
 use crate::design::{space, TOOL};
 use rho_ui_core::ForgePullRequestAction;
 
@@ -34,43 +35,48 @@ pub(super) enum Acting {
         method: PullRequestMergeMethod,
         head: String,
     },
-    /// Doing it; dropping the task stops waiting for it.
-    Running { _task: Task<()> },
+    /// Doing it, until the PR was read again after.
+    Running(ForgePullRequestAction),
     /// It wasn't done, and why.
     Failed(SharedString),
 }
 
 impl PullRequestSurface {
     /// Does `action` to the PR on screen.
-    fn act(&mut self, action: ForgePullRequestAction, cx: &mut Context<'_, Self>) {
+    fn act(&mut self, action: ForgePullRequestAction, window: &Window, cx: &mut Context<'_, Self>) {
         let Some(id) = self.shown_pr(cx) else {
             return;
         };
+        self.pr_mut(&id).acting = Acting::Running(action.clone());
+        self.act_on(id, action, window, cx, |pr, result, _, _| {
+            pr.acting = match result {
+                Ok(()) => Acting::Idle,
+                Err(why) => Acting::Failed(why),
+            };
+        });
+    }
+
+    /// Does `action` to PR `id`, the one on screen, [following](Self::follow)
+    /// it; `land` puts its result in what is under way on that PR.
+    pub(super) fn act_on(
+        &self,
+        id: PullRequestId,
+        action: ForgePullRequestAction,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+        land: impl FnOnce(&mut PrState, Result<(), SharedString>, &mut Window, &mut App) + 'static,
+    ) {
+        let failed = failed(&action, &id);
         let done = self
             .prs
             .update(cx, |prs, cx| prs.act(id.clone(), action, cx));
-        let task = cx.spawn(async move |this, cx| {
-            let result = done.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.shown_pr(cx).as_ref() != Some(&id) {
-                    // What it says is about a PR no longer on screen.
-                    return;
-                }
-                this.pr.acting = match result {
-                    Ok(()) => Acting::Idle,
-                    Err(why) => Acting::Failed(why),
-                };
-                cx.notify();
-            });
-        });
-        self.pr.acting = Acting::Running { _task: task };
+        let of = id.clone();
+        let land =
+            move |this: &mut Self, result, window: &mut Window, cx: &mut Context<'_, Self>| {
+                land(this.pr_mut(&of), result, window, cx);
+            };
+        Self::follow(id, failed, done, land, window, cx);
         cx.notify();
-    }
-
-    /// Whether an action runs, or no machine's account can act: the
-    /// comment box says why.
-    fn busy(&self, cx: &Context<'_, Self>) -> bool {
-        matches!(self.pr.acting, Acting::Running { .. }) || self.prs.read(cx).poster(cx).is_err()
     }
 
     /// Asks to confirm a merge `method`'s way of the head of the PR on
@@ -80,52 +86,62 @@ impl PullRequestSurface {
         let Some(detail) = self.shown_detail(cx) else {
             return;
         };
-        let head = detail.summary.head_oid.clone();
-        self.pr.acting = Acting::Confirming { method, head };
+        let (id, head) = (detail.summary.id.clone(), detail.summary.head_oid.clone());
+        self.pr_mut(&id).acting = Acting::Confirming { method, head };
         cx.notify();
     }
 
     /// The PR's actions, while it is open or a draft: none once it merged
-    /// or closed. They are off while [`Self::busy`].
+    /// or closed. They are off while one runs, or while no machine's
+    /// account can act, which the note under them explains.
     pub(super) fn actions(
         &self,
         detail: &PullRequestDetail,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let busy = self.busy(cx);
-        let buttons = match (detail.summary.state, &self.pr.acting) {
+        let acting = &self.pr()?.acting;
+        let running = match acting {
+            Acting::Running(action) => Some(action),
+            Acting::Idle | Acting::Confirming { .. } | Acting::Failed(_) => None,
+        };
+        let refused = self.prs.read(cx).poster(cx).err();
+        let off = running.is_some() || refused.is_some();
+        let buttons = match (detail.summary.state, acting) {
             (PullRequestState::Draft, _) => h_flex().child(
                 Button::new("pull-request-ready")
                     .with_size(TOOL)
                     .primary()
                     .label("Ready for review")
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.act(ForgePullRequestAction::Ready, cx)),
-                    ),
+                    .loading(running == Some(&ForgePullRequestAction::Ready))
+                    .disabled(off)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.act(ForgePullRequestAction::Ready, window, cx);
+                    })),
             ),
             (PullRequestState::Open, Acting::Confirming { method, head }) => {
                 confirm(*method, head, detail, cx)
             }
             (PullRequestState::Open, _) => h_flex()
                 .gap(space::SIBLING)
-                .children(self.merge_button(detail, cx))
+                .children(merge_button(detail, running, refused.as_ref(), cx))
                 .child(
                     Button::new("pull-request-draft")
                         .with_size(TOOL)
                         .ghost()
                         .label("Convert to draft")
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.act(ForgePullRequestAction::Draft, cx);
+                        .loading(running == Some(&ForgePullRequestAction::Draft))
+                        .disabled(off)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.act(ForgePullRequestAction::Draft, window, cx);
                         })),
                 ),
             // Merged, closed, or a state a newer rho sends: nothing to do.
             _ => return None,
         };
         let theme = cx.theme();
-        let note = match &self.pr.acting {
-            Acting::Failed(why) => Some((why.clone(), theme.danger)),
+        let note = match (acting, refused) {
+            (Acting::Failed(why), _) => Some((why.clone(), theme.danger)),
+            (_, Some(why)) => Some((why, theme.muted_foreground)),
             _ if detail.mergeable == PullRequestMergeable::Conflicting
                 && detail.summary.state == PullRequestState::Open =>
             {
@@ -153,51 +169,73 @@ impl PullRequestSurface {
     }
 }
 
-impl PullRequestSurface {
-    /// Merge, in the viewer's default way, with the repository's other
-    /// ways in its menu; each asks to confirm. Off while it conflicts.
-    /// Methods a newer rho sends aren't offered.
-    fn merge_button(
-        &self,
-        detail: &PullRequestDetail,
-        cx: &Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let methods: Vec<(PullRequestMergeMethod, MergeWords)> = detail
-            .merge_methods
-            .iter()
-            .filter_map(|&method| Some((method, merge_words(method)?)))
-            .collect();
-        let ((first, first_words), others) = methods.split_first()?;
-        let first = *first;
-        let disabled = self.busy(cx) || detail.mergeable == PullRequestMergeable::Conflicting;
-        let button = Button::new("pull-request-merge")
-            .with_size(TOOL)
-            .primary()
-            .label(first_words.label)
-            .disabled(disabled)
-            .on_click(cx.listener(move |this, _, _, cx| this.confirm_merge(first, cx)));
-        if others.is_empty() {
-            return Some(button.into_any_element());
-        }
-        let view = cx.weak_entity();
-        let others = others.to_vec();
-        let menu = DropdownButton::new("pull-request-merge-ways")
-            .with_size(TOOL)
-            .primary()
-            .button(button)
-            .menu_accessibility_label("Other ways to merge")
-            .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
-                for &(method, words) in &others {
-                    let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(words.label).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.confirm_merge(method, cx));
-                    }));
-                }
-                menu
-            });
-        Some(menu.into_any_element())
+/// What a failed `action` on PR `id` is called where the PR isn't on
+/// screen.
+fn failed(action: &ForgePullRequestAction, id: &PullRequestId) -> String {
+    let id = full_name(id);
+    match action {
+        ForgePullRequestAction::Comment { .. } => format!("Couldn't comment on {id}"),
+        ForgePullRequestAction::Merge { .. } => format!("Couldn't merge {id}"),
+        ForgePullRequestAction::Ready => format!("Couldn't mark {id} ready for review"),
+        ForgePullRequestAction::Draft => format!("Couldn't convert {id} to a draft"),
+        _ => format!("Couldn't change {id}"),
     }
+}
+
+/// Merge, in the viewer's default way, with the repository's other
+/// ways in its menu; each asks to confirm. While a merge is `running`,
+/// it is that way's, loading. Off as the other actions are, by what is
+/// `running` or why gh is `refused`, and while the PR conflicts. Methods a
+/// newer rho sends aren't offered.
+fn merge_button(
+    detail: &PullRequestDetail,
+    running: Option<&ForgePullRequestAction>,
+    refused: Option<&SharedString>,
+    cx: &Context<'_, PullRequestSurface>,
+) -> Option<AnyElement> {
+    let merging = match running {
+        Some(ForgePullRequestAction::Merge { method, .. }) => Some(*method),
+        _ => None,
+    };
+    let mut methods: Vec<(PullRequestMergeMethod, MergeWords)> = detail
+        .merge_methods
+        .iter()
+        .filter_map(|&method| Some((method, merge_words(method)?)))
+        .collect();
+    methods.sort_by_key(|&(method, _)| Some(method) != merging);
+    let ((first, first_words), others) = methods.split_first()?;
+    let first = *first;
+    let disabled = running.is_some()
+        || refused.is_some()
+        || detail.mergeable == PullRequestMergeable::Conflicting;
+    let button = Button::new("pull-request-merge")
+        .with_size(TOOL)
+        .primary()
+        .label(first_words.label)
+        .loading(merging.is_some())
+        .disabled(disabled)
+        .on_click(cx.listener(move |this, _, _, cx| this.confirm_merge(first, cx)));
+    if others.is_empty() {
+        return Some(button.into_any_element());
+    }
+    let view = cx.weak_entity();
+    let others = others.to_vec();
+    let menu = DropdownButton::new("pull-request-merge-ways")
+        .with_size(TOOL)
+        .primary()
+        .button(button)
+        .menu_accessibility_label("Other ways to merge")
+        .disabled(disabled)
+        .dropdown_menu(move |mut menu, _, _| {
+            for &(method, words) in &others {
+                let view = view.clone();
+                menu = menu.item(PopupMenuItem::new(words.label).on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.confirm_merge(method, cx));
+                }));
+            }
+            menu
+        });
+    Some(menu.into_any_element())
 }
 
 /// What a merge method is called: its button's label, and what its
@@ -220,7 +258,41 @@ fn merge_words(method: PullRequestMergeMethod) -> Option<MergeWords> {
     Some(MergeWords { label, verb })
 }
 
-/// Asks to confirm a merge `method`'s way of commit `head`.
+/// What merging over `checks` as they stand would go over, as the
+/// confirmation says it: " with 1 failed and 2 running checks", or
+/// nothing. One that waits to start counts as running.
+fn goes_over(checks: &[PullRequestCheck]) -> String {
+    use PullRequestCheckStatus::{Cancelled, Failed, Pending, Running};
+    let count = |test: fn(PullRequestCheckStatus) -> bool| {
+        checks.iter().filter(|check| test(check.status)).count()
+    };
+    let counts = [
+        (count(|status| status == Failed), "failed"),
+        (count(|status| status == Cancelled), "cancelled"),
+        (
+            count(|status| matches!(status, Running | Pending)),
+            "running",
+        ),
+    ];
+    let said: Vec<(usize, String)> = counts
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, word)| (count, format!("{count} {word}")))
+        .collect();
+    let Some(((last, last_words), before)) = said.split_last() else {
+        return String::new();
+    };
+    let noun = if *last == 1 { "check" } else { "checks" };
+    let before: Vec<&str> = before.iter().map(|(_, words)| words.as_str()).collect();
+    if before.is_empty() {
+        format!(" with {last_words} {noun}")
+    } else {
+        format!(" with {} and {last_words} {noun}", before.join(", "))
+    }
+}
+
+/// Asks to confirm a merge `method`'s way of commit `head`, and says which
+/// checks it would go over.
 fn confirm(
     method: PullRequestMergeMethod,
     head: &str,
@@ -228,15 +300,15 @@ fn confirm(
     cx: &Context<'_, PullRequestSurface>,
 ) -> gpui_kit::Div {
     let verb = merge_words(method).map_or("Merge", |words| words.verb);
+    let over = goes_over(&detail.checks);
     h_flex()
         .gap(space::SIBLING)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .text_sm()
-                .child(format!("{verb} into {}?", detail.base)),
+                .child(format!("{verb} into {}{over}?", detail.base)),
         )
         .child(
             Button::new("pull-request-merge-confirm")
@@ -245,9 +317,13 @@ fn confirm(
                 .label("Confirm")
                 .on_click(cx.listener({
                     let head = head.to_owned();
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         let head_oid = head.clone();
-                        this.act(ForgePullRequestAction::Merge { method, head_oid }, cx);
+                        this.act(
+                            ForgePullRequestAction::Merge { method, head_oid },
+                            window,
+                            cx,
+                        );
                     }
                 })),
         )
@@ -257,8 +333,45 @@ fn confirm(
                 .ghost()
                 .label("Cancel")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.pr.acting = Acting::Idle;
+                    if let Some(id) = this.shown_pr(cx) {
+                        this.pr_mut(&id).acting = Acting::Idle;
+                    }
                     cx.notify();
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A merge's confirmation counts the checks that failed, were
+    /// cancelled or haven't ended, and says nothing of the rest.
+    #[test]
+    fn a_merge_says_which_checks_it_goes_over() {
+        use PullRequestCheckStatus::{
+            Cancelled, Failed, Neutral, Passed, Pending, Running, Skipped,
+        };
+        let cases: [(&[PullRequestCheckStatus], &str); 6] = [
+            (&[], ""),
+            (&[Passed, Neutral, Skipped], ""),
+            (&[Failed, Passed], " with 1 failed check"),
+            (&[Running, Pending], " with 2 running checks"),
+            (
+                &[Failed, Failed, Running],
+                " with 2 failed and 1 running check",
+            ),
+            (
+                &[Failed, Running, Pending, Cancelled],
+                " with 1 failed, 1 cancelled and 2 running checks",
+            ),
+        ];
+        for (statuses, want) in cases {
+            let checks: Vec<_> = statuses
+                .iter()
+                .map(|&status| PullRequestCheck::new("ci", None, status, None, None))
+                .collect();
+            assert_eq!(goes_over(&checks), want, "{statuses:?}");
+        }
+    }
 }

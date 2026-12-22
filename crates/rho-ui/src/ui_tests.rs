@@ -130,6 +130,7 @@ mod path_links;
 mod plugins;
 mod pr_overview;
 mod pr_scroll;
+mod pr_under_way;
 mod project_icons;
 mod provider_mark;
 mod proxy_setup;

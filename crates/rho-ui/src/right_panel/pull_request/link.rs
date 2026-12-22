@@ -19,9 +19,9 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
     Subscription, Task, Window,
 };
-use rho_ui_core::LinkedPullRequest;
+use rho_ui_core::{LinkedPullRequest, PullRequestId};
 
-use super::PullRequestSurface;
+use super::{header::full_name, PullRequestSurface};
 use crate::design::TOOL;
 use crate::design::{space, FIELD};
 
@@ -41,8 +41,8 @@ pub(super) struct LinkForm {
 pub(super) enum Unlinking {
     #[default]
     Idle,
-    /// Asked of the daemon, until it answers; dropping it stops waiting.
-    Asking { _answer: Task<()> },
+    /// Asked of the daemon, until it answers.
+    Asking,
     /// The daemon refused, and why, until it unlinks again or the
     /// daemon's link to the PR changes from `link`, as the refusal may no
     /// longer hold.
@@ -57,7 +57,7 @@ impl Unlinking {
     pub(super) fn refusal(&self) -> Option<&SharedString> {
         match self {
             Unlinking::Refused { why, .. } => Some(why),
-            Unlinking::Idle | Unlinking::Asking { .. } => None,
+            Unlinking::Idle | Unlinking::Asking => None,
         }
     }
 }
@@ -137,48 +137,50 @@ impl PullRequestSurface {
 
     /// Asks the session's daemon to unlink the PR it shows, after which
     /// the overview returns; a refusal shows as its trouble.
-    pub(super) fn unlink(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn unlink(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let Some(id) = self.linked().cloned() else {
             return;
         };
-        if matches!(self.pr.unlinking, Unlinking::Asking { .. }) {
+        let pr = self.pr_mut(&id);
+        if matches!(pr.unlinking, Unlinking::Asking) {
             return;
         }
+        pr.unlinking = Unlinking::Asking;
         let session = self.session.clone();
         let unlinked = self.prs.update(cx, |prs, cx| prs.unlink(&session, &id, cx));
-        let task = cx.spawn(async move |this, cx| {
-            let result = unlinked.await;
-            let _ = this.update(cx, |this, cx| {
-                this.pr.unlinking = match result {
-                    Ok(()) => Unlinking::Idle,
-                    Err(why) => Unlinking::Refused {
-                        why,
-                        link: this.shown_link(cx).cloned().map(Box::new),
-                    },
-                };
-                cx.notify();
-            });
-        });
-        self.pr.unlinking = Unlinking::Asking { _answer: task };
+        let failed = format!("Couldn't unlink {}", full_name(&id));
+        let of = id.clone();
+        let land = move |this: &mut Self, result, _: &mut Window, cx: &mut Context<'_, Self>| {
+            this.pr_mut(&of).unlinking = match result {
+                Ok(()) => Unlinking::Idle,
+                Err(why) => Unlinking::Refused {
+                    why,
+                    link: this.link_to(&of, cx).cloned().map(Box::new),
+                },
+            };
+        };
+        Self::follow(id, failed, unlinked, land, window, cx);
         cx.notify();
     }
 
     /// Forgets the refusal of the last unlink once the daemon's link to
     /// the PR changed since.
     pub(super) fn forget_stale_refusal(&mut self, cx: &App) {
-        let stale = match &self.pr.unlinking {
-            Unlinking::Refused { link, .. } => self.shown_link(cx) != link.as_deref(),
-            Unlinking::Idle | Unlinking::Asking { .. } => false,
+        let Some(id) = self.linked().cloned() else {
+            return;
         };
+        let now = self.link_to(&id, cx);
+        let stale = self.pr().is_some_and(|pr| match &pr.unlinking {
+            Unlinking::Refused { link, .. } => now != link.as_deref(),
+            Unlinking::Idle | Unlinking::Asking => false,
+        });
         if stale {
-            self.pr.unlinking = Unlinking::Idle;
+            self.pr_mut(&id).unlinking = Unlinking::Idle;
         }
     }
 
-    /// The session's link to the linked PR it shows, as its daemon last
-    /// said.
-    fn shown_link<'a>(&self, cx: &'a App) -> Option<&'a LinkedPullRequest> {
-        let id = self.linked()?;
+    /// The session's link to PR `id`, as its daemon last said.
+    fn link_to<'a>(&self, id: &PullRequestId, cx: &'a App) -> Option<&'a LinkedPullRequest> {
         self.prs.read(cx).of(&self.session)?.link(id)
     }
 

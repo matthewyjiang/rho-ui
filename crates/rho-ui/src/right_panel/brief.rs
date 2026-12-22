@@ -14,16 +14,18 @@ use gpui_kit::component::{
     v_flex, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Task, Window,
+    div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window,
 };
 
 use rho_ui_core::HostFile;
 
-use super::message;
+use super::{message, RightPanel};
 use crate::{
     folders::{self, ReadError},
-    machines::Place,
+    machines::{Place, SessionKey},
+    pull_requests::PullRequests,
+    web_link,
     workspaces::Workspaces,
 };
 
@@ -56,11 +58,53 @@ enum Shown {
     Failed(SharedString),
 }
 
+/// Where the brief's links open: a pull request of the lead's in its
+/// panel, as one in its transcript does, and any other web page in the
+/// browser.
+#[derive(Clone)]
+pub(super) struct BriefLinks {
+    panel: WeakEntity<RightPanel>,
+    prs: Entity<PullRequests>,
+    /// The lead.
+    session: SessionKey,
+}
+
+impl BriefLinks {
+    pub(super) fn new(
+        panel: WeakEntity<RightPanel>,
+        prs: Entity<PullRequests>,
+        session: SessionKey,
+    ) -> Self {
+        Self {
+            panel,
+            prs,
+            session,
+        }
+    }
+
+    /// Opens `url`. A click with a modifier held always goes to the
+    /// browser.
+    fn open(&self, url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+        let to_panel = web_link::opens(event) && !event.modifiers().modified();
+        let pr = to_panel
+            .then(|| self.prs.read(cx).at_url(&self.session, url))
+            .flatten();
+        let Some(id) = pr else {
+            web_link::open(url, event, window, cx);
+            return;
+        };
+        let _ = self.panel.update(cx, |panel, cx| {
+            panel.show_pull_request(&id, window, cx);
+        });
+    }
+}
+
 /// The Brief surface of [`super::RightPanel`], for one lead.
 pub(super) struct BriefSurface {
     workspaces: Entity<Workspaces>,
     /// The lead's folder, which holds its brief.
     place: Place,
+    links: BriefLinks,
     shown: Shown,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
@@ -70,11 +114,13 @@ impl BriefSurface {
     pub(super) fn new(
         workspaces: Entity<Workspaces>,
         place: Place,
+        links: BriefLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let mut this = Self {
             workspaces,
             place,
+            links,
             shown: Shown::Reading,
             load: Task::ready(()),
         };
@@ -147,8 +193,14 @@ impl BriefSurface {
     }
 }
 
-/// The brief in `view`, and if the last read `failed`, why.
-fn render_text(view: &Entity<TextViewState>, failed: Option<&SharedString>) -> AnyElement {
+/// The brief in `view`, its links opening as `links` says, and if the
+/// last read `failed`, why.
+fn render_text(
+    view: &Entity<TextViewState>,
+    links: &BriefLinks,
+    failed: Option<&SharedString>,
+) -> AnyElement {
+    let links = links.clone();
     v_flex()
         .size_full()
         .children(failed.map(|why| {
@@ -172,7 +224,9 @@ fn render_text(view: &Entity<TextViewState>, failed: Option<&SharedString>) -> A
                     .child(
                         div().text_sm().child(
                             TextView::new(view)
-                                .on_link_click(crate::web_link::open)
+                                .on_link_click(move |url, event, window, cx| {
+                                    links.open(url, event, window, cx);
+                                })
                                 .selectable(true),
                         ),
                     ),
@@ -188,7 +242,7 @@ impl Render for BriefSurface {
                 "Reading the brief…",
                 Some(Spinner::new().into_any_element()),
             ),
-            Shown::Text { view, failed, .. } => render_text(view, failed.as_ref()),
+            Shown::Text { view, failed, .. } => render_text(view, &self.links, failed.as_ref()),
             Shown::Gone => message("The lead hasn't written its brief yet.", None),
             Shown::TooLarge => message(
                 format!(

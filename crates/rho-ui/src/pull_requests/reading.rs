@@ -4,7 +4,8 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestSummary, PullRequestTrouble,
+    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestId, PullRequestSummary,
+    PullRequestTrouble,
 };
 
 use super::{not_connected, on, unserved, PullRequests, Serving, Shown, Which};
@@ -99,11 +100,7 @@ impl PullRequests {
                     (Some(summary), trouble) => (Seen::Pr(summary), trouble.as_ref(), Some(link)),
                     // The message says it all.
                     (None, Some(PullRequestTrouble::NotFound { .. })) => {
-                        let why = format!(
-                            "There's no pull request #{} in {}/{}.",
-                            id.number, id.owner, id.name
-                        );
-                        (Seen::Nothing(why.into()), None, Some(link))
+                        (Seen::Nothing(no_pull_request(id)), None, Some(link))
                     }
                     (None, trouble) => (Seen::Looking, trouble.as_ref(), Some(link)),
                 }
@@ -117,6 +114,27 @@ impl PullRequests {
             link,
         }
     }
+}
+
+/// Why `link`'s summary may be out of date, or absent, as a person reads
+/// it.
+pub(super) fn link_trouble(link: &LinkedPullRequest, machine: &MachineId) -> Option<SharedString> {
+    let trouble = link.trouble.as_ref()?;
+    Some(match (trouble, &link.summary) {
+        (PullRequestTrouble::NotFound { .. }, None) => no_pull_request(&link.id),
+        _ => trouble_text(trouble, machine),
+    })
+}
+
+/// What is said of a link to no PR.
+fn no_pull_request(id: &PullRequestId) -> SharedString {
+    let PullRequestId {
+        owner,
+        name,
+        number,
+        ..
+    } = id;
+    format!("There's no pull request #{number} in {owner}/{name}.").into()
 }
 
 /// Why the lookup of a session's branch found no PR, as a person reads
