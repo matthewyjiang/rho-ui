@@ -261,15 +261,17 @@ impl FakeSecrets {
         if params.recipient.suite != SUITE {
             return Err(invalid("a suite the fake doesn't know"));
         }
-        if params
+        let stored = params
             .items
             .iter()
-            .any(|item| stored_secret(item).is_some())
-        {
-            let Some(revision) = &params.mcp_revision else {
-                return Err(invalid("a stored secret needs `mcp_revision`"));
-            };
-            if std::mem::take(&mut self.stale_export) || *revision != self.mcp_revision() {
+            .any(|item| stored_secret(item).is_some());
+        if stored && params.mcp_revision.is_none() {
+            return Err(invalid("a stored secret needs `mcp_revision`"));
+        }
+        if let Some(revision) = &params.mcp_revision {
+            if (stored && std::mem::take(&mut self.stale_export))
+                || *revision != self.mcp_revision()
+            {
                 return Err(RpcError::new(
                     ErrorCode::ConfigConflict,
                     "[mcp.servers] changed since it was read",

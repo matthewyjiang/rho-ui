@@ -152,7 +152,9 @@ pub(super) async fn write(
         })
         .collect();
     let sealed = wanted.iter().flatten().cloned().collect();
-    let export = secrets::seal(source, target, sealed, &[], label).await?;
+    let export = secrets::seal(source, target, sealed, None, label)
+        .await
+        .map_err(|error| error.to_string())?;
     let saved = if export.sealed.items.is_empty() {
         Vec::new()
     } else {

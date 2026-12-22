@@ -211,10 +211,12 @@ enum Checks {
     /// outcome.
     AfterRun,
     /// After a run stopped as stale: the user's checks of the rows still
-    /// listed, `checked` of those it `listed`; a new row starts as it
-    /// would.
+    /// listed, `checked` of those it `listed`, `started` checked; a new row
+    /// starts as it would, and so does one that no longer starts checked,
+    /// as when it would now send a secret somewhere else.
     Kept {
         listed: BTreeSet<RowKey>,
+        started: BTreeSet<RowKey>,
         checked: BTreeSet<RowKey>,
     },
 }
@@ -475,17 +477,8 @@ impl SettingsSync {
         cx.notify();
         let pair = (self.from.clone(), to);
         self.read_task = cx.spawn(async move |this, cx| {
-            let (from, to) = futures::join!(
-                sync::read(source_label, &source),
-                sync::read(target_label, &target)
-            );
-            let compared = match (from, to) {
-                (Ok(from), Ok(to)) => {
-                    let secrets = sync::compare(&source, &from, &target, &to).await;
-                    Ok(sync::diff(&from, &to, &secrets))
-                }
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
+            let from = (source_label.as_str(), &source);
+            let compared = sync::differences(from, (&target_label, &target)).await;
             let _ = this.update(cx, |this, cx| {
                 // The user picked another pair since.
                 if (this.from.clone(), this.to.clone()) != (pair.0, Some(pair.1)) {
@@ -496,12 +489,18 @@ impl SettingsSync {
                         let checked = match checks {
                             Checks::Fresh => diff.initially_checked(),
                             Checks::AfterRun => BTreeSet::new(),
-                            Checks::Kept { listed, checked } => {
+                            Checks::Kept {
+                                listed,
+                                started,
+                                checked,
+                            } => {
                                 let fresh = diff.initially_checked();
                                 diff.rows()
                                     .map(|row| &row.key)
                                     .filter(|key| {
-                                        if listed.contains(*key) {
+                                        let withdrawn =
+                                            started.contains(*key) && !fresh.contains(*key);
+                                        if listed.contains(*key) && !withdrawn {
                                             checked.contains(*key)
                                         } else {
                                             fresh.contains(*key)
@@ -566,7 +565,7 @@ impl SettingsSync {
             return;
         };
         let pass = match SyncSnapshots::get(&to, cx) {
-            Some(kept) if kept.stopped => Pass::More,
+            Some(kept) if kept.is_unfinished() => Pass::More,
             _ => Pass::Sync,
         };
         self.run(pass, to, Job::Plan(plan), cx);
@@ -648,6 +647,7 @@ impl SettingsSync {
         match &self.compare {
             Compare::Ready { diff, checked } => Checks::Kept {
                 listed: diff.rows().map(|row| row.key.clone()).collect(),
+                started: diff.initially_checked(),
                 checked: checked.clone(),
             },
             Compare::Idle | Compare::Reading | Compare::Failed(_) => Checks::Fresh,

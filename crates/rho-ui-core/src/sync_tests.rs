@@ -810,6 +810,7 @@ fn keys_and_mcp_servers_take_their_place_in_the_order() {
                 keep: Vec::new(),
                 stored: Vec::new(),
                 left: None,
+                read_at: None,
             },
         ),
         item(GroupKind::Models, "alias", entry(Table::Aliases, "fast")),

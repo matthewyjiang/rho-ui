@@ -28,9 +28,9 @@ async fn read(label: &str, daemon: &Daemon) -> Side {
 
 /// What syncing `source` to `target` would change, their secrets compared.
 async fn diffed(source: &Daemon, target: &Daemon) -> Diff {
-    let (from, to) = (read("laptop", source).await, read("box", target).await);
-    let secrets = sync::compare(source, &from, target, &to).await;
-    sync::diff(&from, &to, &secrets)
+    sync::differences(("laptop", source), ("box", target))
+        .await
+        .expect("both fakes read")
 }
 
 /// A sync from `source` to `target`, the machine "box".
@@ -256,7 +256,7 @@ async fn reviewed(snapshot: &Snapshot, target: &Daemon) -> RevertReview {
 }
 
 /// The secrets an MCP server reads from the credential store come with it,
-/// though the source's servers move their revision meanwhile, and a value
+/// though the source's servers change as they are read, and a value
 /// alone that differs syncs too. Revert puts the server and its secrets
 /// back as one, and holds both back once one of the secrets changed.
 #[test]
@@ -276,7 +276,6 @@ fn stored_secrets_come_and_go_with_their_server() {
         let (to, _to_events) = connect(&target).await;
         laptop.stale_next_stored_export();
         let diff = diffed(&from, &to).await;
-        laptop.stale_next_stored_export();
         let plan = diff.plan(&diff.initially_checked());
         let written = sync::apply(machines(&from, &to), plan, &sync_id()).await;
         assert!(written.failed.is_empty(), "{written:?}");
@@ -324,8 +323,8 @@ fn a_server_copied_without_its_secret_says_so() {
         state: RowState,
     }
     use StoredSecretCopies::{Refused, Served};
-    let laptop_old = || LeftBecause::TooOld("laptop".to_owned());
-    let box_old = || LeftBecause::TooOld("box".to_owned());
+    let laptop_old = || LeftBecause::TooOld(vec!["laptop".to_owned()]);
+    let box_old = || LeftBecause::TooOld(vec!["box".to_owned()]);
     let cases = [
         Case {
             name: "the source is too old",
@@ -378,7 +377,7 @@ fn a_server_copied_without_its_secret_says_so() {
         };
         let (laptop, target) = (start(case.source), start(case.target));
         let mut ours = docs("docs-mcp", &["TOKEN"]);
-        ours["tool_timeout"] = json!("9s");
+        ours["log_level"] = json!("debug");
         laptop.edit_mcp_server("docs", Some((ours.clone(), &[])));
         laptop.store_secret("docs", "TOKEN", case.value);
         if let Some(command) = case.there {
@@ -407,65 +406,94 @@ fn a_server_copied_without_its_secret_says_so() {
     }
 }
 
-/// A server that changed on the source since it was read isn't copied: its
-/// secret may be another's by now.
+/// A server that changed on the source since it was read isn't copied, even
+/// where only an inline value did, which its entry doesn't show: its stored
+/// secret may be meant for elsewhere by now.
 #[test]
 fn a_secret_never_leaves_for_a_server_that_changed_since() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
-    laptop.edit_mcp_server("docs", Some((docs("docs-mcp", &["TOKEN"]), &[])));
-    laptop.store_secret("docs", "TOKEN", Some("laptop-token"));
+    let env = |url| [(McpSecretKind::Env, "DOCS_URL", url)];
+    let entry = docs("docs-mcp", &["TOKEN"]);
+    laptop.edit_mcp_server("docs", Some((entry.clone(), &env("a"))));
+    laptop.store_secret("docs", "TOKEN", Some("token-for-a"));
+    target.edit_mcp_server("docs", Some((entry.clone(), &env("a"))));
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
         let (to, _to_events) = connect(&target).await;
         let diff = diffed(&from, &to).await;
-        laptop.edit_mcp_server("docs", Some((docs("other-mcp", &["TOKEN"]), &[])));
-        laptop.store_secret("docs", "TOKEN", Some("other-token"));
+        laptop.edit_mcp_server("docs", Some((entry, &env("b"))));
+        laptop.store_secret("docs", "TOKEN", Some("token-for-b"));
         let plan = diff.plan(&diff.initially_checked());
         let written = sync::apply(machines(&from, &to), plan, &sync_id()).await;
         assert_eq!(written.failed.len(), 1);
-        assert!(!written.wrote() && !written.unsettled);
-        assert_eq!(target.mcp_server("docs"), None);
+        assert!(!written.wrote() && !written.stale, "{written:?}");
         assert_eq!(target.asked_secret("docs", "TOKEN"), None);
     });
 }
 
 /// A write that failed and couldn't put back the secret it replaced leaves
-/// the only copy in the target's journal, so the retry and the next sync
-/// are more of that sync, and Revert finds the secret still.
+/// the only copy in the target's journal. Until the server lands or is
+/// reverted, a sync of other rows and a revert that leaves it out are of
+/// that sync still, so Revert finds the secret.
 #[test]
-fn a_secret_only_the_journal_holds_outlives_a_retry() {
+fn a_secret_only_the_journal_holds_outlives_later_syncs() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
     laptop.edit_mcp_server("docs", Some((docs("new-docs", &["TOKEN"]), &[])));
     laptop.store_secret("docs", "TOKEN", Some("laptop-token"));
+    laptop.edit_agent_setting("behavior.permission_mode", text("plan"));
     let old = docs("old-docs", &["TOKEN"]);
     target.edit_mcp_server("docs", Some((old.clone(), &[])));
     target.store_secret("docs", "TOKEN", Some("box-token"));
+    let is_docs = |row: &RowKey| row.id == "docs";
+    let token = || target.asked_secret("docs", "TOKEN");
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
         let (to, _to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        let (servers, others): (BTreeSet<_>, BTreeSet<_>) = diff
+            .rows()
+            .map(|row| row.key.clone())
+            .partition(|key| is_docs(key));
         target.strand_next_mcp_set();
-        let written = sync_all(&from, &to, &sync_id()).await;
-        assert_eq!(target.asked_secret("docs", "TOKEN"), None);
+        let plan = diff.plan(&servers);
+        let before = Snapshot::before(None, Pass::Sync, &plan, &sync_id(), 0);
+        assert!(
+            before.is_some_and(|it| it.is_unfinished()),
+            "if rho-ui stops as it writes"
+        );
+        let stranded = sync::apply(machines(&from, &to), plan, &sync_id()).await;
+        assert_eq!(token(), None);
         let snapshot =
-            Snapshot::after(None, Pass::Sync, &written, &sync_id(), 0).expect("half written");
-        assert!(snapshot.stopped, "the next sync is more of it");
-        let under = Snapshot::writes_under(Some(&snapshot), Pass::Retry).expect("its own name");
+            Snapshot::after(None, Pass::Sync, &stranded, &sync_id(), 0).expect("half written");
+        assert!(snapshot.is_unfinished());
 
-        let retried = sync::retry(machines(&from, &to), &written.failed[0], &under).await;
-        assert!(retried.failed.is_empty(), "{retried:?}");
-        let token = target.asked_secret("docs", "TOKEN");
-        assert_eq!(token.as_deref(), Some("laptop-token"));
+        let plan = diffed(&from, &to).await.plan(&others);
+        let written = sync::apply(machines(&from, &to), plan, &sync_id()).await;
         let snapshot =
-            Snapshot::after(Some(snapshot), Pass::Retry, &retried, &under, 1).expect("it landed");
+            Snapshot::after(Some(snapshot), Pass::More, &written, &sync_id(), 1).expect("both");
+        assert!(snapshot.is_unfinished(), "docs is half written still");
+
+        let review = reviewed(&snapshot, &to).await;
+        let plan = review.plan(&BTreeSet::new());
+        let reverted = sync::apply(reverting(&to), plan, &sync_id()).await;
+        let snapshot = Snapshot::after(Some(snapshot), Pass::Revert, &reverted, &sync_id(), 2)
+            .expect("docs is left");
+        assert!(snapshot.is_unfinished(), "docs was left out");
+
+        let retried = sync::retry(machines(&from, &to), &stranded.failed[0], &sync_id()).await;
+        assert!(retried.failed.is_empty(), "{retried:?}");
+        assert_eq!(token().as_deref(), Some("laptop-token"));
+        let snapshot =
+            Snapshot::after(Some(snapshot), Pass::Retry, &retried, &sync_id(), 3).expect("landed");
+        assert!(!snapshot.is_unfinished());
 
         let plan = reviewed(&snapshot, &to).await.plan(&BTreeSet::new());
-        let reverted = sync::apply(reverting(&to), plan, &under).await;
+        let reverted = sync::apply(reverting(&to), plan, &sync_id()).await;
         assert!(reverted.failed.is_empty(), "{reverted:?}");
         assert_eq!(target.mcp_server("docs"), Some((old, Vec::new())));
-        let token = target.asked_secret("docs", "TOKEN");
-        assert_eq!(token.as_deref(), Some("box-token"));
+        assert_eq!(token().as_deref(), Some("box-token"));
     });
 }
 

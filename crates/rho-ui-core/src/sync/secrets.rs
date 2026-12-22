@@ -6,18 +6,18 @@
 //!
 //! The secrets an MCP server reads from its daemon's credential store go
 //! the same way, if both daemons can (`stored_mcp_secrets`): each is sealed
-//! only while its server is on the source as it was read, so a value
-//! stored for another server never goes with it.
+//! only while the source's servers are at the revision they were read at, so
+//! a value stored for a server that changed since never goes with it.
 
 use std::collections::{BTreeSet, HashMap};
 
 use rho_protocol::{
-    AuthKind, AuthStatus, CompareState, ConfigRevision, McpSecretKind, McpSecretSlot,
-    SealRecipient, SecretItem, SyncExportResponse,
+    AuthKind, AuthStatus, CompareState, ConfigRevision, McpSecretKind, McpSecretSlot, SecretItem,
+    SyncExportResponse,
 };
 use serde_json::Value;
 
-use super::{McpServer, Side};
+use super::Side;
 use crate::{
     mcp_draft::{is_name, stored_names},
     Daemon, DaemonError,
@@ -41,30 +41,48 @@ pub(super) enum Held {
 /// machines were read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Secrets {
-    compared: Result<HashMap<SecretItem, Held>, String>,
-    /// The machine whose rho is too old to copy stored MCP secrets, if one
-    /// of the two is.
-    too_old: Option<String>,
+    compared: Compared,
+    /// The MCP servers' stored secrets, compared apart, as an edit to a
+    /// server on the source fails them alone.
+    stored: Compared,
+    /// The machines whose rho is too old to copy stored MCP secrets.
+    too_old: Vec<String>,
+    /// The source's MCP servers changed since they were read.
+    stale: bool,
 }
+
+/// How the target holds each secret, or why it can't say.
+type Compared = Result<HashMap<SecretItem, Held>, String>;
 
 impl Secrets {
     /// No secret compared, as for two machines that have none.
     pub fn none() -> Self {
         Self {
             compared: Ok(HashMap::new()),
-            too_old: None,
+            stored: Ok(HashMap::new()),
+            too_old: Vec::new(),
+            stale: false,
         }
     }
 
-    /// The machine whose rho can't copy an MCP server's stored secrets, if
-    /// one of the two can't.
-    pub(super) fn too_old(&self) -> Option<&str> {
-        self.too_old.as_deref()
+    /// The machines whose rho can't copy an MCP server's stored secrets.
+    pub(super) fn too_old(&self) -> &[String] {
+        &self.too_old
+    }
+
+    /// Whether the source's MCP servers changed since they were read, so
+    /// both machines want reading again.
+    pub(super) fn is_stale(&self) -> bool {
+        self.stale
     }
 
     /// How the target holds `item`, or why it can't say.
     pub(super) fn held(&self, item: &SecretItem) -> Result<Held, &str> {
-        match &self.compared {
+        let compared = match item {
+            SecretItem::McpStored { .. } => &self.stored,
+            _ => &self.compared,
+        };
+        match compared {
             Ok(held) => Ok(held.get(item).copied().unwrap_or(Held::Unknown)),
             Err(why) => Err(why),
         }
@@ -117,42 +135,43 @@ fn copyable(from: &Side) -> Vec<SecretItem> {
 /// Compares the secrets of `from`, which `source` serves, with what
 /// `target`, the machine `to`, holds.
 pub async fn compare(source: &Daemon, from: &Side, target: &Daemon, to: &Side) -> Secrets {
-    let too_old = [(source, from), (target, to)]
+    let too_old: Vec<String> = [(source, from), (target, to)]
         .into_iter()
-        .find(|(daemon, _)| !daemon.info().copies_stored_secrets())
-        .map(|(_, side)| side.label.clone());
-    let mut items = copyable(from);
-    let mut reading = Vec::new();
-    if too_old.is_none() {
-        for entry in from.mcp.read().into_iter().flat_map(|read| &read.servers) {
-            let identity = &entry.identity;
-            let names = stored(identity, &entry.value);
-            if !names.is_empty() {
-                reading.push((identity.as_str(), McpServer::of(entry)));
-            }
-            items.extend(
-                names
-                    .iter()
-                    .map(|name| SecretItem::mcp_stored(identity, name)),
-            );
-        }
+        .filter(|(daemon, _)| !daemon.info().copies_stored_secrets())
+        .map(|(_, side)| side.label.clone())
+        .collect();
+    let mut stored_items = Vec::new();
+    let read = from.mcp.read().filter(|_| too_old.is_empty());
+    for entry in read.into_iter().flat_map(|read| &read.servers) {
+        let names = stored(&entry.identity, &entry.value);
+        let items = names.iter();
+        stored_items.extend(items.map(|name| SecretItem::mcp_stored(&entry.identity, name)));
     }
-    let compared = if items.is_empty() {
-        Ok(HashMap::new())
-    } else {
-        compared(source, target, items, &reading, &to.label).await
-    };
-    Secrets { compared, too_old }
+    let revision = read.map(|read| read.revision.clone());
+    let (compared, stored) = futures::join!(
+        compared(source, target, copyable(from), None, &to.label),
+        compared(source, target, stored_items, revision, &to.label),
+    );
+    let stale = matches!(stored, Err(DaemonError::Conflict(_)));
+    Secrets {
+        compared: compared.map_err(|error| error.to_string()),
+        stored: stored.map_err(|error| error.to_string()),
+        too_old,
+        stale,
+    }
 }
 
 async fn compared(
     source: &Daemon,
     target: &Daemon,
     items: Vec<SecretItem>,
-    reading: &[(&str, McpServer)],
+    mcp_revision: Option<ConfigRevision>,
     label: &str,
-) -> Result<HashMap<SecretItem, Held>, String> {
-    let export = seal(source, target, items, reading, label).await?;
+) -> Result<HashMap<SecretItem, Held>, DaemonError> {
+    if items.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let export = seal(source, target, items, mcp_revision, label).await?;
     let mut held: HashMap<SecretItem, Held> = export
         .missing
         .into_iter()
@@ -161,10 +180,9 @@ async fn compared(
     if export.sealed.items.is_empty() {
         return Ok(held);
     }
-    let compared = target
-        .sync_compare(export.sealed)
-        .await
-        .map_err(|error| format!("Couldn't compare it with {label}'s: {error}"))?;
+    let compared = target.sync_compare(export.sealed).await.map_err(|error| {
+        DaemonError::Refused(format!("Couldn't compare it with {label}'s: {error}"))
+    })?;
     held.extend(compared.into_iter().map(|compared| {
         let state = match compared.state {
             CompareState::Same => Held::Same,
@@ -178,62 +196,19 @@ async fn compared(
 }
 
 /// Seals `source`'s values of `items` to a fresh one-time key of `target`,
-/// the machine `label`; one key opens one bundle. `reading` is the servers
-/// whose stored secrets are among `items`, as they were read: it seals none
-/// once one of them changed.
+/// the machine `label`; one key opens one bundle. Stored secrets need
+/// `mcp_revision`, which the source's servers were read at: once they
+/// changed, it fails with [`DaemonError::Conflict`].
 pub(super) async fn seal(
     source: &Daemon,
     target: &Daemon,
     items: Vec<SecretItem>,
-    reading: &[(&str, McpServer)],
+    mcp_revision: Option<ConfigRevision>,
     label: &str,
-) -> Result<SyncExportResponse, String> {
+) -> Result<SyncExportResponse, DaemonError> {
     let recipient = target
         .sync_recipient()
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("Rho on {label} is too old to take this"))?;
-    let mut export = export(source, &recipient, &items, reading).await;
-    if matches!(export, Err(DaemonError::Conflict(_))) {
-        // An edit to any server moves the revision: read them once more, and
-        // carry on if these are the same.
-        export = self::export(source, &recipient, &items, reading).await;
-    }
-    export.map_err(|error| error.to_string())
-}
-
-/// One try of [`seal`], at the revision `source`'s servers are at now.
-async fn export(
-    source: &Daemon,
-    recipient: &SealRecipient,
-    items: &[SecretItem],
-    reading: &[(&str, McpServer)],
-) -> Result<SyncExportResponse, DaemonError> {
-    let revision = if reading.is_empty() {
-        None
-    } else {
-        Some(unchanged(source, reading).await?)
-    };
-    source
-        .sync_export(recipient.clone(), items.to_vec(), revision)
-        .await
-}
-
-/// The revision `source`'s MCP servers are at, while each of `servers` is
-/// there as it was read.
-async fn unchanged(
-    source: &Daemon,
-    servers: &[(&str, McpServer)],
-) -> Result<ConfigRevision, DaemonError> {
-    let now = source.mcp_config().await?.ok_or_else(|| {
-        DaemonError::Refused("The source's Rho no longer lists its MCP servers".to_owned())
-    })?;
-    for (identity, server) in servers {
-        let there = now.servers.iter().find(|entry| entry.identity == *identity);
-        if there.map(McpServer::of).as_ref() != Some(server) {
-            let why = format!("{identity} changed on the source since it was read");
-            return Err(DaemonError::Refused(why));
-        }
-    }
-    Ok(now.revision)
+        .await?
+        .ok_or_else(|| DaemonError::Refused(format!("Rho on {label} is too old to take this")))?;
+    source.sync_export(recipient, items, mcp_revision).await
 }

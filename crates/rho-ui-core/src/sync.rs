@@ -461,6 +461,28 @@ pub async fn read(label: String, daemon: &Daemon) -> Result<Side, DaemonError> {
     })
 }
 
+/// Reads the machines `from` and `to`, each its name and its daemon, and
+/// says what copying from one to the other would change.
+///
+/// # Errors
+///
+/// As [`read`], of either.
+pub async fn differences(from: (&str, &Daemon), to: (&str, &Daemon)) -> Result<Diff, DaemonError> {
+    let once = async || {
+        let (source, target) =
+            futures::join!(read(from.0.to_owned(), from.1), read(to.0.to_owned(), to.1));
+        let (source, target) = (source?, target?);
+        let secrets = compare(from.1, &source, to.1, &target).await;
+        Ok::<_, DaemonError>((diff(&source, &target, &secrets), secrets.is_stale()))
+    };
+    let (diff, stale) = once().await?;
+    if !stale {
+        return Ok(diff);
+    }
+    // An edit landed between the reads: the rows say so if one does again.
+    once().await.map(|(diff, _)| diff)
+}
+
 /// What differs between two machines, by kind, in the order a view shows
 /// it; only kinds with a difference have a group.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -583,12 +605,15 @@ enum Change {
         before: Option<McpServer>,
         after: Option<McpServer>,
         keep: Vec<McpSecretSlot>,
-        /// Absent from a snapshot of a rho-ui that didn't copy them.
-        #[serde(default)]
+        #[serde(skip)]
         stored: Vec<String>,
         /// Boxed: few changes have any, and a [`Change`] is kept by value.
-        #[serde(default)]
+        #[serde(skip)]
         left: Option<Box<LeftSecrets>>,
+        /// The source's revision it was read at. Only a write reads these
+        /// three, never a snapshot.
+        #[serde(skip)]
+        read_at: Option<ConfigRevision>,
     },
     /// What the target's journal of the sync keeps of `item`, put back;
     /// `overwrite` even though it changed since.
@@ -599,7 +624,7 @@ enum Change {
 /// a copy of it leaves behind: until each is stored on the target, the
 /// server doesn't start there, or starts with what the target had stored
 /// under that name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftSecrets {
     /// The server.
     pub server: String,
@@ -614,11 +639,10 @@ pub struct LeftSecrets {
 }
 
 /// Why a copy leaves a server's stored secrets behind.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeftBecause {
-    /// The rho of this machine, by name, is too old to copy them.
-    TooOld(String),
+    /// The rho of these machines, by name, is too old to copy them.
+    TooOld(Vec<String>),
     /// The source, by name, has no value stored for them.
     NoValue(String),
 }
@@ -639,6 +663,11 @@ impl Change {
             Self::Mcp { left, .. } => left.as_deref(),
             _ => None,
         }
+    }
+
+    /// Whether it replaces a secret in the target's credential store.
+    fn writes_stored(&self) -> bool {
+        matches!(self, Self::Mcp { stored, .. } if !stored.is_empty())
     }
 
     /// Where a plan writes it; `None` for one it writes on its own, after
@@ -859,10 +888,13 @@ impl Plan {
 pub struct Snapshot {
     /// When the sync ran, in Unix seconds.
     pub at: i64,
-    /// The sync stopped part way, as the target changed under it or left an
-    /// MCP server half written ([`Written::unsettled`]): the next sync to
-    /// the target is more of it ([`Pass::More`]).
+    /// The sync stopped part way, as the target changed under it: the next
+    /// sync to the target is more of it ([`Pass::More`]).
     pub stopped: bool,
+    /// The MCP servers it may have left half written
+    /// ([`Written::unsettled`]), until each lands or is reverted.
+    #[serde(default)]
+    unsettled: BTreeSet<RowKey>,
     /// The sync's name on the target, whose journal keeps what it replaced
     /// of the secrets.
     sync: SyncId,
@@ -875,7 +907,7 @@ pub struct Snapshot {
 pub enum Pass {
     /// A sync of the rows the user checked.
     Sync,
-    /// A sync after the last one stopped part way ([`Snapshot::stopped`]):
+    /// A sync after the last one left off ([`Snapshot::is_unfinished`]):
     /// more of it.
     More,
     /// A failed row of the last sync written again, while the snapshot
@@ -897,9 +929,17 @@ impl Snapshot {
         now.saturating_sub(self.at) >= Self::KEEP_FOR
     }
 
+    /// Whether the next sync to the target must be more of this one: it
+    /// stopped part way, or the target's journal of it alone may hold a
+    /// secret it replaced, which a sync of another name would drop.
+    pub fn is_unfinished(&self) -> bool {
+        self.stopped || !self.unsettled.is_empty()
+    }
+
     /// What to keep while `pass` writes `plan` at `now`, given `kept`, the
     /// snapshot from before: every row it may write, so Revert finds them
-    /// if rho-ui stops as it writes.
+    /// if rho-ui stops as it writes, and those with stored secrets as
+    /// unsettled.
     pub fn before(
         kept: Option<Self>,
         pass: Pass,
@@ -907,14 +947,18 @@ impl Snapshot {
         sync: &SyncId,
         now: i64,
     ) -> Option<Self> {
-        match pass {
-            Pass::Sync => Some(Self::empty(sync, now).with(plan.items())),
-            Pass::More | Pass::Retry => Some(
-                kept.unwrap_or_else(|| Self::empty(sync, now))
-                    .with(plan.items()),
-            ),
-            Pass::Revert => kept,
-        }
+        let base = match pass {
+            Pass::Sync => None,
+            Pass::More | Pass::Retry => kept,
+            Pass::Revert => return kept,
+        };
+        let mut next = base
+            .unwrap_or_else(|| Self::empty(sync, now))
+            .with(plan.items());
+        let with_stored = plan.items().filter(|item| item.change.writes_stored());
+        next.unsettled
+            .extend(with_stored.map(|item| item.key.clone()));
+        Some(next)
     }
 
     /// What Revert can put back once `pass` wrote `written` at `now`,
@@ -923,8 +967,8 @@ impl Snapshot {
     /// More of a sync, or a retry, joins it, each row keeping what it first
     /// overwrote, and a revert drops what it put back. A sync, or more of
     /// one, is [`Self::stopped`] if it stopped part way; a retry leaves
-    /// that as it was, unless it stops part way itself. `None` when nothing
-    /// is left.
+    /// that as it was. An unsettled row stays so until it lands whole or is
+    /// put back. `None` when nothing is left.
     pub fn after(
         kept: Option<Self>,
         pass: Pass,
@@ -935,19 +979,17 @@ impl Snapshot {
         let joined = |base: Option<Self>| {
             let mut next = base
                 .unwrap_or_else(|| Self::empty(sync, now))
-                .with(&written.landed);
-            next.stopped = written.stale || written.unsettled;
+                .with(written.landed.iter().chain(&written.unsettled));
+            next.stopped = written.stale;
             next
         };
-        let next = match pass {
+        let mut next = match pass {
             Pass::Sync if !written.wrote() => kept,
             Pass::Sync => Some(joined(None)),
             Pass::More => Some(joined(kept)),
-            Pass::Retry => kept.map(|snapshot| {
-                let mut next = snapshot.with(&written.landed);
-                next.stopped |= written.unsettled;
-                next
-            }),
+            Pass::Retry => {
+                kept.map(|snapshot| snapshot.with(written.landed.iter().chain(&written.unsettled)))
+            }
             Pass::Revert => kept.map(|mut snapshot| {
                 snapshot
                     .items
@@ -956,6 +998,13 @@ impl Snapshot {
                 snapshot
             }),
         };
+        if let Some(next) = &mut next {
+            for item in written.whole() {
+                next.unsettled.remove(&item.key);
+            }
+            let unsettled = written.unsettled.iter().map(|item| item.key.clone());
+            next.unsettled.extend(unsettled);
+        }
         next.filter(|snapshot| !snapshot.items.is_empty())
     }
 
@@ -993,6 +1042,7 @@ impl Snapshot {
         Self {
             at,
             stopped: false,
+            unsettled: BTreeSet::new(),
             sync: sync.clone(),
             items: Vec::new(),
         }

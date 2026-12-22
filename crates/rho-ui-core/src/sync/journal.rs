@@ -138,10 +138,12 @@ pub(super) fn mcp_row(
     match (now, changed(journal, &journaled)) {
         (Ok(now), Ok(state)) => {
             let mut shown = show(now.as_ref());
+            // The entry says nothing changed, but the journal does.
+            let same_entry = now.as_ref() == after || now.as_ref() == before;
+            if state == RevertState::Changed && now.is_some() && same_entry {
+                shown.push_str(" · other secret values");
+            }
             let state = if now.as_ref() == after {
-                if state == RevertState::Changed {
-                    shown.push_str(" · other secret values");
-                }
                 state
             } else {
                 RevertState::Changed
@@ -165,20 +167,26 @@ pub(super) async fn unsettled(target: &Daemon, sync: &SyncId, items: &[Planned])
     if !items.iter().any(with_stored) {
         return Vec::new();
     }
-    let journaled = match target.sync_status(sync.clone()).await {
-        Ok(Some(status)) => status.items,
+    let changed = match target.sync_status(sync.clone()).await {
+        // One an earlier write of the sync left as the target holds it now
+        // was put back.
+        Ok(Some(status)) => status
+            .items
+            .into_iter()
+            .filter(|status| status.state != SyncItemState::Unchanged)
+            .collect::<Vec<_>>(),
         // It put everything back, its journal too.
         Ok(None) => return Vec::new(),
         Err(_) => return items.to_vec(),
     };
-    let is_journaled = |item: &&Planned| match &item.change {
+    let is_changed = |item: &&Planned| match &item.change {
         Change::Mcp { identity, .. } => {
             let server = SyncItem::mcp_server(identity);
-            journaled.iter().any(|status| status.item == server)
+            changed.iter().any(|status| status.item == server)
         }
         _ => false,
     };
-    items.iter().filter(is_journaled).cloned().collect()
+    items.iter().filter(is_changed).cloned().collect()
 }
 
 /// Puts back what the target, the machine `label`, journaled of `sync` for
