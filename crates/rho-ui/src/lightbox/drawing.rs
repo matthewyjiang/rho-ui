@@ -20,12 +20,15 @@ const MAX_SIDE: f32 = 8192.;
 /// UI thread, and 3 ms at 1080 × 60. Past it, the picture is scaled up.
 const MAX_PIXELS: f32 = 16_777_216.;
 
+/// Gives an SVG in a theme's colors.
+pub(crate) type InTheme = Rc<dyn Fn(&Theme) -> Arc<Image>>;
+
 /// An SVG in the theme's colors, and the size it shows at when zoomed to
 /// 100%.
 #[derive(Clone)]
 pub(crate) struct Drawing {
     /// The SVG in a theme: the same image until the theme changes.
-    pub(crate) svg: Rc<dyn Fn(&Theme) -> Arc<Image>>,
+    pub(crate) svg: InTheme,
     pub(crate) size: Size<Pixels>,
     /// What it is, such as "Mermaid diagram".
     pub(crate) label: SharedString,

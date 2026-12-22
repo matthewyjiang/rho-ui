@@ -1,6 +1,7 @@
 //! The right panel's tabs when more are open than fit.
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+use gpui_kit::{point, px, InputEvent as _, MouseButton, ScrollDelta, ScrollEvent};
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script},
     platform, Entry, RunState,
@@ -14,6 +15,17 @@ fn shows_whole(ui: &mut Harness, id: &'static str) -> bool {
     let tab = ui.bounds_of(id);
     let (panel, plus) = (ui.bounds_of("right-panel"), ui.bounds_of("panel-surfaces"));
     tab.left() >= panel.left() && tab.right() <= plus.left()
+}
+
+/// Clicks the reply's link to a file, which shows it in Files.
+fn click_link(ui: &mut Harness) {
+    ui.act(|window, cx| {
+        let link = window.find_all_by_label("docs/report.pdf");
+        let at = link.first().expect("the link").bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
 }
 
 /// The selected tab comes into view however it is selected: opened at the
@@ -58,16 +70,25 @@ fn the_selected_tab_stays_in_view() {
     );
     shots(&mut ui, "end");
 
-    ui.act(|window, cx| {
-        let link = window.find_all_by_label("docs/report.pdf");
-        let at = link.first().expect("the link").bounds().center();
-        window.pointer_move(at, None, cx);
-        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
-        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
-    });
+    click_link(&mut ui);
     ui.settle();
     assert!(shows_whole(&mut ui, "panel-tab-files"));
     shots(&mut ui, "start");
+    // Scrolled away by hand, the tab the link shows is selected already.
+    let row = ui.bounds_of("panel-tab-files").center();
+    ui.act(|window, cx| {
+        let turn = ScrollEvent {
+            position: row,
+            delta: ScrollDelta::Pixels(point(px(-400.), px(0.))),
+            ..ScrollEvent::default()
+        };
+        window.dispatch_event(turn.to_platform_input(), cx);
+    });
+    ui.settle();
+    assert!(!shows_whole(&mut ui, "panel-tab-files"), "scrolled away");
+    click_link(&mut ui);
+    ui.settle();
+    assert!(shows_whole(&mut ui, "panel-tab-files"));
 
     ui.click("panel-tab-history");
     ui.settle();

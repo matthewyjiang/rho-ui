@@ -370,6 +370,13 @@ impl TabSet {
         TabKey { surface, number }
     }
 
+    /// Shows tab `key`, scrolled into view even if it showed already, as
+    /// the user may have scrolled it away.
+    pub(super) fn show(&mut self, key: TabKey) {
+        self.active = Some(key);
+        self.in_view.set(None);
+    }
+
     /// Adds `tab` at the end.
     pub(super) fn push(&mut self, tab: Tab) {
         self.agents_offered |= tab.key().surface == Surface::Agents;

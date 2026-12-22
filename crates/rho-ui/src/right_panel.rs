@@ -1379,7 +1379,7 @@ impl RightPanel {
     /// Shows the tab `key` of the session on screen.
     fn show(&mut self, key: TabKey, cx: &mut Context<'_, Self>) {
         if let Some(set) = self.set_mut() {
-            set.active = Some(key);
+            set.show(key);
         }
         self.sync_shown(cx);
         cx.notify();
