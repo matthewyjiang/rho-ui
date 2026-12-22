@@ -630,7 +630,7 @@ pub(crate) struct RhoApp {
     over_focus: FocusHandle,
     _subscriptions: [Subscription; 5],
     _onboarding: [Subscription; 2],
-    _window: [Subscription; 6],
+    _window: [Subscription; 7],
 }
 
 /// Acts on what `machines` asks of a daemon, returning that subscription
@@ -3402,8 +3402,9 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// Puts the keyboard in the main pane's composer, unless a dialog such
-    /// as settings is open: it keeps the keyboard until it closes.
+    /// Puts the keyboard in the main pane's composer, or after a tap in a
+    /// page, on its view ([`crate::keys::field_or_view`]), unless a dialog such as
+    /// settings is open: it keeps the keyboard until it closes.
     fn focus_pane(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) || self.keep_in_side(window, cx) {
             return;
@@ -3413,11 +3414,24 @@ impl RhoApp {
             return;
         }
         let handle = match &self.pane {
-            Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
-            Pane::Session(view) => view.read(cx).focus_target(cx),
+            Pane::Draft(view) => view.read(cx).focus_target(window, cx),
+            Pane::Session(view) => view.read(cx).focus_target(window, cx),
             Pane::Empty => self.focus_handle.clone(),
         };
         window.focus(&handle, cx);
+    }
+
+    /// Puts the keyboard in the main pane's composer, however it was asked
+    /// for.
+    fn focus_prompt(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let composer = match &self.pane {
+            Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
+            Pane::Session(view) => view.read(cx).composer_focus_handle(cx),
+            Pane::Empty => return,
+        };
+        if !window.has_active_dialog(cx) {
+            window.focus(&composer, cx);
+        }
     }
 
     /// Puts the keyboard on the main pane's view but in none of its fields,
@@ -3934,10 +3948,14 @@ impl RhoApp {
     }
 
     /// What the app follows of its window and the global settings.
-    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 6] {
+    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 7] {
         // What the settings said at start, once the window can show it.
         cx.defer_in(window, Self::tell_unsaved);
+        window_fit::fit_notices(window, cx);
         [
+            cx.observe_window_bounds(window, |_, window, cx| {
+                window_fit::fit_notices(window, cx);
+            }),
             // With the system appearance, follow the desktop from light
             // to dark and back.
             cx.observe_window_appearance(window, |_, _, cx| {
@@ -4399,7 +4417,7 @@ impl Render for RhoApp {
             .when(self.has_prompt(cx), |root| {
                 root.on_action(cx.listener(|this, _: &crate::FocusPrompt, window, cx| {
                     this.uncover(window, cx);
-                    this.focus_pane(window, cx);
+                    this.focus_prompt(window, cx);
                 }))
             });
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();

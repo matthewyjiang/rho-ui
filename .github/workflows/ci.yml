@@ -137,7 +137,8 @@ jobs:
       # build on every OS. Their settings only, without blank or comment
       # lines: a comment above the next section, such as a [patch] after
       # them, falls in their span.
-      - name: Hash the root's [profile] sections
+      - &hash-profile
+        name: Hash the root's [profile] sections
         id: profile
         shell: bash
         run: echo "hash=$(awk '/^\[/ { p = /^\[profile/ } p && !/^[[:space:]]*(#|$)/' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -150,7 +151,8 @@ jobs:
       # two keys. Only the toolchain mise.toml pins builds here, which
       # mise-action names in RUSTUP_TOOLCHAIN; the uninstall takes under a
       # second (run 46845503326).
-      - name: Remove the runner's other Rust toolchains
+      - &one-toolchain
+        name: Remove the runner's other Rust toolchains
         shell: bash
         run: |
           : "${RUSTUP_TOOLCHAIN:?mise-action sets it to the Rust mise.toml pins}"
@@ -313,6 +315,51 @@ jobs:
       # no keychain built, and `ws://` without LAN trust. The other jobs
       # test the defaults.
       - run: cargo test --locked -p rho-ui-core --no-default-features --features test-support --lib --test bridge
+
+  # The web build, opened in Chromium in front of a fake daemon, which
+  # fails on any panic or error in the console (tests/browser). The jobs
+  # above only compile it.
+  browser:
+    name: web page in Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - *hash-profile
+      - *one-toolchain
+      # The Linux job's cache, for `rho-ui serve` and the fake daemon, whose
+      # dependencies it holds as cargo test builds them. That job saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: v2-profile-${{ steps.profile.outputs.hash }}-check
+          save-if: false
+      # The page's own, which shares nothing with the other web builds. Bump
+      # the key's v when xtask's `observe_elements` changes: cargo doesn't
+      # know to build Kit again.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: v1-profile-${{ steps.profile.outputs.hash }}-browser
+          workspaces: . -> target/wasm-test
+          cache-directories: target/web-fonts
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo xtask web --test
+      - run: cargo build --locked --profile ci --bin rho-ui --example browser-test-daemon
+      - name: Install Chromium
+        working-directory: tests/browser
+        run: |
+          pipx install uv==0.11.20
+          uv run --locked playwright install chromium --only-shell
+      - name: Test the page
+        working-directory: tests/browser
+        run: uv run --locked pytest
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-test
+          path: target/browser-test/
+          retention-days: 14
+          if-no-files-found: ignore
 
   windows:
     name: ${{ matrix.os }} (${{ matrix.shard }}/2)

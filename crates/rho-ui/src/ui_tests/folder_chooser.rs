@@ -184,6 +184,20 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     });
     ui.shot("here");
 
+    // A pasted path's line break, a space in the path bar, is no part of
+    // the folder's name.
+    let pasted = format!("{}\n", notes.display());
+    ui.act(|window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(pasted));
+        window.press("secondary-v", cx);
+    });
+    ui.wait_until("notes, pasted", adds_path(&notes));
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+    ui.wait_until("code again", adds_path(&code));
+
     // `no` and Tab go into notes.
     ui.act(|window, cx| window.input("no", cx));
     ui.wait_until("notes, selected", adds_path(&notes));

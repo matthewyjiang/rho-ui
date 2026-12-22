@@ -161,7 +161,8 @@ impl Rows {
                 let source = match row.from {
                     Source::Env => DraftSource::Env(row.var.read(cx).value().to_string()),
                     Source::Value => {
-                        let typed = row.value.read(cx).unmask_value().to_string();
+                        // Trimmed, as a pasted one often ends in a space.
+                        let typed = row.value.read(cx).unmask_value().trim().to_owned();
                         match (typed.is_empty(), row.held) {
                             (true, Held::InConfig) => DraftSource::Kept,
                             (true, _) => DraftSource::Secret(None),

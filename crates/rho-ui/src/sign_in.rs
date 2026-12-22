@@ -58,8 +58,9 @@ pub(crate) fn save_key(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), &'static str> {
-    let text = key.read(cx).value().to_string();
-    if text.trim().is_empty() {
+    // Trimmed, as a pasted key often ends in a space.
+    let text = key.read(cx).value().trim().to_owned();
+    if text.is_empty() {
         return Err("Enter a key.");
     }
     if auths.read(cx).is_busy(machine, auth) {

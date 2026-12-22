@@ -3,17 +3,27 @@
 //! database as they are on the server's machine, then sends each change
 //! back, as the desktop app writes its own. A change the server never
 //! answered goes again over a new connection, so one made while the network
-//! was away is saved once it is back.
+//! was away is saved once it is back. The server also sends the settings
+//! when another app changed them.
 
-use std::{collections::VecDeque, future, time::Duration};
+use std::{
+    collections::VecDeque,
+    future,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use futures::{
     channel::{mpsc, oneshot},
-    StreamExt as _,
+    FutureExt as _, StreamExt as _,
 };
 
 use super::{
-    wire::{self, SettingsFile, StateSnapshot, StateWrite, ThemeFile},
+    settings::{with_changes, without_late_trust, without_trust},
+    wire::{self, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
     ws::{self, Frame, Unopened},
     ServerLink, ServerTarget,
 };
@@ -41,6 +51,8 @@ pub struct SharedState {
     pub database: Vec<u8>,
     /// Sends changes to the server, in order.
     pub writer: StateWriter,
+    /// What the server says of it from then on.
+    pub news: mpsc::UnboundedReceiver<SharedNews>,
     /// Resolves once the server has applied every change and closed.
     pub done: StateDone,
 }
@@ -49,29 +61,48 @@ pub struct SharedState {
 /// the order called. Once the last goes, the connection closes, after the
 /// server applied what was sent.
 #[derive(Clone, Debug)]
-pub struct StateWriter(mpsc::UnboundedSender<Queued>);
-
-/// What a [`StateWriter`] hands on.
-#[derive(Debug)]
-enum Queued {
-    Write(StateWrite),
-    /// [`StateWriter::loaded`]'s text.
-    Loaded(String),
+pub struct StateWriter {
+    queue: mpsc::UnboundedSender<StateWrite>,
+    /// How many of them were the settings.
+    settings: Arc<AtomicU64>,
 }
 
 impl StateWriter {
-    /// Sends `write`, over a new connection if the last one went. It is
-    /// lost if the server refuses that, as one that restarted does.
-    pub fn write(&self, write: StateWrite) {
-        let _ = self.0.unbounded_send(Queued::Write(write));
+    /// Sends `write`, over a new connection if the last one went. Returns
+    /// whether it can: a server that refused that, as one that restarted
+    /// does, saves nothing any more ([`NO_SERVER`]).
+    pub fn write(&self, write: StateWrite) -> bool {
+        if matches!(write, StateWrite::Settings { .. }) {
+            self.settings.fetch_add(1, Ordering::Relaxed);
+        }
+        self.queue.unbounded_send(write).is_ok()
     }
 
-    /// Says how the page itself writes the settings it loaded, `text`, which
-    /// may name more than their file did. What a later
-    /// [`StateWrite::Settings`] changes is told from this.
-    pub fn loaded(&self, text: String) {
-        let _ = self.0.unbounded_send(Queued::Loaded(text));
+    /// Whether a change to the settings came after the `writes` that
+    /// [`SharedNews::Settings`] knows of, which would undo it.
+    pub fn wrote_since(&self, writes: u64) -> bool {
+        self.settings.load(Ordering::Relaxed) != writes
     }
+}
+
+/// Why nothing is saved once the server refused a new connection, as
+/// [`SharedNews::Unsaved`] says it.
+pub const NO_SERVER: &str = "lost the server that saves them";
+
+/// What the server says of the shared state while the page is open.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SharedNews {
+    /// The settings file, as another app or this page changed it.
+    Settings {
+        /// Its text.
+        text: String,
+        /// How many of the page's writes of the settings are in it. If the
+        /// page wrote more, other news follows once those are in too.
+        writes: u64,
+    },
+    /// Why the page's last changes aren't saved, in words for people, as
+    /// "couldn't write …"; `None` once they are.
+    Unsaved(Option<String>),
 }
 
 /// When the server is done with the shared state; see [`SharedState::done`].
@@ -118,9 +149,10 @@ impl ServerTarget {
                 return Err(failed(&"it sent no database"));
             };
             let (writer, queued) = mpsc::unbounded();
+            let (tell, news) = mpsc::unbounded();
             let (finished, done) = oneshot::channel();
             spawn_io(async move {
-                if Box::pin(save(&server, socket, queued)).await.is_ok() {
+                if Box::pin(save(&server, socket, queued, tell)).await.is_ok() {
                     let _ = finished.send(());
                 }
             });
@@ -128,7 +160,11 @@ impl ServerTarget {
                 settings: snapshot.settings,
                 themes: snapshot.themes,
                 database,
-                writer: StateWriter(writer),
+                writer: StateWriter {
+                    queue: writer,
+                    settings: Arc::default(),
+                },
+                news,
                 done: StateDone(done),
             })
         })
@@ -144,25 +180,28 @@ struct Socket {
     /// answers each change.
     page: Option<u64>,
     /// The settings file's text, as the server sent it and this connection
-    /// changed it since.
+    /// changed it since, for a server from before 0.27, which writes the
+    /// text it is sent over the whole file.
     file: String,
 }
 
 impl Socket {
-    /// Sends `write`, and says whether it went. Of the settings, only what
-    /// the page changed since `was`, which it then moves on: the page
-    /// writes them whole, so one that was away would undo what others saved
-    /// meanwhile.
-    async fn write(&mut self, write: &StateWrite, was: &mut String) -> bool {
+    /// Sends `write`, and says whether it went.
+    async fn write(&mut self, write: &StateWrite) -> bool {
         let json = match write {
-            StateWrite::Settings { text } => {
+            StateWrite::Settings {
+                was: Some(was),
+                text,
+                number,
+            } if self.page.is_none() => {
                 self.file = with_changes(&self.file, was, text);
-                was.clone_from(text);
                 serde_json::to_string(&StateWrite::Settings {
-                    text: self.file.clone(),
+                    was: None,
+                    text: without_trust(&self.file),
+                    number: *number,
                 })
             }
-            StateWrite::Sql { .. } => serde_json::to_string(write),
+            _ => serde_json::to_string(write),
         };
         let json = json.expect("a StateWrite is plain JSON");
         self.send.send_text(&json).await.is_ok()
@@ -199,76 +238,143 @@ async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSn
     Ok((socket, snapshot))
 }
 
-/// The settings file `file` with only what the page changed, from `was` to
-/// `now`. A machine goes whole, as one line of it alone would make one.
-fn with_changes(file: &str, was: &str, now: &str) -> String {
-    let (mut merged, was, mut now) = (entries(file), entries(was), entries(now));
-    let find = |entries: &[Entry], key: &str| {
-        let entry = entries.iter().find(|entry| entry.key == key);
-        entry.map(|entry| entry.lines.clone())
-    };
-    let gone = |key: &str| find(&was, key).is_some() && find(&now, key).is_none();
-    merged.retain(|entry| !gone(&entry.key));
-    now.retain(|entry| find(&was, &entry.key).as_ref() != Some(&entry.lines));
-    for changed in now {
-        match merged.iter_mut().find(|entry| entry.key == changed.key) {
-            Some(entry) => *entry = changed,
-            None => merged.push(changed),
+/// The page's changes on their way to the server. Of the settings, one
+/// change is under way at a time: what the next one changes is told from
+/// whether that was saved.
+#[derive(Default)]
+struct Outbox {
+    /// Those the server hasn't answered, oldest first.
+    waiting: VecDeque<StateWrite>,
+    /// How many of them went over the connection there is.
+    sent: usize,
+    /// The page's settings, if they changed since the change under way.
+    latest: Option<String>,
+    /// The page's settings as the server last had them, while it doesn't
+    /// have the latest.
+    saved: Option<String>,
+    /// How many changes of the settings came, ever.
+    settings: u64,
+    /// Why settings, then why anything else, isn't saved.
+    problems: [Option<String>; 2],
+}
+
+impl Outbox {
+    fn add(&mut self, write: StateWrite) {
+        match write {
+            StateWrite::Settings { was, text, .. } => {
+                self.settings += 1;
+                self.saved = self.saved.take().or(was);
+                self.latest = Some(text);
+            }
+            StateWrite::Sql { .. } => self.waiting.push_back(write),
         }
     }
-    let lines = merged.into_iter().flat_map(|entry| entry.lines);
-    lines.flat_map(|line| [line, "\n".to_owned()]).collect()
-}
 
-/// Lines of the settings file that go together: a machine's, whose key is
-/// `machine.ID`, or a setting's one.
-struct Entry {
-    key: String,
-    lines: Vec<String>,
-}
-
-/// The entries of the settings file `text`, in order.
-fn entries(text: &str) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = Vec::new();
-    for line in text.lines() {
-        let key = line.split('=').next().unwrap_or_default().trim();
-        let machine = key.rsplit_once('.').map(|(machine, _)| machine);
-        let of = machine.filter(|machine| machine.starts_with("machine."));
-        let (key, line) = (of.unwrap_or(key), line.to_owned());
-        match entries.iter_mut().find(|entry| entry.key == key) {
-            Some(entry) => entry.lines.push(line),
-            None => entries.push(Entry {
-                key: key.to_owned(),
-                lines: vec![line],
-            }),
+    /// The connection the changes were for went, so they come late, over
+    /// a new one: they turn no trust in projects on any more.
+    fn come_late(&mut self) {
+        self.sent = 0;
+        let under_way = self.waiting.iter_mut().find_map(|write| match write {
+            StateWrite::Settings {
+                was: Some(was),
+                text,
+                ..
+            } => Some((was, text)),
+            _ => None,
+        });
+        if let Some((was, text)) = under_way {
+            *was = without_late_trust(was, text);
+            if let Some(latest) = &self.latest {
+                *was = without_late_trust(was, latest);
+                *text = without_late_trust(text, latest);
+            }
+        } else if let (Some(saved), Some(latest)) = (&mut self.saved, &self.latest) {
+            *saved = without_late_trust(saved, latest);
         }
     }
-    entries
-}
 
-/// The server has `write`: if it is the settings, they are what the page
-/// last knew them as.
-fn saved(write: StateWrite, known: &mut String) {
-    if let StateWrite::Settings { text } = write {
-        *known = text;
+    /// Sends over `socket` all that can go now. Returns whether the
+    /// connection holds.
+    async fn send(&mut self, socket: &mut Socket) -> bool {
+        while let Some(write) = self.unsent() {
+            if !socket.write(write).await {
+                return false;
+            }
+            self.sent += 1;
+            // A server from before 0.27 answers none.
+            if socket.page.is_none() {
+                self.answered(None);
+            }
+        }
+        true
+    }
+
+    /// The next write to send. [`Self::sent`] counts it once it went.
+    fn unsent(&mut self) -> Option<&StateWrite> {
+        let mut waiting = self.waiting.iter();
+        if !waiting.any(|write| matches!(write, StateWrite::Settings { .. })) {
+            self.waiting
+                .extend(self.latest.take().map(|text| StateWrite::Settings {
+                    was: self.saved.clone(),
+                    text,
+                    number: self.settings,
+                }));
+        }
+        self.waiting.get(self.sent)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.waiting.is_empty() && self.latest.is_none()
+    }
+
+    /// The server is done with the oldest write, and `unsaved` says why if
+    /// it didn't save it. Returns what to tell the page, if that is new.
+    fn answered(&mut self, unsaved: Option<String>) -> Option<SharedNews> {
+        let before = self.problem().cloned();
+        let write = self.waiting.pop_front()?;
+        self.sent = self.sent.saturating_sub(1);
+        let kind = match write {
+            StateWrite::Settings { text, .. } => {
+                if unsaved.is_none() {
+                    self.saved = self.latest.is_some().then_some(text);
+                } else if let Some(saved) = &mut self.saved {
+                    // It goes along with the next, but for trust.
+                    *saved = without_late_trust(saved, &text);
+                }
+                0
+            }
+            StateWrite::Sql { .. } => 1,
+        };
+        self.problems[kind] = unsaved;
+        let now = self.problem().cloned();
+        (now != before).then_some(SharedNews::Unsaved(now))
+    }
+
+    fn problem(&self) -> Option<&String> {
+        self.problems.iter().flatten().next()
     }
 }
 
 /// What [`save`] waited for.
 enum Next {
     /// A change to send, or `None` once no writer is left.
-    Write(Option<Queued>),
-    /// The server's answer to the oldest change it has yet to answer.
-    Answer,
+    Write(Option<StateWrite>),
+    /// The server said something.
+    News(StateNews),
+    /// The database again, which only a server from before 0.27 sends to a
+    /// page that has it.
+    Database,
     /// The connection went, or went silent.
     Gone,
 }
 
 /// Sends each change in `writes` over `socket`, in order, until no writer
-/// is left and the server applied them all. Once the connection goes, the
-/// next change opens another, as do those the server never answered, which
-/// go again first: a change sets a row or settings, so applying one twice
-/// leaves what applying it once did.
+/// is left and the server applied them all, and passes on to `tell` what
+/// the server says. Once the connection goes it opens another. The changes
+/// the server never answered go again first: a change sets a row or
+/// settings, so applying one twice leaves what applying it once did. The
+/// server skips one of the settings that it saved, as another app may have
+/// changed the same since.
 ///
 /// # Errors
 ///
@@ -276,83 +382,96 @@ enum Next {
 async fn save(
     server: &ServerLink,
     socket: Socket,
-    mut writes: mpsc::UnboundedReceiver<Queued>,
+    mut writes: mpsc::UnboundedReceiver<StateWrite>,
+    tell: mpsc::UnboundedSender<SharedNews>,
 ) -> Result<(), Unopened> {
-    // The page's settings as the server last had them, and as last sent.
-    let mut known = socket.file.clone();
-    let mut sent_as = known.clone();
     let page = socket.page;
     let mut socket = Some(socket);
-    // The changes not sent yet, or sent and not answered.
-    let mut unsaved: VecDeque<StateWrite> = VecDeque::new();
+    let mut outbox = Outbox::default();
     let mut writers_left = true;
-    loop {
-        if socket.is_none() && !unsaved.is_empty() {
+    while writers_left || !outbox.is_empty() {
+        // A server that answers nothing has no news either.
+        if socket.is_none() && (page.is_some() || !outbox.is_empty()) {
             // A network that goes dark again closes nothing.
             let resumed = within(CONNECT_TIMEOUT, Box::pin(open(server, page))).await;
-            match resumed.unwrap_or_else(|_| Err(Unopened::Away("no answer".to_owned()))) {
-                Ok((mut opened, _)) => {
-                    sent_as.clone_from(&known);
-                    let mut sent = true;
-                    for write in &unsaved {
-                        sent = sent && opened.write(write, &mut sent_as).await;
-                    }
-                    if sent && page.is_none() {
-                        for write in unsaved.drain(..) {
-                            saved(write, &mut known);
-                        }
-                    }
-                    socket = sent.then_some(opened);
-                }
-                Err(Unopened::Away(_)) => {}
-                Err(refused) => return Err(refused),
+            // What changed meanwhile was for the connection that went.
+            while let Some(Some(write)) = writes.next().now_or_never() {
+                outbox.add(write);
             }
-            if socket.is_none() {
-                let _ = within(REDIAL_WAIT, future::pending::<()>()).await;
+            match resumed.unwrap_or_else(|_| Err(Unopened::Away("no answer".to_owned()))) {
+                Ok((opened, _)) => {
+                    outbox.come_late();
+                    socket = Some(opened);
+                }
+                Err(Unopened::Away(_)) => {
+                    let next = async {
+                        if !writers_left {
+                            future::pending::<()>().await;
+                        }
+                        writes.next().await
+                    };
+                    match within(REDIAL_WAIT, next).await {
+                        Ok(Some(write)) => outbox.add(write),
+                        Ok(None) => writers_left = false,
+                        Err(_) => {}
+                    }
+                    continue;
+                }
+                Err(refused) => {
+                    if !outbox.is_empty() {
+                        let why = Some(NO_SERVER.to_owned());
+                        let _ = tell.unbounded_send(SharedNews::Unsaved(why));
+                    }
+                    return Err(refused);
+                }
+            }
+        }
+        if let Some(open) = &mut socket {
+            if !outbox.send(open).await {
+                socket = None;
                 continue;
             }
         }
-        if !writers_left && unsaved.is_empty() {
+        if !writers_left && outbox.is_empty() {
             break;
         }
-        let answer = async {
-            match &mut socket {
-                Some(socket) if unsaved.is_empty() => socket.receive.recv().await,
+        let news = async {
+            let frame = match &mut socket {
+                Some(socket) if outbox.waiting.is_empty() => socket.receive.recv().await,
                 Some(socket) => within(ANSWER_WAIT, socket.receive.recv())
                     .await
                     .unwrap_or(None),
                 None => future::pending().await,
+            };
+            match frame {
+                Some(Frame::Text(json)) => {
+                    serde_json::from_str(&json).map_or(Next::Gone, Next::News)
+                }
+                Some(Frame::Binary(_)) => Next::Database,
+                None => Next::Gone,
             }
         };
         let next = tokio::select! {
             write = writes.next(), if writers_left => Next::Write(write),
-            answer = answer => answer.map_or(Next::Gone, |_| Next::Answer),
+            news = news => news,
         };
         match next {
             Next::Write(None) => writers_left = false,
-            Next::Write(Some(Queued::Loaded(text))) => {
-                known.clone_from(&text);
-                sent_as = text;
-            }
-            Next::Write(Some(Queued::Write(write))) => {
-                let sent = match &mut socket {
-                    Some(socket) => socket.write(&write, &mut sent_as).await,
-                    None => false,
-                };
-                if !sent {
-                    socket = None;
-                }
-                if !sent || page.is_some() {
-                    unsaved.push_back(write);
-                } else {
-                    saved(write, &mut known);
+            Next::Write(Some(write)) => outbox.add(write),
+            Next::News(StateNews::Answer { unsaved }) => {
+                if let Some(news) = outbox.answered(unsaved) {
+                    let _ = tell.unbounded_send(news);
                 }
             }
-            Next::Answer => {
-                if let Some(write) = unsaved.pop_front() {
-                    saved(write, &mut known);
+            Next::News(StateNews::Settings { text }) => {
+                // Else it lacks a change of the page's. The server sends it
+                // again after that.
+                if outbox.saved.is_none() {
+                    let writes = outbox.settings;
+                    let _ = tell.unbounded_send(SharedNews::Settings { text, writes });
                 }
             }
+            Next::Database => {}
             Next::Gone => socket = None,
         }
     }
@@ -362,4 +481,114 @@ async fn save(
         while socket.receive.recv().await.is_some() {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{with_changes, Outbox, SharedNews, StateWrite};
+
+    /// The page's settings go through `texts`, all before the server answers
+    /// the first change, and it fails to save the first `fails` it gets.
+    /// Returns the file, another app's setting in it, once it answered all.
+    fn file_after(texts: &[&str], mut fails: usize) -> String {
+        let mut file = format!("{}\nother = 1\n", texts[0]);
+        let mut outbox = Outbox::default();
+        for change in texts.windows(2) {
+            outbox.add(StateWrite::Settings {
+                was: Some(change[0].to_owned()),
+                text: change[1].to_owned(),
+                number: 0,
+            });
+            outbox.unsent();
+        }
+        while let Some(write) = outbox.unsent().cloned() {
+            let StateWrite::Settings {
+                was: Some(was),
+                text,
+                ..
+            } = write
+            else {
+                panic!("a change of the settings");
+            };
+            assert!(outbox.saved.is_some(), "the file lacks a change");
+            if fails > 0 {
+                fails -= 1;
+                let why = Some("couldn't write".to_owned());
+                let told = outbox.answered(why.clone());
+                assert_eq!(told, Some(SharedNews::Unsaved(why)));
+            } else {
+                file = with_changes(&file, &was, &text);
+                outbox.answered(None);
+            }
+        }
+        assert_eq!(outbox.saved, None, "all is in");
+        assert_eq!(outbox.problem(), None);
+        file
+    }
+
+    /// Whether or not the first of several changes saves, the file ends up
+    /// as the page has it, a change taken back too.
+    #[test]
+    fn changes_in_quick_succession_all_count() {
+        for fails in [0, 1] {
+            assert_eq!(
+                file_after(&["size = 1", "size = 2", "size = 1"], fails),
+                "size = 1\nother = 1\n"
+            );
+            assert_eq!(
+                file_after(&["size = 1", "size = 2", "size = 2\nfont = a"], fails),
+                "size = 2\nother = 1\nfont = a\n"
+            );
+        }
+    }
+
+    /// Trust in projects that a person turns on is saved at once or not at
+    /// all: another may have turned it off by the time a new connection, or
+    /// the next change, brings it. The rest of the change is saved.
+    #[test]
+    fn trust_turned_on_is_never_saved_late() {
+        let change = |was: &str, text: &str| StateWrite::Settings {
+            was: Some(was.to_owned()),
+            text: text.to_owned(),
+            number: 0,
+        };
+        let on = "size = 2\nlocal.trust_project_hooks = true\n";
+        let next = "size = 2\nlocal.trust_project_hooks = true\nfont = a\n";
+        let saves = |outbox: &mut Outbox, file: &str| match outbox.unsent() {
+            Some(StateWrite::Settings {
+                was: Some(was),
+                text,
+                ..
+            }) => with_changes(file, was, text),
+            other => panic!("a change of the settings, not {other:?}"),
+        };
+
+        let mut outbox = Outbox::default();
+        outbox.add(change("size = 1\n", on));
+        assert_eq!(saves(&mut outbox, "size = 1\n"), on, "at once");
+        // More changes come while that one is under way, and it is lost.
+        outbox.add(change(on, next));
+        outbox.come_late();
+        let file = saves(&mut outbox, "size = 1\n");
+        assert_eq!(file, "size = 2\n");
+        outbox.answered(None);
+        assert_eq!(saves(&mut outbox, &file), "size = 2\nfont = a\n");
+
+        let mut outbox = Outbox::default();
+        outbox.add(change("size = 1\n", on));
+        outbox.unsent();
+        outbox.answered(Some("couldn't write".to_owned()));
+        outbox.add(change(on, next));
+        assert_eq!(
+            saves(&mut outbox, "size = 1\n"),
+            "size = 2\nfont = a\n",
+            "with the next change"
+        );
+
+        // Nothing was under way yet.
+        let mut outbox = Outbox::default();
+        outbox.add(change("size = 1\n", on));
+        outbox.come_late();
+        assert_eq!(saves(&mut outbox, "size = 1\n"), "size = 2\n");
+    }
 }

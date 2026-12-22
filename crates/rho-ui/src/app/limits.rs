@@ -12,6 +12,7 @@ use gpui_kit::{App, Context, FocusHandle, Subscription, Task, Window};
 use rho_ui_core::{Daemon, LimitsError, ProviderLimit};
 
 use super::{MachineId, Pane, RhoApp};
+use crate::keys;
 
 pub(super) struct Limits {
     usage: usage::Usage,
@@ -106,7 +107,7 @@ impl RhoApp {
         });
         if let Some(previous) = visit
             .previous_focus
-            .filter(|_| !window.has_active_dialog(cx))
+            .filter(|_| !window.has_active_dialog(cx) && !keys::raises_keyboard(window, cx))
         {
             // The returning pane's fields rejoin the focus tree on the next draw.
             window.focus(&previous, cx);
