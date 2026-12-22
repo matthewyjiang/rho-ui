@@ -2,6 +2,7 @@
 stops, or puts an error in the console. How to add one: docs/testing.md."""
 
 import io
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -168,3 +169,39 @@ def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
     page.click("approval-allow-once")
     page.wait("the reply", lambda: page.says("you chose"))
     assert daemon.prompts("tally") == 1
+
+
+def test_a_file_is_downloaded_whole(page, machine):
+    page_of_it = bytes(range(256)) * 1200  # Over 256 KiB, so in parts.
+    (machine.folder / "report.html").write_bytes(page_of_it)
+    open_session(page, "files")
+    page.click("files-entry-report.html")
+    assert page.saved("files-download") == ("report.html", page_of_it)
+
+
+def test_a_conversation_is_exported(page, machine, daemon):
+    export = b"<p>Count the words</p>" * 10_000
+    (machine.folder / "export").write_bytes(export)
+    open_session(page)
+    page.click("session-menu")
+    page.click_item("Export conversation…")
+
+    # A browser out of room takes a blob all the same, and only fails to read
+    # it: the dialog says so, and nothing is saved.
+    page.tab.evaluate("""() => {
+        globalThis.read = Blob.prototype.arrayBuffer;
+        Blob.prototype.arrayBuffer = () => Promise.reject(new DOMException("full", "NotReadableError"));
+    }""")
+    page.click("export-save")
+    page.wait("the export", daemon.export_requested)
+    daemon.send_export("export")
+    page.wait("the error", lambda: page.find("export-error"))
+    page.tab.evaluate("() => { Blob.prototype.arrayBuffer = read; }")
+
+    with page.tab.expect_download() as saved:
+        page.click("export-save")
+        page.wait("the export", daemon.export_requested)
+        daemon.send_export("export")
+    assert saved.value.suggested_filename == "Conversation.html"
+    assert Path(saved.value.path()).read_bytes() == export
+    page.wait("the dialog to close", lambda: not page.find("export-save"))

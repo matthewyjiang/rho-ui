@@ -456,7 +456,6 @@ pub(crate) struct SessionView {
     /// doing, and a subagent's session its own runtime, kept up to date as
     /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
     /// What the sidebar's list says of the session.
     listed: Listed,
@@ -658,7 +657,6 @@ impl SessionView {
             prs: None,
             machines: machines.clone(),
             session_list: None,
-            #[cfg(not(target_family = "wasm"))]
             owner: None,
             listed: Listed::default(),
             opened_from: None,

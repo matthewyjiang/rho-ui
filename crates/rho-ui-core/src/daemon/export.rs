@@ -9,9 +9,10 @@ use rho_protocol::{
     SessionExportCloseParams, SessionExportId, SessionExportReadParams, SessionWorkspaceDigest,
     TranscriptBudget, TranscriptFailure, TranscriptFormat,
 };
+use sha2::{Digest as _, Sha256};
 
 use super::{exec, Daemon, SessionId};
-use crate::transcript_file::{Download, Format, SaveError, Verified};
+use crate::transcript_file::{Download, Format, Output, SaveError, Verified};
 
 // Match the daemon's idle reservation and bridge silence deadlines. This is
 // per reply, not a limit on how long a file can take to download.
@@ -34,25 +35,26 @@ impl Daemon {
         self.info.features.contains(&DaemonFeature::SessionExport)
     }
 
-    /// Download the saved branch for this exact attachment. Run on a background
-    /// executor: this writes the local file between requests. Drop to cancel.
+    /// Download the saved branch for this exact attachment. Run it off the UI
+    /// thread where `file` blocks, as a local one does: this writes to it
+    /// between requests. Drop to cancel.
     ///
     /// # Errors
     /// Refuses unsupported, interrupted, corrupt or unsavable downloads. No
     /// destination is published; check the attachment again before publishing.
-    pub async fn export_session(
+    pub async fn export_session<O: Output>(
         &self,
         id: &SessionId,
         workspace: &str,
         include: Includes,
-        mut file: Download,
-    ) -> Result<Verified, SaveError> {
+        mut file: Download<O>,
+    ) -> Result<Verified<O>, SaveError> {
         if !self.supports_export() {
             return Err(SaveError::Unsupported);
         }
         let params = SessionExportBeginParams {
             session: id.to_wire(),
-            workspace_sha256: SessionWorkspaceDigest::of(workspace),
+            workspace_sha256: workspace_digest(workspace),
             format: match file.format {
                 Format::Html => TranscriptFormat::Html,
                 Format::Json => TranscriptFormat::Json,
@@ -92,6 +94,12 @@ impl Daemon {
             }
         }
     }
+}
+
+/// As [`SessionWorkspaceDigest`]'s own `of`, which rho-protocol doesn't
+/// build for the browser.
+fn workspace_digest(workspace: &str) -> SessionWorkspaceDigest {
+    SessionWorkspaceDigest(Sha256::digest(workspace.as_bytes()).into())
 }
 
 struct Reservation {
@@ -180,6 +188,17 @@ fn failure(error: ClientError) -> SaveError {
 mod tests {
     use super::*;
     use rho_protocol::RpcError;
+
+    /// The daemon refuses an export whose digest isn't rho-protocol's.
+    #[test]
+    fn a_workspace_has_the_protocols_digest() {
+        for workspace in ["/home/me/tally", "C:\\日本 語", ""] {
+            assert_eq!(
+                workspace_digest(workspace),
+                SessionWorkspaceDigest::of(workspace)
+            );
+        }
+    }
 
     /// Only a rendering failure should suggest another format. Never relay
     /// the daemon's raw diagnostic, even when its structured data is absent.

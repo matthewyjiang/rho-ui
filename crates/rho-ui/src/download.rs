@@ -14,20 +14,28 @@ use crate::{
 };
 
 #[cfg(not(target_family = "wasm"))]
-use self::kept::Parts;
+pub(crate) use self::kept::{Parts, Sealed};
 #[cfg(target_family = "wasm")]
-use crate::web::save::Parts;
+pub(crate) use crate::web::save::{Parts, Sealed};
 
 /// The largest file a page downloads, in bytes: what Rho reads of a
 /// picture. The browser holds all of it until it is saved.
 const LIMIT: usize = crate::pictures::FILE_LIMIT;
 
+/// The browser has no room for a file.
+#[derive(Debug)]
+pub(crate) struct NoRoom;
+
+/// What the page says of [`NoRoom`].
+const NO_ROOM: &str = "The browser has no room for it.";
+
 /// What a download read.
 enum Fetched {
-    File(Parts),
+    File(Sealed),
     /// It holds more than [`LIMIT`]: this many bytes, or at least.
     TooLarge(u64),
     Gone,
+    NoRoom,
 }
 
 /// Downloads the file at `path` on `machine`, absolute with `/` between
@@ -54,7 +62,7 @@ pub(crate) fn file(
     let title = format!("Downloading {name}").into();
     let done = move |read: Result<Fetched, HostError>, window: &mut Window, cx: &mut App| {
         let why = match read {
-            Ok(Fetched::File(parts)) => match parts.save(&name, cx) {
+            Ok(Fetched::File(file)) => match file.save(&name, cx) {
                 Ok(()) => return,
                 Err(why) => why,
             },
@@ -65,6 +73,7 @@ pub(crate) fn file(
                 LIMIT >> 20
             ),
             Ok(Fetched::Gone) => "It no longer exists.".to_owned(),
+            Ok(Fetched::NoRoom) => NO_ROOM.to_owned(),
             Err(why) => why.to_string(),
         };
         fail(&name, why, window, cx);
@@ -76,10 +85,24 @@ pub(crate) fn file(
 pub(crate) fn picture(picture: &ImagePreview, window: &mut Window, cx: &mut App) {
     let name = safe_name(&picture.file_name());
     let mut parts = Parts::default();
-    parts.push(picture.image().bytes());
-    if let Err(why) = parts.save(&name, cx) {
-        fail(&name, why, window, cx);
-    }
+    let pushed = parts.push(picture.image().bytes());
+    window
+        .spawn(cx, async move |cx| {
+            let sealed = match pushed {
+                Ok(()) => parts.sealed().await,
+                Err(why) => Err(why),
+            };
+            let _ = cx.update(|window, cx| {
+                let saved = match sealed {
+                    Ok(file) => file.save(&name, cx),
+                    Err(NoRoom) => Err(NO_ROOM.to_owned()),
+                };
+                if let Err(why) = saved {
+                    fail(&name, why, window, cx);
+                }
+            });
+        })
+        .detach();
 }
 
 fn fail(name: &str, why: String, window: &mut Window, cx: &mut App) {
@@ -109,10 +132,12 @@ async fn read(
         if read > limit {
             return Ok(Fetched::TooLarge(read));
         }
-        parts.push(&piece);
+        if parts.push(&piece).is_err() {
+            return Ok(Fetched::NoRoom);
+        }
         let _ = progress.unbounded_send((read, size.max(read)));
     }
-    Ok(Fetched::File(parts))
+    Ok(parts.sealed().await.map_or(Fetched::NoRoom, Fetched::File))
 }
 
 /// The name to save the file at `path` under: its last part, with nothing
@@ -164,6 +189,8 @@ pub(crate) fn safe_name(path: &str) -> String {
 pub(crate) mod kept {
     use gpui_kit::App;
 
+    use super::NoRoom;
+
     /// The files a UI test's page saved, by name.
     #[cfg(test)]
     #[derive(Clone, Default)]
@@ -180,10 +207,20 @@ pub(crate) mod kept {
     pub(crate) struct Parts(Vec<u8>);
 
     impl Parts {
-        pub(crate) fn push(&mut self, bytes: &[u8]) {
+        #[expect(clippy::unnecessary_wraps, reason = "a browser's may have no room")]
+        pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
             self.0.extend_from_slice(bytes);
+            Ok(())
         }
 
+        pub(crate) fn sealed(self) -> std::future::Ready<Result<Sealed, NoRoom>> {
+            std::future::ready(Ok(Sealed(self.0)))
+        }
+    }
+
+    pub(crate) struct Sealed(Vec<u8>);
+
+    impl Sealed {
         pub(crate) fn save(self, name: &str, cx: &App) -> Result<(), String> {
             let Self(bytes) = self;
             #[cfg(test)]

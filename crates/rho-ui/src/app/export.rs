@@ -1,8 +1,12 @@
-//! The dialog owns the picker and download until the user cancels or the file commits.
+//! The dialog owns the picker and download until the user cancels or the file
+//! commits. A page has no picker: its browser says where a file goes.
 
 mod form;
+#[cfg(not(target_family = "wasm"))]
+mod to_file;
+mod to_page;
 
-use std::rc::Rc;
+use std::{fmt::Display, future::Future, rc::Rc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -15,12 +19,13 @@ use gpui_kit::{
     Window,
 };
 use rho_ui_core::{
-    platform,
-    transcript_file::{Download, Format, Includes, Verified},
+    transcript_file::{Download, Format, Includes, Output, SaveError, Verified},
     Daemon, SessionKey,
 };
 
 use super::{Pane, RhoApp, SessionView};
+#[cfg(not(target_family = "wasm"))]
+use crate::keys::in_page;
 use form::Preset;
 
 struct Binding {
@@ -139,7 +144,14 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
 
 enum Phase {
     Ready(Option<String>),
-    Saving { _task: Task<()> },
+    Saving {
+        _task: Task<()>,
+    },
+    /// The desktop's file is on its way to its name.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a page saves at once")
+    )]
     Publishing,
     Invalidated,
     Closed,
@@ -167,68 +179,27 @@ impl Export {
             self.changed(cx);
             return;
         }
-        let Some(home) = platform::home_dir() else {
-            self.phase = Phase::Ready(Some(
-                "Couldn't open the save dialog. Check your home folder.".into(),
-            ));
-            cx.notify();
-            return;
-        };
-        let format = self.format;
-        let name = format.suggested_name();
-        let prompt = cx.prompt_for_new_path(&home, Some(name));
-        let picked = async move { prompt.await.ok().and_then(Result::ok) };
-        #[cfg(test)]
-        let picked = crate::ui_tests::export::intercept(name, picked, cx);
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let path = match picked.await {
-                Some(Some(path)) => path,
-                other => {
-                    let error = other
-                        .is_none()
-                        .then(|| "Couldn’t open the save dialog. Try again.".into());
-                    let _ = this.update(cx, |form, cx| form.done(error, cx));
-                    return;
-                }
-            };
-            let stage = cx
-                .background_spawn(async move { Download::prepare(path, format) })
-                .await;
-            let stage = match stage {
-                Ok(stage) => stage,
-                Err(err) => {
-                    let _ = this.update(cx, |form, cx| form.done(Some(err.to_string()), cx));
-                    return;
-                }
-            };
-            let Ok(Some(download)) = this.update(cx, |form, cx| form.begin(stage, cx)) else {
-                return;
-            };
-            let result = download.await;
-            let _ = this.update_in(cx, |form, window, cx| form.finish(result, window, cx));
-        });
-        self.phase = Phase::Saving { _task: task };
-        cx.notify();
+        #[cfg(not(target_family = "wasm"))]
+        if !in_page(cx) {
+            return self.save_as(window, cx);
+        }
+        self.save_in_page(window, cx);
     }
 
-    fn begin(
-        &mut self,
-        file: Download,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Result<Verified, String>>> {
-        if !self.pending(cx) {
-            return None;
-        }
+    /// Downloads the conversation into `file`, checking all of it.
+    fn export<O: Output>(
+        &self,
+        file: Download<O>,
+    ) -> impl Future<Output = Result<Verified<O>, SaveError>> + use<O> {
         let daemon = self.binding.daemon.clone();
         let session = self.binding.session.id.clone();
         let workspace = self.binding.workspace.clone();
         let include = self.preset.fields();
-        Some(cx.background_spawn(async move {
+        async move {
             daemon
                 .export_session(&session, &workspace, include, file)
                 .await
-                .map_err(|err| err.to_string())
-        }))
+        }
     }
 
     fn pending(&mut self, cx: &mut Context<'_, Self>) -> bool {
@@ -261,45 +232,30 @@ impl Export {
         }
     }
 
-    fn finish(
+    /// What came, if it may still be saved: the session is the one asked
+    /// for.
+    fn received<T>(
         &mut self,
-        result: Result<Verified, String>,
-        window: &mut Window,
+        result: Result<T, impl Display>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> Option<T> {
         if !self.pending(cx) {
-            return;
+            return None;
         }
-        let file = match result {
-            Ok(file) => file,
-            Err(error) => return self.done(Some(error), cx),
-        };
-        // Irrevocable after the last binding check. Never block the window
-        // on the filesystem or cancel an already dispatched rename.
-        self.phase = Phase::Publishing;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move { file.publish() }).await;
-            let _ = this.update_in(cx, |form, window, cx| {
-                if !matches!(form.phase, Phase::Publishing) {
-                    return;
-                }
-                match result {
-                    Ok(()) => {
-                        form.phase = Phase::Closed;
-                        if let Some(id) = form.dialog {
-                            window.close_dialog_by_id(id, cx);
-                        }
-                    }
-                    Err(err) => {
-                        form.phase = Phase::Ready(Some(err.to_string()));
-                        form.invalidate(cx);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
+        match result {
+            Ok(file) => Some(file),
+            Err(error) => {
+                self.done(Some(error.to_string()), cx);
+                None
+            }
+        }
+    }
+
+    fn saved(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.phase = Phase::Closed;
+        if let Some(id) = self.dialog {
+            window.close_dialog_by_id(id, cx);
+        }
     }
 }
 

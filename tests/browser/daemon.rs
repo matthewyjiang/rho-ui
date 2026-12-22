@@ -45,6 +45,14 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         }
         // How many terminals' shells run.
         ["running_shells"] => json!(fake.running_shells()),
+        // Whether an export waits for `send_export`, which answers it with
+        // the file named, in the session's folder.
+        ["export_requested"] => json!(fake.export_requested()),
+        ["send_export", file] => {
+            let bytes = std::fs::read(file).expect("the export to send");
+            fake.send_export(&bytes);
+            json!(null)
+        }
         _ => panic!("the browser test's daemon doesn't know {question:?}"),
     }
 }

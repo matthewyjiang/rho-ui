@@ -1,4 +1,4 @@
-use crate::{design::space, segmented};
+use crate::{design::space, keys::in_page, segmented};
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
@@ -163,7 +163,11 @@ impl Export {
         let save = Button::new("export-save")
             .primary()
             .disabled(!matches!(self.phase, Phase::Ready(_)))
-            .label(if busy { "Saving…" } else { "Save As…" })
+            .label(match (busy, in_page(cx)) {
+                (true, _) => "Saving…",
+                (false, true) => "Save",
+                (false, false) => "Save As…",
+            })
             .on_click(cx.listener(|form, _, w, cx| form.submit(w, cx)));
         DialogFooter::new().child(cancel).child(save)
     }
