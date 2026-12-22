@@ -330,9 +330,10 @@ impl Onboarding {
                 .find(|found| found.machine == *machine)
                 .and_then(|found| found.agents.clone()),
         };
-        let models = match self.listed(machine, cx) {
-            Listing::Ready(models) => models.into_iter().map(|(model, _)| model).collect(),
-            Listing::Reading | Listing::Failed(_) => Vec::new(),
+        let (models, models_failed) = match self.listed(machine, cx) {
+            Listing::Ready(models) => (models.into_iter().map(|(model, _)| model).collect(), false),
+            Listing::Reading => (Vec::new(), false),
+            Listing::Failed(_) => (Vec::new(), true),
         };
         let signed_in = match self.auths.read(cx).profiles(machine) {
             Some(Profiles::Ready(profiles)) => profiles
@@ -353,6 +354,7 @@ impl Onboarding {
             model: self.rho_settings.read(cx).conversation_model(machine),
             signed_in,
             models,
+            models_failed,
             agents,
             mode,
             remembered: SetupAgents::of(machine, cx).is_some(),
@@ -626,6 +628,7 @@ impl Onboarding {
                     .update(cx, |auths, cx| auths.cancel_login(machine, cx));
             }
             Effect::SetEndpoint(setup) => self.set_endpoint(machine, setup, window, cx),
+            Effect::ReadModels => self.read_models(machine, cx),
             Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
             Effect::UseAgent(agent) => {
                 SetupAgents::set(machine, Some(agent), cx);
@@ -709,6 +712,13 @@ impl Onboarding {
         if let Some(under) = self.journeys.iter_mut().find(|u| u.machine == *machine) {
             under.task = task;
         }
+    }
+
+    /// Reads the models `machine`'s daemon lists again, after a list that
+    /// failed.
+    fn read_models(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.rho_settings
+            .update(cx, |settings, cx| settings.read_again(machine, cx));
     }
 
     /// Sets rho's conversation model on `machine` to `model`, through the

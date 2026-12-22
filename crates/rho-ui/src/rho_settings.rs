@@ -301,6 +301,17 @@ impl RhoSettings {
         cx.notify();
     }
 
+    /// Reads `machine`'s settings again as the user asks, showing that they
+    /// are being read: the daemon says nothing more of models it couldn't
+    /// list until it is asked again.
+    pub(crate) fn read_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if let Some(entry) = self.entry_mut(machine) {
+            entry.loaded = Loaded::Reading;
+            self.read(machine, cx);
+            cx.notify();
+        }
+    }
+
     /// Reads `machine`'s settings afresh. What is shown stays until they
     /// arrive.
     fn read(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {

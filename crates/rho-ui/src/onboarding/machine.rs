@@ -63,6 +63,9 @@ pub(crate) struct Facts {
     /// first among its own. They are read with the model, and kept current
     /// as sign-ins change them.
     pub(crate) models: Vec<ModelRef>,
+    /// Whether the daemon couldn't list them. It says nothing more of them
+    /// until it is asked again ([`Effect::ReadModels`]).
+    pub(crate) models_failed: bool,
     /// The agents found on the machine, in the daemon's order; `None` while
     /// they are being read.
     pub(crate) agents: Option<Vec<Agent>>,
@@ -211,6 +214,7 @@ pub(crate) enum Step {
         provider: Provider,
         method: Method,
         state: SignIn,
+        entry: Entry,
     },
     Model {
         scope: Scope,
@@ -352,13 +356,24 @@ impl ConnectFailed {
     }
 }
 
+/// How the user came to the sign-in step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    /// From the providers: the provider wasn't signed in, so a sign-in to
+    /// it elsewhere moves the step on.
+    First,
+    /// Back from the model step, which listed none: the provider may count
+    /// as signed in, and only signing in here again moves the step on.
+    Again,
+}
+
 /// Which models the model step lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     /// Every model the daemon lists, when no provider was picked here.
     All,
-    /// The models of the rho provider just signed in to.
-    Provider(String),
+    /// The models `method` of `provider` reaches, just signed in to.
+    SignedIn { provider: Provider, method: Method },
 }
 
 impl Scope {
@@ -366,7 +381,7 @@ impl Scope {
     pub(crate) fn holds(&self, model: &ModelRef) -> bool {
         match self {
             Self::All => true,
-            Self::Provider(provider) => model.provider() == provider,
+            Self::SignedIn { method, .. } => model.provider() == method.provider,
         }
     }
 
@@ -436,6 +451,8 @@ pub(crate) enum Effect {
     CancelLogin,
     /// Reach the server: answer with [`Event::EndpointAnswered`].
     SetEndpoint(EndpointSetup),
+    /// Ask the daemon for its models again; [`Facts`] follow.
+    ReadModels,
     /// Set rho's conversation model; answer with [`Event::SaveAnswered`].
     /// rho's `rho/config/changed` follows a save that lands, so the model
     /// becomes [`Model::Chosen`] while the daemon stays connected.
@@ -579,14 +596,15 @@ fn model_step(scope: Scope, facts: &Facts) -> Step {
     }
 }
 
-/// The model step for the models `method` reaches, once signed in.
-fn signed_in(method: &Method, facts: &Facts) -> Step {
-    model_step(Scope::Provider(method.provider.clone()), facts)
+/// The model step for the models `method` of `provider` reaches, once
+/// signed in.
+fn signed_in(provider: Provider, method: Method, facts: &Facts) -> Step {
+    model_step(Scope::SignedIn { provider, method }, facts)
 }
 
 /// The sign-in step for `method` of `provider`, before anything is sent:
 /// a server's asks its address.
-fn sign_in(provider: Provider, method: Method) -> Step {
+fn sign_in(provider: Provider, method: Method, entry: Entry) -> Step {
     let state = match method.kind {
         MethodKind::Key => SignIn::Key { refused: None },
         MethodKind::Login => SignIn::Login(Login::Idle { failed: None }),
@@ -596,18 +614,26 @@ fn sign_in(provider: Provider, method: Method) -> Step {
         provider,
         method,
         state,
+        entry,
     }
 }
 
 /// The one place a step changes: where `event` takes `step`, `None` once
 /// the machine is set up, and what the owner must do for it. A move that
-/// leaves a running login, other than by its end, stops it.
+/// leaves a running login, other than by its end, stops it. One that comes
+/// to the models after their list failed has it read again, as the sign-in
+/// may have mended it.
 pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
     let leaves_login = step.runs_login() && !matches!(event, Event::LoginEnded { .. });
+    let was_model = matches!(step, Step::Model { .. });
     let (after, effect) = transition(step, event, facts);
     if leaves_login && !after.as_ref().is_some_and(Step::runs_login) {
         debug_assert_eq!(effect, None, "a move out of a login asks nothing else");
         return (after, Some(Effect::CancelLogin));
+    }
+    if facts.models_failed && !was_model && matches!(after, Some(Step::Model { .. })) {
+        debug_assert_eq!(effect, None, "a move to the models asks nothing else");
+        return (after, Some(Effect::ReadModels));
     }
     (after, effect)
 }
@@ -709,11 +735,11 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             },
             Event::Continue,
         ) => {
-            if let Some(method) = provider.signed_in(facts) {
-                to(signed_in(method, facts))
+            if let Some(method) = provider.signed_in(facts).cloned() {
+                to(signed_in(provider, method, facts))
             } else {
                 let method = provider.method.clone();
-                to(sign_in(provider, method))
+                to(sign_in(provider, method, Entry::First))
             }
         }
         (Step::Provider { .. }, Event::Back) if facts.reopened => (None, None),
@@ -724,9 +750,10 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 provider,
                 method,
                 state,
+                entry,
             },
             event,
-        ) => sign_in_next(provider, method, state, event, facts),
+        ) => sign_in_next(provider, method, state, entry, event, facts),
 
         (
             Step::Model {
@@ -786,6 +813,15 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             scope,
             save,
         }),
+        // None listed: back to what may be wrong, the key or the address.
+        (
+            Step::Model {
+                scope: Scope::SignedIn { provider, method },
+                picked: None,
+                ..
+            },
+            Event::Back,
+        ) => to(sign_in(provider, method, Entry::Again)),
         // Signed in already, so back to the providers, none picked.
         (
             Step::Model {
@@ -804,6 +840,7 @@ fn sign_in_next(
     provider: Provider,
     method: Method,
     state: SignIn,
+    entry: Entry,
     event: Event,
     facts: &Facts,
 ) -> (Option<Step>, Option<Effect>) {
@@ -812,17 +849,20 @@ fn sign_in_next(
             provider,
             method,
             state,
+            entry,
         })
     };
     match (state, event) {
         // A sign-in to the provider landed elsewhere, as in Settings.
-        (state, Event::FactsChanged) => match provider.signed_in(facts) {
-            Some(landed) => (Some(signed_in(landed, facts)), None),
-            None => (with(provider, method, state), None),
-        },
+        (state, Event::FactsChanged) if entry == Entry::First => {
+            match provider.signed_in(facts).cloned() {
+                Some(landed) => (Some(signed_in(provider, landed, facts)), None),
+                None => (with(provider, method, state), None),
+            }
+        }
         (SignIn::Saving, Event::KeyAnswered { auth, answer }) if auth == method.auth => {
             match answer {
-                Ok(()) => (Some(signed_in(&method, facts)), None),
+                Ok(()) => (Some(signed_in(provider, method, facts)), None),
                 Err(why) => (
                     with(provider, method, SignIn::Key { refused: Some(why) }),
                     None,
@@ -835,7 +875,7 @@ fn sign_in_next(
             | SignIn::Login(Login::Idle { .. })
             | SignIn::Endpoint(Connect::Idle { .. }),
             Event::PickMethod(picked),
-        ) => (Some(sign_in(provider, picked)), None),
+        ) => (Some(sign_in(provider, picked, entry)), None),
         (
             SignIn::Key { .. }
             | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_))
@@ -858,7 +898,7 @@ fn sign_in_next(
             )
         }
         (SignIn::Endpoint(Connect::Connecting), Event::EndpointAnswered(answer)) => match answer {
-            Ok(()) => (Some(signed_in(&method, facts)), None),
+            Ok(()) => (Some(signed_in(provider, method, facts)), None),
             Err(why) => (
                 with(
                     provider,
@@ -895,7 +935,7 @@ fn sign_in_next(
             SignIn::Login(Login::Starting | Login::Prompted(_)),
             Event::LoginEnded { auth, ended },
         ) if auth == method.auth => match ended {
-            Ok(()) => (Some(signed_in(&method, facts)), None),
+            Ok(()) => (Some(signed_in(provider, method, facts)), None),
             Err(why) => (
                 with(
                     provider,
