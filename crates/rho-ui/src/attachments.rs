@@ -19,7 +19,7 @@ use rho_ui_core::{Attachment, Image, ImageFormat};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
 
-use crate::pictures::MAX_SIDE;
+use crate::{decoded, pictures::MAX_SIDE};
 
 /// The narrowest and widest a tile gets, as width over height: a phone's
 /// 9:19.5 screenshot (0.46) and a 32:9 ultrawide one (3.56) both show
@@ -133,7 +133,7 @@ impl Preview {
         match self {
             Self::Image(image) => Card::new()
                 .axis(Axis::Vertical)
-                .media(AttachmentMedia::new().src(Arc::clone(&image.image))),
+                .media(AttachmentMedia::new().src(decoded::source(&image.image))),
             Self::File {
                 name,
                 detail,
@@ -161,12 +161,10 @@ impl Preview {
         }
     }
 
-    /// Frees the decoded image GPUI keeps for drawing an image, which it
-    /// would otherwise keep for good. GPUI keys it by the image's bytes, so
-    /// anything else that shows the same image decodes it again.
+    /// Frees what GPUI decoded of an image, once nothing draws it.
     pub(crate) fn release(&self, cx: &mut App) {
         if let Self::Image(image) = self {
-            Arc::clone(&image.image).remove_asset(cx);
+            decoded::release(&image.image, cx);
         }
     }
 }
@@ -275,7 +273,7 @@ impl ImagePreview {
             .h(rems(height))
             .media(
                 AttachmentMedia::new()
-                    .src(Arc::clone(&self.image))
+                    .src(decoded::source(&self.image))
                     .size_full(),
             )
     }

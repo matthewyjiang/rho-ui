@@ -54,10 +54,12 @@ mod command_refresh;
 mod find_bar;
 mod header_menu;
 mod history;
+mod leaving;
 mod older;
 mod outputs;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
+pub(crate) use leaving::LeftAt;
 mod rewind_dialog;
 mod runtime;
 mod share;
@@ -1942,6 +1944,7 @@ impl SessionView {
             if replaced {
                 self.older_replayed(window, cx);
             }
+            self.take_place(window, cx);
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
@@ -2778,14 +2781,17 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let surface = panel.read(cx).surface().to_owned();
-        let store = self.surfaces.store_mut();
         match event {
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
-                store.write(&surface, binding, value.clone());
+                self.surfaces.fill_in(&surface, binding, value.clone());
             }
-            SurfaceEvent::Act { target, action } => {
-                let acted = store.act(&surface, target, action);
+            SurfaceEvent::Act {
+                target,
+                action,
+                carries,
+            } => {
+                let acted = self.surfaces.act(&surface, target, action, *carries);
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
@@ -2820,6 +2826,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
+            self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
@@ -2833,12 +2840,13 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 let _ = panel.update(cx, SurfacePanel::sent);
                 match sent {
-                    Ok(()) => {}
+                    Ok(()) => this.surfaces.sent(&action),
                     Err(SurfaceActionError::Stale(said)) => {
-                        this.surfaces.store_mut().mark_stale(&action, said);
+                        this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
                     }
                     Err(SurfaceActionError::Failed(error)) => {
+                        this.surfaces.unsent(&action);
                         this.error = Some(format!("Couldn't send the form's action: {error}"));
                     }
                 }

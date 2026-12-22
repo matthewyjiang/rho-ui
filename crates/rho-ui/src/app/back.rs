@@ -30,7 +30,10 @@ impl RhoApp {
 
     /// Where the user opened session `id` from, as its view keeps it.
     fn opened_from(&self, id: &SessionKey, cx: &App) -> Option<SessionKey> {
-        self.opened(id)?.view.read(cx).opened_from().cloned()
+        match self.opened(id) {
+            Some(open) => open.view.read(cx).opened_from().cloned(),
+            None => self.views.opened_from(id).cloned(),
+        }
     }
 
     fn set_opened_from(
