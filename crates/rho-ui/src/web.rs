@@ -10,6 +10,8 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+mod typing;
+
 use std::{borrow::Cow, rc::Rc};
 
 use gpui_kit::AsyncApp;
@@ -111,6 +113,7 @@ fn run(origin: &str, open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     gpui_kit::platform::single_threaded_web()
         .with_assets(Assets::new(origin))
         .run(move |cx| {
+            typing::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
                 cx.update(|cx| {

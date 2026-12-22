@@ -30,7 +30,7 @@ use rho_ui_core::{
 };
 
 use super::BrowserSurface;
-use crate::right_panel::followed;
+use crate::{keys::browser_types, right_panel::followed};
 
 /// The frame's key context, in which `main.rs` leaves the page the keys
 /// the app binds elsewhere.
@@ -831,7 +831,7 @@ impl BrowserSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.driving(cx) {
+        if !self.driving(cx) || browser_types(&event.keystroke, cx) {
             return;
         }
         if hands_keyboard_back(&event.keystroke) {

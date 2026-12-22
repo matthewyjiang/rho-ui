@@ -82,7 +82,7 @@ use self::symbols::{IconFont, Symbol};
 pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
 use crate::design::TOOL;
-use crate::{folders::NoHost, machines::Place, workspaces::Workspaces};
+use crate::{folders::NoHost, keys::browser_types, machines::Place, workspaces::Workspaces};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal
 /// counts as hidden: 8 ticks of 15 ms is 120 ms, where a shown terminal,
@@ -529,6 +529,9 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let keystroke = &event.keystroke;
+        if browser_types(keystroke, cx) {
+            return;
+        }
         if keystroke.key_char.is_some() {
             // A dead key's accent, composed by the platform rather than an
             // input method, ends with a keystroke typing the letter: as the
