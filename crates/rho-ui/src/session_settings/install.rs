@@ -237,7 +237,10 @@ pub(super) fn install_item(
     };
     let buttons = h_flex()
         .key_context(CONTEXT)
+        // Tells whether one of its buttons has the keyboard; a press beside
+        // them leaves the keyboard where it is.
         .track_focus(&focus.row)
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
         .gap(space::PART)
         .child(start)
         .when_some(failure, |row, failure| {

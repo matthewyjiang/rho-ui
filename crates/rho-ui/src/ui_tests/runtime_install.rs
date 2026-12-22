@@ -194,6 +194,8 @@ fn a_failed_install_can_be_tried_again_from_the_keyboard() {
     let before = model(&mut ui);
     search_claude(&mut ui);
     ui.wait_until("Install", |window, _, _| is_usable(window, INSTALL));
+    // Beside the button: it installs nothing, and the search keeps Enter.
+    ui.click("model-install-claude-code");
     ui.act(|window, cx| {
         window.press("down", cx);
         window.press("enter", cx);
@@ -293,9 +295,10 @@ fn what_an_install_cannot_fix_says_why() {
 #[cfg(unix)]
 #[test]
 fn a_connection_lost_mid_install_is_no_failure() {
-    let (_dir, remote, sshd, mut ui) =
-        reconnect::open_old_on_box("runtime-install-dropped", Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    // Before the session opens, which lists the runtimes.
     remote.lose_claude_code(FakeInstall::Works);
+    let (_dir, remote, sshd, mut ui) = reconnect::open_old_on("runtime-install-dropped", remote);
     remote.hold(Answers::RuntimeInstalls);
     ui.wait_until("the session settings, open to change", |window, _, _| {
         is_usable(window, "config-panel")
