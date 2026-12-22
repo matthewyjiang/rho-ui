@@ -542,17 +542,14 @@ impl AgentsSurface {
         }
         let parts = parts.map(|(shown, rows)| {
             let id = shown.id();
-            match fold.take_if(|_| shown == Part::Finished) {
-                Some(header) => {
-                    let rows = part_rows(id, self.finished, |_, _| rows);
-                    // For the arrows to scroll to a row as soon as it shows.
-                    let rows = rows.when(self.cursor.has_keyboard(), Folding::at_once);
-                    part(self.draw(header, cx), rows)
-                }
-                None => {
-                    let header = part_header(id, shown.label(), cx);
-                    part(header, part_rows(id, Disclosure::Open, |_, _| rows))
-                }
+            if let Some(header) = fold.take_if(|_| shown == Part::Finished) {
+                let rows = part_rows(id, self.finished, |_, _| rows);
+                // For the arrows to scroll to a row as soon as it shows.
+                let rows = rows.when(self.cursor.has_keyboard(), Folding::at_once);
+                part(self.draw(header, cx), rows)
+            } else {
+                let header = part_header(id, shown.label(), cx);
+                part(header, part_rows(id, Disclosure::Open, |_, _| rows))
             }
         });
         let list = v_flex()
