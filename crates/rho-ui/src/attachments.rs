@@ -46,6 +46,18 @@ pub(crate) fn shares_files(machine: &MachineId) -> bool {
     machine.is_local() && !IN_PAGE
 }
 
+/// The most one image may take decoded in a browser, where the page ends
+/// for good at 4 GiB and GPUI keeps every frame of a GIF or WebP: four times
+/// a still's at [`MAX_SIDE`], and room for a message of several.
+const PAGE_DECODED: u64 = 256 << 20;
+
+/// Whether `bytes`, an image of `width` × `height` px, passes
+/// [`PAGE_DECODED`]. Decodes an animation's frames up to that, one at a time.
+fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> bool {
+    let most = PAGE_DECODED / (u64::from(width) * u64::from(height) * 4);
+    crate::pictures::frames(bytes, most + 1) > most
+}
+
 /// The narrowest and widest a tile gets, as width over height: a phone's
 /// 9:19.5 screenshot (0.46) and a 32:9 ultrawide one (3.56) both show
 /// whole, and a thinner image is cropped to fit.
@@ -88,21 +100,24 @@ impl Preview {
     }
 
     /// The preview of `image`: a tile, or for one with a side over
-    /// [`MAX_SIDE`] px, a chip saying it is too large to preview. `None`
+    /// [`MAX_SIDE`] px, or in a browser, more frames than fit
+    /// [`PAGE_DECODED`], a chip saying it is too large to preview. `None`
     /// when its header doesn't read as its format.
     pub(crate) fn of_image(image: &Image) -> Option<Self> {
         let (width, height) = dimensions(image.format(), image.bytes())?;
-        if width.max(height) <= MAX_SIDE {
+        let most = if width.max(height) > MAX_SIDE {
+            format!("{MAX_SIDE} px")
+        } else if IN_PAGE && past_page_memory(image.bytes(), width, height) {
+            format!("{} of frames", mebibytes(PAGE_DECODED))
+        } else {
             return Some(Self::Image(ImagePreview::new(image, width, height)));
-        }
+        };
         let format = image.format().name();
         Some(Self::File {
             name: "Too large to preview".into(),
-            detail: format!("{format} image, {width} × {height} px (max {MAX_SIDE} px)").into(),
-            tooltip: format!(
-                "rho-ui previews images up to {MAX_SIDE} px a side; this one is sent all the same."
-            )
-            .into(),
+            detail: format!("{format} image, {width} × {height} px (max {most})").into(),
+            tooltip: format!("rho-ui previews images up to {most}; this one is sent all the same.")
+                .into(),
             icon: Lucide::FileImage,
         })
     }
