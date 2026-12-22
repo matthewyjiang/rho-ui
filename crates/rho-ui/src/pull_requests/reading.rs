@@ -4,8 +4,8 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestId, PullRequestSummary,
-    PullRequestTrouble,
+    BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest, PullRequestId,
+    PullRequestSummary, PullRequestTrouble,
 };
 
 use super::{not_connected, on, unserved, PullRequests, Serving, Shown, Which};
@@ -74,7 +74,6 @@ impl PullRequests {
         let Some(set) = entry.sessions.get(&shown.session.id) else {
             return looking;
         };
-        let chooses_forges = entry.daemon.info().chooses_forges();
         let (seen, trouble, link) = match &shown.which {
             Which::Branch => {
                 let Some(branch) = &set.branch else {
@@ -82,7 +81,7 @@ impl PullRequests {
                 };
                 let seen = match (
                     set.branch_pull_request(),
-                    nothing_found(branch, chooses_forges),
+                    nothing_found(branch, entry.daemon.info()),
                 ) {
                     (Some(pr), _) => Seen::Pr(pr),
                     (None, Some(why)) => Seen::Nothing(why),
@@ -149,9 +148,9 @@ fn no_pull_request(id: &PullRequestId) -> SharedString {
 }
 
 /// Why the lookup of a session's branch found no PR, as a person reads
-/// it; `None` while it looks, or once it found one. `chooses_forges` is
-/// whether the daemon looks up branches on other hosts than github.com.
-fn nothing_found(branch: &BranchPullRequest, chooses_forges: bool) -> Option<SharedString> {
+/// it; `None` while it looks, or once it found one. Only a `daemon`
+/// that chooses forges looks up branches on other hosts than github.com.
+fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<SharedString> {
     let name = branch.branch.as_deref();
     let text = match &branch.lookup {
         BranchLookup::Looking | BranchLookup::Found { .. } => return None,
@@ -159,7 +158,7 @@ fn nothing_found(branch: &BranchPullRequest, chooses_forges: bool) -> Option<Sha
         BranchLookup::Detached { commit } => {
             format!("This session's checkout is on no branch, at {commit}.")
         }
-        BranchLookup::NoForge if chooses_forges => {
+        BranchLookup::NoForge if daemon.chooses_forges() => {
             "This repository has no origin remote on github.com or a host in [forges] of rho's \
              config.toml."
                 .to_owned()

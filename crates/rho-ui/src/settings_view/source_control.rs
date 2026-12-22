@@ -95,12 +95,8 @@ impl SettingsView {
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
-        let refresh = refresh_button(
-            &self.source_control.forges,
-            &machine,
-            forges.is_listing(&machine),
-        );
-        let page = page.tools(move |window, cx| scope(window, cx).child(refresh()));
+        let refresh = refresh_button(&self.source_control.forges, &machine);
+        let page = page.tools(move |window, cx| scope(window, cx).child(refresh(cx)));
         match forges.listing(&machine) {
             Some(Listing::Listed(forges)) => page.groups(forges.iter().map(forge_section)),
             Some(Listing::Failed(why)) => page.group(status(format!("Couldn't check: {why}"))),
@@ -109,14 +105,14 @@ impl SettingsView {
     }
 }
 
-/// Lists `machine`'s forges again; it spins while it is `listing` them.
+/// Lists `machine`'s forges again; it spins while a list runs.
 fn refresh_button(
     forges: &Entity<Forges>,
     machine: &MachineId,
-    listing: bool,
-) -> impl Fn() -> Button + 'static {
+) -> impl Fn(&App) -> Button + 'static {
     let (forges, machine) = (forges.clone(), machine.clone());
-    move || {
+    move |cx| {
+        let listing = forges.read(cx).is_listing(&machine);
         let (forges, machine) = (forges.clone(), machine.clone());
         // Small, as Kit's own Reset in the page's header is.
         Button::new("source-control-refresh")
@@ -246,18 +242,21 @@ fn source_note(source: ForgeSource) -> Option<&'static str> {
     }
 }
 
+fn is_gh(forge: &ListedForge) -> bool {
+    matches!(forge.kind, ForgeKind::Gh { .. })
+}
+
 /// An item per account `forge` lists, each saying whose it is and how it is
 /// signed in. A `gh` that works and lists none gets the command that signs
 /// it in.
 fn account_items(forge: &ListedForge) -> Vec<SettingItem> {
-    let gh = matches!(forge.kind, ForgeKind::Gh { .. });
     if !forge.accounts.is_empty() {
         let accounts = forge.accounts.iter().enumerate();
         return accounts
-            .map(|(ix, account)| account_item(forge, ix, account, gh))
+            .map(|(ix, account)| account_item(forge, ix, account))
             .collect();
     }
-    if !gh || !matches!(forge.state, ForgeState::Ready { .. }) {
+    if !is_gh(forge) || !matches!(forge.state, ForgeState::Ready { .. }) {
         return Vec::new();
     }
     let host = &forge.host;
@@ -284,9 +283,8 @@ fn account_items(forge: &ListedForge) -> Vec<SettingItem> {
         .keywords(["gh", "sign in", "login"])]
 }
 
-/// One account: whose it is, and what its forge says of it. `gh` says
-/// whether signing in is `gh`'s.
-fn account_item(forge: &ListedForge, ix: usize, account: &GhAccount, gh: bool) -> SettingItem {
+/// One account: whose it is, and what its forge says of it.
+fn account_item(forge: &ListedForge, ix: usize, account: &GhAccount) -> SettingItem {
     let several = forge.accounts.len() > 1;
     let who: SharedString = match (account.login.as_str(), &account.auth) {
         ("", GhAuth::Refused { .. }) => "Not signed in".into(),
@@ -303,7 +301,8 @@ fn account_item(forge: &ListedForge, ix: usize, account: &GhAccount, gh: bool) -
         ),
         (GhAuth::Refused { why, .. }, _) => (
             Tone::Muted,
-            gh.then(|| login_command(&account.host)),
+            // An adapter signs in its own way.
+            is_gh(forge).then(|| login_command(&account.host)),
             why.clone(),
         ),
         (GhAuth::Unreachable { why, .. }, _) => (

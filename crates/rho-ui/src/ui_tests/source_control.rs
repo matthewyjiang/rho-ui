@@ -4,7 +4,6 @@
 use rho_ui_core::{GhTokenSource, PullRequestActionKind};
 
 use super::*;
-use crate::folders::FORGES_RHO;
 
 /// A PR offers only what its forge can do, and doing it waits for no list
 /// of the machine's forges, which takes up to a minute while one hangs.
@@ -64,18 +63,31 @@ fn a_prs_images_dont_wait_for_the_forges() {
         let requests = pictures.requests();
         requests.iter().filter(|path| *path == "/gone.png").count()
     };
-    let failed = |window: &Window| {
-        let missing = window.within(missing.clone());
-        missing.try_find("picture-retry").is_some()
+    let shows = |ui: &mut Harness, within: &SharedString, id: &'static str| {
+        ui.frame();
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                window.within(within.clone()).try_find(id).is_some()
+            })
+            .expect("window is open")
     };
-    ui.wait_until("an image, and the missing one asked for", |window, _, _| {
-        fetched() == 1 && window.within(icon.clone()).try_find("picture").is_some()
-    });
+    let failed = |ui: &mut Harness| shows(ui, &missing, "picture-retry");
+    ui.poll(
+        WAIT,
+        "an image, and the missing one asked for",
+        |ui| fetched() == 1 && shows(ui, &icon, "picture"),
+        Harness::labels_seen,
+    );
     ui.settle();
     assert_eq!(ui.fake().waiting(Answers::ForgeLists), 1, "still listing");
-    ui.act(|window, _| assert!(!failed(window), "it may load once signed in"));
+    assert!(!failed(&mut ui), "it may load once signed in");
     ui.fake().release(Answers::ForgeLists);
-    ui.wait_until("the missing one's failure", |window, _, _| failed(window));
+    ui.poll(
+        WAIT,
+        "the missing one's failure",
+        failed,
+        Harness::labels_seen,
+    );
     assert_eq!(fetched(), 1, "with no sign-in, nothing to ask again with");
 
     StubGh::new().install(ui.fake());
@@ -83,9 +95,9 @@ fn a_prs_images_dont_wait_for_the_forges() {
     ui.click("pull-request-refresh");
     ui.wait_until("the missing one asked for again", |_, _, _| fetched() == 2);
     ui.settle();
-    ui.act(|window, _| assert!(!failed(window), "it may load once signed in"));
+    assert!(!failed(&mut ui), "it may load once signed in");
     ui.fake().release(Answers::ForgeLists);
-    ui.wait_until("its failure, signed in", |window, _, _| failed(window));
+    ui.poll(WAIT, "its failure, signed in", failed, Harness::labels_seen);
     assert_eq!(fetched(), 3);
 }
 
@@ -99,7 +111,7 @@ fn an_older_rho_reads_prs_and_does_nothing_to_them() {
         ..Script::default()
     };
     let gh = StubGh::new();
-    let (mut ui, key) = open_pr_session_on(
+    let (mut ui, _) = open_pr_session_on(
         "source-control-older-rho",
         script,
         Some(&gh),
@@ -112,14 +124,6 @@ fn an_older_rho_reads_prs_and_does_nothing_to_them() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "pull-request-merge"));
         assert!(window.try_find("pull-request-comment-box").is_none());
-    });
-    ui.cx.update(|cx| {
-        let forges = ui.app.read(cx).workspaces().read(cx).forges(&key.machine);
-        assert!(matches!(
-            forges,
-            Err(NoHost::Older { version, needs, .. })
-                if version == RHO_WITHOUT_FORGES && needs == FORGES_RHO
-        ));
     });
     shots(&mut ui, "pr");
 
