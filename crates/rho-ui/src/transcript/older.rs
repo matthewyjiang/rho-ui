@@ -85,6 +85,7 @@ impl Transcript {
         self.worked
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, new_turns));
         self.clock.prepend(new_turns);
+        self.line_moved(added, front - replaced, new_turns);
         self.unfolded = self.unfolded.iter().map(|first| first + added).collect();
         self.placed.get_mut().clear();
         self.excerpts.get_mut().clear();

@@ -28,8 +28,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, ClickEvent, Entity, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
+    InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
     presentation, CutShort, Delay, Entry, Lead, OutputKind, RetryReason, SearchLine, SessionId,
@@ -49,7 +49,7 @@ use crate::{
         find::{Field, Find, Marks},
         message_style, small_text,
         streaming::Release,
-        Linked, Phase, IMAGE_HEIGHT,
+        Action, Keys, Linked, Phase, IMAGE_HEIGHT,
     },
 };
 
@@ -569,7 +569,26 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) browsing: &'a Browsing,
     pub(crate) fetches: deferred::Fetches<'a>,
     pub(crate) whole: &'a WholeText,
+    /// What marks its lines for the keyboard.
+    pub(crate) lines: Lines<'a>,
     pub(crate) on_fold: FoldHandler,
+}
+
+/// Marks the lines of work row `row` that open or fold for the keyboard.
+#[derive(Clone, Copy)]
+pub(crate) struct Lines<'a> {
+    pub(crate) keys: &'a Keys,
+    pub(crate) row: usize,
+}
+
+impl Lines<'_> {
+    fn mark<E>(self, line: E, fold: Fold, cx: &App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled,
+    {
+        let row = self.row;
+        self.keys.mark(line, Action::Fold { row, fold }, cx)
+    }
 }
 
 pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
@@ -590,6 +609,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         browsing,
         fetches,
         whole,
+        lines,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -614,6 +634,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     browsing,
                     fetches,
                     whole,
+                    lines,
                 };
                 Some(step(Step::shown(entry, ix, release)?, state, &on_fold, cx))
             })
@@ -623,6 +644,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
     }
 
     let summary = rho_ui_core::summary(entries);
+    let name = SharedString::from(summary.text.clone());
     let last = |entry| Step::shown(entry, start + entries.len() - 1, release);
     let (icon, label) = match entries.last().and_then(last) {
         // Folded, the line shows what runs now; listed, that step is right
@@ -642,18 +664,19 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         ),
     };
     let toggle = Rc::clone(&on_fold);
+    let summary = line(Some(icon), label, None, Some(listed), cx)
+        .id("work-summary")
+        .test_support()
+        .aria_label(name)
+        .aria_expanded(listed.is_open())
+        .font_medium()
+        .text_color(cx.theme().foreground)
+        .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx));
     v_flex()
         .id(SharedString::from(format!("work-{start}")))
         .test_support()
         .w_full()
-        .child(
-            line(Some(icon), label, None, Some(listed), cx)
-                .id("work-summary")
-                .test_support()
-                .font_medium()
-                .text_color(cx.theme().foreground)
-                .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx)),
-        )
+        .child(lines.mark(summary, Fold::Steps, cx))
         .child(
             Collapsible::new()
                 .open(listed.is_open())
@@ -707,6 +730,7 @@ struct StepState<'a> {
     browsing: &'a Browsing,
     fetches: deferred::Fetches<'a>,
     whole: &'a WholeText,
+    lines: Lines<'a>,
 }
 
 impl StepState<'_> {
@@ -731,6 +755,14 @@ impl StepState<'_> {
     }
 }
 
+/// Whether `step`, which made `images`, has details its line opens.
+pub(crate) fn opens(step: Step<'_>, images: &[Preview]) -> bool {
+    match step {
+        Step::Thought(thought) => !thought.trim().is_empty(),
+        Step::Tool(tool) => presentation::has_details(tool) || !images.is_empty(),
+    }
+}
+
 /// One step: its line, and its details when open.
 fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -> AnyElement {
     let StepState {
@@ -740,15 +772,10 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         images,
         ..
     } = state;
-    let (icon, has_details) = match step {
-        Step::Thought(thought) => (
-            lead_icon(Lead::Tool(ToolKind::Think), cx),
-            !thought.trim().is_empty(),
-        ),
-        Step::Tool(tool) => (
-            status_icon(tool, cx),
-            presentation::has_details(tool) || !images.is_empty(),
-        ),
+    let has_details = opens(step, images);
+    let icon = match step {
+        Step::Thought(_) => lead_icon(Lead::Tool(ToolKind::Think), cx),
+        Step::Tool(tool) => status_icon(tool, cx),
     };
     let facts = match step {
         Step::Tool(tool) => line_facts(tool, cx),
@@ -770,6 +797,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         _ => step.label().into(),
     };
     let marks = state.find.marks(ix, Field::Line, cx);
+    let name = label.clone();
     let label = if let Some(waiting) = waiting_label(step, state.browsing.calls, cx) {
         waiting
     } else if newest && is_running(step) {
@@ -782,27 +810,32 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         marks.text(label, cx)
     };
     let toggle = Rc::clone(on_fold);
+    let line = line(Some(icon), label, facts, has_details.then_some(details), cx)
+        .id("step-line")
+        .test_support()
+        .aria_label(name)
+        .map(|line| match step {
+            Step::Thought(_) => line.italic(),
+            Step::Tool(tool) if Lead::of(tool) == Lead::Tool(ToolKind::Execute) => line
+                .text_xs()
+                .font_family(cx.theme().mono_font_family.clone()),
+            Step::Tool(_) => line,
+        });
+    let line = if has_details {
+        let line = line
+            .aria_expanded(details.is_open())
+            .on_click(unless_selecting(move |window, cx| {
+                toggle(Fold::Details(ix), window, cx);
+            }));
+        state.lines.mark(line, Fold::Details(ix), cx)
+    } else {
+        line
+    };
     v_flex()
         .id(SharedString::from(format!("step-{ix}")))
         .test_support()
         .w_full()
-        .child(
-            line(Some(icon), label, facts, has_details.then_some(details), cx)
-                .id("step-line")
-                .test_support()
-                .map(|line| match step {
-                    Step::Thought(_) => line.italic(),
-                    Step::Tool(tool) if Lead::of(tool) == Lead::Tool(ToolKind::Execute) => line
-                        .text_xs()
-                        .font_family(cx.theme().mono_font_family.clone()),
-                    Step::Tool(_) => line,
-                })
-                .when(has_details, |this| {
-                    this.on_click(unless_selecting(move |window, cx| {
-                        toggle(Fold::Details(ix), window, cx);
-                    }))
-                }),
-        )
+        .child(line)
         .when(has_details, |this| {
             this.child(
                 Collapsible::new()
@@ -1011,11 +1044,12 @@ fn delay_text(delay: Delay) -> String {
 /// divider. Once the turn finishes it opens and folds the turn's working.
 /// It is keyed by `turn`, the same element while the turn runs and after,
 /// and GPUI keeps hover and click state per element id, so turns sharing
-/// one id would hover and open as one.
+/// one id would hover and open as one. `keys` marks it for the keyboard.
 pub(crate) fn turn_header(
     turn: usize,
     header: Header,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
+    keys: &Keys,
     cx: &App,
 ) -> AnyElement {
     let (label, color, fold) = match header {
@@ -1041,19 +1075,23 @@ pub(crate) fn turn_header(
         }
     };
     let text = div()
-        .when_some(color, gpui_kit::Styled::text_color)
+        .when_some(color, Styled::text_color)
         .child(label.clone());
-    line(None, text.into_any_element(), None, fold, cx)
+    let line = line(None, text.into_any_element(), None, fold, cx)
         .id(SharedString::from(format!("worked-{turn}")))
         .test_support()
         .aria_label(label)
-        .child(Separator::horizontal().flex_1())
-        .when(fold.is_some(), |this| {
-            this.w_auto()
-                .mx(-space::SIBLING)
-                .px(space::SIBLING)
-                .on_click(move |_, window, cx| on_click(window, cx))
-        })
+        .child(Separator::horizontal().flex_1());
+    let Some(fold) = fold else {
+        return line.into_any_element();
+    };
+    let line = line
+        .aria_expanded(fold.is_open())
+        .w_auto()
+        .mx(-space::SIBLING)
+        .px(space::SIBLING)
+        .on_click(move |_, window, cx| on_click(window, cx));
+    keys.mark(line, Action::Worked { turn }, cx)
         .into_any_element()
 }
 

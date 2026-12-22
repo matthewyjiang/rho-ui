@@ -425,7 +425,7 @@ pub(crate) struct Found {
 /// when it scrolls to one: the height of the fade Kit draws over the bottom
 /// (gpui-component 0.13.0's `message_scroller.rs`), which also clears the
 /// jump button.
-const CLEAR: Rems = Rems(3.);
+pub(super) const CLEAR: Rems = Rems(3.);
 
 /// `row`, one of the transcript's, which asks for [`CLEAR`] around a line in
 /// it that is to be scrolled into view. Kit's texts ask for the line alone,

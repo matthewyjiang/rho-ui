@@ -25,9 +25,11 @@
 mod child_card;
 pub(crate) mod find;
 mod handoff;
+mod keys;
 pub(crate) mod moves;
 mod older;
 mod outputs;
+mod scroll;
 pub(crate) mod streaming;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
@@ -36,6 +38,7 @@ mod viewport;
 mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
+pub(crate) use keys::Keys;
 pub(crate) use viewport::Viewport;
 
 use std::{
@@ -95,7 +98,7 @@ use crate::{
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
-        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, Step, WorkRow,
+        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, Lines, Step, WorkRow,
     },
     workspaces::Workspaces,
 };
@@ -385,6 +388,8 @@ struct Markdown {
 /// A session's transcript state. Flat arrays indexed by row, entry or turn.
 pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
+    /// The keyboard's place in what folds.
+    keys: Keys,
     timeline: Timeline,
     release: Option<Release>,
     /// Received bytes per entry. The daemon can resume an earlier message
@@ -490,13 +495,15 @@ impl Transcript {
         workspaces: &Entity<Workspaces>,
         cx: &mut App,
     ) -> Self {
+        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         Self {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             videos: video::Source::new(cwd, workspaces, cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
             sessions: HashMap::new(),
-            scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            keys: Keys::new(scroller.clone(), cx),
+            scroller,
             timeline: Timeline::default(),
             release: None,
             message_bytes: Vec::new(),
@@ -1365,14 +1372,22 @@ impl Transcript {
     /// Does what a click asked for. `action` names rows, entries and turns
     /// as last drawn; one the transcript has lost since is ignored.
     pub(crate) fn act(&mut self, action: Action, entries: &[Entry], cx: &mut App) {
-        let rows = match action {
+        let was = self.line_ix(action, entries);
+        let Some(rows) = self.fold(action, entries, cx) else {
+            return;
+        };
+        self.go_on_from(action, was, entries);
+        self.remeasure(rows, cx);
+    }
+
+    /// Opens or folds what `action` names, and gives the rows it changes.
+    fn fold(&mut self, action: Action, entries: &[Entry], cx: &mut App) -> Option<Range<usize>> {
+        Some(match action {
             Action::Fold {
                 row,
                 fold: Fold::Steps,
             } => {
-                let Some(steps) = self.steps.get_mut(row) else {
-                    return;
-                };
+                let steps = self.steps.get_mut(row)?;
                 steps.toggle();
                 row..row + 1
             }
@@ -1380,39 +1395,28 @@ impl Transcript {
                 row,
                 fold: Fold::Details(ix),
             } => {
-                let Some(details) = self.details.get_mut(ix) else {
-                    return;
-                };
+                let details = self.details.get_mut(ix)?;
                 details.toggle();
                 self.open_views(ix, entries, cx);
                 row..row + 1
             }
             Action::Worked { turn } => {
-                let Some(worked) = self.worked.get_mut(turn) else {
-                    return;
-                };
+                let worked = self.worked.get_mut(turn)?;
                 worked.toggle();
                 self.timeline.turn_rows(turn)
             }
             Action::Card { entry } => {
-                let Some(shows) = self.details.get_mut(entry) else {
-                    return;
-                };
+                let shows = self.details.get_mut(entry)?;
                 shows.toggle();
-                let Some(row) = self.timeline.row_of(entry) else {
-                    return;
-                };
+                let row = self.timeline.row_of(entry)?;
                 row..row + 1
             }
             Action::Unfold { entry } => {
-                let Some(row) = self.timeline.row_of(entry) else {
-                    return;
-                };
+                let row = self.timeline.row_of(entry)?;
                 self.unfold_run(entry);
                 self.run_of(row, entries)
             }
-        };
-        self.remeasure(rows, cx);
+        })
     }
 
     #[cfg(test)]
@@ -1552,6 +1556,7 @@ impl Transcript {
                 turn,
                 header,
                 move |window, cx| act(Action::Worked { turn }, window, cx),
+                &self.keys,
                 cx,
             ))
             .into_any_element();
@@ -1698,6 +1703,10 @@ impl Transcript {
                             retry: &handlers.retry_outputs,
                         },
                         whole: &handlers.whole,
+                        lines: Lines {
+                            keys: &self.keys,
+                            row,
+                        },
                         on_fold,
                     },
                     cx,
@@ -1800,10 +1809,15 @@ impl Transcript {
                     .map(|(entry, railed)| Card::of(entry, &railed))
                     .collect();
                 let act = Rc::clone(act);
-                let unfold = move |window: &mut Window, cx: &mut App| {
-                    act(Action::Unfold { entry: first }, window, cx);
-                };
-                rail::fold_row(&folded, *ends, unfold, cx)
+                let action = Action::Unfold { entry: first };
+                let unfold = move |window: &mut Window, cx: &mut App| act(action, window, cx);
+                rail::fold_row(
+                    &folded,
+                    *ends,
+                    unfold,
+                    |row| self.keys.mark(row, action, cx),
+                    cx,
+                )
             }
             rail::Place::Card(ends) => {
                 let Some(railed) = railed(row - start) else {
@@ -1862,6 +1876,8 @@ impl Transcript {
                 });
                 rail::CardRows {
                     card: &card,
+                    keys: &self.keys,
+                    action: Action::Card { entry: ix },
                     marks: &marks,
                     ends: *ends,
                     body,

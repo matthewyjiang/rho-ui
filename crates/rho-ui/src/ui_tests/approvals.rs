@@ -60,6 +60,18 @@ fn a_long_command_leaves_its_answers_in_view() {
         });
     }
     shots(&mut ui, "narrow");
+    // The card has the keyboard, which scrolls the command.
+    let top = |ui: &mut Harness| ui.bounds_of("approval-subject").top();
+    let start = top(&mut ui);
+    ui.act(|window, cx| window.press("down", cx));
+    let line = top(&mut ui);
+    assert!(line < start, "Down scrolls the command");
+    ui.act(|window, cx| window.press("pagedown", cx));
+    assert!(top(&mut ui) < line, "and Page Down");
+    for key in ["pageup", "up"] {
+        ui.act(|window, cx| window.press(key, cx));
+    }
+    assert_eq!(top(&mut ui), start);
     scale_window(&mut ui, 100, (1200., 800.));
 
     let mut line = ui.bounds_of("approval-subject");

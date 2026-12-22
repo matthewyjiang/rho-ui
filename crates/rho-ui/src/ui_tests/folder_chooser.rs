@@ -81,7 +81,7 @@ fn unreadable(ui: &mut Harness, denied: &Locked) {
         assert_eq!(add.disabled(), Some(true), "nothing to add");
     });
     ui.shot("unreadable");
-    ui.click("folder-go-up");
+    ui.click("folder-up");
 }
 
 /// The app's projects' folders, on any machine.
@@ -197,6 +197,13 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
         window.press("backspace", cx);
     });
     ui.wait_until("code again", adds_path(&code));
+
+    // Enter on a button presses it, and opens no folder.
+    super::agents_tab::tab_to(&mut ui, "folder-up");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("up in the folder around", adds_path(&dir));
+    ui.act(|window, cx| window.press(key("alt-left", "cmd-["), cx));
+    ui.wait_until("back in code from it", adds_path(&code));
 
     // `no` and Tab go into notes.
     ui.act(|window, cx| window.input("no", cx));

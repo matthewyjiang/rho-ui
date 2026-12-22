@@ -178,6 +178,7 @@ mod terminal;
 mod themes;
 mod title_bar;
 mod tool_steps;
+mod transcript_keys;
 mod turn_endings;
 mod unsent;
 mod updates;

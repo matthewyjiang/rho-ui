@@ -72,6 +72,7 @@ use crate::{
     in_view::InView,
     keys,
     path_links::PathLinks,
+    scroll_keys::{ScrollKey, LINES_CONTEXT},
     sign_in,
     workspaces::tilde,
     StopTurn,
@@ -1289,6 +1290,17 @@ impl Render for InputCard {
             .when(self.asks_secret(), |this| {
                 this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
             })
+            .when(self.focus_handle.is_focused(window), |this| {
+                this.key_context(LINES_CONTEXT)
+            })
+            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
+                let shown = this.middle.scroll.bounds().size.height;
+                if this.middle.scroll_by(key.distance(shown, window)) {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .w_full()
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()

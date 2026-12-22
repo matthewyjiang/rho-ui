@@ -63,7 +63,7 @@ use crate::{
     design::{Pill as _, HOVER_OPACITY},
     on_reach::{OnReach, Reach},
     time,
-    transcript::find::Marks,
+    transcript::{find::Marks, Action, Keys},
     work::{unless_selecting, Disclosure},
 };
 
@@ -488,6 +488,9 @@ pub(crate) struct LineMarks {
 /// while its body is open, the body.
 pub(crate) struct CardRows<'a> {
     pub(crate) card: &'a Card<'a>,
+    /// What marks its first row for the keyboard, which `action` opens.
+    pub(crate) keys: &'a Keys,
+    pub(crate) action: Action,
     /// What find marks in line `n` of the card.
     pub(crate) marks: &'a dyn Fn(usize) -> LineMarks,
     pub(crate) ends: Ends,
@@ -530,6 +533,8 @@ impl CardRows<'_> {
     pub(crate) fn render(self, cx: &App) -> AnyElement {
         let Self {
             card,
+            keys,
+            action,
             marks,
             ends,
             body,
@@ -560,6 +565,10 @@ impl CardRows<'_> {
                 moves,
                 cx,
             );
+            let row = match &toggle {
+                Toggle::Shut(_) | Toggle::Open(_) if first => keys.mark(row, action, cx),
+                _ => row,
+            };
             let line_ends = Ends {
                 first: ends.first && first,
                 last: ends.last && last,
@@ -770,7 +779,8 @@ fn chevron(icon: Lucide, cx: &App) -> Div {
 
 /// The row that folds a run's cards, `folded`, in place of the first,
 /// whose key it takes: how many rows, a tally of what they say, and when
-/// the last came. Clicking it unfolds them.
+/// the last came. Clicking it unfolds them, and `mark` marks it for the
+/// keyboard.
 #[expect(
     clippy::disallowed_methods,
     reason = "the rail is drawn in pixels: its gutter, line, dots and rows"
@@ -779,6 +789,7 @@ pub(crate) fn fold_row(
     folded: &[Card<'_>],
     ends: Ends,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
+    mark: impl FnOnce(ObservedElement<Stateful<Div>>) -> ObservedElement<Stateful<Div>>,
     cx: &App,
 ) -> AnyElement {
     let key = folded
@@ -812,7 +823,7 @@ pub(crate) fn fold_row(
         .child(clock(format!("rail-fold-{key}-time"), last, FOLD_GROUP, cx));
     on_rail(Some(Dot::Folded), ends, cx)
         .group(FOLD_GROUP)
-        .child(div().flex_1().min_w_0().child(row))
+        .child(div().flex_1().min_w_0().child(mark(row)))
         .into_any_element()
 }
 
