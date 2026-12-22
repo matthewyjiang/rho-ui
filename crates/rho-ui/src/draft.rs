@@ -1072,12 +1072,9 @@ impl DraftView {
         &mut self,
         notice: &Entity<InstallNotice>,
         event: &Installed,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if notice.read(cx).has_keyboard(window, cx) {
-            window.focus(&self.focus_target(window, cx), cx);
-        }
         if matches!(self.state, SessionState::Failed) {
             self.retry(cx);
         } else if event.runs {

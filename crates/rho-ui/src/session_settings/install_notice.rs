@@ -30,8 +30,7 @@ use crate::machines::MachineId;
 use crate::previews;
 use crate::updates::control_name;
 
-/// The width of what an installer printed, where the window has room: the
-/// column of the first-run setup's steps.
+/// The width of what an installer printed, where the window has room.
 const OUTPUT_WIDTH: gpui_kit::Rems = gpui_kit::Rems(28.);
 
 /// Whether a runtime that a message says can't run could after an install,
@@ -118,11 +117,6 @@ impl InstallNotice {
         self.runtime == runtime && self.daemon.is_same_connection(daemon)
     }
 
-    /// Whether one of its buttons has the keyboard.
-    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        self.focus.row.contains_focused(window, cx)
-    }
-
     /// Shows an install on the connection as it stands now, and once one
     /// worked, what the runtimes listed after it say: a list asked for
     /// earlier says what was so before.
@@ -182,19 +176,18 @@ impl InstallNotice {
                 )
             }
             Found::Install(command) => {
-                let offer = Offer {
-                    runtime: self.runtime,
-                    command: command.clone(),
-                    attempt: self.attempt(cx),
-                };
                 let (installs, daemon) = (self.installs.clone(), self.daemon.clone());
                 let runtime = self.runtime;
                 let row = InstallRow {
                     place: self.place,
-                    offer: &offer,
-                    machine: Some(&self.machine),
+                    offer: Offer {
+                        runtime: self.runtime,
+                        command: command.clone(),
+                        attempt: self.attempt(cx),
+                    },
+                    machine: Some(self.machine.clone()),
                     availability,
-                    focus: &self.focus,
+                    focus: self.focus.clone(),
                 };
                 Some(row.render(
                     beside,
@@ -217,21 +210,22 @@ pub(crate) fn way_on(buttons: Vec<Button>) -> Option<AnyElement> {
 }
 
 /// The row under a message that installs the program it says is missing.
-pub(super) struct InstallRow<'a> {
+pub(super) struct InstallRow {
     /// Starts the IDs of its elements.
     pub(super) place: &'static str,
-    pub(super) offer: &'a Offer,
-    /// Where it installs, which the button's accessible name says.
-    pub(super) machine: Option<&'a MachineId>,
+    pub(super) offer: Offer,
+    /// Where it installs, once known, which the button's accessible name
+    /// says.
+    pub(super) machine: Option<MachineId>,
     pub(super) availability: Availability,
-    pub(super) focus: &'a InstallFocus,
+    pub(super) focus: InstallFocus,
 }
 
-impl InstallRow<'_> {
+impl InstallRow {
     /// The row, whose button does `start`, with `beside` at its end, and
     /// over it why the last try failed.
     pub(super) fn render(
-        self,
+        &self,
         beside: Vec<Button>,
         start: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
@@ -243,6 +237,7 @@ impl InstallRow<'_> {
             availability,
             focus,
         } = self;
+        let (place, availability) = (*place, *availability);
         let name = previews::label(offer.runtime, cx);
         let says = Attempt::says(offer.attempt.as_ref(), &name);
         let whole = match machine {
@@ -265,16 +260,25 @@ impl InstallRow<'_> {
             }))
             .child(
                 h_flex()
-                    // Tells whether one of its buttons has the keyboard; a
-                    // press beside them leaves the keyboard where it is.
-                    .track_focus(&focus.row)
-                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .flex_wrap()
                     .justify_end()
                     .gap(space::PART)
-                    .child(start)
-                    .children(
-                        failure.map(|failure| failure_buttons(place, &offer.command, failure)),
+                    .child(
+                        // The buttons an install takes away: `beside` stays,
+                        // and keeps the keyboard.
+                        h_flex()
+                            .track_focus(&focus.row)
+                            // A press beside them leaves the keyboard where
+                            // it is.
+                            .on_any_mouse_down(|_, window, _| window.prevent_default())
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(space::PART)
+                            .child(start)
+                            .children(
+                                failure
+                                    .map(|failure| failure_buttons(place, &offer.command, failure)),
+                            ),
                     )
                     .children(beside),
             )

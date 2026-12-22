@@ -14,7 +14,7 @@ use rho_ui_core::{Prompt, Recovery, RunState, TurnId};
 
 use super::{Link, Loading, SessionView};
 use crate::design::{space, TOOL};
-use crate::session_settings::{way_on, Availability, InstallNotice, Installed};
+use crate::session_settings::{way_on, Availability, InstallNotice};
 
 /// What Continue sends.
 const CONTINUE: &str = "Continue";
@@ -23,7 +23,7 @@ const CONTINUE: &str = "Continue";
 pub(super) struct FailedTurn {
     turn: Option<TurnId>,
     notice: Entity<InstallNotice>,
-    _subscriptions: [Subscription; 2],
+    _redraw: Subscription,
 }
 
 impl SessionView {
@@ -45,23 +45,11 @@ impl SessionView {
         let turn = turn.cloned();
         let (machine, daemon) = (self.cwd.machine.clone(), self.daemon.clone());
         let notice = cx.new(|cx| InstallNotice::new("turn", runtime, machine, daemon, window, cx));
-        let subscriptions = [
-            cx.observe(&notice, |_, _, cx| cx.notify()),
-            // The user retries the turn; nothing does by itself.
-            cx.subscribe_in(
-                &notice,
-                window,
-                |this, notice, _: &Installed, window, cx| {
-                    if notice.read(cx).has_keyboard(window, cx) {
-                        window.focus(&this.focus_target(window, cx), cx);
-                    }
-                },
-            ),
-        ];
         self.failed_turn = Some(FailedTurn {
             turn,
+            // The user retries the turn once it is installed.
+            _redraw: cx.observe(&notice, |_, _, cx| cx.notify()),
             notice,
-            _subscriptions: subscriptions,
         });
     }
 
@@ -88,7 +76,10 @@ impl SessionView {
             .small();
         let buttons = match &self.failed_turn {
             Some(failed) => {
-                let availability = if self.link == Link::Following {
+                // After a reconnect, not until it is checked again.
+                let runtime = self.settings.read(cx).runtime();
+                let current = failed.notice.read(cx).is_about(runtime, &self.daemon);
+                let availability = if self.link == Link::Following && current {
                     Availability::Enabled
                 } else {
                     Availability::Disabled

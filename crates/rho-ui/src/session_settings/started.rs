@@ -13,21 +13,20 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, Anchor, AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     Choices, ModelChoice, ModelRef, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults,
 };
 
-use super::install::{InstallFocus, Offer};
 use super::install_notice::InstallRow;
 use super::model_list::{lane, ROW_INSET};
 use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
 use crate::design::{space, CHROME};
-use crate::machines::MachineId;
 
 /// The first entry of the mode menu, and the mode's name while none is
 /// chosen: the sessions take the config's.
@@ -50,47 +49,10 @@ pub(super) struct Shown {
     /// daemon's words: each of them fails to start.
     pub(super) unavailable: Option<SharedString>,
     /// What makes their runtime run, where the daemon can install it.
-    pub(super) install: Option<Install>,
+    pub(super) install: Option<InstallRow>,
     /// The levels their model takes, which they can be chosen to reason
     /// at; `None` where no level can be chosen for them.
     pub(super) levels: Option<Vec<ReasoningLevel>>,
-}
-
-/// The install of the runtime of the sessions a session starts.
-pub(super) struct Install {
-    pub(super) offer: Offer,
-    /// The session's machine, once the settings know it.
-    pub(super) machine: Option<MachineId>,
-    pub(super) focus: InstallFocus,
-}
-
-impl Install {
-    fn render(
-        &self,
-        availability: Availability,
-        settings: &WeakEntity<SessionSettings>,
-        cx: &App,
-    ) -> impl IntoElement {
-        let row = InstallRow {
-            place: "config-started",
-            offer: &self.offer,
-            machine: self.machine.as_ref(),
-            availability,
-            focus: &self.focus,
-        };
-        let runtime = self.offer.runtime;
-        let settings = settings.clone();
-        div()
-            .px(space::SIBLING)
-            .pb(space::SIBLING)
-            .child(row.render(
-                Vec::new(),
-                move |_, _, cx| {
-                    let _ = settings.update(cx, |settings, cx| settings.install(runtime, cx));
-                },
-                cx,
-            ))
-    }
 }
 
 /// The scope switch's name for them.
@@ -154,7 +116,17 @@ pub(super) fn render_band(
         .when_some(shown.unavailable.clone(), |this, why| {
             this.child(note("config-started-unavailable", why, theme.warning))
         })
-        .children((shown.install.as_ref()).map(|it| it.render(availability, settings, cx)))
+        .children(shown.install.as_ref().map(|row| {
+            let runtime = row.offer.runtime;
+            let settings = settings.clone();
+            let install = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = settings.update(cx, |settings, cx| settings.install(runtime, cx));
+            };
+            div()
+                .px(space::SIBLING)
+                .pb(space::SIBLING)
+                .child(row.render(Vec::new(), install, cx))
+        }))
         .when(applies == Applies::WhenTurnEnds, |this| {
             this.child(note(
                 "config-started-waiting",

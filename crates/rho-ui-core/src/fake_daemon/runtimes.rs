@@ -737,10 +737,8 @@ impl State {
     /// Why a client of `environment` can't run Claude Code, if it can't.
     pub(super) fn claude_missing(&self, environment: &ClientEnvironment) -> Option<&'static str> {
         match &self.claude_adapter {
-            ClaudeAdapter::Found => None,
-            ClaudeAdapter::In(folder) if on_path(environment, folder) => None,
-            ClaudeAdapter::In(_) | ClaudeAdapter::Missing(_) => Some(CLAUDE_UNAVAILABLE),
-            ClaudeAdapter::WithoutNode => Some(CLAUDE_NEEDS_NODE),
+            ClaudeAdapter::In(folder) if !on_path(environment, folder) => Some(CLAUDE_UNAVAILABLE),
+            _ => self.claude_lacks(),
         }
     }
 

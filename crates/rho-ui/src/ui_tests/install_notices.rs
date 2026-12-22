@@ -10,7 +10,7 @@ use rho_ui_core::fake_daemon::{
 };
 use rho_ui_core::Runtime;
 
-use super::runtime_install::DENIED;
+use super::runtime_install::{press_to, DENIED};
 use super::runtimes::draft_on_claude;
 use super::setup_agents::with_workstation;
 use super::*;
@@ -32,8 +32,10 @@ fn wait_for_install(ui: &mut Harness, button: &'static str) {
 }
 
 /// A turn that failed without the adapter installs it from its card, by
-/// keyboard: a failure says why, with the command and npm's output, and can
-/// be tried again. Once it worked, the turn waits for Retry.
+/// keyboard: a failure gives the command and can be tried again, and Node.js
+/// still missing says so. Once it worked, the turn waits for Retry, which
+/// keeps the keyboard; an Install that goes hands it to no box whose Enter
+/// sends.
 #[test]
 fn a_failed_turn_installs_and_waits_for_retry() {
     let mut ui = Harness::start("install-turn", Script::default());
@@ -47,8 +49,9 @@ fn a_failed_turn_installs_and_waits_for_retry() {
     shoot_sizes(&mut ui, "missing");
     let id = ui.session().id().to_string();
     let prompts = ui.fake().prompts(&id);
-
-    ui.act(|window, cx| window.click("turn-install", cx));
+    ui.type_in("the next message");
+    press_to(&mut ui, "shift-tab", "turn-install");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("why it failed", |window, _, _| {
         is_visible(window, "turn-install-failed") && is_usable(window, "turn-install")
     });
@@ -58,40 +61,77 @@ fn a_failed_turn_installs_and_waits_for_retry() {
         .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some(CLAUDE_INSTALL));
     shoot_sizes(&mut ui, "failed");
-    ui.click("turn-install-output");
-    ui.wait_until("npm's output", |window, _, _| {
-        is_visible(window, "turn-install-printed")
+
+    ui.fake().lose_claude_code(FakeInstall::WithoutNode);
+    press_to(&mut ui, "shift-tab", "turn-install");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("what is still missing", |window, _, _| {
+        is_visible(window, "turn-install-lacks")
+            && !is_visible(window, "turn-install")
+            && is_usable(window, "turn-retry")
     });
-    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert_eq!(ui.fake().prompts(&id), prompts, "Enter sends nothing");
+    shoot_sizes(&mut ui, "needs-node");
 
     ui.fake().lose_claude_code(FakeInstall::Works);
+    ui.click("turn-retry");
+    ui.wait_until("Install again", |window, _, _| {
+        is_usable(window, "turn-install") && is_usable(window, "turn-retry")
+    });
+    assert_eq!(ui.fake().prompts(&id), prompts + 1);
     ui.fake().hold(Answers::RuntimeInstalls);
-    // Back from the composer, over Retry, Details and Copy command.
-    for _ in 0..8 {
-        ui.act(|window, cx| {
-            if window.find("turn-install").focused() != Some(true) {
-                window.press("shift-tab", cx);
-            }
-        });
-        ui.frame();
-    }
-    ui.act(|window, _| assert_eq!(window.find("turn-install").focused(), Some(true)));
-    ui.act(|window, cx| window.press("enter", cx));
+    ui.click("turn-install");
     wait_for_install(&mut ui, "turn-install");
     shoot_sizes(&mut ui, "installing");
+    // From the composer, whose text stays.
+    ui.type_in("");
+    press_to(&mut ui, "shift-tab", "turn-retry");
     ui.fake().release(Answers::RuntimeInstalls);
-    ui.wait_until("Retry alone", |window, _, _| {
-        !is_visible(window, "turn-install") && is_usable(window, "turn-retry")
+    ui.wait_until("Retry alone, with the keyboard", |window, _, _| {
+        !is_visible(window, "turn-install") && window.find("turn-retry").focused() == Some(true)
     });
-    ui.act(|window, cx| window.input("typed next", cx));
-    ui.frame();
-    assert_eq!(ui.fake().prompts(&id), prompts, "nothing retries by itself");
-    assert_eq!(ui.composer_text(), "typed next", "it has the keyboard");
+    ui.settle();
+    assert_eq!(ui.fake().prompts(&id), prompts + 1, "nothing retries");
     shoot_sizes(&mut ui, "installed");
-    ui.click("turn-retry");
+    ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_session("the turn, retried", |session| {
         matches!(session.state(), RunState::Idle)
     });
+    assert_eq!(ui.composer_text(), "the next message");
+}
+
+/// A draft that Claude Code refused goes back to the session it had: an
+/// install there takes the refusal away and moves the draft nowhere.
+#[test]
+fn an_install_leaves_a_draft_on_the_session_it_went_back_to() {
+    let mut ui = Harness::start("install-draft-back", Script::default());
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.act(|window, cx| window.input("opus", cx));
+    ui.wait_until("Claude Code's model, listed", |window, _, _| {
+        is_visible(window, "model-claude-code/opus")
+    });
+    ui.fake().lose_claude_code(FakeInstall::Works);
+    ui.click("model-claude-code/opus");
+    ui.wait_until("Install", |window, _, _| is_usable(window, "draft-install"));
+    let on = |ui: &mut Harness| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            let draft = app.read(cx).draft().expect("the draft").read(cx);
+            let session = draft.session().expect("its session");
+            (session.id().clone(), session.engine().runtime())
+        })
+    };
+    let before = on(&mut ui);
+    assert_eq!(before.1, Some(Runtime::Rho));
+    ui.click("draft-install");
+    ui.wait_until("the refusal gone", |window, _, _| {
+        !is_visible(window, "draft-error-notice")
+    });
+    ui.settle();
+    assert_eq!(on(&mut ui), before);
 }
 
 /// A draft refused without the adapter keeps its message, unsent, through

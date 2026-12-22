@@ -99,6 +99,7 @@ pub(crate) use groups::ModelGroups;
 pub(crate) use install::Failure;
 pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
 use install::{InstallFocus, Offer};
+use install_notice::InstallRow;
 pub(crate) use install_notice::{failure_buttons, way_on, InstallNotice, Installed};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
@@ -861,13 +862,15 @@ impl SessionSettings {
                 .and_then(RuntimeInfo::unavailable)
                 .map(|why| why.to_owned().into()),
             install: info.and_then(|info| {
-                Some(started::Install {
+                Some(InstallRow {
+                    place: "config-started",
                     offer: Offer {
                         runtime: info.runtime(),
                         command: info.install()?.to_owned().into(),
                         attempt: (self.installs.read(cx)).attempt(&self.daemon, info.runtime()),
                     },
                     machine: self.config.as_ref().map(|config| config.machine.clone()),
+                    availability: self.allowed,
                     focus: self.started_install.clone(),
                 })
             }),

@@ -1,7 +1,8 @@
 //! Installing the program a runtime's sessions run, Claude Code's adapter,
-//! from the model list, where the daemon offers to
-//! ([`rho_ui_core::RuntimeInfo::install`]): the installs on each connection
-//! ([`RuntimeInstalls`]), and the row that starts one and says how it went.
+//! where the daemon offers to ([`rho_ui_core::RuntimeInfo::install`]): the
+//! installs on each connection ([`RuntimeInstalls`]), the button that starts
+//! one, and the model list's row for it. [`super::install_notice`] offers it
+//! beside the messages that the program is missing.
 //!
 //! An install is the machine's, not one picker's, so every picker on a
 //! connection shows the same one, as does the machine's first-run setup
