@@ -114,8 +114,8 @@ impl SessionView {
         let auths = auths.read(cx);
         (failed
             && auths.signs_in(machine, runtime)
-            && auths.agent_sign_ins(machine, runtime) <= self.sign_ins_before)
-            .then_some(runtime)
+            && !auths.agent_signed_in_since(machine, runtime))
+        .then_some(runtime)
     }
 
     /// Signs that agent in, in a dialog. The turn is then the user's to
@@ -130,7 +130,7 @@ impl SessionView {
     /// The last turn failed: reads the sign-ins again, as a sign-out
     /// elsewhere may be why, and marks its agent signed out where the
     /// daemon says that is why.
-    pub(super) fn refresh_sign_ins(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn refresh_sign_ins(&self, cx: &mut Context<'_, Self>) {
         let Some(slot) = &self.sign_in else {
             return;
         };
@@ -139,9 +139,8 @@ impl SessionView {
             (self.session.state(), self.session.engine().external())
         {
             let (auths, machine) = slot.auths();
-            self.sign_ins_before = auths.update(cx, |auths, cx| {
+            auths.update(cx, |auths, cx| {
                 auths.agent_signed_out(machine, runtime, cx);
-                auths.agent_sign_ins(machine, runtime)
             });
         }
     }
