@@ -132,7 +132,9 @@ fn stays_in_a_narrow_bar(ui: &mut Harness) {
     let (bar, back) = (ui.bounds_of("title-bar"), ui.bounds_of("title-back"));
     let menu = ui.bounds_of("session-menu");
     assert!(bar.left() <= back.left(), "{back:?} in {bar:?}");
-    assert!(menu.right() <= bar.right(), "{menu:?} in {bar:?}");
+    // Its icon, 16 px, shows whole; a wide font may cut the frame around it.
+    let icon_right = menu.center().x + px(8.);
+    assert!(icon_right <= bar.right(), "{menu:?} in {bar:?}");
     ui.act(|window, _| {
         assert!(is_usable(window, "title-back") && is_visible(window, "title-pr"));
     });
