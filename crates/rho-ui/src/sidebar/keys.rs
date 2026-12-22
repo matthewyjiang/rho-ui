@@ -128,8 +128,6 @@ impl SidebarView {
             }
             RowKey::Open => self.open_highlighted(cx),
             RowKey::Menu => {
-                // Scrolled away with the mouse, the row isn't drawn to open
-                // its menu: this press brings it back, the next opens it.
                 self.reveal_highlight();
                 self.cursor.open_menu(window, cx);
             }

@@ -256,10 +256,21 @@ impl<K: Clone + PartialEq> RowCursor<K> {
         row.aria_active_descendant().child(highlight)
     }
 
-    /// Opens the context menu of the highlighted row, if it is drawn and has
-    /// one.
+    /// Opens the context menu of the highlighted row, if it has one. Scrolled
+    /// away, the row isn't drawn to open it: the view scrolls to it first,
+    /// and the menu opens once a frame has drawn it.
     pub(crate) fn open_menu(&self, window: &mut Window, cx: &mut App) {
-        self.act(&ShowContextMenu, window, cx);
+        if window.is_action_available_in(&ShowContextMenu, &self.row, cx) {
+            self.act(&ShowContextMenu, window, cx);
+            return;
+        }
+        let row = self.row.clone();
+        // The first callback runs before that frame draws, the second after.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                row.dispatch_action(&ShowContextMenu, window, cx);
+            });
+        });
     }
 
     /// Sends `action` to the highlighted row, and on to what is around it,
