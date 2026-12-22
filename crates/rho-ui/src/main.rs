@@ -72,6 +72,7 @@ mod repo;
 mod rho_install;
 mod rho_settings;
 mod right_panel;
+mod row_keys;
 mod segmented;
 #[cfg(unix)]
 mod serve;
@@ -592,6 +593,7 @@ fn init(cx: &mut App, db: &StateDb) {
     rho_ui_widgets::init(cx);
     folder_chooser::init(cx);
     project_picker::init(cx);
+    row_keys::init(cx);
     right_panel::bind_pull_request_keys(cx);
     themes::install(cx);
     window_chrome::install(cx);

@@ -151,6 +151,7 @@ mod runtimes;
 mod secret_ask;
 mod sessions_steps;
 mod setup_agents;
+mod sidebar_keys;
 mod sign_ins;
 mod stale_lists;
 mod started_reasoning;

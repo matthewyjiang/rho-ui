@@ -26,6 +26,10 @@
 //! how rho-ui's and every Rho's updates are doing ([`crate::updates`]),
 //! which also covers a daemon of another version.
 //!
+//! From the search, the arrows move a highlight through the rows, Enter
+//! opens the highlighted one and Shift+F10 its menu; Tab goes to the list,
+//! one stop, which takes the same keys (see [`crate::row_keys`]).
+//!
 //! Drag the open sidebar's right edge to resize it, and double-click the
 //! edge for its default width. The sidebar collapses to a rail of buttons;
 //! see [`rail`].
@@ -88,6 +92,7 @@ use crate::{
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
+    row_keys::{self, RowCursor, RowKey},
     session_list::{
         DraftRow, Family, Fold, Item, JobSession, LeadsLine, LiveSession, Named, RemoteSession,
         Row, SavedSession, SessionList, StartedBy, Status, SHELF_PAGE,
@@ -169,6 +174,11 @@ impl SidebarView {
         }
     }
 }
+
+/// The Tab order of the search and the list: before what is between them,
+/// at 0 like every other control. GPUI only sorts by it.
+const SEARCH_TAB_INDEX: isize = -2;
+const LIST_TAB_INDEX: isize = -1;
 
 /// How often ages, timers and snooze wake-ups refresh. They show whole
 /// minutes, so 30 s keeps them current.
@@ -363,11 +373,28 @@ struct Hover {
     snoozing: bool,
 }
 
+/// What the keyboard can be at in the list: every row that does something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowId {
+    /// A draft, by the app's own ID for it.
+    Draft(u64),
+    Session(SessionKey),
+    /// The header that folds the leads.
+    Leads,
+    /// A shelf's header.
+    Shelf(Shelf),
+    /// Show more, under a shelf.
+    More(Shelf),
+}
+
 /// A row whose title is being edited in place. Enter or leaving the box
 /// saves it; Escape doesn't.
 struct Renaming {
     id: SessionKey,
     input: Entity<InputState>,
+    /// What had the keyboard before the menu that started it, which gets
+    /// it back on Enter or Escape.
+    back: Option<FocusHandle>,
     _subscription: Subscription,
 }
 
@@ -448,6 +475,11 @@ pub(crate) struct SidebarView {
     draft_hover: Option<EntityId>,
     renaming: Option<Renaming>,
     search: Entity<InputState>,
+    /// The row the keyboard is at, highlighted while the search or the list
+    /// has the keyboard.
+    cursor: RowCursor<RowId>,
+    /// Whether they had it as the sidebar was last drawn.
+    walking: bool,
     scroll: VirtualListScrollHandle,
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
@@ -508,10 +540,12 @@ impl SidebarView {
             prs,
         } = models;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let cursor = RowCursor::new(LIST_TAB_INDEX, cx);
         let subscriptions = [
             cx.subscribe_in(&search, window, |this, state, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.list.set_query(state.read(cx).value().trim());
+                    this.cursor.clear();
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     this.rebuild(cx);
                 }
@@ -579,6 +613,8 @@ impl SidebarView {
             draft_hover: None,
             renaming: None,
             search,
+            cursor,
+            walking: false,
             scroll: VirtualListScrollHandle::new(),
             viewport: Pixels::ZERO,
             _subscriptions: subscriptions,
@@ -1048,6 +1084,7 @@ impl SidebarView {
         let watching = self.prs.read(cx).watching();
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         self.list.rebuild(time::now_unix(), &watching, named);
+        self.follow_rows();
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
         let active = self.list.on_active_shelf(named);
@@ -1085,6 +1122,131 @@ impl SidebarView {
             .collect();
         self.prs.update(cx, |prs, cx| prs.set_listed(listed, cx));
         cx.notify();
+    }
+
+    /// What the keyboard can be at of `item`: not a header with nothing to
+    /// fold, as every one is while a search holds them open, nor a session
+    /// only another machine's daemon lists, which can't open.
+    fn row_id(&self, item: Item) -> Option<RowId> {
+        let folds = self.list.query().is_empty();
+        match item {
+            Item::Draft(ix) => Some(RowId::Draft(self.list.draft_at(ix).id)),
+            Item::Session(ix) | Item::Shelved(ix) | Item::Lead(ix) => {
+                let row = self.list.row_at(ix);
+                (!row.only_heard()).then(|| RowId::Session(row.id.clone()))
+            }
+            Item::Leads(_) => folds.then_some(RowId::Leads),
+            Item::Header(which) => folds.then_some(RowId::Shelf(which)),
+            Item::More(which) => Some(RowId::More(which)),
+            Item::Gap | Item::Sessions => None,
+        }
+    }
+
+    fn row_ids(&self) -> Vec<RowId> {
+        let items = self.list.items().iter();
+        items.filter_map(|&item| self.row_id(item)).collect()
+    }
+
+    /// Keeps the highlight on its row as the list changes. A search
+    /// highlights its first match.
+    fn follow_rows(&mut self) {
+        let searching = !self.list.query().is_empty();
+        if self.cursor.at().is_none() && !searching {
+            return;
+        }
+        let rows = self.row_ids();
+        if self.cursor.at().is_some() {
+            self.cursor.follow(&rows);
+        } else if let Some(first) = rows
+            .iter()
+            .position(|row| matches!(row, RowId::Draft(_) | RowId::Session(_)))
+        {
+            self.cursor.go_to(first, &rows);
+        }
+    }
+
+    /// Highlights a row as the list gets the keyboard, if none is: the
+    /// session on screen, else the first.
+    fn enter_list(&mut self) {
+        if self.cursor.at().is_some() {
+            return;
+        }
+        let rows = self.row_ids();
+        let open = self.list.on_screen().and_then(|id| {
+            rows.iter()
+                .position(|row| matches!(row, RowId::Session(row) if row == id))
+        });
+        self.cursor.go_to(open.unwrap_or(0), &rows);
+        self.reveal_highlight();
+    }
+
+    /// Scrolls the highlighted row into view.
+    fn reveal_highlight(&self) {
+        let ix = self.cursor.at().and_then(|at| {
+            let mut items = self.list.items().iter();
+            items.position(|&item| self.row_id(item).as_ref() == Some(at))
+        });
+        if let Some(ix) = ix {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Does what `key`, pressed in the search or the list, asks.
+    fn row_key(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match key {
+            RowKey::Previous | RowKey::Next => {
+                let rows = self.row_ids();
+                if key == RowKey::Next {
+                    self.cursor.next(&rows);
+                } else {
+                    self.cursor.previous(&rows);
+                }
+                self.reveal_highlight();
+            }
+            RowKey::Open => self.open_highlighted(cx),
+            RowKey::Menu => {
+                // Scrolled away with the mouse, the row isn't drawn to open
+                // its menu: this press brings it back, the next opens it.
+                self.reveal_highlight();
+                self.cursor.open_menu(window, cx);
+            }
+            RowKey::Leave => {
+                self.cursor.clear();
+                self.follow_rows();
+                window.dispatch_action(Box::new(crate::FocusPrompt), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Does what a click on the highlighted row does.
+    fn open_highlighted(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(row) = self.cursor.at().cloned() else {
+            return;
+        };
+        match row {
+            RowId::Draft(id) => cx.emit(SidebarEvent::OpenDraft(EntityId::from(id))),
+            RowId::Session(id) => {
+                self.open(&id, cx);
+            }
+            RowId::Leads => return self.toggle_leads(cx),
+            RowId::Shelf(which) => return self.toggle(which, cx),
+            RowId::More(which) => {
+                // On to the first row it shows, not down with the button.
+                let ix = self.cursor.index().unwrap_or_default();
+                self.show_more(which, cx);
+                self.cursor.go_to(ix, &self.row_ids());
+                return self.reveal_highlight();
+            }
+        }
+        // The next search starts over.
+        self.cursor.clear();
+        self.follow_rows();
+    }
+
+    /// The highlight, when the keyboard is at `row`.
+    fn highlight(&self, row: &RowId, cx: &App) -> Option<impl IntoElement + use<>> {
+        (self.walking && self.cursor.at() == Some(row)).then(|| self.cursor.highlight(cx))
     }
 
     fn toggle(&mut self, which: Shelf, cx: &mut Context<'_, Self>) {
@@ -1212,8 +1374,15 @@ impl SidebarView {
         cx.emit(SidebarEvent::Mark { marks });
     }
 
-    /// Turns `id`'s title into a text box holding it, all selected.
-    fn start_rename(&mut self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Turns `id`'s title into a text box holding it, all selected, which
+    /// gives the keyboard to `back` once done.
+    fn start_rename(
+        &mut self,
+        id: &SessionKey,
+        back: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(row) = self.list.row(id) else {
             return;
         };
@@ -1223,16 +1392,30 @@ impl SidebarView {
             input.select_all(window, cx);
             input.focus(window, cx);
         });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_rename(cx),
-            InputEvent::Change | InputEvent::Focus => {}
-        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.leave_rename(window, cx);
+                    this.finish_rename(cx);
+                }
+                InputEvent::Blur => this.finish_rename(cx),
+                InputEvent::Change | InputEvent::Focus => {}
+            });
         self.renaming = Some(Renaming {
             id: id.clone(),
             input,
+            back,
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    /// Gives the keyboard back to what had it before the rename.
+    fn leave_rename(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let back = self.renaming.as_ref().and_then(|it| it.back.as_ref());
+        if let Some(back) = back {
+            window.focus(back, cx);
+        }
     }
 
     /// Shows the edited title and asks the app to save it, unless it is
@@ -1283,8 +1466,9 @@ impl SidebarView {
                 .min_w_0()
                 // A click in the box must not also open the session.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        this.leave_rename(window, cx);
                         this.cancel_rename(cx);
                         cx.stop_propagation();
                     }
@@ -1329,6 +1513,7 @@ impl SidebarView {
             return Some(
                 Button::new("unpin")
                     .ghost()
+                    .tab_stop(false)
                     .with_size(TOOL)
                     .icon(Icon::new(Lucide::PinOff))
                     .accessibility_label("Unpin")
@@ -1350,6 +1535,7 @@ impl SidebarView {
             let from = row.shelf;
             Button::new(id)
                 .ghost()
+                .tab_stop(false)
                 .with_size(TOOL)
                 .on_click(cx.listener(move |this, _, _, cx| this.shelve(&row_id, from, action, cx)))
         };
@@ -1372,6 +1558,7 @@ impl SidebarView {
                 buttons.push(
                     Button::new("snooze")
                         .ghost()
+                        .tab_stop(false)
                         .with_size(TOOL)
                         .icon(Icon::new(Lucide::AlarmClock))
                         .accessibility_label("Snooze")
@@ -1446,7 +1633,7 @@ impl SidebarView {
                     self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
-                Item::Leads(line) => Self::render_leads_header(line, cx),
+                Item::Leads(line) => self.render_leads_header(line, cx),
                 Item::Sessions => Self::render_sessions_header(cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(ix) => {
@@ -1494,6 +1681,7 @@ impl SidebarView {
         let right = if state.hovered {
             Button::new("discard-draft")
                 .ghost()
+                .tab_stop(false)
                 .with_size(TOOL)
                 .icon(Icon::new(Lucide::Trash))
                 .accessibility_label("Discard draft")
@@ -1528,6 +1716,8 @@ impl SidebarView {
                 machine.map(|tag| (format!("{}-machine", draft.element_id).into(), tag)),
                 theme,
             ))
+            .relative()
+            .children(self.highlight(&RowId::Draft(draft.id), cx))
             .size_full()
             .px_2()
             .rounded(theme.radius_lg)
@@ -1572,6 +1762,7 @@ impl SidebarView {
 
     /// Common highlight, hover tracking, opening and context menu.
     fn row_frame<E>(
+        &self,
         height: Rems,
         row: &Row,
         state: RowState,
@@ -1590,6 +1781,8 @@ impl SidebarView {
             // Its accessible name; UI tests read the title from it.
             .aria_label(row.title())
             .aria_selected(state.active)
+            .relative()
+            .children(self.highlight(&RowId::Session(row.id.clone()), cx))
             .size_full()
             .px_2()
             .rounded(theme.radius_lg)
@@ -1640,6 +1833,7 @@ impl SidebarView {
                 Some(
                     Button::new(id)
                         .ghost()
+                        .tab_stop(false)
                         .with_size(TOOL)
                         .icon(action.icon())
                         .accessibility_label(action.label())
@@ -1739,7 +1933,7 @@ impl SidebarView {
             .ml_3()
             .content(move |_, _, cx| card.render(cx));
         let view = cx.weak_entity();
-        let line = Self::row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
+        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
         div()
             .w_full()
             .h(rems(SHELVED_ROW_REMS))
@@ -1763,14 +1957,17 @@ impl SidebarView {
         let count = self.list.count(which);
         let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
         let label = which.label();
-        header_slot(fold_header(id, label, count, Vec::new(), fold, toggle, cx))
+        header_slot(
+            fold_header(id, label, count, Vec::new(), fold, toggle, cx)
+                .children(self.highlight(&RowId::Shelf(which), cx)),
+        )
     }
 
     /// "Leads · 3 ⌄": how many leads there are; a click folds their cards or
     /// opens them, unless a search holds them open, which leaves out the
     /// chevron. Folded, it says how many want the user, in their rows'
     /// colors, as a fold line does: "Leads · 3 · 2 need you · 1 done ›".
-    fn render_leads_header(line: LeadsLine, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_leads_header(&self, line: LeadsLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let parts = [
             (line.waiting, theme.warning, "needs you", "need you"),
@@ -1792,7 +1989,8 @@ impl SidebarView {
             Self::toggle_leads,
             cx,
         )
-        .aria_label(label);
+        .aria_label(label)
+        .children(self.highlight(&RowId::Leads, cx));
         header_slot(header)
     }
 
@@ -1824,13 +2022,20 @@ impl SidebarView {
             .px_2()
             .py(rems(GUTTER_REMS))
             .child(
-                Button::new(id)
-                    .ghost()
-                    .with_size(TOOL)
+                div()
+                    .relative()
                     .size_full()
-                    .text_color(cx.theme().muted_foreground)
-                    .label(format!("Show {more} more"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_more(which, cx))),
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .with_size(TOOL)
+                            .tab_stop(false)
+                            .size_full()
+                            .text_color(cx.theme().muted_foreground)
+                            .label(format!("Show {more} more"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.show_more(which, cx))),
+                    )
+                    .children(self.highlight(&RowId::More(which), cx)),
             )
             .into_any_element()
     }
@@ -1928,6 +2133,7 @@ impl SidebarView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .map(|list| self.cursor.list(list, Self::row_key, window, cx))
             .into_any_element()
     }
 
@@ -2388,40 +2594,58 @@ impl SidebarView {
     /// footer.
     fn render_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let muted = cx.theme().muted_foreground;
+        let in_list = self.cursor.focus_handle().is_focused(window);
+        if in_list {
+            self.enter_list();
+        }
+        self.walking = in_list || self.search_focus_handle(cx).is_focused(window);
+        let search = Input::new(&self.search)
+            .with_size(FIELD)
+            .prefix(Icon::new(IconName::Search).text_color(muted))
+            // Its fill marks it at rest; Kit's focus ring still draws over
+            // this.
+            .border_color(cx.theme().transparent)
+            .cleanable(true);
+        // The header's inset, so the filter lines up under New session.
+        let search_row = h_flex()
+            .flex_shrink_0()
+            .px(PANE_INSET)
+            .pb_2()
+            .gap(space::SIBLING)
+            .child(row_keys::listen(
+                // A group, as Kit's Input drops its own `tab_index`.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .tab_index(SEARCH_TAB_INDEX)
+                    .tab_group()
+                    .child(search),
+                Self::row_key,
+                cx,
+            ))
+            .child(filter::button(self, window, cx));
+        let search_sessions = (!self.list.query().is_empty()).then(|| {
+            div()
+                .flex_shrink_0()
+                .px(PANE_INSET)
+                .pb_2()
+                .child(search_sessions_button(self.list.query(), cx))
+        });
         v_flex()
             .size_full()
             .child(Self::render_header(window, cx))
             .child(
-                // The header's inset, so the filter lines up under New session.
-                h_flex()
-                    .flex_shrink_0()
-                    .px(PANE_INSET)
-                    .pb_2()
-                    .gap(space::SIBLING)
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search)
-                                .with_size(FIELD)
-                                .prefix(Icon::new(IconName::Search).text_color(muted))
-                                // Its fill marks it at rest; Kit's focus
-                                // ring still draws over this.
-                                .border_color(cx.theme().transparent)
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(filter::button(self, window, cx)),
+                // Tab goes from the search to the list, then to what is
+                // between them.
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .tab_group()
+                    .child(search_row)
+                    .children(filter::chips(self, cx))
+                    .children(search_sessions)
+                    .child(self.render_list(window, cx)),
             )
-            .children(filter::chips(self, cx))
-            .when(!self.list.query().is_empty(), |frame| {
-                frame.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(PANE_INSET)
-                        .pb_2()
-                        .child(search_sessions_button(self.list.query(), cx)),
-                )
-            })
-            .child(self.render_list(window, cx))
             .child(self.render_footer(window, cx))
     }
 }
@@ -2468,7 +2692,7 @@ fn fold_header(
     fold: Fold,
     toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
     cx: &Context<'_, SidebarView>,
-) -> impl StatefulInteractiveElement + IntoElement {
+) -> impl StatefulInteractiveElement + ParentElement + IntoElement {
     let theme = cx.theme();
     let hover = theme.sidebar_accent.opacity(0.5);
     let muted = theme.muted_foreground;
@@ -2481,6 +2705,7 @@ fn fold_header(
         .id(id)
         .test_support()
         .aria_expanded(fold != Fold::Closed)
+        .relative()
         .size_full()
         .px_2()
         .gap_1()
@@ -2933,11 +3158,14 @@ fn row_menu(
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
     let id = row.id.clone();
+    // The menu takes the keyboard once it is built.
+    let back = window.focused(cx);
+    let delete = delete_item(view, row, back.clone());
     let mut menu = menu.item(
         PopupMenuItem::new("Rename…")
             .icon(Icon::new(Lucide::Pencil))
             .on_click(on_view(view, move |this, window, cx| {
-                this.start_rename(&id, window, cx);
+                this.start_rename(&id, back.clone(), window, cx);
             })),
     );
     if let Some(pin) = row.pin {
@@ -2986,9 +3214,7 @@ fn row_menu(
             move |menu, window, cx| move_menu(menu, &target, &group, window, cx),
         );
     }
-    copy_menu(menu, row, window, cx)
-        .separator()
-        .item(delete_item(view, row))
+    copy_menu(menu, row, window, cx).separator().item(delete)
 }
 
 /// Only the moves, shared with a holder's menu.
@@ -3097,14 +3323,24 @@ fn copy_menu(
 }
 
 /// Delete…, which asks first, and is greyed out while the session is busy,
-/// or for a starter, while any of its family is.
-fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
+/// or for a starter, while any of its family is. The question gives the
+/// keyboard to `back` once answered.
+fn delete_item(
+    view: &WeakEntity<SidebarView>,
+    row: &MenuRow,
+    back: Option<FocusHandle>,
+) -> PopupMenuItem {
     let (view, id, title) = (view.clone(), row.id.clone(), row.title.clone());
     PopupMenuItem::new("Delete…")
         .icon(Icon::new(Lucide::Trash))
         .disabled(row.busy)
         .on_click(move |_, window, cx| {
             let (view, id) = (view.clone(), id.clone());
+            // A dialog gives it back to what has it now: the menu, which is
+            // closing.
+            if let Some(back) = &back {
+                window.focus(back, cx);
+            }
             Confirmation {
                 icon: Lucide::Trash,
                 stakes: Stakes::Loss,

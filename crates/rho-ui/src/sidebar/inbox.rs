@@ -167,7 +167,8 @@ impl SidebarView {
                     )
             }
         };
-        Self::row_frame(lines.height(), row, state, inner, view, cx).into_any_element()
+        self.row_frame(lines.height(), row, state, inner, view, cx)
+            .into_any_element()
     }
 
     fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> gpui_kit::Div {
@@ -266,6 +267,7 @@ impl SidebarView {
         let id = row.id.clone();
         let button = Button::new(SharedString::from(format!("{}-agents", row.element_id)))
             .ghost()
+            .tab_stop(false)
             .with_size(TOOL)
             .accessibility_label(label.clone())
             .tooltip(label)

@@ -89,7 +89,8 @@ impl SidebarView {
             .child(title)
             .children(metadata)
             .children(activity);
-        Self::row_frame(self.lead_height(ix, cx), row, state, inner, view, cx).into_any_element()
+        self.row_frame(self.lead_height(ix, cx), row, state, inner, view, cx)
+            .into_any_element()
     }
 
     /// Whether `lead`'s row has a line for where it works: it is in a
@@ -178,6 +179,7 @@ fn activity(
     let requester = summary.only_request.clone();
     let button = Button::new(SharedString::from(format!("{}-activity", row.element_id)))
         .ghost()
+        .tab_stop(false)
         .with_size(Size::XSmall)
         .min_w_0()
         .flex_shrink(1.)

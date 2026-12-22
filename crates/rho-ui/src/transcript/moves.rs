@@ -1,5 +1,6 @@
 //! What a message offers to move the session's conversation along its
-//! tree, as the tree's [`Marks`] say it can: on hover, a user message shows
+//! tree, as the tree's [`Marks`] say it can: on hover, or with the keyboard
+//! on them ([`OnReach`]), a user message shows
 //! Edit, if the person wrote it, and Rewind, if its turn took a workspace
 //! checkpoint; under it, the switcher, when its prompt has other versions;
 //! the last reply of
@@ -25,8 +26,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window,
+    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Styled as _, Window,
 };
 
 use super::MESSAGE_GROUP;
@@ -134,14 +135,62 @@ impl Offer<'_> {
     }
 }
 
+/// Buttons drawn only while the pointer is on the `group` they are in, or
+/// the keyboard is on one of them. They keep their place while hidden.
+#[derive(IntoElement)]
+pub(crate) struct OnReach {
+    id: SharedString,
+    group: &'static str,
+    /// `false` keeps them hidden whatever is on them.
+    live: bool,
+    buttons: AnyElement,
+}
+
+impl OnReach {
+    pub(crate) fn new(
+        id: impl Into<SharedString>,
+        group: &'static str,
+        buttons: impl IntoElement,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            group,
+            live: true,
+            buttons: buttons.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for OnReach {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Around the buttons, to tell when one of them has the keyboard.
+        let focus = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focused = focus.contains_focused(window, cx);
+        div()
+            .id(self.id)
+            .test_support()
+            .flex_none()
+            .track_focus(&focus)
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .opacity(0.)
+            .when(self.live, |this| {
+                this.when(focused, |this| this.opacity(1.))
+                    .group_hover(self.group, |style| style.opacity(1.))
+            })
+            .child(self.buttons)
+    }
+}
+
 /// User message `ix`'s actions, left of its time: shown while the pointer
-/// is on the message, as the time is, and while no turn runs.
+/// is on the message, as the time is, or the keyboard is on them, and while
+/// no turn runs.
 pub(super) fn user_actions(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
     (offer.moves != Moves::Waiting).then(|| {
-        h_flex()
+        let buttons = h_flex()
             .gap_0p5()
-            .opacity(0.)
-            .group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
             .child(offer.button(
                 "edit",
                 ix,
@@ -151,14 +200,14 @@ pub(super) fn user_actions(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
             ))
             .when(offer.marks.rewinds, |this| {
                 this.child(rewind_button(ix, offer))
-            })
-            .into_any_element()
+            });
+        OnReach::new(format!("user-{ix}-moves"), MESSAGE_GROUP, buttons).into_any_element()
     })
 }
 
 /// Rewind, for user message `ix`, one the person didn't write, which
 /// offers no Edit: when its turn took a workspace checkpoint, and no turn
-/// runs. Its row shows it while the pointer is on it.
+/// runs. Its row shows it as a [`OnReach`].
 pub(super) fn rewind(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
     (offer.moves != Moves::Waiting && offer.marks.rewinds)
         .then(|| rewind_button(ix, offer).into_any_element())
@@ -220,21 +269,20 @@ pub(super) fn switcher(
 }
 
 /// Continue from this reply, for reply `ix`, under its time: shown while
-/// the pointer is on the reply and the moves take clicks. Its place stays while it
-/// hides, so the reply keeps its height.
+/// the pointer is on the reply or the keyboard on the button, and the moves
+/// take clicks. Its place stays while it hides, so the reply keeps its
+/// height.
 pub(super) fn continue_button(ix: usize, offer: &Offer<'_>) -> AnyElement {
-    let live = offer.moves == Moves::Live;
-    div()
-        .opacity(0.)
-        .when(live, |this| {
-            this.group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
-        })
-        .child(offer.button(
-            "continue",
-            ix,
-            Lucide::GitFork,
-            "Continue from this reply",
-            MoveKind::Continue,
-        ))
-        .into_any_element()
+    let button = offer.button(
+        "continue",
+        ix,
+        Lucide::GitFork,
+        "Continue from this reply",
+        MoveKind::Continue,
+    );
+    OnReach {
+        live: offer.moves == Moves::Live,
+        ..OnReach::new(format!("reply-{ix}-moves"), MESSAGE_GROUP, button)
+    }
+    .into_any_element()
 }

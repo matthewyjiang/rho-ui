@@ -1,0 +1,187 @@
+//! Walking a list's rows with the keyboard. The list is one Tab stop: the
+//! arrows move a highlight through its rows, Enter opens the highlighted
+//! one, and Shift+F10 or the menu key opens its menu. The list's search box
+//! can take the same keys, so the user needn't leave it.
+//!
+//! A view keeps a [`RowCursor`] over its rows' keys and gives it the rows
+//! again whenever they change ([`RowCursor::follow`]). It draws
+//! [`RowCursor::highlight`] in the row the cursor is at, and hears the keys
+//! through [`RowCursor::list`] on the list and [`listen`] on a search box.
+//! Kit's `List` does this only for rows it draws itself, all one height.
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{menu::ShowContextMenu, ActiveTheme as _};
+use gpui_kit::{
+    div, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement as _, Styled as _, Window,
+};
+
+/// A key a list of rows takes, and the action it is bound to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, gpui_kit::Action)]
+#[action(namespace = rho_ui, no_json)]
+pub(crate) enum RowKey {
+    Previous,
+    Next,
+    /// Do what a click on the highlighted row does.
+    Open,
+    /// Open the highlighted row's context menu.
+    Menu,
+    /// Leave the list.
+    Leave,
+}
+
+/// The key context of a list, and of a search box that walks one.
+const CONTEXT: &str = "Rows";
+
+/// Binds the keys. Kit's single-line input passes these on, so they work
+/// from a search box. Call it after `gpui_kit::init`, whose Shift+F10 it
+/// overrides.
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys(
+        [
+            ("up", RowKey::Previous),
+            ("down", RowKey::Next),
+            ("enter", RowKey::Open),
+            ("shift-f10", RowKey::Menu),
+            // Windows' Apps key, and Menu on Linux. Macs have none.
+            ("menu", RowKey::Menu),
+            ("escape", RowKey::Leave),
+        ]
+        .map(|(key, action)| KeyBinding::new(key, action, Some(CONTEXT))),
+    );
+}
+
+/// Has `element`, a search box's frame, hand `act` the keys that walk the
+/// rows under it.
+pub(crate) fn listen<E: InteractiveElement, V: 'static>(
+    element: E,
+    act: fn(&mut V, RowKey, &mut Window, &mut Context<'_, V>),
+    cx: &Context<'_, V>,
+) -> E {
+    element
+        .key_context(CONTEXT)
+        .on_action(cx.listener(move |view, key: &RowKey, window, cx| act(view, *key, window, cx)))
+}
+
+/// Which of a list's rows the keyboard is at. It holds the row by its key,
+/// so it stays on it as rows come, go and move.
+pub(crate) struct RowCursor<K> {
+    at: Option<At<K>>,
+    /// The list's, which has the keyboard whichever row is highlighted, as
+    /// a row scrolled off screen isn't drawn.
+    list: FocusHandle,
+    /// The highlight's, never focused: an action sent to it reaches the
+    /// row around it.
+    row: FocusHandle,
+}
+
+struct At<K> {
+    key: K,
+    /// Where the row was in the list last seen, for when it leaves.
+    ix: usize,
+}
+
+impl<K: Clone + PartialEq> RowCursor<K> {
+    /// A cursor in no row yet, of a list whose place in the Tab order is
+    /// `tab_index`: 0, unless something drawn before it should come after.
+    pub(crate) fn new(tab_index: isize, cx: &App) -> Self {
+        Self {
+            at: None,
+            // GPUI takes both from the handle, not the element it is on.
+            list: cx.focus_handle().tab_stop(true).tab_index(tab_index),
+            row: cx.focus_handle(),
+        }
+    }
+
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.list
+    }
+
+    pub(crate) fn at(&self) -> Option<&K> {
+        self.at.as_ref().map(|at| &at.key)
+    }
+
+    /// Where in the rows it is.
+    pub(crate) fn index(&self) -> Option<usize> {
+        self.at.as_ref().map(|at| at.ix)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.at = None;
+    }
+
+    /// Goes to row `ix` of `rows`, or the last if there are fewer.
+    pub(crate) fn go_to(&mut self, ix: usize, rows: &[K]) {
+        let ix = ix.min(rows.len().saturating_sub(1));
+        self.at = rows.get(ix).map(|key| At {
+            key: key.clone(),
+            ix,
+        });
+    }
+
+    /// Goes to the next of `rows`, or from none, the first.
+    pub(crate) fn next(&mut self, rows: &[K]) {
+        self.go_to(self.index().map_or(0, |ix| ix + 1), rows);
+    }
+
+    /// Goes to the previous of `rows`, or from none, the last.
+    pub(crate) fn previous(&mut self, rows: &[K]) {
+        self.go_to(
+            self.index().map_or(usize::MAX, |ix| ix.saturating_sub(1)),
+            rows,
+        );
+    }
+
+    /// The list is `rows` now: stays on its row wherever that moved, or if
+    /// it left, goes to the one in its place.
+    pub(crate) fn follow(&mut self, rows: &[K]) {
+        let Some(at) = &self.at else {
+            return;
+        };
+        let ix = rows.iter().position(|key| *key == at.key).unwrap_or(at.ix);
+        self.go_to(ix, rows);
+    }
+
+    /// Makes `element` the list: a Tab stop that hands `act` the keys. A
+    /// click in it leaves the keyboard where it was, as on Kit's Button.
+    /// The rows' own buttons should be no Tab stops.
+    pub(crate) fn list<E: InteractiveElement, V: 'static>(
+        &self,
+        element: E,
+        act: fn(&mut V, RowKey, &mut Window, &mut Context<'_, V>),
+        window: &Window,
+        cx: &Context<'_, V>,
+    ) -> E {
+        let list = element
+            .track_focus(&self.list)
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
+        // Not for a text box in a row, which has Enter and Escape of its own.
+        if self.list.is_focused(window) {
+            listen(list, act, cx)
+        } else {
+            list
+        }
+    }
+
+    /// The highlight, for the row the cursor is at to draw over itself: an
+    /// outline, as a background says which row is open or hovered. The row
+    /// must be `relative()`.
+    pub(crate) fn highlight(&self, cx: &App) -> impl IntoElement {
+        div()
+            .id("row-highlight")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().ring)
+            // Without a size, so no click focuses it.
+            .child(div().absolute().size_0().track_focus(&self.row))
+    }
+
+    /// Opens the context menu of the row that drew the highlight, if it has
+    /// one.
+    pub(crate) fn open_menu(&self, window: &mut Window, cx: &mut App) {
+        self.row.dispatch_action(&ShowContextMenu, window, cx);
+    }
+}

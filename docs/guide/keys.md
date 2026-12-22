@@ -6,7 +6,7 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 
 ## App
 
-On desktop, type part of a command in the palette, then use the arrows and <kbd>Enter</kbd>. <kbd>Escape</kbd> clears the search, then closes the palette.
+On desktop, type part of a command, or of a right panel tool's name, in the palette, then use the arrows and <kbd>Enter</kbd>. <kbd>Escape</kbd> clears the search, then closes the palette.
 
 | Key | Action |
 | --- | --- |
@@ -19,6 +19,17 @@ On desktop, type part of a command in the palette, then use the arrows and <kbd>
 | <kbd>Ctrl</kbd>+<kbd>B</kbd> | Collapse or open the sidebar |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> | Show or hide the right panel |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit |
+
+## Session list
+
+These work from the sidebar's search and, one <kbd>Tab</kbd> on, from the list itself.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Up</kbd>, <kbd>Down</kbd> | Move the highlight. A search highlights its first match |
+| <kbd>Enter</kbd> | Open the highlighted session, or fold a shelf |
+| <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key | The highlighted row's menu: rename, pin, delete |
+| <kbd>Escape</kbd> | Go back to the prompt |
 
 ## Composer
 

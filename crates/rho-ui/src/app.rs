@@ -98,8 +98,8 @@ use crate::{
     rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
     right_panel::{
-        PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface, TerminalShortcut,
-        MIN_PANE_REMS,
+        OpenSurface, PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface,
+        TerminalShortcut, MIN_PANE_REMS,
     },
     session_list::{DraftRow, LiveSession},
     session_search::{self, OpenHit},
@@ -4078,6 +4078,9 @@ impl Render for RhoApp {
             }))
             .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
                 this.filter_sessions(window, cx);
+            }))
+            .on_action(cx.listener(|this, open: &OpenSurface, window, cx| {
+                this.open_surface(open.0, window, cx);
             }))
             .when(self.has_back(cx), |root| {
                 root.on_action(cx.listener(|this, _: &crate::GoBack, window, cx| {

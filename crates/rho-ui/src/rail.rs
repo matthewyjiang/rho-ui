@@ -62,7 +62,7 @@ use rho_ui_core::{
 use crate::{
     design::{Pill as _, HOVER_OPACITY},
     time,
-    transcript::find::Marks,
+    transcript::{find::Marks, OnReach},
     work::{unless_selecting, Disclosure},
 };
 
@@ -585,7 +585,7 @@ impl CardRows<'_> {
     }
 }
 
-/// Line `n` of `card`: its chip, its words, `moves` on hover, and on the
+/// Line `n` of `card`: its chip, its words, `moves` as a [`OnReach`], and on the
 /// first, the card's time. Clicking it opens or closes the card's body.
 #[expect(
     clippy::too_many_arguments,
@@ -649,7 +649,11 @@ fn line_row(
                     cx.stop_propagation();
                     on_open(&target, window, cx);
                 });
-            Some(on_hover(div().flex_none().child(button)))
+            Some(OnReach::new(
+                format!("{key}-open-{n}-reach"),
+                CARD_GROUP,
+                button,
+            ))
         }
         _ => None,
     };
@@ -673,11 +677,15 @@ fn line_row(
         .children(moves.map(|moves| {
             // Its clicks are its own, not the row's, which would open the
             // body.
-            on_hover(div())
+            div()
                 .id(SharedString::from(format!("{key}-moves")))
                 .flex_none()
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(moves)
+                .child(OnReach::new(
+                    format!("{key}-moves-reach"),
+                    CARD_GROUP,
+                    moves,
+                ))
         }))
         .children(chevron)
         .when(n == 0, |row| {

@@ -99,7 +99,7 @@ use crate::{
 pub(crate) use child_card::{Linked, LinkedPr};
 
 use find::{CardPart, Field, Find};
-pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
+pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, OnReach, TreeRead};
 use moves::{Moves, Offer};
 pub(crate) use older::{Older, RetryHandler};
 
