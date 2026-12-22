@@ -29,5 +29,5 @@ Then open the printed URL on your machine.
 ## What differs from the desktop
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
-- The composer has no attach button.
+- Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Attached files you haven’t sent are lost when the page reloads or closes.
 - On a Linux server without a desktop, `rho-ui` still needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries installed to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora.

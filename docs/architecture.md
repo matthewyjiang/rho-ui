@@ -93,7 +93,8 @@ A release of `rho-ui` links the desktop's libraries (`libxcb`, `libxkbcommon`, `
 What differs in a browser:
 
 - pele draws Mermaid diagrams as the page's own JavaScript (`pele/browser.rs`), which has no memory or time limit, unlike QuickJS's on the desktop.
-- There is no desktop file chooser: adding a project on the server's machine browses from `~/` in the search, as on a remote machine, and the composer has no attach button.
+- There is no desktop file chooser: adding a project on the server's machine browses from `~/` in the search, as on a remote machine.
+- A browser gives the page a file's contents and name, never its path, so a file attached there (`SelectedFile`, `page_file.rs` in rho-ui-core) uploads to the session's machine even when that is the server's. `web/files.rs` in `rho-ui` opens the browser's file picker and hands GPUI the page's drops, which its web platform ignores, and asks before the page closes on files not sent. The page reads and hashes a file in 256 KiB parts (`daemon/page_upload.rs`), as `rho-protocol`'s upload client isn't built for the browser. A guest's page has none of this.
 
 ## Releases
 

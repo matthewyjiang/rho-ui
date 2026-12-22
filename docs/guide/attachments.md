@@ -14,7 +14,7 @@ Local paths point to the original, including later changes. Files over 12 MiB al
 
 ## Files on another machine
 
-Rho UI uploads files that would go by path. The session must allow attachments and saving. Use a paired bridge or SSH. If the machine’s Rho is [too old](./versions), [update it](./update-rho) or remove those files. Images and short text that fit still travel in the message.
+Rho UI uploads files that would go by path. In [a browser](./browser), so do files for the server’s machine. The session must allow attachments and saving. Use a paired bridge or SSH. If the machine’s Rho is [too old](./versions), [update it](./update-rho) or remove those files. Images and short text that fit still travel in the message.
 
 Uploads start when the message is due to go, even for queued messages. Selecting files or switching machines doesn’t upload anything. Choose original files, not symbolic links, and leave them unchanged until transfer finishes. The agent gets generated paths on the session’s machine. Its usual permissions apply. A separate sandbox may not see those paths.
 
