@@ -2040,6 +2040,7 @@ impl FakeDaemon {
             // Its agent nodes; a drive is no session's child.
             child: (kind == JobKind::Subagent).then(|| ChildInfo::new(ChildRole::WorkflowNode)),
             seen: rho_protocol::SessionSeen::default(),
+            prompted_by: None,
         };
         let drive = format!("job-{run}");
         let workflow = JobSummary {
