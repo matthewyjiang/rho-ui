@@ -152,7 +152,7 @@ pub(super) struct TabSet {
     scroll: ScrollHandle,
     /// Where the selected tab was last scrolled into view.
     in_view: Rc<Cell<Option<InView>>>,
-    /// How far the row scrolls, as last drawn.
+    /// How far the row can scroll, as last drawn.
     overflow: Rc<Cell<Pixels>>,
     /// Where the header drew its tabs, which the selected tab's mark slides
     /// between.
@@ -413,7 +413,8 @@ impl TabSet {
             )
             // After the row, so it reads where this frame laid the tabs out.
             .on_prepaint(move |_, window, _| {
-                // Kit fades by how far the row scrolled a frame ago.
+                // Kit's fades read how far the row can scroll from the frame
+                // before, so a change needs one more.
                 let last = scroll.max_offset().x;
                 if overflow.replace(last) != last {
                     window.on_next_frame(move |_, cx| cx.notify(panel));

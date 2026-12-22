@@ -487,7 +487,7 @@ fn file_header(
     // A file git no longer tracks but that is still there is listed twice:
     // deleted, and added.
     let id = SharedString::from(match file.status() {
-        DiffFileStatus::Deleted => format!("diff-file-deleted-{path}"),
+        DiffFileStatus::Deleted => format!("diff-deleted-file-{path}"),
         _ => format!("diff-file-{path}"),
     });
     let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
@@ -544,6 +544,7 @@ fn file_header(
         })
         .context_menu(move |menu, _, cx| owner.file_menu(&repository, &menu_path, menu, cx))
 }
+
 impl Render for DiffSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if matches!(self.status, Status::Ready { .. }) {

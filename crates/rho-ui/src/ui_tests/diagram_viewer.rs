@@ -5,6 +5,8 @@ use std::time::Duration;
 use gpui_kit::test::TestWindowExt as _;
 use rho_ui_core::{fake_daemon::Script, Entry, RunState};
 
+use crate::lightbox::drawing::REST;
+
 use super::{is_visible, scale_window, shots, Harness};
 
 /// A diagram scaled down to fit its message opens in the lightbox, by a
@@ -38,7 +40,7 @@ fn a_wide_diagram_opens_larger() {
     shots(&mut ui, "opened");
     ui.act(|window, cx| window.press("1", cx));
     assert!(ui.bounds_of("lightbox-picture").size.width > column);
-    let redraw = Duration::from_millis(200);
+    let redraw = REST * 2;
     ui.cx.advance_clock(redraw);
     shots(&mut ui, "full-size");
     ui.act(|window, cx| window.press("+", cx));

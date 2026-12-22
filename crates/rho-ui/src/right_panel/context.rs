@@ -29,8 +29,7 @@ use rho_ui_core::{
 
 use super::{
     owner::Owner,
-    report_read::previous_state,
-    report_read::{Placeholder, ReportRead},
+    report_read::{previous_state, Placeholder, ReportRead},
 };
 use crate::design::space;
 use crate::{machines::MachineId, usage::tokens, workspaces::tilde};

@@ -11,24 +11,37 @@ use gpui_kit::{
 
 use super::Lightbox;
 
-/// The longest side a drawing is drawn at, in the screen's pixels, and the
-/// most pixels, 64 MiB of them. GPUI draws an SVG no longer than this (its
+/// How large a drawing is drawn, in the screen's pixels.
+struct Limits {
+    /// Its longest side.
+    side: f32,
+    /// All of it.
+    pixels: f32,
+}
+
+/// The pixels take 64 MiB. GPUI draws an SVG no longer than this (its
 /// `rasterize_tree`'s `MAX_SIZE`), and desktop GPUs take a texture as
 /// long. In a debug build a chart of seven boxes took 0.4 s to draw with
 /// this many pixels, and 3 ms at 1080 × 60. Past either, the picture is
 /// scaled up.
 #[cfg(not(target_family = "wasm"))]
-const LIMITS: (f32, f32) = (8192., 16_777_216.);
+const LIMITS: Limits = Limits {
+    side: 8192.,
+    pixels: 16_777_216.,
+};
 
 /// The web page draws on its one thread, which stops for as long, and may
 /// be on a phone's GPU, whose longest texture can be 4096: a quarter of the
 /// pixels, which took 0.1 s on the desktop.
 #[cfg(target_family = "wasm")]
-const LIMITS: (f32, f32) = (4096., 4_194_304.);
+const LIMITS: Limits = Limits {
+    side: 4096.,
+    pixels: 4_194_304.,
+};
 
 /// How long a zoom rests before the drawing is drawn again: longer than
 /// between two notches of a turning wheel, so a zoom draws once.
-const REST: Duration = Duration::from_millis(150);
+pub(crate) const REST: Duration = Duration::from_millis(150);
 
 /// Gives an SVG in a theme's colors.
 pub(crate) type InTheme = Rc<dyn Fn(&Theme) -> Arc<Image>>;
@@ -110,7 +123,6 @@ impl Lightbox {
         self.sharp.task = Some(cx.spawn_in(window, async move |this, cx| {
             let drawn = drawn.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.sharp.task = None;
                 // One GPUI can't draw keeps the picture it has.
                 if let Some(picture) = drawn {
                     if let Some(old) = this.sharp.picture.replace(picture) {
@@ -130,9 +142,8 @@ fn picture_size(shown: Size<Pixels>, scale: f32) -> Size<DevicePixels> {
         f32::from(shown.width) * scale,
         f32::from(shown.height) * scale,
     );
-    let (max_side, max_pixels) = LIMITS;
-    let fits = (max_side / width.max(height))
-        .min((max_pixels / (width * height)).sqrt())
+    let fits = (LIMITS.side / width.max(height))
+        .min((LIMITS.pixels / (width * height)).sqrt())
         .min(1.);
     #[expect(
         clippy::as_conversions,
