@@ -67,8 +67,9 @@ fn listen(shift: Rc<Cell<bool>>) {
             // which only its code then tells. Android's keyboards give
             // every key that code, and no name.
             let took = event.key_code() == TAKEN_BY_INPUT_METHOD && key != "Unidentified";
-            // A shortcut is the app's still, whatever is being composed.
-            let shortcut = event.meta_key() || (event.ctrl_key() && !took);
+            // A shortcut is the app's still, whatever is being composed, but
+            // not one with Enter: that would send the unfinished text.
+            let shortcut = key != "Enter" && (event.meta_key() || (event.ctrl_key() && !took));
             if (event.is_composing() || took) && !shortcut {
                 event.stop_propagation();
             }
