@@ -119,7 +119,7 @@ export const sidebar = [
       ]),
       { label: 'Hooks', slug: 'guide/hooks' },
       { label: 'Plugins', slug: 'guide/plugins' },
-      { label: 'Instructions and prompt templates', slug: 'guide/prompts' },
+      { label: 'Instructions and prompts', slug: 'guide/prompts' },
       { label: 'Agent definitions', slug: 'guide/agent-definitions' },
       { label: 'Trusting a project', slug: 'guide/project-trust' },
     ],

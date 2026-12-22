@@ -19,7 +19,7 @@ const INSTRUCTIONS: &str = "instructions-file";
 const TEMPLATE: &str = "prompt-file";
 
 /// Opens Settings → Prompts for project /w/a, against `script`.
-fn open_prompts(name: &'static str, script: Script) -> Harness {
+pub(super) fn open_prompts(name: &'static str, script: Script) -> Harness {
     let daemon = FakeDaemon::start(script);
     let projects = Projects::of(["/w/a"]);
     let mut ui = Harness::open(name, daemon.target(), Some(daemon), projects);
@@ -34,14 +34,14 @@ fn open_prompts(name: &'static str, script: Script) -> Harness {
 }
 
 /// Opens the dialog `opener` opens, once its file is read.
-fn open_file(ui: &mut Harness, opener: &'static str, ids: &'static str) {
+pub(super) fn open_file(ui: &mut Harness, opener: &'static str, ids: &'static str) {
     reveal(ui, opener);
     ui.click(opener);
     editable(ui, ids);
 }
 
 /// Waits for dialog `ids` to take edits.
-fn editable(ui: &mut Harness, ids: &'static str) {
+pub(super) fn editable(ui: &mut Harness, ids: &'static str) {
     let cancel = format!("{ids}-cancel");
     ui.wait_until("the dialog takes edits", |window, _, _| {
         window
@@ -56,7 +56,7 @@ fn editable(ui: &mut Harness, ids: &'static str) {
 
 /// Shoots dialog `ids` as `step` in a window as narrow as a phone's, where
 /// every button named by `parts` is whole.
-fn narrow(ui: &mut Harness, step: &str, ids: &str, parts: &[&str]) {
+pub(super) fn narrow(ui: &mut Harness, step: &str, ids: &str, parts: &[&str]) {
     const WIDTH: f32 = 360.;
     scale_window(ui, 100, (WIDTH, 700.));
     ui.shot(step);
@@ -73,7 +73,7 @@ fn narrow(ui: &mut Harness, step: &str, ids: &str, parts: &[&str]) {
 }
 
 /// Clicks Save in dialog `ids`, and waits for it to say why it didn't.
-fn save_fails(ui: &mut Harness, ids: &'static str) {
+pub(super) fn save_fails(ui: &mut Harness, ids: &'static str) {
     let save = format!("{ids}-save");
     ui.wait_until("Save to take a click", |window, _, _| {
         is_usable(window, save.clone())
@@ -487,7 +487,14 @@ fn an_older_rho_is_too_old_for_prompts() {
 fn a_search_finds_the_prompts_page() {
     let mut ui = open_prompts("prompts-search", Script::default());
     ui.wait_until("the page", |window, _, _| is_visible(window, "prompt-add"));
-    for words in ["AGENTS.md", "instructions", "prompt", "template", "command"] {
+    for words in [
+        "AGENTS.md",
+        "instructions",
+        "prompt",
+        "template",
+        "command",
+        "model",
+    ] {
         ui.act(|window, cx| window.press("secondary-f", cx));
         ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
         ui.act(|window, cx| window.input(words, cx));

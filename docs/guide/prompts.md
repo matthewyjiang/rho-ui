@@ -1,8 +1,8 @@
 ---
-title: Instructions and prompt templates
+title: Instructions and prompts
 ---
 
-**Settings → Prompts** edits two things that machine's Rho reads for every project: your global instructions, `~/.rho/AGENTS.md`, and your prompt templates, the files in `~/.rho/prompts/`. Both stay in your home folder there, even when `RHO_HOME` moves the rest of Rho's data.
+**Settings → Prompts** edits what that machine's Rho reads for every project: your global instructions, `~/.rho/AGENTS.md`, your prompt templates, the files in `~/.rho/prompts/`, and your per-model prompts, in `~/.rho/model-prompts/`. All stay in your home folder there, even when `RHO_HOME` moves the rest of Rho's data.
 
 ## Global instructions
 
@@ -29,6 +29,14 @@ When several templates share a name, the first of these is used:
 3. yours, in `~/.rho/prompts/`; of two files there, `review.txt` before `review.md`
 
 A template of yours that isn't used is marked **Overridden**. What a project overrides depends on the [project Settings shows](./project-trust#which-project-settings-shows). A file Rho can't use at all, such as one with a space in its name, is listed under **Skipped files**.
+
+## Per-model prompts
+
+A per-model prompt adds to Rho's own instructions, or replaces them, in one model's sessions. Your global instructions and the project's `AGENTS.md` apply either way.
+
+- **Only sessions on Rho use them**, from the next time one opens or switches model.
+- **One model, one file.** A file names its model at its top, whatever the file is called.
+- **A broken file** stops the sessions of the model it names from starting until you fix or delete it. So do two files for one model. Rho ignores a file that names no model.
 
 ## When the file changed meanwhile
 

@@ -1,12 +1,13 @@
 //! The Prompts page's dialogs, each a [`FileDialog`]: the global
 //! instructions as text, a prompt template with its name, which a save adds,
-//! edits or renames, and one of `config.toml`'s, read-only.
+//! edits or renames, and one of `config.toml`'s, read-only. A per-model
+//! prompt's is in [`super::models`].
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    form::{field, h_form, v_form},
+    form::{field, h_form, v_form, Form},
     input::{Input, InputState},
     ActiveTheme as _,
 };
@@ -26,7 +27,7 @@ use crate::{
 /// Opens a dialog.
 pub(super) type Open = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The width of the template form's labels, in rems, as the hook form's.
+/// The width of a form's labels, in rems, as the hook form's.
 const LABEL_REMS: f32 = 6.;
 
 /// The window's width, in rems, under which the labels stand over their
@@ -294,12 +295,16 @@ impl Beside<Replaces> for TemplateForm {
             Some(problem) => lined(prompt, Some(problem.to_owned()), "prompt-text-line"),
             None => prompt.description("$1, $2 take one argument each. $ARGUMENTS takes them all."),
         };
-        let rem = window.rem_size();
-        let form = if window.viewport_size().width < rem * STACKED_REMS {
-            v_form()
-        } else {
-            h_form().label_width(rem * LABEL_REMS)
-        };
-        form.child(name).child(prompt).into_any_element()
+        form(window).child(name).child(prompt).into_any_element()
+    }
+}
+
+/// A dialog's form, its labels over their fields where the window is narrow.
+pub(super) fn form(window: &Window) -> Form {
+    let rem = window.rem_size();
+    if window.viewport_size().width < rem * STACKED_REMS {
+        v_form()
+    } else {
+        h_form().label_width(rem * LABEL_REMS)
     }
 }

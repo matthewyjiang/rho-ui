@@ -39,6 +39,7 @@ pub(super) struct DetailedRow {
     id: SharedString,
     title: SharedString,
     warnings: Vec<SharedString>,
+    wraps_last_warning: bool,
     lines: Vec<SharedString>,
     controls: Controls,
     facts: Option<Facts>,
@@ -73,6 +74,7 @@ impl DetailedRow {
             id: id.into(),
             title: title.into(),
             warnings: split(warnings),
+            wraps_last_warning: false,
             lines: split(lines),
             controls: Rc::new(move |options, window, cx| {
                 controls(options, window, cx).into_any_element()
@@ -85,6 +87,13 @@ impl DetailedRow {
     /// Shows `facts` in the dialog in place of the row's lines.
     pub(super) fn facts(mut self, facts: Facts) -> Self {
         self.facts = Some(facts);
+        self
+    }
+
+    /// Wraps the last warning instead of cutting it, for one that must be
+    /// read whole in a narrow window.
+    pub(super) fn wrap_last_warning(mut self) -> Self {
+        self.wraps_last_warning = true;
         self
     }
 
@@ -121,13 +130,14 @@ impl DetailedRow {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .children(self.all().take(SHOWN).enumerate().map(|(ix, line)| {
+                let wraps = self.wraps_last_warning && ix + 1 == self.warnings.len();
                 div()
                     .id(SharedString::from(format!("{}-shown-{ix}", self.id)))
                     .test_support()
                     .aria_label(line.clone())
                     .w_full()
                     .min_w_0()
-                    .truncate()
+                    .when(!wraps, gpui_kit::Styled::truncate)
                     .when(ix < self.warnings.len(), |line| {
                         line.text_color(cx.theme().foreground)
                     })
@@ -147,11 +157,13 @@ impl DetailedRow {
             let more = Button::new(SharedString::from(format!("{}-all", self.id)))
                 .text()
                 .min_w_0()
+                .max_w_full()
+                .flex_shrink_1()
                 .tooltip("Show details")
                 .accessibility_label(format!("Show all of {}", self.title))
                 .child(name)
                 .on_click(move |_, window, cx| row.open(window, cx));
-            h_flex().child(more)
+            h_flex().w_full().child(more)
         } else {
             name
         };

@@ -858,8 +858,8 @@ pub struct Script {
     /// Whether the daemon lists agents and edits their files, or is from
     /// before that.
     pub agents: AgentMethods,
-    /// Which global instructions and prompt templates the user has, or
-    /// whether the daemon is from before it served them.
+    /// Which global instructions, prompt templates and per-model prompts the
+    /// user has, or whether the daemon is from before it served them.
     pub global_files: GlobalFiles,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
@@ -4370,7 +4370,7 @@ struct State {
     config_files: FakeConfigFiles,
     /// The user's hooks file and each project's.
     hooks_files: FakeHooksFiles,
-    /// The global instructions and prompt templates.
+    /// The global instructions, prompt templates and per-model prompts.
     global_files: global_files::FakeGlobalFiles,
     /// The live sync recipients, `[mcp.servers]` and how each was last
     /// seen started, and the sync journal.

@@ -2,8 +2,9 @@
 //! where the user may change it, written whole through that machine's
 //! daemon, which checks the text before it writes it. MCP & hooks' Edit
 //! file… opens the user's hooks file in one, Agents an agent's definition
-//! file ([`super::agents`]), and Prompts the global instructions and each
-//! prompt template, which asks for a name beside the text ([`Beside`]).
+//! file ([`super::agents`]), and Prompts the global instructions, each prompt
+//! template, which asks for a name beside the text ([`Beside`]), and each
+//! per-model prompt, which asks for its model.
 //!
 //! What the user typed stays until it is saved or they discard it: a save
 //! that fails, for whatever reason, leaves it in the box and says why, and

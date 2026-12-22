@@ -4,7 +4,7 @@
 //! they define, its agent plugins, and the agents a session loads, as a
 //! session in one workspace would see them, with the entries of its
 //! `config.toml` and hooks files that the dialogs edit; and the user's
-//! global instructions and prompt templates ([`prompts`]). All are read at
+//! global instructions, prompt templates and per-model prompts ([`prompts`]). All are read at
 //! once, since a plugin brings MCP servers and agents.
 //! How hooks are worded, which the panel's Hooks surface shares, is here
 //! too.
@@ -27,9 +27,9 @@ use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEvent, HookTrust,
     HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
-    InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, Plugin, PluginError,
-    PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
-    PromptTemplatesListResponse,
+    InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, ModelPromptsListResponse,
+    Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
+    PluginsUpdateResponse, PromptTemplatesListResponse,
 };
 
 use crate::machines::MachineId;
@@ -46,7 +46,7 @@ pub(crate) use changes::{ChangeState, Outcome};
 use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
 pub(crate) use mcp::{McpChange, Notice as McpNotice};
-pub(crate) use prompts::GlobalFile;
+pub(crate) use prompts::{named_model, GlobalFile, ModelPromptDraft};
 
 /// Why a file's daemon didn't write it.
 pub(crate) enum Unsaved {
@@ -112,6 +112,7 @@ pub(crate) struct Reading {
     pub(crate) agents: Answer<AgentsListResponse>,
     pub(crate) instructions: Answer<InstructionsFileGetResponse>,
     pub(crate) prompts: Answer<PromptTemplatesListResponse>,
+    pub(crate) model_prompts: Answer<ModelPromptsListResponse>,
 }
 
 /// The hooks of the user's file and, read for a project, its project's,
@@ -332,7 +333,11 @@ impl Configured {
                 }
             };
             let global = async {
-                futures::join!(daemon.instructions_file(), daemon.prompt_templates(place))
+                futures::join!(
+                    daemon.instructions_file(),
+                    daemon.prompt_templates(place),
+                    daemon.model_prompts()
+                )
             };
             let (
                 mcp,
@@ -342,7 +347,7 @@ impl Configured {
                 agents,
                 user_hooks,
                 project_hooks,
-                (instructions, prompts),
+                (instructions, prompts, model_prompts),
             ) = futures::join!(
                 daemon.configured_mcp_servers(place),
                 daemon.mcp_config(),
@@ -377,6 +382,7 @@ impl Configured {
                     agents: agents.into(),
                     instructions: instructions.into(),
                     prompts: prompts.into(),
+                    model_prompts: model_prompts.into(),
                 });
                 cx.notify();
             });

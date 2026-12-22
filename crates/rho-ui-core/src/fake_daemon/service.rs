@@ -2913,6 +2913,29 @@ impl SettingsService for Fake {
         self.lock().global_files.delete_template(&params)
     }
 
+    async fn list_model_prompts(
+        &self,
+        _: rho_protocol::ModelPromptsListParams,
+    ) -> Result<rho_protocol::ModelPromptsListResponse, RpcError> {
+        self.lock().global_files.list_model_prompts()
+    }
+
+    async fn write_model_prompt_file(
+        &self,
+        params: rho_protocol::ModelPromptsFileSetParams,
+    ) -> Result<rho_protocol::ModelPromptsFileSetResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.set_model_prompt(params)
+    }
+
+    async fn delete_model_prompt_file(
+        &self,
+        params: rho_protocol::ModelPromptsFileDeleteParams,
+    ) -> Result<rho_protocol::ModelPromptsFileDeleteResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.delete_model_prompt(&params)
+    }
+
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::ModelLists).arrive();
         hold::released(wait).await?;
