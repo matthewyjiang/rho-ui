@@ -78,6 +78,7 @@ pub(super) async fn write(
         Change::Setting { .. }
         | Change::Plugin { .. }
         | Change::Entry { .. }
+        | Change::Prompt { .. }
         | Change::Key { .. }
         | Change::Mcp { .. }
         | Change::Restore { .. } => None,

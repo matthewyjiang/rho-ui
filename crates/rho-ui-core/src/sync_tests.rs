@@ -169,6 +169,8 @@ fn machine(
         hooks: Part::Lacks,
         auths: Part::Lacks,
         mcp: Part::Lacks,
+        instructions: Part::Lacks,
+        templates: Part::Lacks,
     }
 }
 
@@ -479,7 +481,7 @@ fn a_revert_holds_back_what_the_target_changed_since() {
     let snapshot = Snapshot::before(
         None,
         Pass::Sync,
-        &diff.plan(&diff.initially_checked()),
+        diff.plan(&diff.initially_checked()).items(),
         &sync_id(),
         0,
     )
@@ -581,10 +583,11 @@ fn a_snapshot_keeps_what_a_sync_first_overwrote() {
     };
     let snapshot = Snapshot::after(None, Pass::Sync, &stopped, &sync_id(), 0);
     assert!(snapshot.as_ref().is_some_and(|s| s.stopped));
+    let retrying = Snapshot::before(snapshot.clone(), Pass::Retry, [&rest], &sync_id(), 1);
     let snapshot = Snapshot::after(snapshot, Pass::Retry, &landed(vec![rest]), &sync_id(), 1);
+    assert_eq!(retrying, snapshot, "saved before the retry writes, too");
     let snapshot = Snapshot::after(snapshot, Pass::More, &landed(Vec::new()), &sync_id(), 1);
     assert!(snapshot.as_ref().is_some_and(|s| !s.stopped));
-    let mode_again = mode.clone();
     let Change::Setting { key, after, .. } = &mode.change else {
         panic!("mode is a setting");
     };
@@ -619,7 +622,7 @@ fn a_snapshot_keeps_what_a_sync_first_overwrote() {
     let snapshot = Snapshot::after(
         Some(snapshot),
         Pass::Revert,
-        &landed(vec![mode]),
+        &landed(vec![mode.clone()]),
         &sync_id(),
         3,
     )
@@ -633,7 +636,7 @@ fn a_snapshot_keeps_what_a_sync_first_overwrote() {
     let newer = Snapshot::after(
         Some(snapshot.clone()),
         Pass::Sync,
-        &landed(vec![mode_again]),
+        &landed(vec![mode]),
         &next,
         4,
     );
@@ -757,7 +760,7 @@ fn stores_sync_in_dependency_order_and_revert_in_reverse() {
         order(&plan),
         ["acme", "alias:fast", "c.mode", "file", "lint"]
     );
-    let snapshot = Snapshot::before(None, Pass::Sync, &plan, &sync_id(), 0).expect("rows");
+    let snapshot = Snapshot::before(None, Pass::Sync, plan.items(), &sync_id(), 0).expect("rows");
     // Since the sync, the target edited the alias and deleted the hooks
     // file it got.
     let now = side("box", Some("plan"), "fake/edited", None);

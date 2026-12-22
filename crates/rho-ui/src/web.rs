@@ -17,6 +17,7 @@ mod paste;
 mod reduce_motion;
 #[cfg(feature = "browser-test")]
 mod seen;
+mod tab;
 mod typing;
 
 use std::{borrow::Cow, rc::Rc, time::Duration};
@@ -116,11 +117,14 @@ pub(crate) fn main() {
         });
         return;
     }
+    let tab = tab::open(&window);
     let token = token(&window);
     let notifier = Notifier::Page(PageNotifier::new(&token));
     let server = ServerTarget::new(origin, token);
     reload_on_new_token(&window);
     let launch = LaunchConfig {
+        plain: true,
+        tab: Some(tab),
         dir: LaunchDir::Default(None),
         local: Targets {
             daemon: DaemonTarget::Server(server.clone()),
@@ -136,6 +140,7 @@ pub(crate) fn main() {
         let (db, settings, custom, news) = shared_state(&server).await;
         cx.update(|cx| {
             notifications::init(cx);
+            tab::listen(cx);
             open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
             files::listen(cx);
             paste::listen(cx);
@@ -195,10 +200,15 @@ async fn shared_state(
     let forward = move |sql| {
         writer.write(StateWrite::Sql { sql });
     };
-    let db = StateDb::from_image(&shared.database, forward).unwrap_or_else(|error| {
-        log::error!("rho-ui: the state database didn't load: {error}; nothing will be remembered");
-        StateDb::in_memory()
-    });
+    let db = match StateDb::from_image(&shared.database) {
+        Ok(db) => db.forwarding(forward),
+        Err(error) => {
+            log::error!(
+                "rho-ui: the state database didn't load: {error}; nothing will be remembered"
+            );
+            StateDb::in_memory()
+        }
+    };
     let settings = Settings::shared(shared.settings, shared.writer);
     // The page holds its writer while open, so this ends only if the server
     // refused it a new connection.

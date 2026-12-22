@@ -1,13 +1,16 @@
 //! Settings → Machines → Sync settings: copying rho's settings, tables, sign-ins,
-//! MCP servers, hooks file and plugins from this machine to another, and
+//! MCP servers, hooks file, prompts and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 
-use rho_ui_core::fake_daemon::{MeshMethods, KEY_AUTH, LOGIN_AUTH, SAVED_KEY};
+use rho_ui_core::fake_daemon::{
+    Answers, MeshMethods, OtherWriter, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+};
 use rho_ui_core::{agent_settings::SettingValue, ConfigTable, McpSecretKind, PluginInstallSource};
 use serde_json::json;
 
 use super::configured::{scroll_page, End};
 use super::machines::{inspect_machine, open_sync};
+use super::narrow_window::is_in_settings;
 use super::remote_machines::{socket, type_host};
 use super::*;
 
@@ -138,7 +141,8 @@ fn open_with_remote(local: FakeDaemon) -> (Harness, FakeDaemon) {
 }
 
 /// This machine, with settings, models, a provider profile, an API key,
-/// an MCP server, a hooks file and a plugin from a folder to copy.
+/// an MCP server, a hooks file, instructions, prompt templates and a plugin
+/// from a folder to copy.
 fn local_to_copy() -> FakeDaemon {
     let local = FakeDaemon::start(Script::default());
     local.set_api_key(KEY_AUTH, Some("laptop-key"));
@@ -152,15 +156,62 @@ fn local_to_copy() -> FakeDaemon {
     local.edit_config_table(ConfigTable::FavoriteModels, "acme/big", Some(json!(null)));
     let hooks = "[[hook]]\nevent = \"session_end\"\nprogram = \"notify-send\"\n";
     local.edit_hooks_file(Some(hooks));
+    let instructions = "Keep explanations concise.\nSay what changed, and why it had to.\n\
+                        Run the tests before you finish.\n";
+    local.edit_instructions_file(Some(instructions.as_bytes()));
+    local.edit_prompt_file(
+        "lint.md",
+        Some(b"Fix what the linter reports in $ARGUMENTS.\n"),
+    );
+    local.edit_prompt_file("compare.md", None);
     local.install_plugin(PluginInstallSource::Path {
         path: PathBuf::from("/home/me/kit"),
     });
     local
 }
 
+/// Syncs the hooks file alone, which box refuses, and retries it: while the
+/// retry reads box, what is saved for Revert is still the sync before, in
+/// case the app quits, not a row whose old value box may have changed.
+fn a_retry_under_way_keeps_the_last_sync(ui: &mut Harness, remote: &FakeDaemon) {
+    let saved = |ui: &Harness| -> Vec<String> {
+        let sql = "SELECT snapshot FROM sync_snapshots";
+        ui.state.query(sql, [], |row| row.get(0))
+    };
+    let last = saved(ui);
+    assert_eq!(last.len(), 1, "the sync before is saved");
+    click_revealed(ui, "sync-row-hooks-file");
+    click_revealed(ui, "sync-submit");
+    wait_written(ui);
+    reveal(ui, "sync-retry-hooks-file");
+    remote.hold(Answers::AuthLists);
+    ui.click("sync-retry-hooks-file");
+    ui.wait_until("the retry to read box", |_, _, _| {
+        remote.waiting(Answers::AuthLists) > 0
+    });
+    assert_eq!(saved(ui), last);
+    remote.release(Answers::AuthLists);
+    wait_written(ui);
+}
+
+/// Checks that the prompts of a comparison fit a window as narrow as a
+/// phone's.
+fn prompts_fit_a_phone(ui: &mut Harness) {
+    scale_window(ui, 100, (360., 740.));
+    for id in [
+        "sync-row-prompts-template:compare",
+        "sync-row-prompts-instructions",
+    ] {
+        reveal(ui, id);
+        ui.act(|window, _| assert!(is_in_settings(window, id), "{id} leaves the dialog"));
+    }
+    ui.shot("review-prompts-phone");
+    scale_window(ui, 100, (1200., 800.));
+}
+
 /// A sync writes the checked rows to the other machine: a setting that
 /// belongs to one machine starts unchecked, so its group's header shows as
-/// mixed, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
+/// mixed, as do instructions that would replace box's, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
 /// user's checks kept, and the next sync joins it even after a Re-read, and
 /// a revision moved with no value since doesn't stop it; an
 /// install that fails keeps Retry, and a setting that applies on restart
@@ -172,41 +223,33 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     open_sync(&mut ui);
+    // The shell belongs to one machine; the folder plugin has no checkbox;
+    // box has instructions of its own, and a template only it has.
     let rows = [
-        "sync-row-settings-behavior.permission_mode",
-        "sync-row-settings-tools.shell",
-        "sync-row-plugins-deploy",
-        "sync-row-plugins-review",
-        "sync-row-plugins-kit",
-        "sync-row-models-alias:fast",
-        "sync-row-models-favorite:acme/big",
-        "sync-row-providers-acme",
-        "sync-row-sign-ins-fake-api-key",
-        "sync-row-mcp-docs",
-        "sync-row-hooks-file",
+        ("sync-row-settings-behavior.permission_mode", Some(true)),
+        ("sync-row-settings-tools.shell", Some(false)),
+        ("sync-row-plugins-deploy", Some(true)),
+        ("sync-row-plugins-review", Some(true)),
+        ("sync-row-plugins-kit", None),
+        ("sync-row-models-alias:fast", Some(true)),
+        ("sync-row-models-favorite:acme/big", Some(true)),
+        ("sync-row-providers-acme", Some(true)),
+        ("sync-row-sign-ins-fake-api-key", Some(true)),
+        ("sync-row-mcp-docs", Some(true)),
+        ("sync-row-hooks-file", Some(true)),
+        ("sync-row-prompts-instructions", Some(false)),
+        ("sync-row-prompts-template:lint", Some(true)),
+        ("sync-row-prompts-template:compare", Some(false)),
     ];
-    let starts = rows.map(|id| checked(&mut ui, id));
-    // The shell belongs to one machine; the folder plugin has no checkbox.
-    let one = Some(true);
-    assert_eq!(
-        starts,
-        [
-            one,
-            Some(false),
-            one,
-            one,
-            None,
-            one,
-            one,
-            one,
-            one,
-            one,
-            one
-        ]
-    );
+    for (id, starts) in rows {
+        assert_eq!(checked(&mut ui, id), starts, "{id}");
+    }
     // A group checked in part shows it, and checking the rest checks all.
     assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(true));
     ui.shot("review-mixed");
+    reveal(&mut ui, "sync-row-prompts-template:compare");
+    ui.shot("review-prompts");
+    prompts_fit_a_phone(&mut ui);
     click_revealed(&mut ui, "sync-row-settings-tools.shell");
     assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(false));
     assert_eq!(checked(&mut ui, "sync-group-settings"), Some(true));
@@ -247,6 +290,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     reveal(&mut ui, "sync-retry-plugins-deploy");
     assert_eq!(remote.agent_setting("tools.shell"), Some(text("zsh")));
     assert!(has_plugin(&remote, "review") && !has_plugin(&remote, "deploy"));
+    assert!(remote.prompt_files().contains_key("lint.md"));
     reveal(&mut ui, "sync-restart");
     ui.shot("synced");
 
@@ -255,6 +299,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     wait_written(&mut ui);
     reveal(&mut ui, "sync-retry-plugins-deploy");
     assert!(!has_plugin(&remote, "deploy"));
+    a_retry_under_way_keeps_the_last_sync(&mut ui, &remote);
 
     // The target changes the mode again since the sync.
     remote.edit_agent_setting("behavior.permission_mode", text("supervised"));
@@ -278,6 +323,9 @@ fn a_sync_copies_to_another_machine_and_reverts() {
         Some(text("supervised")),
         "the newer change stays"
     );
+    ui.wait_until("the template it added gone", |_, _, _| {
+        !remote.prompt_files().contains_key("lint.md")
+    });
     // What the sync replaced of the secrets comes back from box's journal.
     assert_eq!(remote.api_key(KEY_AUTH).as_deref(), Some(SAVED_KEY));
     assert_eq!(remote.mcp_server("docs"), None);
@@ -285,9 +333,9 @@ fn a_sync_copies_to_another_machine_and_reverts() {
 
 /// A sync is of the computer it wrote to, not of the machine's entry: once
 /// the entry's host is another computer, Revert isn't offered there and a
-/// sync there doesn't join the one that stopped part way, which waits for
-/// its own computer. That is known by its daemon's ID at any host, or by
-/// its host with a rho that names none. A revert under review goes too, and
+/// sync there, with its Retry, doesn't join the one that stopped part way,
+/// which waits for its own computer. That is known by its daemon's ID at any
+/// host, or by its host with a rho that names none. A revert under review goes too, and
 /// a comparison from the machine is read again.
 #[test]
 fn a_sync_stays_with_its_computer_when_the_host_changes() {
@@ -359,9 +407,16 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         reveal(&mut ui, "sync-reread");
         ui.shot("moved");
         ui.act(|window, _| assert!(window.try_find("sync-revert").is_none()));
+        // All of it lands but for a template, which Retry writes.
+        let lint = |fake: &FakeDaemon| fake.prompt_files().contains_key("lint.md");
+        second.set_other_writer(OtherWriter::Editing);
         click_revealed(&mut ui, "sync-submit");
+        reveal(&mut ui, "sync-retry-prompts-template:lint");
+        assert!(acme(&second).is_some() && !lint(&second));
+        second.set_other_writer(OtherWriter::None);
+        click_revealed(&mut ui, "sync-retry-prompts-template:lint");
+        ui.wait_until("the template written", |_, _, _| lint(&second));
         wait_written(&mut ui);
-        assert!(acme(&second).is_some());
 
         move_to(&mut ui, back);
         click_revealed(&mut ui, "sync-revert");
@@ -369,7 +424,10 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         ui.wait_until("the first computer put back", |_, _, _| {
             acme(&first).is_none() && first.api_key(KEY_AUTH).as_deref() == Some(SAVED_KEY)
         });
-        assert!(acme(&second).is_some(), "the other keeps its own sync");
+        assert!(
+            acme(&second).is_some() && lint(&second),
+            "the other keeps its own sync"
+        );
 
         // From box now, whose host changes under the comparison.
         let slow = Some(json!("acme/slow"));

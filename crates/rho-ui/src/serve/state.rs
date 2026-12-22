@@ -304,7 +304,8 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
     reason = "a server says what went wrong on its terminal"
 )]
 fn database(shared: &Shared) -> Option<Vec<u8>> {
-    store::image(&mut shared.db.lock().expect("the state's lock"))
+    let mut db = shared.db.lock().expect("the state's lock");
+    store::image(&mut db, store::WITHOUT_UNSENT)
         .inspect_err(|error| {
             eprintln!("rho-ui serve: couldn't read the state database: {error}");
         })

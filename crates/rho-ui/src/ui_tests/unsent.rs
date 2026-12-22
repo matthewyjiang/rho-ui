@@ -10,7 +10,7 @@ use crate::unsent::Unsent;
 /// after a crash would read it.
 fn kept(ui: &Harness, session: &str) -> Option<String> {
     let key = SessionKey::new(MachineId::local(), session.into());
-    let message = Unsent::load(Some(ui.state.clone())).session(&key)?;
+    let message = Unsent::load(ui.state.clone()).session(&key)?;
     Some(message.text)
 }
 

@@ -50,7 +50,7 @@ impl ComposerState {
                 Attached::Whole(attachment) => self.put_back_whole(attachment),
                 #[cfg(not(target_family = "wasm"))]
                 Attached::ByPath(path) => self.attach_files(vec![path], cx),
-                // A browser keeps no message to put back.
+                // A browser names no file by its path.
                 #[cfg(target_family = "wasm")]
                 Attached::ByPath(_) => {}
             }

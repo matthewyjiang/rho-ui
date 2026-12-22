@@ -11,14 +11,17 @@
 pub mod audio;
 mod mp4;
 mod native;
+mod progress;
 mod supervisor;
 
 #[cfg(test)]
 static TEST_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+pub use progress::progress;
+pub use supervisor::{reserve, Decode, Permit};
+
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-pub use supervisor::{reserve, Decode, Permit};
 
 /// Compressed file limit in bytes, also the caller's host read limit.
 /// A 30 s high-motion synthetic clip at 12 Mbit/s took 45.2 MB.
@@ -198,6 +201,7 @@ struct Request {
 
 impl Request {
     fn decode(self, cancel: &AtomicBool) -> Result<Clip, Error> {
+        progress::enter("file", "parse");
         let movie = mp4::Movie::parse(&self.bytes, cancel)?;
         let pixels = usize::from(movie.width) * usize::from(movie.height);
         let (video_size, audio_samples) = storage(pixels, movie.video.len(), movie.audio.len())?;
@@ -219,6 +223,7 @@ impl Request {
         checkpoint(cancel)?;
         pcm.copy_within(movie.priming.., 0);
         pcm.truncate(movie.duration);
+        progress::enter("clip", "decoded and held");
         Ok(Clip {
             _permit: self.permit,
             video,

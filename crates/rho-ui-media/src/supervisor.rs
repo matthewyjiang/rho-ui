@@ -1,4 +1,4 @@
-use crate::{Clip, Error, Request};
+use crate::{progress, Clip, Error, Request};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,11 +20,13 @@ pub fn reserve() -> Result<Permit, Error> {
     if BUSY.swap(true, Ordering::Acquire) {
         return Err(Error::Busy);
     }
+    progress::begin();
     Ok(Permit(()))
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
+        progress::end();
         BUSY.store(false, Ordering::Release);
     }
 }
@@ -39,6 +41,7 @@ impl Permit {
             bytes,
             permit: self,
         };
+        progress::enter("decoder", "thread start");
         crate::check("input bytes", request.bytes.len(), crate::INPUT_LIMIT)?;
         Decode::start(move |cancel| request.decode(cancel))
     }

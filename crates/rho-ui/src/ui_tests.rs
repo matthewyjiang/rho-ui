@@ -461,6 +461,7 @@ impl Harness {
             rho,
             rho_home,
             window,
+            tab,
         } = machines;
         // Never the user's rho home, where leads would make folders.
         if let Some(daemon) = &daemon {
@@ -497,6 +498,7 @@ impl Harness {
         cx.update(|cx| settings.apply(cx));
         let launch = LaunchConfig {
             plain: matches!(dir, Some(LaunchDir::Default(_))),
+            tab,
             dir: dir.unwrap_or_else(|| LaunchDir::Given(std::env::temp_dir())),
             local: Targets {
                 daemon: target.clone(),
@@ -1264,6 +1266,8 @@ struct Machines {
     rho_home: Option<PathBuf>,
     /// The window's size; 1200x800 when `None`.
     window: Option<Size<Pixels>>,
+    /// The tab's own database, for a page: see [`LaunchConfig::tab`].
+    tab: Option<StateDb>,
 }
 
 /// A keychain in memory, empty unless a test fills it.

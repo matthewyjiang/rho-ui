@@ -2,7 +2,7 @@
 title: In a browser
 ---
 
-Rho UI also runs in a browser tab. `rho-ui serve` runs on the machine you want to reach and does there what a browser can't: open the daemon's socket and run programs. The page works as the desktop app on that machine would. It shows that machine's sessions and your remote machines', the same views, terminal included, and the same settings and state, shared with the desktop app.
+Rho UI also runs in a browser tab. `rho-ui serve` runs on the machine you want to reach and does there what a browser can't: open the daemon's socket and run programs. It shows that machine's sessions and your remote machines', the same views, terminal included, and the same settings and state, shared with the desktop app.
 
 ## Start it
 
@@ -24,7 +24,7 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
 - Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app. Those over ssh work in both.
-- Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Attached files you haven’t sent are lost when the page reloads or closes.
+- Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Closing the page loses unsent ones, so the browser asks first. A reload keeps pictures and text files, up to about 3 MB together.
 - Notifications need your permission, and https or `localhost` ([Notifications](./notifications#in-a-browser)).
 - Scrolling follows your browser and system, so Settings has no **Smooth scrolling**.
 - In a window narrower than 720 px, as on a phone, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.

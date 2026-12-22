@@ -1,5 +1,5 @@
-use crate::{mp4::Movie, Error};
-use std::ffi::c_void;
+use crate::{mp4::Movie, progress, Error};
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[repr(C)]
@@ -26,22 +26,39 @@ struct Track {
     pps: Packet,
     context: *const c_void,
     cancelled: unsafe extern "C" fn(*const c_void) -> bool,
+    entered: unsafe extern "C" fn(*const c_void, *const c_char),
+}
+
+/// What the adapter's callbacks need, borrowed until it returns.
+struct Job<'a> {
+    cancel: &'a AtomicBool,
+    stream: &'static str,
 }
 
 unsafe extern "C" fn cancelled(context: *const c_void) -> bool {
-    // SAFETY: track borrows the flag until the synchronous adapter returns.
-    unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+    // SAFETY: track borrows the job until the synchronous adapter returns.
+    let job = unsafe { &*context.cast::<Job<'_>>() };
+    job.cancel.load(Ordering::Relaxed)
 }
 
-fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8], cancel: &AtomicBool) -> Track {
+unsafe extern "C" fn entered(context: *const c_void, step: *const c_char) {
+    // SAFETY: track borrows the job until the synchronous adapter returns.
+    let job = unsafe { &*context.cast::<Job<'_>>() };
+    // SAFETY: the adapter passes only static ASCII literals.
+    let step: &'static CStr = unsafe { CStr::from_ptr(step) };
+    progress::enter(job.stream, step.to_str().unwrap_or("unknown"));
+}
+
+fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8], job: &Job<'_>) -> Track {
     Track {
         packets: packets.as_ptr(),
         count: packets.len(),
         config: Packet::new(config),
         sps: Packet::new(sps),
         pps: Packet::new(pps),
-        context: std::ptr::from_ref(cancel).cast(),
+        context: std::ptr::from_ref(job).cast(),
         cancelled,
+        entered,
     }
 }
 
@@ -57,7 +74,7 @@ struct OutputError {
     minimum_input: u32,
     local: u32,
     accepted: usize,
-    stage: *const std::ffi::c_char,
+    stage: *const c_char,
 }
 
 unsafe extern "C" {
@@ -66,7 +83,7 @@ unsafe extern "C" {
         height: u16,
         period: usize,
         track: Track,
-        output: *mut std::ffi::c_void,
+        output: *mut c_void,
         error: *mut OutputError,
     ) -> i32;
 }
@@ -81,6 +98,11 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> 
     if dest.len() != pixels * 3 / 2 * frames.len() {
         return Err(Error::Invalid);
     }
+    let job = Job {
+        cancel,
+        stream: "video",
+    };
+    progress::enter(job.stream, "adapter");
     let mut error = OutputError::default();
     // SAFETY: all packet storage lives through this synchronous call, and
     // dest has room for one packed NV12 frame per packet (native/media.h).
@@ -94,7 +116,7 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> 
                 movie.avcc.record,
                 movie.avcc.sps,
                 movie.avcc.pps,
-                cancel,
+                &job,
             ),
             dest.as_mut_ptr().cast(),
             &raw mut error,
@@ -108,6 +130,11 @@ pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16], cancel: &AtomicBool) ->
     if dest.len() != samples.len() * 1024 {
         return Err(Error::Invalid);
     }
+    let job = Job {
+        cancel,
+        stream: "audio",
+    };
+    progress::enter(job.stream, "adapter");
     let mut error = OutputError::default();
     // SAFETY: width zero selects mono audio. Each packet can write 1024
     // samples, and neither the packets nor the output are retained.
@@ -116,7 +143,7 @@ pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16], cancel: &AtomicBool) ->
             0,
             0,
             1024,
-            track(&samples, movie.audio_config, &[], &[], cancel),
+            track(&samples, movie.audio_config, &[], &[], &job),
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )
@@ -128,7 +155,7 @@ impl OutputError {
     fn finish(self, result: i32, stream: &'static str) -> Result<(), Error> {
         if result != 0 && !self.stage.is_null() {
             // SAFETY: the adapter sets this only to static ASCII literals, never input data.
-            let stage = unsafe { std::ffi::CStr::from_ptr(self.stage) };
+            let stage = unsafe { CStr::from_ptr(self.stage) };
             return Err(Error::Output {
                 stage: stage.to_str().unwrap_or("unknown"),
                 code: (self.local == 0).then_some(result),
@@ -167,6 +194,10 @@ fn status(result: i32) -> Result<(), Error> {
 #[test]
 fn independent_aac_soundtrack() {
     use std::io::Write as _;
+    // The progress record has one writer at a time.
+    let _slot = crate::TEST_SLOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cancel = AtomicBool::new(false);
     let movie = Movie::parse(include_bytes!("../tests/bars.mp4"), &cancel).unwrap();
     let mut pcm = vec![0; movie.audio.len() * 1024];
