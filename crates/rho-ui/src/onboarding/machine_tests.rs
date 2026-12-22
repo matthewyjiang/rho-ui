@@ -862,7 +862,7 @@ fn back_leads_to_the_step_before() {
 }
 
 /// A model list that failed is read again on coming to it, however the user
-/// comes, and on Try again. Back from it leads to the key, which stays
+/// comes, and on Retry. Back from it leads to the key, which stays
 /// through other changes though the provider is signed in, on either way to
 /// sign in; only another key goes on.
 #[test]

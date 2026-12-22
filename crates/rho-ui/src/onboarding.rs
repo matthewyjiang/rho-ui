@@ -10,7 +10,7 @@
 //! views ([`view`]) draw the step and send the user's events here.
 //!
 //! rho names the providers and how each signs in (`rho/provider/list`),
-//! which [`Auths`] reads as the machine connects, and again on Try again
+//! which [`Auths`] reads as the machine connects, and again on Retry
 //! when that failed.
 
 pub(crate) mod agents;
@@ -332,7 +332,7 @@ impl Onboarding {
                     })
                     .collect(),
             ),
-            ListedModels::Unsupported => Listing::Failed("This rho can't list its models.".into()),
+            ListedModels::Unsupported => Listing::Failed("Rho can't list its models.".into()),
             ListedModels::Failed(why) => Listing::Failed(why.clone().into()),
         }
     }

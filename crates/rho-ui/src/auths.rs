@@ -10,7 +10,7 @@
 //! connects, after every change made here, when Providers opens, and when a
 //! session's turn fails, as one does after a sign-out elsewhere. The
 //! providers the onboarding offers (`rho/provider/list`) are read as the
-//! machine connects, and again when the onboarding's Try again asks. An
+//! machine connects, and again when the onboarding's Retry asks. An
 //! answer from a connection since replaced lands nowhere, though a flow
 //! waiting on it still hears how it ended.
 //!

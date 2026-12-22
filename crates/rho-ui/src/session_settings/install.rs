@@ -53,6 +53,18 @@ pub(crate) enum Attempt {
     Failed(Failure),
 }
 
+impl Attempt {
+    /// What the button that installs `name` does after `attempt`, the last
+    /// one if any, in the model picker and in first-run setup alike.
+    pub(crate) fn says(attempt: Option<&Self>, name: &str) -> String {
+        match attempt {
+            None => format!("Install {name}"),
+            Some(Self::Running) => format!("Installing {name}…"),
+            Some(Self::Failed(_)) => format!("Retry installing {name}"),
+        }
+    }
+}
+
 /// Why an install failed, in the daemon's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
@@ -214,10 +226,11 @@ pub(super) fn install_item(
     let runtime = offer.runtime;
     let id = |part: &str| SharedString::from(format!("{part}-{}", runtime_id(runtime)));
     let name = previews::label(runtime, cx);
-    let (label, says) = match &offer.attempt {
-        None => ("Install", format!("Install {name}")),
-        Some(Attempt::Running) => ("Installing…", format!("Installing {name}…")),
-        Some(Attempt::Failed(_)) => ("Retry", format!("Retry installing {name}")),
+    let says = Attempt::says(offer.attempt.as_ref(), &name);
+    let label = match &offer.attempt {
+        None => "Install",
+        Some(Attempt::Running) => "Installing…",
+        Some(Attempt::Failed(_)) => "Retry",
     };
     let running = offer.attempt == Some(Attempt::Running);
     let start = Button::new(id("runtime-install"))
