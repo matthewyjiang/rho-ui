@@ -187,7 +187,8 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
 
 /// Edit and a rewind put a message back with its image and its file, in
 /// their order, naming a file that is gone, with the keyboard after its
-/// text; undoing the edit takes all of it back.
+/// text; undoing the edit takes all of it back, and leaves what was typed
+/// before it.
 #[test]
 fn an_edited_or_rewound_message_keeps_its_attachments() {
     let mut ui = Harness::start("edit-attachments", Script::default());
@@ -237,6 +238,21 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
         };
         assert_eq!(file.path().as_ref(), Some(&kept));
     };
+    ui.type_in("a draft");
+    hover(&mut ui, "user-0".into());
+    click(&mut ui, "edit-0".into());
+    came_back(&mut ui);
+    assert_eq!(ui.composer_text(), "what are these?\n\na draft");
+    click(&mut ui, "history-undo".into());
+    ui.wait_until("the draft alone", |_, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let prompt = view.read(cx).composer_prompt(cx);
+            prompt.text() == "a draft" && prompt.attachments().is_empty()
+        })
+    });
+    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.act(|window, cx| window.press("backspace", cx));
+
     hover(&mut ui, "user-0".into());
     click(&mut ui, "edit-0".into());
     came_back(&mut ui);

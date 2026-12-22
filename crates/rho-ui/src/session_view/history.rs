@@ -34,7 +34,6 @@
 //! turn ended, is previewed and asked about again.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -54,6 +53,7 @@ use rho_ui_core::{
 
 use super::rewind_dialog::{self, files, snippet, Asked};
 use super::{Loading, SessionView};
+use crate::composer::Given;
 use crate::design::{space, TOOL};
 use crate::transcript::{Marks, Move, MoveKind, TreeRead, Viewport};
 use crate::words::listed;
@@ -208,16 +208,8 @@ struct Undo {
 struct EditUndo {
     /// Where the transcript was before Edit.
     viewport: Viewport,
-    /// What Edit put into an empty composer.
-    given: Option<Given>,
-}
-
-/// The message Edit put into an empty composer: Undo takes it back while
-/// its text is unchanged.
-struct Given {
-    text: String,
-    /// The composer's IDs for its attachments.
-    attachments: RangeInclusive<u64>,
+    /// What Edit put in the composer.
+    given: Given,
 }
 
 #[derive(Clone, Copy)]
@@ -243,10 +235,10 @@ enum Resolved {
 
 /// What a select does once the daemon answers it.
 enum Then {
-    /// Put `prompt` in the composer, and say the conversation continues
+    /// Put `back` in the composer, and say the conversation continues
     /// from before it, offering to undo back to `undo`.
     Edit {
-        prompt: Prompt,
+        back: Back,
         undo: TreeNodeId,
         viewport: Viewport,
     },
@@ -259,52 +251,67 @@ enum Then {
     /// Nothing more: another version shows, which its switcher goes back
     /// from.
     Version,
-    /// Take `given` back out of the composer while its text is unchanged.
+    /// Take what an edit gave back out of the composer, while its text is
+    /// unchanged.
     Undo { given: Option<Given> },
 }
 
-/// Takes out of `prompt`, a message going back in the composer, the files
-/// attached by path that the session's machine no longer has. Returns
-/// their names in a sentence for the notice. When the machine can't say,
-/// all stay.
-async fn drop_gone(daemon: &Daemon, prompt: &mut Prompt) -> Option<String> {
-    let by_path = |attachment: &Attachment| match attachment {
+/// A message on its way back to the composer.
+struct Back {
+    prompt: Prompt,
+    /// The names of the files it comes back without.
+    gone: Vec<SharedString>,
+}
+
+impl Back {
+    /// `prompt` without the files attached by path that the session's
+    /// machine no longer has. When the machine can't say, all stay.
+    async fn without_gone(daemon: &Daemon, prompt: Prompt) -> Self {
+        let paths: Vec<String> = prompt.attachments().iter().filter_map(sent_path).collect();
+        let there = match daemon.host() {
+            Some(host) if !paths.is_empty() => host.is_file(&paths).await.unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut there = there.into_iter();
+        let mut gone = Vec::new();
+        let (text, mut attachments) = prompt.into_parts();
+        attachments.retain(|attachment| {
+            if sent_path(attachment).is_none() || there.next().unwrap_or(true) {
+                return true;
+            }
+            if let Attachment::File(file) = attachment {
+                gone.push(file.name().to_owned().into());
+            }
+            false
+        });
+        Self {
+            prompt: Prompt::new(text, attachments),
+            gone,
+        }
+    }
+
+    /// Says the conversation continues from before the message, and which
+    /// files it comes back without.
+    fn notice(&self) -> String {
+        let continuing = format!("Continuing from before “{}”.", snippet(self.prompt.text()));
+        let (are, they) = match self.gone.len() {
+            0 => return continuing,
+            1 => ("is", "it isn’t"),
+            _ => ("are", "they aren’t"),
+        };
+        let gone = listed(&self.gone);
+        format!("{continuing} {gone} {are} gone, so {they} attached.")
+    }
+}
+
+/// The path the agent reads `attachment` at, for a file sent by its path.
+fn sent_path(attachment: &Attachment) -> Option<String> {
+    match attachment {
         Attachment::File(file) if file.text().is_none() => {
             Some(file.path()?.to_string_lossy().into_owned())
         }
         _ => None,
-    };
-    let paths: Vec<String> = prompt.attachments().iter().filter_map(by_path).collect();
-    if paths.is_empty() {
-        return None;
     }
-    let is_file = daemon.host()?.is_file(&paths).await.ok()?;
-    let gone: HashSet<&String> = paths
-        .iter()
-        .zip(is_file)
-        .filter_map(|(path, is_file)| (!is_file).then_some(path))
-        .collect();
-    let (text, attachments) = std::mem::take(prompt).into_parts();
-    let (lost, kept): (Vec<_>, Vec<_>) = attachments
-        .into_iter()
-        .partition(|attachment| by_path(attachment).is_some_and(|path| gone.contains(&path)));
-    *prompt = Prompt::new(text, kept);
-    let names: Vec<SharedString> = lost
-        .iter()
-        .filter_map(|attachment| match attachment {
-            Attachment::File(file) => Some(file.name().to_owned().into()),
-            Attachment::Image(_) => None,
-        })
-        .collect();
-    let (are, they) = match names.len() {
-        0 => return None,
-        1 => ("is", "it isn’t"),
-        _ => ("are", "they aren’t"),
-    };
-    Some(format!(
-        "{} {are} gone, so {they} attached.",
-        listed(&names)
-    ))
 }
 
 /// What each prompt's message on the conversation's current path can do
@@ -539,7 +546,10 @@ impl SessionView {
                 (
                     row.parent()?.id().clone(),
                     Then::Edit {
-                        prompt: whole(),
+                        back: Back {
+                            prompt: whole(),
+                            gone: Vec::new(),
+                        },
                         undo,
                         viewport,
                     },
@@ -659,13 +669,12 @@ impl SessionView {
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
         cx.spawn_in(window, async move |this, cx| {
             let selected = daemon.select_node(&id, &node).await;
-            let gone = match &mut then {
-                Then::Edit { prompt, .. } if selected.is_ok() => drop_gone(&daemon, prompt).await,
-                _ => None,
-            };
+            if let (Ok(()), Then::Edit { back, .. }) = (&selected, &mut then) {
+                *back = Back::without_gone(&daemon, std::mem::take(&mut back.prompt)).await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match selected {
-                    Ok(()) => this.selected(then, gone, window, cx),
+                    Ok(()) => this.selected(then, window, cx),
                     Err(error) => {
                         this.history.land = None;
                         this.error = Some(format!("Couldn't continue from there: {error}"));
@@ -678,32 +687,17 @@ impl SessionView {
     }
 
     /// The conversation continues from the selected row: does what `then`
-    /// says. `gone` names the files an edited message comes back without.
-    fn selected(
-        &mut self,
-        then: Then,
-        gone: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    /// says.
+    fn selected(&mut self, then: Then, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (text, undo) = match then {
             Then::Edit {
-                prompt,
+                back,
                 undo,
                 viewport,
             } => {
-                // Over an empty composer only, so Undo can tell it apart.
-                let empty = self.composer.read(cx).is_empty(cx);
-                let prompt_text = prompt.text().to_owned();
-                let attachments = (self.composer)
-                    .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
-                let mut text = format!("Continuing from before “{}”.", snippet(&prompt_text));
-                if let Some(gone) = gone {
-                    text = format!("{text} {gone}");
-                }
-                let given = empty.then_some(Given {
-                    text: prompt_text,
-                    attachments,
+                let text = back.notice();
+                let given = (self.composer).update(cx, |composer, cx| {
+                    composer.give_back(back.prompt, window, cx)
                 });
                 (
                     text,
@@ -728,10 +722,9 @@ impl SessionView {
                 },
             ),
             Then::Undo { given } => {
-                if let Some(given) = given.filter(|given| self.composer_text(cx) == given.text) {
-                    self.composer.update(cx, |composer, cx| {
-                        composer.withdraw(&given.attachments, window, cx);
-                    });
+                if let Some(given) = given {
+                    (self.composer)
+                        .update(cx, |composer, cx| composer.withdraw(&given, window, cx));
                 }
                 return;
             }
@@ -750,8 +743,8 @@ impl SessionView {
         self.history
             .notice
             .as_ref()
-            .and_then(|notice| notice.undo.as_ref()?.edit.as_ref()?.given.as_ref())
-            .is_some_and(|given| self.composer_text(cx) == given.text)
+            .and_then(|notice| notice.undo.as_ref()?.edit.as_ref())
+            .is_some_and(|edit| self.composer.read(cx).is_untouched(&edit.given, cx))
     }
 
     /// Undoes the last move, from its notice's Undo or from Escape.
@@ -767,7 +760,7 @@ impl SessionView {
         else {
             return;
         };
-        let (given, land) = edit.map_or((None, None), |edit| (edit.given, Some(edit.viewport)));
+        let (given, land) = edit.map(|edit| (edit.given, edit.viewport)).unzip();
         self.select(to, Then::Undo { given }, land, window, cx);
     }
 
@@ -816,7 +809,7 @@ impl SessionView {
     pub(super) fn rewind(
         &mut self,
         preview: RewindPreview,
-        mut asked: Asked,
+        asked: Asked,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -828,17 +821,19 @@ impl SessionView {
         self.begin_move(cx);
         let daemon = self.daemon.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let answer = daemon.rewind_workspace(&preview).await;
-            // Once the files are back as they were.
-            let gone = match &answer {
-                Ok(_) => drop_gone(&daemon, &mut asked.prompt).await,
-                Err(_) => None,
+            let answer = match daemon.rewind_workspace(&preview).await {
+                // Looked for once the files are back as they were.
+                Ok(answer) => {
+                    let back = Back::without_gone(&daemon, asked.prompt.clone()).await;
+                    Ok((answer, back))
+                }
+                Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
-                    Ok(answer) => {
+                    Ok((answer, back)) => {
                         this.end_move(window, cx);
-                        this.rewound(&answer, asked, gone, window, cx);
+                        this.rewound(&answer, &asked.before, back, window, cx);
                     }
                     // Nothing changed but the conversation, elsewhere: ask
                     // again, as it now stands.
@@ -861,14 +856,13 @@ impl SessionView {
         .detach();
     }
 
-    /// Says what the daemon answers a rewind did, and puts the prompt back
-    /// in the composer when the conversation went back to before it. `gone`
-    /// names the files it comes back without.
+    /// Says what the daemon answers a rewind did, and puts `back` in the
+    /// composer when the conversation went back to `before` it.
     fn rewound(
         &mut self,
         answer: &SessionRewindResponse,
-        asked: Asked,
-        gone: Option<String>,
+        before: &TreeNodeId,
+        back: Back,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -879,15 +873,9 @@ impl SessionView {
             .count();
         let put_back = format!("Put back {}.", files(written));
         let (tone, text) = match &answer.conversation {
-            RewoundConversation::Moved { to } if *to == asked.before => {
-                let mut text = format!(
-                    "{put_back} Continuing from before “{}”.",
-                    snippet(asked.prompt.text())
-                );
-                if let Some(gone) = gone {
-                    text = format!("{text} {gone}");
-                }
-                self.give_back(asked.prompt, window, cx);
+            RewoundConversation::Moved { to } if to == before => {
+                let text = format!("{put_back} {}", back.notice());
+                self.give_back(back.prompt, window, cx);
                 (Tone::Rewound, text)
             }
             // Part way along the prompt's row: its turn took no checkpoint,

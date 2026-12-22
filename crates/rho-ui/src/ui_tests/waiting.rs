@@ -2,8 +2,6 @@
 //! its text: while reconnecting, behind a settings change, once the
 //! connection is lost, and in a session that failed to open.
 
-use rho_ui_core::fake_daemon::Pose;
-
 use super::*;
 
 /// A message sent while the machine reconnects shows as waiting. It can be
@@ -136,13 +134,35 @@ fn a_message_that_may_have_run_says_so_when_taken_back() {
     });
 }
 
+/// Stopped before the connection went, such a message comes back by
+/// itself, with the warning, rather than wait to go again.
+#[cfg(unix)]
+#[test]
+fn a_stopped_message_does_not_wait_for_the_connection() {
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-stopped", Script::default());
+    remote.hold(Answers::Prompts);
+    ui.send("deploy it");
+    ui.wait_until("the prompt with the daemon", |_, _, _| {
+        remote.waiting(Answers::Prompts) == 1
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the warning", |window, _, _| {
+        is_visible(window, "composer-refusal")
+    });
+    assert_eq!(ui.composer_text(), "deploy it");
+    assert!(ui.label("waiting").is_none(), "nothing waits to go");
+}
+
 /// Sent again once reconnected, such a message may be refused as busy, as
 /// when the daemon restarted and runs another turn: it comes back with
 /// the warning rather than wait to go a second time.
 #[cfg(unix)]
 #[test]
 fn a_message_that_may_have_run_is_not_queued_when_refused_as_busy() {
-    use rho_ui_core::REDIAL_WAIT;
+    use rho_ui_core::{fake_daemon::Pose, REDIAL_WAIT};
 
     let (_dir, remote, sshd, mut ui) =
         super::reconnect::open_old_on_box("waiting-unanswered-busy", Script::default());

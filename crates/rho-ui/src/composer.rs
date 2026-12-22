@@ -112,13 +112,20 @@ pub(crate) struct ComposerState {
     attach_refused: Option<SharedString>,
 }
 
-/// Only the contribution added on connection loss, not later selections
-/// of the same files or text the user had already started typing.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) struct Returned {
+/// What [`ComposerState::give_back`] put in the composer: not files picked
+/// again later, nor text that was there already.
+pub(crate) struct Given {
+    /// The attachments' IDs.
     ids: RangeInclusive<u64>,
+    /// The text box, before and after.
     before: SharedString,
     after: SharedString,
+}
+
+/// A message given back on connection loss, which may have gone.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct Returned {
+    given: Given,
     edited: Rc<std::cell::Cell<bool>>,
     _changes: Subscription,
 }
@@ -460,22 +467,18 @@ impl ComposerState {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Returned {
-        let before = self.input.read(cx).value();
-        let ids = self.give_back(original, window, cx);
+        let given = self.give_back(original, window, cx);
         self.uncertain(cx);
-        let after = self.input.read(cx).value();
         let edited = Rc::new(std::cell::Cell::new(false));
         let changed = Rc::clone(&edited);
-        let restored = after.clone();
+        let restored = given.after.clone();
         let subscription = cx.observe(&self.input, move |_, input, cx| {
             if input.read(cx).value() != restored {
                 changed.set(true);
             }
         });
         Returned {
-            ids,
-            before,
-            after,
+            given,
             edited,
             _changes: subscription,
         }
@@ -488,15 +491,11 @@ impl ComposerState {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.attachments
-            .retain(|item| !returned.ids.contains(&item.id));
-        let current = self.input.read(cx).value();
-        if !returned.edited.get() && current == returned.after {
-            let text = returned.before.clone();
-            self.input
-                .update(cx, |input, cx| input.set_value(text, window, cx));
+        if !returned.edited.get() && self.is_untouched(&returned.given, cx) {
+            self.withdraw(&returned.given, window, cx);
             self.delivery = None;
         } else {
+            (self.attachments).retain(|item| !returned.given.ids.contains(&item.id));
             self.delivery =
                 Some("Delivery confirmed. Check the draft before sending again.".into());
         }
@@ -736,14 +735,15 @@ impl ComposerState {
     /// Puts `prompt` back, as a send that failed does: its text, quotes
     /// and all, a blank line above any typed since, its attachments before
     /// any added since. The cursor keeps its place in what was typed, or
-    /// with nothing typed, follows the text. Returns the IDs its
-    /// attachments got, for [`Self::withdraw`].
+    /// with nothing typed, follows the text. [`Self::withdraw`] takes
+    /// what it returns back out.
     pub(crate) fn give_back(
         &mut self,
         prompt: Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> RangeInclusive<u64> {
+    ) -> Given {
+        let before = self.input.read(cx).value();
         let (mut text, attachments) = prompt.into_parts();
         if !text.is_empty() {
             self.input.update(cx, |input, cx| {
@@ -775,20 +775,37 @@ impl ComposerState {
             .collect();
         self.attachments.splice(0..0, returned);
         cx.notify();
-        first..=self.next_id
+        Given {
+            ids: first..=self.next_id,
+            before,
+            after: self.input.read(cx).value(),
+        }
     }
 
-    /// Takes out what [`Self::give_back`] put in an empty composer: its
-    /// text, and its attachments, `ids`. What was attached since stays.
+    /// Whether the text box still reads as `given` left it.
+    pub(crate) fn is_untouched(&self, given: &Given, cx: &App) -> bool {
+        self.input.read(cx).value() == given.after
+    }
+
+    /// Takes `given` back out while the text box [is as it left
+    /// it](Self::is_untouched): its attachments, and its text from above
+    /// what was typed. What was attached since stays.
     pub(crate) fn withdraw(
         &mut self,
-        ids: &RangeInclusive<u64>,
+        given: &Given,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.attachments.retain(|item| !ids.contains(&item.id));
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        if !self.is_untouched(given, cx) {
+            return;
+        }
+        (self.attachments).retain(|item| !given.ids.contains(&item.id));
+        self.input.update(cx, |input, cx| {
+            let end = given.before.len();
+            // Moves the cursor to the start.
+            input.set_value(given.before.clone(), window, cx);
+            input.set_selected_range(end..end, cx);
+        });
         cx.notify();
     }
 

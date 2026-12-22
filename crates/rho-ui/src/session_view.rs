@@ -144,7 +144,7 @@ use crate::{
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, RetryHandler, Transcript,
+        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure},
@@ -2289,8 +2289,11 @@ impl SessionView {
                             since,
                             unanswered: unanswered || matches!(error, DaemonError::Closed),
                         };
-                        // Unless nothing will follow the session by itself.
-                        if matches!(this.link, Link::Lost | Link::Refused(_)) {
+                        // Unless the user stopped it since, or nothing will
+                        // follow the session by itself.
+                        if sent.stops != this.stops
+                            || matches!(this.link, Link::Lost | Link::Refused(_))
+                        {
                             this.give_back_unsent(message, window, cx);
                         } else {
                             this.outgoing = Some(Outgoing::Waiting(message));
@@ -3575,6 +3578,19 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
             })
         };
+        let reply_text: ReplyText = {
+            let view = view.clone();
+            Rc::new(move |ix, cx| {
+                let text = view.upgrade().and_then(|view| {
+                    let this = view.read(cx);
+                    match this.loading.drawn(&this.session)?.get(ix)? {
+                        Entry::Agent(reply) => Some(reply.text().to_owned().into()),
+                        _ => None,
+                    }
+                });
+                text.unwrap_or_default()
+            })
+        };
         let moves: MoveHandler = {
             let view = view.clone();
             Rc::new(move |action, window, cx| {
@@ -3607,6 +3623,7 @@ impl SessionView {
         Handlers {
             act,
             open,
+            reply_text,
             moves,
             retry_older,
             retry_outputs,
@@ -3892,15 +3909,13 @@ impl SessionView {
     }
 }
 
+#[cfg(test)]
 impl SessionView {
-    /// What the composer holds.
+    /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()
     }
-}
 
-#[cfg(test)]
-impl SessionView {
     /// The composer's focus, for UI tests.
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)

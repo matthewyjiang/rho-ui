@@ -54,6 +54,7 @@ use gpui_kit::component::{
     attachment::Attachment,
     bubble::{Bubble, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
@@ -231,30 +232,37 @@ fn xsmall_text(cx: &App) -> Pixels {
 /// Kit's own `Clipboard` does.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// A button that copies with `copy`, then shows a check for [`COPIED_FOR`].
-/// `id` names it in what holds it, and `label` says what it copies.
-fn copy_button(
-    id: &'static str,
-    label: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-    copy: impl Fn(&mut Window, &mut App) + 'static,
-) -> Button {
-    let copied = window.use_keyed_state((ElementId::from(id), "copied"), cx, |_, _| false);
+/// A code block's corner in a message or card: its language, and a button
+/// that copies its code. Kit drops its own language name once a block has
+/// actions, so this sets it, as Kit does.
+fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let copied = window.use_keyed_state("copy-code-copied", cx, |_, _| false);
     let shows_check = *copied.read(cx);
-    Button::new(id)
+    let code = block.code();
+    // Not Kit's `Clipboard`: that is a ghost button, whose hover is the
+    // theme's accent, the color Kit fills a code block with, so hovering it
+    // showed nothing. This is its button and behavior, with a hover the
+    // block shows.
+    let hover = cx.theme().secondary_active;
+    let copy = Button::new("copy-code")
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(cx.theme().secondary_foreground)
+                .hover(hover)
+                .active(hover),
+        )
         .xsmall()
         .icon(if shows_check {
             Lucide::Check
         } else {
             Lucide::Copy
         })
-        .tooltip(label)
-        .accessibility_label(label)
+        .tooltip("Copy code")
+        .accessibility_label("Copy code")
         .when(!shows_check, |button| {
-            button.on_click(move |_, window, cx| {
+            button.on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                copy(window, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                 copied.update(cx, |copied, cx| {
                     *copied = true;
                     cx.notify();
@@ -269,27 +277,7 @@ fn copy_button(
                 })
                 .detach();
             })
-        })
-}
-
-/// A code block's corner in a message or card: its language, and a button
-/// that copies its code. Kit drops its own language name once a block has
-/// actions, so this sets it, as Kit does.
-fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let code = block.code();
-    // Not Kit's `Clipboard`: that is a ghost button, whose hover is the
-    // theme's accent, the color Kit fills a code block with, so hovering it
-    // showed nothing. This is its button and behavior, with a hover the
-    // block shows.
-    let hover = cx.theme().secondary_active;
-    let variant = ButtonCustomVariant::new(cx)
-        .foreground(cx.theme().secondary_foreground)
-        .hover(hover)
-        .active(hover);
-    let copy = copy_button("copy-code", "Copy code", window, cx, move |_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-    })
-    .custom(variant);
+        });
     h_flex()
         .gap_1()
         .children(block.lang().filter(|lang| !lang.is_empty()).map(|lang| {
@@ -307,12 +295,12 @@ fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl In
 #[derive(IntoElement)]
 struct CopyReply {
     ix: usize,
-    act: ActionHandler,
+    text: ReplyText,
 }
 
 impl RenderOnce for CopyReply {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { ix, act } = self;
+        let Self { ix, text } = self;
         let id = SharedString::from(format!("reply-{ix}-copy"));
         // Around the button, to tell when it has the keyboard.
         let focus = window
@@ -322,9 +310,10 @@ impl RenderOnce for CopyReply {
             .read(cx)
             .clone();
         let focused = focus.contains_focused(window, cx);
-        let copy = copy_button("copy-reply", "Copy reply", window, cx, move |window, cx| {
-            act(Action::Copy { entry: ix }, window, cx);
-        });
+        let copy = Clipboard::new("copy-reply")
+            .tooltip("Copy reply")
+            .accessibility_label("Copy reply")
+            .value_fn(move |_, cx| text(ix, cx));
         div()
             .id(id)
             .test_support()
@@ -334,7 +323,7 @@ impl RenderOnce for CopyReply {
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .opacity(if focused { 1. } else { 0. })
             .group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
-            .child(copy.ghost())
+            .child(copy)
     }
 }
 
@@ -350,12 +339,13 @@ pub(crate) enum Action {
     Card { entry: usize },
     /// Unfold the folded cards of the run that card `entry` opens.
     Unfold { entry: usize },
-    /// Copy reply `entry`'s Markdown.
-    Copy { entry: usize },
 }
 
 /// Carries out an [`Action`]; the session view owns the transcript.
 pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+/// The Markdown of the reply at an entry, for its Copy.
+pub(crate) type ReplyText = Rc<dyn Fn(usize, &App) -> SharedString>;
 
 /// What a click in the transcript calls: `act` for what changes the
 /// transcript, `open` for what a card on the rail is about, which the
@@ -364,6 +354,7 @@ pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 pub(crate) struct Handlers {
     pub(crate) act: ActionHandler,
     pub(crate) open: rail::OpenHandler,
+    pub(crate) reply_text: ReplyText,
     pub(crate) moves: MoveHandler,
     /// The older-history row's Retry.
     pub(crate) retry_older: RetryHandler,
@@ -1443,13 +1434,6 @@ impl Transcript {
                 self.unfold_run(entry);
                 self.run_of(row, entries)
             }
-            Action::Copy { entry } => {
-                if let Some(Entry::Agent(reply)) = entries.get(entry) {
-                    let text = reply.text().to_owned();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-                return;
-            }
         };
         self.remeasure(rows, cx);
     }
@@ -1701,7 +1685,8 @@ impl Transcript {
                         phase,
                     };
                     let offer = self.offer(*entry, entries, &handlers.moves);
-                    let row = render_message(message, *entry, &shown, offer.as_ref(), act, cx);
+                    let text = &handlers.reply_text;
+                    let row = render_message(message, *entry, &shown, offer.as_ref(), text, cx);
                     self.with_entrance(message, row, cx)
                 }
             },
@@ -2129,7 +2114,7 @@ fn reply_part(
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     shown: &Shown<'_>,
     offer: Option<&Offer<'_>>,
-    act: &ActionHandler,
+    reply_text: &ReplyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2157,7 +2142,7 @@ fn reply_part(
         .map(|at| hover_time("reply", ix, at, cx));
     let copy = (part == 0).then(|| CopyReply {
         ix,
-        act: Rc::clone(act),
+        text: Rc::clone(reply_text),
     });
     // On the first part, under where the time shows.
     let continues = offer
@@ -2259,14 +2244,14 @@ fn wake_line(ix: usize, returned: usize, titles: &[SharedString], cx: &App) -> A
 
 /// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
-/// session's tree; `act` copies a reply. Tool calls and thoughts are drawn
+/// session's tree; `reply_text` is what a reply's Copy takes. Tool calls and thoughts are drawn
 /// by [`crate::work`].
 fn render_message(
     entry: &Entry,
     ix: usize,
     shown: &Shown<'_>,
     offer: Option<&Offer<'_>>,
-    act: &ActionHandler,
+    reply_text: &ReplyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2351,7 +2336,7 @@ fn render_message(
                 .content(content)
                 .into_any_element()
         }
-        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, act, cx),
+        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, reply_text, cx),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
         // The timeline puts thoughts and tools in work rows, never message
         // rows, and the transcript draws notices, handoffs, surfaces,
