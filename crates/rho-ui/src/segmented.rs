@@ -11,7 +11,7 @@
 //! segmented `ToggleGroup` joins its toggles: gpui-component 0.12.0's
 //! `button/toggle.rs`, its size table (`Toggle::render`, lines 185-190),
 //! its outline (196-219) and its joins
-//! (`ToggleGroup::render`, 356-397). Selection and hover match the sidebar.
+//! (`ToggleGroup::render`, 356-397). Selected and hovered fills match the sidebar.
 //! Kit's styled `Radio` is a dot and a
 //! label, and its `ToggleGroup` takes no keyboard (its test
 //! `legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback`).
