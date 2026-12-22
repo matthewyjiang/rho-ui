@@ -912,6 +912,39 @@ mod tests {
         }
     }
 
+    /// The collapsed sidebar counts as Done what the open one says Done of:
+    /// a main session, a lead and an agent of a session, but not a lead's
+    /// worker, whose results the lead reads, nor a settled session.
+    #[test]
+    fn only_what_the_list_says_done_of_counts_as_done() {
+        let main = |text: &str| saved(text, Some(text), 2);
+        for (case, done, count) in [
+            ("a main session", &["plain"][..], 1),
+            ("a lead", &["lead"], 1),
+            ("a session's agent", &["agent"], 1),
+            ("a lead's workers", &["orch", "w1"], 0),
+            ("a settled session", &["settled"], 0),
+        ] {
+            let sessions = vec![
+                lead(),
+                under("orch", "lead", Some(ORCHESTRATOR)),
+                under("w1", "orch", None),
+                main("plain"),
+                under("agent", "plain", None),
+                main("settled"),
+            ];
+            let mut list = list_of(sessions, &[], &["settled"]);
+            let turn = crate::LastTurn {
+                seen: crate::SessionSeen::new(Some(5), None),
+                failed: false,
+            };
+            let turns = done.iter().map(|text| (id(text), turn)).collect();
+            list.set_last_turns(&here(), turns);
+            rebuild(&mut list, 10);
+            assert_eq!(list.busy().done, count, "{case}");
+        }
+    }
+
     /// Progress skips unlinked workers. Concurrent work doesn't hide failing checks.
     #[test]
     fn a_lead_summarizes_active_streams_even_when_search_hides_them() {

@@ -538,6 +538,11 @@ impl DraftView {
             .update(cx, |picker, cx| picker.open_window(&composer, window, cx));
     }
 
+    /// Its project picker.
+    pub(crate) fn picker(&self) -> &Entity<ProjectPicker> {
+        &self.picker
+    }
+
     /// Moves a session's draft to the project at `root`, as the sidebar's
     /// filter to one project asks of a new session.
     pub(crate) fn move_to_project(

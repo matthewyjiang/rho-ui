@@ -430,7 +430,7 @@ impl ProjectList {
         let theme = cx.theme();
         let warning = theme.warning;
         let clone = workspace.origin().and_then(Source::new).map(|source| {
-            let cloning = self.clones(&source.url);
+            let cloning = self.clones(&source.url, cx);
             let picker = self.picker.clone();
             let button = Button::new("project-missing-clone")
                 .secondary()

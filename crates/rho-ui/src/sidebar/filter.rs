@@ -7,16 +7,16 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    badge::Badge,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    h_flex,
     input::InputState,
     popover::Popover,
     ActiveTheme as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, App, ClickEvent, Context, Focusable as _, IntoElement,
-    ParentElement as _, ScrollStrategy, SharedString, Styled as _, WeakEntity, Window,
+    div, relative, rems, Anchor, AnyElement, App, ClickEvent, Context, Focusable as _, Hsla,
+    IntoElement, ParentElement as _, ScrollStrategy, SharedString, Styled as _, WeakEntity, Window,
 };
 
 use rho_ui_core::platform;
@@ -336,7 +336,31 @@ pub(super) fn button(
             };
             menu::render(&offer, &filter, search.as_ref(), &view, window, cx).into_any_element()
         });
-    Badge::new().count(parts).color(accent).child(popover)
+    div()
+        .relative()
+        .child(popover)
+        .children((parts > 0).then(|| count(parts, accent, cx)))
+}
+
+/// How many parts the filter holds, on `accent` over the button's corner.
+/// Kit's Badge draws its count in white, which is faint on many themes'
+/// accent. This one takes the sidebar's own color, on which the accent, as
+/// the icon beside it, is readable in every theme.
+fn count(parts: usize, accent: Hsla, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .absolute()
+        .top(rems(-0.1875))
+        .right(rems(-0.1875))
+        .justify_center()
+        .min_w(rems(0.875))
+        .p(rems(0.125))
+        .rounded_full()
+        .bg(accent)
+        .text_color(theme.background.blend(theme.sidebar))
+        .text_size(rems(0.625))
+        .line_height(relative(1.))
+        .child(parts.to_string())
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 //! The collapsed sidebar: a rail of buttons in the open sidebar's places.
 //! The toggle and Settings stay where they were, New session sits under the
-//! toggle, and a machine that isn't connected, or a session that waits,
-//! failed or works, still shows as an icon. Which [`Layout`] the sidebar
-//! has, and how wide it is open, is remembered across runs.
+//! toggle, and a machine that isn't connected, a clone that runs, or a
+//! session that waits, failed, is Done or works, still shows as an icon.
+//! Which [`Layout`] the sidebar has, and how wide it is open, is remembered
+//! across runs.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -15,13 +16,15 @@ use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
 };
 
-use super::{elsewhere, new_session_button, settings_button, SidebarEvent, SidebarView};
+use super::{
+    elsewhere, new_session_button, settings_button, status_icon, SidebarEvent, SidebarView,
+};
 use crate::{
     design::{CHROME, PANE_INSET},
     machines::{unreachable_note, Connection, MachineStatus, Presence},
     motion::{Heading, Openness, Pace, Toward},
     rho_install::{Change, Offer},
-    session_list::Busy,
+    session_list::{Busy, Status},
     store::{Key, StateDb},
     window_chrome,
     window_fit::{Choice, Push, Room, Side, Squeeze},
@@ -208,9 +211,10 @@ impl SidebarView {
     /// sidebar's inset, so the toggle and Settings don't move when it
     /// collapses, and a second click on the toggle undoes the first. Under
     /// New session, an icon stands for the machines that aren't connected,
-    /// one for the sessions that wait for a person, one for those whose
-    /// turn failed and one for those working, so collapsing hides neither a
-    /// lost connection nor anybody's turn.
+    /// one for the clones that run, one for the sessions that wait for a
+    /// person, one for those whose turn failed, one for those Done and one
+    /// for those working, so collapsing hides neither a lost connection nor
+    /// anybody's turn.
     /// On macOS the traffic lights take the top row, and the toggle goes
     /// first under them.
     pub(super) fn render_rail(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -243,6 +247,7 @@ impl SidebarView {
                             .gap_1()
                             .pt_2()
                             .children(self.machines_button(cx))
+                            .children(self.clones_button(cx))
                             .children(busy_buttons(self.list.busy(), cx)),
                     ),
             )
@@ -330,6 +335,28 @@ impl SidebarView {
     }
 }
 
+impl SidebarView {
+    /// The rail's stand-in for the footer's lines of clones that run
+    /// ([`Self::render_clones`]): it names the one, or says how many, and
+    /// opens the sidebar.
+    fn clones_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
+        let label = match self.projects.read(cx).clones() {
+            [] => return None,
+            [clone] => self.clone_line(clone, cx),
+            several => format!("Cloning {} projects…", several.len()).into(),
+        };
+        let muted = cx.theme().muted_foreground;
+        let button = Button::new("rail-clones")
+            .ghost()
+            .with_size(CHROME)
+            .icon(Icon::new(Lucide::Download).text_color(muted))
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)));
+        Some(button)
+    }
+}
+
 /// Collapses the sidebar from `layout`, or opens it. Kit's
 /// `SidebarToggleButton` takes no tooltip, so this is a Button with its icons.
 pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Button {
@@ -347,37 +374,40 @@ pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Bu
 }
 
 /// The rail's stand-ins for the rows: an icon for the sessions that wait,
-/// one for those whose turn failed, and one for those working, in their
-/// rows' colors. Each says how many in
-/// its tooltip and opens the sidebar, which shows which.
+/// one for those whose turn failed, one for those Done and one for those
+/// working, in their rows' colors. Each says how many in its tooltip and
+/// opens the sidebar, which shows which.
 fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
     let theme = cx.theme();
     [
         (
             "rail-waiting",
             busy.waiting,
-            Lucide::CircleAlert,
-            theme.warning,
+            (Icon::new(Lucide::CircleAlert), theme.warning),
             ["needs you", "need you"],
         ),
         (
             "rail-failed",
             busy.failed,
-            Lucide::CircleX,
-            theme.danger,
+            status_icon(Status::Failed, theme),
             ["failed", "failed"],
+        ),
+        (
+            "rail-done",
+            busy.done,
+            status_icon(Status::Done, theme),
+            ["done", "done"],
         ),
         (
             "rail-working",
             busy.working,
-            Lucide::CircleDashed,
-            theme.muted_foreground,
+            (Icon::new(Lucide::CircleDashed), theme.muted_foreground),
             ["working", "working"],
         ),
     ]
     .into_iter()
     .filter(|&(_, count, ..)| count > 0)
-    .map(|(id, count, icon, color, [one, many])| {
+    .map(|(id, count, (icon, color), [one, many])| {
         let label = if count == 1 {
             format!("1 session {one}")
         } else {
@@ -386,7 +416,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
         Button::new(id)
             .ghost()
             .with_size(CHROME)
-            .icon(Icon::new(icon).text_color(color))
+            .icon(icon.text_color(color))
             .accessibility_label(label.clone())
             .tooltip(label)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)))
