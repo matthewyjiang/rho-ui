@@ -29,8 +29,9 @@ use crate::{
     rho_settings::{Loaded, RhoSettings},
     settings_view::{
         configured::form::{lined, Tried},
+        controls::Open,
         file_dialog::{Beside, FileDialog, FileText, TextBox, Unsent},
-        prompts::dialogs::{form, Open},
+        prompts::dialogs::form,
     },
 };
 

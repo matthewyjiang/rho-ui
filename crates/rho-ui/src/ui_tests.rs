@@ -177,6 +177,7 @@ mod setup_install;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;
+mod skills;
 mod source_control;
 mod source_control_edit;
 mod stale_lists;

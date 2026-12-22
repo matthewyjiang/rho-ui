@@ -11,9 +11,9 @@
 //! page per category its daemon describes, saved in that machine's
 //! `config.toml`: see [`rho`], the MCP servers and hooks its
 //! configuration sets up, in [`configured`], its agent plugins, which
-//! [`plugins`] manages, the user's global instructions and prompt
-//! templates, in [`prompts`], and the agents its sessions load, in
-//! [`agents`].
+//! [`plugins`] manages, the skills its sessions find, in [`skills`], the
+//! user's global instructions and prompt templates, in [`prompts`], and the
+//! agents its sessions load, in [`agents`].
 //! Last, [`about`]
 //! shows the versions of rho-ui and of Rho on each machine.
 
@@ -21,6 +21,7 @@ mod about;
 mod agents;
 mod appearance;
 mod configured;
+mod controls;
 mod custom_themes;
 mod detailed;
 mod file_dialog;
@@ -34,6 +35,7 @@ mod plugins;
 mod prompts;
 mod providers;
 mod rho;
+mod skills;
 mod source_control;
 mod theme_picker;
 mod worktrees;
@@ -96,6 +98,7 @@ use narrow::{Front, Narrow};
 pub(crate) use providers::wizard;
 use providers::ProvidersFields;
 use rho::RhoFields;
+use skills::SkillsFields;
 pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
 use worktrees::WorktreesFields;
@@ -305,6 +308,7 @@ struct SettingsView {
     worktrees: WorktreesFields,
     configured: ConfiguredFields,
     agents: AgentsFields,
+    skills: SkillsFields,
     sync: SyncFields,
     /// Each machine's rho, for About.
     installs: Entity<Installs>,
@@ -356,6 +360,7 @@ impl SettingsView {
             ui_font,
             code_font,
             agents,
+            skills: SkillsFields::default(),
             machines: MachineFields::new(
                 &rho_settings,
                 &machines,
@@ -1121,6 +1126,7 @@ impl Render for SettingsView {
         let rho = self.rho_page(window, cx);
         let configured = self.configured_page(cx);
         let plugins = self.plugins_page(cx);
+        let skills = self.skills_page(cx);
         let prompts = self.prompts_page(cx);
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
@@ -1135,6 +1141,7 @@ impl Render for SettingsView {
         let extensions = [
             finish(configured),
             finish(plugins),
+            finish(skills),
             finish(prompts),
             finish(agents),
         ];

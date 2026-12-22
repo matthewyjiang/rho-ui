@@ -9,7 +9,7 @@ use rho_ui_core::{
     PromptTemplateFile, PromptTemplateSource,
 };
 
-use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
+use super::{too_old, ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
 use crate::machines::MachineId;
 
 /// One of the user's global files.
@@ -256,10 +256,4 @@ fn holds(templates: &[PromptTemplate], replaced: Option<&str>, name: &str, text:
             && template.text.as_deref() == Some(text)
             && replaced.is_none_or(|old| old == file || files().all(|(_, other)| other != old))
     })
-}
-
-/// Only a machine whose Rho was replaced by an older one since the page read
-/// it gets here.
-fn too_old() -> DaemonError {
-    DaemonError::Refused("Rho there is too old for this.".to_owned())
 }

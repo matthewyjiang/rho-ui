@@ -21,11 +21,9 @@ use crate::{
     configured::{Answer, Configured},
     machines::MachineId,
     settings_view::configured::form::{lined, Tried},
+    settings_view::controls::Open,
     settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, Unsent},
 };
-
-/// Opens a dialog.
-pub(super) type Open = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The width of a form's labels, in rems, as the hook form's.
 const LABEL_REMS: f32 = 6.;
