@@ -192,10 +192,10 @@ fn body(shown: &Rc<Shown>, window: &Window, cx: &App) -> AnyElement {
     });
     let uncaptured = (plan.uncaptured_turns > 0).then(|| {
         note(
-            format!(
-                "{} later turns took no checkpoint, so what they wrote stays.",
-                plan.uncaptured_turns
-            ),
+            match plan.uncaptured_turns {
+                1 => "1 later turn took no checkpoint, so what it wrote stays.".to_owned(),
+                n => format!("{n} later turns took no checkpoint, so what they wrote stays."),
+            },
             cx,
         )
     });
@@ -227,20 +227,30 @@ fn body(shown: &Rc<Shown>, window: &Window, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// What the rewind does, over the file list.
+/// What the rewind does, over the file list, warning where it writes any.
 fn what(shown: &Shown, written: usize, goes_back: Option<bool>) -> String {
-    match goes_back {
+    let does = match goes_back {
         Some(true) => format!(
-            "Reverts {} and continues before “{}”. This can't be undone.",
+            "Reverts {} and continues before “{}”.",
             files(written),
             snippet(shown.asked.prompt.text())
         ),
         Some(false) => format!(
-            "No checkpoint on that turn. Reverts {} from later turns. This can't be undone.",
+            "No checkpoint on that turn. Reverts {} from later turns.",
             files(written)
         ),
-        None => "Some files changed since; they will be kept and the conversation stays here."
-            .to_owned(),
+        None if written == 0 => {
+            "Some files can't go back, so the conversation stays here.".to_owned()
+        }
+        None => format!(
+            "Some files can't go back, so the conversation stays here. Puts back {}.",
+            files(written)
+        ),
+    };
+    if written == 0 {
+        does
+    } else {
+        format!("{does} This can't be undone.")
     }
 }
 
@@ -293,6 +303,8 @@ fn file_row(n: usize, file: &RewindFile, cwd: &Path, cx: &App) -> AnyElement {
             div()
                 .min_w_0()
                 .truncate()
+                // Keep the file's name.
+                .text_ellipsis_start()
                 .font_family(cx.theme().mono_font_family.clone())
                 .child(path.display().to_string()),
         )
