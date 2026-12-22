@@ -23,7 +23,7 @@ use rho_protocol::{
     HostInfoParams, HostPath, HostService, HostStreamWriter, RpcError,
 };
 
-use super::{forge::FakeForge, service::Fake};
+use super::{forge::FakeForge, service::Fake, State};
 
 /// The version a fake daemon without host calls says it runs: one from
 /// before them.
@@ -283,16 +283,7 @@ impl HostService for Fake {
         _: Caller,
         _: rho_protocol::GuestStatusParams,
     ) -> Result<rho_protocol::GuestStatusResponse, RpcError> {
-        let mut state = self.lock();
-        let pack = state.host.rho_home.join("guest/rho-ui-guest-v1.zip");
-        let status = state
-            .guest
-            .as_mut()
-            .ok_or_else(|| failed("Guest hosting not advertised"))?;
-        if std::fs::read(pack).is_ok_and(|pack| pack != REFUSED_PACK) {
-            status.pack_error = None;
-        }
-        Ok(status.clone())
+        self.lock().guest_status()
     }
 
     async fn guest_create(
@@ -301,10 +292,7 @@ impl HostService for Fake {
         params: rho_protocol::GuestCreateParams,
     ) -> Result<rho_protocol::GuestCreateResponse, RpcError> {
         let mut state = self.lock();
-        let status = state
-            .guest
-            .as_mut()
-            .ok_or_else(|| failed("Guest hosting not advertised"))?;
+        let status = state.guest_status()?;
         if status.active.is_some() || status.pack_error.is_some() {
             return Err(failed("Cannot start sharing"));
         }
@@ -320,7 +308,9 @@ impl HostService for Fake {
                 .as_secs()
                 + 3600,
         );
-        status.active = Some(grant.clone());
+        if let Some(status) = &mut state.guest {
+            status.active = Some(grant.clone());
+        }
         Ok(rho_protocol::GuestCreateResponse::new(grant, url))
     }
 
@@ -624,6 +614,21 @@ impl super::FakeDaemon {
         };
         grant.id.push_str("-replacement");
         grant.session = rho_protocol::SessionId::new("another");
+    }
+}
+
+impl State {
+    /// Its rho home's pack, if there is one, says whether sharing can start.
+    fn guest_status(&self) -> Result<rho_protocol::GuestStatusResponse, RpcError> {
+        let mut status = self
+            .guest
+            .clone()
+            .ok_or_else(|| failed("Guest hosting not advertised"))?;
+        let pack = self.host.rho_home.join("guest/rho-ui-guest-v1.zip");
+        if std::fs::read(pack).is_ok_and(|pack| pack != REFUSED_PACK) {
+            status.pack_error = None;
+        }
+        Ok(status)
     }
 }
 

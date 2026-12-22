@@ -22,7 +22,7 @@ must() {
   why=$("$@" 2>&1) || finish folder "$why"
 }
 fetch() {
-  curl -fsS --proto '=https' --connect-timeout "$connect" \
+  curl -q -fsS --proto '=https' --connect-timeout "$connect" \
     --speed-limit 1 --speed-time "$stall" "$@" 2>"$stage/why"
 }
 get() {
@@ -66,6 +66,8 @@ got=$(digest <"$stage/$pack")
 [ "${got%% *}" = "$sum" ] || finish mismatch
 
 # Without a record between the two, a stop there downloads the pack again.
+# Two releases installing in the same instant can swap records: harmless, as
+# either pack works.
 printf '%s\n' "$version" >"$stage/$record" || finish folder "couldn't write $stage/$record"
 must rm -f "$guest/$record"
 must mv -f "$stage/$pack" "$guest/$pack"

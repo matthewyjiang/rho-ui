@@ -17,7 +17,6 @@ use gpui_kit::{
 };
 
 use chrono::{DateTime, Local};
-use futures::channel::oneshot;
 use gpui_kit::{App, Global, Subscription};
 use rho_ui_core::{
     Daemon, DaemonError, GuestAccess as Access, GuestCreateResponse, GuestGrant, GuestPackError,
@@ -57,15 +56,15 @@ impl Host {
 
 enum Panel {
     Pending,
-    /// The machine downloads the page guests open.
-    Downloading,
-    /// It has no page to share with; why.
-    NoPack(String),
     Copying(String),
     Invalidated,
     Error(String),
     Setup,
     Active(GuestGrant, LinkCopy),
+    /// The machine downloads the page guests open.
+    Downloading,
+    /// It has no page to share with; why.
+    NoPack(String),
 }
 
 enum LinkCopy {
@@ -92,7 +91,7 @@ impl Request {
         self,
         daemon: &Daemon,
         session: &SessionId,
-        downloading: oneshot::Sender<()>,
+        downloading: impl FnOnce(),
     ) -> Result<Reply, GuestPackError> {
         match self {
             Self::Status => daemon
@@ -243,19 +242,15 @@ impl Form {
         cx.notify();
         let daemon = self.daemon.clone();
         let session = self.session.clone();
-        let (downloading, started) = oneshot::channel();
         cx.spawn(async move |this, cx| {
-            if started.await.is_ok() {
-                let _ = this.update(cx, |this, cx| {
+            let downloading = || {
+                let _ = this.update(&mut cx.clone(), |this, cx| {
                     if matches!(this.panel, Panel::Pending) {
                         this.panel = Panel::Downloading;
                         cx.notify();
                     }
                 });
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
+            };
             let result = action.send(&daemon, &session, downloading).await;
             let _ = this.update(cx, |this, cx| {
                 if matches!(this.panel, Panel::Invalidated) || !this.connected(cx) {

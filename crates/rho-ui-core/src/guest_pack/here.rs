@@ -42,7 +42,7 @@ impl Releases {
 
     fn curl(&self, args: &[&str], to: &Path, url: &str) -> Result<Output, GuestPackError> {
         platform::background_command(&self.curl)
-            .args(["-fsS", "--proto", self.protocol])
+            .args(["-q", "-fsS", "--proto", self.protocol])
             .args(["--connect-timeout", CONNECT_SECS])
             .args(["--speed-limit", "1", "--speed-time", self.stall_secs])
             .args(args)
@@ -114,7 +114,8 @@ impl Releases {
         let record = stage.join(RECORD);
         fs::write(&record, format!("{version}\n")).map_err(|error| unsaved(&error))?;
         // Without a record between the two, a stop there downloads the pack
-        // again.
+        // again. Two releases installing in the same instant can swap
+        // records: harmless, as either pack works.
         match fs::remove_file(guest.join(RECORD)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(unsaved(&error)),
             _ => {}

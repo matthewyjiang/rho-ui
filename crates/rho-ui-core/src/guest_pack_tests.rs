@@ -139,13 +139,14 @@ impl Way {
         page: &Page,
         home: &Path,
         version: Option<&str>,
+        stall_secs: &'static str,
     ) -> Result<(), GuestPackError> {
         match self {
             Self::Here => Releases {
                 curl: "curl".into(),
                 page: page.address.clone(),
                 protocol: "=http",
-                stall_secs: "1",
+                stall_secs,
             }
             .install(home, version),
             #[cfg(unix)]
@@ -155,6 +156,7 @@ impl Way {
                 run_script(
                     home,
                     version,
+                    stall_secs,
                     &format!("{}:/usr/bin:/bin", bin.path().display()),
                 )
             }
@@ -164,11 +166,16 @@ impl Way {
 
 /// Runs the script as a machine with `path` as its `PATH` does.
 #[cfg(unix)]
-fn run_script(home: &Path, version: Option<&str>, path: &str) -> Result<(), GuestPackError> {
+fn run_script(
+    home: &Path,
+    version: Option<&str>,
+    stall_secs: &str,
+    path: &str,
+) -> Result<(), GuestPackError> {
     let output = std::process::Command::new("/bin/sh")
         .args(["-c", INSTALL, "sh"])
         .arg(home)
-        .args([version.unwrap_or_default(), CONNECT_SECS, "1"])
+        .args([version.unwrap_or_default(), CONNECT_SECS, stall_secs])
         .env_clear()
         .env("PATH", path)
         .output()
@@ -181,6 +188,11 @@ fn rho_home() -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let home = folder.path().join("it's a home");
     std::fs::create_dir(&home).expect("a rho home");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "rho names its home as std resolves it, prefix and all"
+    )]
+    let home = std::fs::canonicalize(home).expect("the home resolves");
     (folder, home)
 }
 
@@ -234,7 +246,11 @@ fn a_release_s_pack_replaces_the_one_there() {
             }
             std::fs::create_dir(guest.join(".rho-ui-live")).expect("another download's folder");
 
-            assert_eq!(way.install(&page, &home, version), Ok(()), "{way:?}");
+            assert_eq!(
+                way.install(&page, &home, version, STALL_SECS),
+                Ok(()),
+                "{way:?}"
+            );
             let live = [(".rho-ui-live".to_owned(), Vec::new())];
             let want = [&live[..], &release("0.27.0", b"new pack")].concat();
             assert_eq!(installed(&home), want, "{way:?}");
@@ -305,6 +321,11 @@ fn a_failed_download_changes_nothing() {
         ),
     ];
     for (what, page, failed) in pages {
+        let stall_secs = if what == "a download that stands still" {
+            "1"
+        } else {
+            STALL_SECS
+        };
         for &way in WAYS {
             let (_folder, home) = rho_home();
             std::fs::create_dir(home.join("guest")).expect("the guest folder");
@@ -312,7 +333,7 @@ fn a_failed_download_changes_nothing() {
                 std::fs::write(home.join("guest").join(name), bytes).expect("the pack there");
             }
             let error = way
-                .install(&page, &home, Some("0.27.0"))
+                .install(&page, &home, Some("0.27.0"), stall_secs)
                 .expect_err(&format!("{what}, {way:?}"));
             assert!(failed(&error), "{what}, {way:?}: {error:?}");
             assert_eq!(
@@ -340,13 +361,13 @@ fn a_machine_that_cant_install_the_pack_says_why() {
     );
     #[cfg(unix)]
     assert_eq!(
-        run_script(&home, Some("0.27.0"), "/nonexistent"),
+        run_script(&home, Some("0.27.0"), STALL_SECS, "/nonexistent"),
         Err(GuestPackError::NoCurl)
     );
     let file = folder.path().join("a file");
     std::fs::write(&file, "").expect("a file");
     for &way in WAYS {
-        let error = way.install(&page, &file, Some("0.27.0"));
+        let error = way.install(&page, &file, Some("0.27.0"), STALL_SECS);
         assert!(
             matches!(error, Err(GuestPackError::Folder(_))),
             "{way:?}: {error:?}"
@@ -376,8 +397,9 @@ fn two_downloads_at_once_leave_one_whole_pack() {
         });
         let (_folder, home) = rho_home();
         std::thread::scope(|scope| {
-            let runs = ["0.27.0", "0.28.0"]
-                .map(|version| scope.spawn(|| way.install(&page, &home, Some(version))));
+            let runs = ["0.27.0", "0.28.0"].map(|version| {
+                scope.spawn(|| way.install(&page, &home, Some(version), STALL_SECS))
+            });
             for run in runs {
                 assert_eq!(run.join().expect("no panic"), Ok(()), "{way:?}");
             }
@@ -395,118 +417,101 @@ fn two_downloads_at_once_leave_one_whole_pack() {
     }
 }
 
-/// Opening Share asks GitHub for a pack only where the machine needs one,
-/// puts it in the rho home the daemon names, not the script's, and tries
-/// once; a usable pack serves on when a newer one can't be had.
-#[cfg(all(unix, ssh))]
+/// The record is found in the rho home as the daemon names it, which on
+/// Windows is a path that takes no `/`.
 #[test]
-fn sharing_gets_the_pack_a_machine_needs() {
+fn a_release_replaces_only_an_older_pack() {
+    use crate::fake_daemon::{FakeDaemon, Script};
+
+    let fake = FakeDaemon::start(Script {
+        guest: Some(Ok(())),
+        ..Script::default()
+    });
+    let (_folder, home) = rho_home();
+    fake.set_rho_home(&home);
+    std::fs::create_dir(home.join("guest")).expect("the guest folder");
+    let record = home.join("guest").join(RECORD);
+    let own = GuestPackSource::Release(semver::Version::new(0, 27, 0));
+    smol::block_on(async {
+        let (daemon, _events) = Daemon::connect(fake.target())
+            .await
+            .expect("the fake daemon answers");
+        let place = daemon.guest_pack_place().expect("this machine");
+        let status = daemon.guest_status().await.expect("a status");
+        for (version, replaced) in [
+            (None, true),
+            (Some("0.9.0"), true),
+            (Some("garbled"), true),
+            (Some("0.27.0"), false),
+            (Some("0.28.0"), false),
+        ] {
+            if let Some(version) = version {
+                std::fs::write(&record, version).expect("a record");
+            }
+            assert_eq!(
+                place.needs_pack(&own, &status).await,
+                replaced,
+                "{version:?}"
+            );
+            let newest = GuestPackSource::Newest;
+            assert!(!place.needs_pack(&newest, &status).await, "{version:?}");
+        }
+    });
+}
+
+/// Over a bridge rho-ui runs nothing: sharing says so without claiming to
+/// download, or uses the pack there, however old.
+#[test]
+fn a_bridge_shares_only_the_pack_there() {
     use crate::{
-        fake_daemon::{write_program, FakeDaemon, Script, REFUSED_PACK},
-        fake_sshd::FakeSshd,
-        DaemonTarget, GuestAccess, SessionId,
+        bridge::BridgeTarget,
+        fake_bridge::FakeBridge,
+        fake_daemon::{FakeDaemon, Script},
+        DaemonTarget,
     };
 
-    struct Case {
-        what: &'static str,
-        there: Option<(Option<&'static str>, &'static [u8])>,
-        source: GuestPackSource,
-        serves: Option<&'static [u8]>,
-        /// The pack there after, if sharing can start.
-        then: Result<&'static [u8], GuestPackError>,
-        downloads: bool,
-    }
-    let own = || GuestPackSource::Release(semver::Version::new(0, 27, 0));
-    let case = |what, there, source, serves, then, downloads| Case {
-        what,
-        there,
-        source,
-        serves,
-        then,
-        downloads,
-    };
-    let new: &[u8] = b"new pack";
-    let old: &[u8] = b"old pack";
-    let refused = GuestPackError::Refused("no pack".to_owned());
-    let gone = GuestPackError::Unreleased("0.27.0".to_owned());
-    let cases = [
-        case("none", None, own(), Some(new), Ok(new), true),
-        case(
-            "none, from source",
-            None,
-            GuestPackSource::Newest,
-            Some(new),
-            Ok(new),
-            true,
-        ),
-        case("none to be had", None, own(), None, Err(gone), true),
-        case(
-            "older",
-            Some((Some("0.26.0"), old)),
-            own(),
-            Some(new),
-            Ok(new),
-            true,
-        ),
-        case(
-            "older, kept",
-            Some((Some("0.26.0"), old)),
-            own(),
-            None,
-            Ok(old),
-            true,
-        ),
-        case(
-            "by hand",
-            Some((None, old)),
-            own(),
-            Some(new),
-            Ok(new),
-            true,
-        ),
-        case(
-            "its own",
-            Some((Some("0.27.0"), old)),
-            own(),
-            Some(new),
-            Ok(old),
-            false,
-        ),
-        case(
-            "newer",
-            Some((Some("0.28.0"), old)),
-            own(),
-            Some(new),
-            Ok(old),
-            false,
-        ),
-        case(
-            "older, from source",
-            Some((Some("0.26.0"), old)),
-            GuestPackSource::Newest,
-            Some(new),
-            Ok(old),
-            false,
-        ),
-        case(
-            "newer, refused",
-            Some((Some("0.28.0"), REFUSED_PACK)),
-            own(),
-            Some(new),
-            Ok(new),
-            true,
-        ),
-        case(
-            "refused again",
-            None,
-            own(),
-            Some(REFUSED_PACK),
-            Err(refused),
-            true,
-        ),
-    ];
-    for case in cases {
-        let what = case.what;
+    let fake = FakeDaemon::start(Script {
+        guest: Some(Err("no pack")),
+        ..Script::default()
+    });
+    let (_folder, home) = rho_home();
+    fake.set_rho_home(&home);
+    let bridge = FakeBridge::start(fake.socket(), "token");
+    let token = "token".parse().expect("a token");
+    let target = BridgeTarget::with_token(bridge.address(), token);
+    smol::block_on(async {
+        let (daemon, _events) = Daemon::connect(DaemonTarget::Bridge(target))
+            .await
+            .expect("the fake daemon answers through the bridge");
+        let source = GuestPackSource::Release(semver::Version::new(0, 27, 0));
+        let prepare = || daemon.prepare_guest(&source, || panic!("a download over a bridge"));
+        assert_eq!(
+            prepare().await,
+            Err(GuestPackError::Bridge("no pack".to_owned()))
+        );
+        std::fs::create_dir(home.join("guest")).expect("the guest folder");
+        std::fs::write(home.join("guest").join(PACK), "by hand").expect("a pack");
+        assert!(prepare()
+            .await
+            .is_ok_and(|status| status.pack_error.is_none()));
+    });
+}
+
+/// A machine reached over ssh, whose daemon's rho home isn't the one its
+/// scripts would find, and whose curl gets GitHub's releases from `page`.
+#[cfg(all(unix, ssh))]
+struct Remote {
+    _folder: tempfile::TempDir,
+    guest: PathBuf,
+    fake: crate::fake_daemon::FakeDaemon,
+    sshd: crate::fake_sshd::FakeSshd,
+}
+
+#[cfg(all(unix, ssh))]
+impl Remote {
+    fn start(page: &Page) -> Self {
+        use crate::fake_daemon::{write_program, FakeDaemon, Script};
+
         let (folder, rho_home) = rho_home();
         let home = folder.path().join("home");
         std::fs::create_dir_all(home.join(".local/bin")).expect("a home");
@@ -515,71 +520,165 @@ fn sharing_gets_the_pack_a_machine_needs() {
             ..Script::default()
         });
         fake.set_rho_home(&rho_home);
-        write_program(
-            &home.join(".local/bin/rho"),
-            &format!(
-                "#!/bin/sh\necho '{{\"pid\": 7, \"socket\": \"{}\"}}'\n",
-                fake.socket().display()
-            ),
+        let status = format!(
+            "#!/bin/sh\necho '{{\"pid\": 7, \"socket\": \"{}\"}}'\n",
+            fake.socket().display()
         );
-        let page = case
-            .serves
-            .map_or_else(|| Page::start(|_| Answer::NotFound), Page::with_pack);
-        stand_in_curl(&home.join("bin"), &page);
-        if let Some((record, pack)) = case.there {
-            let guest = rho_home.join("guest");
-            std::fs::create_dir(&guest).expect("the guest folder");
-            std::fs::write(guest.join(PACK), pack).expect("the pack there");
-            if let Some(record) = record {
-                std::fs::write(guest.join(RECORD), format!("{record}\n")).expect("its record");
-            }
+        write_program(&home.join(".local/bin/rho"), &status);
+        stand_in_curl(&home.join("bin"), page);
+        Self {
+            guest: rho_home.join("guest"),
+            fake,
+            sshd: crate::fake_sshd::FakeSshd::start(&home),
+            _folder: folder,
         }
-        let sshd = FakeSshd::start(&home);
-        smol::block_on(async {
-            let (daemon, _events) = Daemon::connect(DaemonTarget::Ssh(sshd.target()))
-                .await
-                .expect("the fake daemon answers");
-            let prepare = async || {
-                let (downloading, mut started) = oneshot::channel();
-                let status = daemon.prepare_guest(&case.source, downloading).await;
-                (status, started.try_recv() == Ok(Some(())))
-            };
-            let (status, downloaded) = prepare().await;
-            assert_eq!(downloaded, case.downloads, "{what}");
-            assert_eq!(page.asked() > 0, case.downloads, "{what}");
-            let pack = std::fs::read(rho_home.join("guest").join(PACK));
-            match (status, case.then) {
-                (Ok(status), Ok(want)) => {
-                    assert_eq!(status.pack_error, None, "{what}");
-                    assert_eq!(pack.expect("the pack"), want, "{what}");
-                }
-                (status, want) => {
-                    assert_eq!(status.map(drop), want.map(drop), "{what}");
-                    assert!(page.asked() <= 2, "{what} tries once");
-                    return;
-                }
-            }
-            if case.serves.is_none() {
-                return;
-            }
-            // The pack is as new as it gets: nothing more to download.
-            let asked = page.asked();
-            assert!(!prepare().await.1, "{what}, again");
-            assert_eq!(page.asked(), asked, "{what}, again");
+    }
 
-            // An active link shows at once, whatever became of the pack.
-            daemon
-                .guest_create(
-                    &SessionId::from("old"),
-                    "https://guests.example.com".to_owned(),
-                    GuestAccess::View,
-                )
-                .await
-                .expect("a link");
-            std::fs::remove_dir_all(rho_home.join("guest")).expect("the pack goes");
-            let (status, downloaded) = prepare().await;
-            assert!(status.is_ok_and(|status| status.active.is_some()), "{what}");
-            assert!(!downloaded, "{what}, with a link");
+    /// Puts `pack` there, from release `version` if it has a record.
+    fn put(&self, version: Option<&str>, pack: &[u8]) {
+        std::fs::create_dir(&self.guest).expect("the guest folder");
+        std::fs::write(self.guest.join(PACK), pack).expect("the pack");
+        if let Some(version) = version {
+            std::fs::write(self.guest.join(RECORD), format!("{version}\n")).expect("its record");
+        }
+    }
+
+    async fn connect(&self) -> (Daemon, crate::DaemonEvents) {
+        Daemon::connect(crate::DaemonTarget::Ssh(self.sshd.target()))
+            .await
+            .expect("the fake daemon answers")
+    }
+}
+
+/// Opening Share downloads a pack only where the machine needs one, into
+/// the rho home the daemon names, and tries once; a usable pack serves on
+/// when a newer one can't be had.
+#[cfg(all(unix, ssh))]
+#[test]
+fn sharing_gets_the_pack_a_machine_needs() {
+    use crate::fake_daemon::REFUSED_PACK;
+
+    const NEW: &[u8] = b"new pack";
+    const OLD: &[u8] = b"old pack";
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Expect {
+        /// Sharing starts with the pack there, and GitHub isn't asked.
+        Keeps,
+        Downloads,
+        /// The download fails, and sharing starts with the pack there.
+        FallsBack,
+    }
+    struct Case {
+        source: GuestPackSource,
+        /// The pack there, and the release its record names.
+        there: Option<(Option<&'static str>, &'static [u8])>,
+        released: bool,
+        expect: Expect,
+    }
+    let own = || GuestPackSource::Release(semver::Version::new(0, 27, 0));
+    let release = |there, expect| Case {
+        source: own(),
+        there,
+        released: expect != Expect::FallsBack,
+        expect,
+    };
+    let from_source = |there, expect| Case {
+        source: GuestPackSource::Newest,
+        ..release(there, expect)
+    };
+    let cases = [
+        release(None, Expect::Downloads),
+        release(Some((Some("0.26.0"), OLD)), Expect::Downloads),
+        release(Some((Some("0.26.0"), OLD)), Expect::FallsBack),
+        release(Some((Some("0.28.0"), OLD)), Expect::Keeps),
+        release(Some((Some("0.28.0"), REFUSED_PACK)), Expect::Downloads),
+        from_source(None, Expect::Downloads),
+    ];
+    for case in cases {
+        let what = format!("{:?}, {:?}, {:?}", case.source, case.there, case.expect);
+        let page = if case.released {
+            Page::with_pack(NEW)
+        } else {
+            Page::start(|_| Answer::NotFound)
+        };
+        let remote = Remote::start(&page);
+        if let Some((version, pack)) = case.there {
+            remote.put(version, pack);
+        }
+        smol::block_on(async {
+            let (daemon, _events) = remote.connect().await;
+            let mut downloading = false;
+            let status = daemon
+                .prepare_guest(&case.source, || downloading = true)
+                .await;
+            assert_eq!(status.map(|status| status.pack_error), Ok(None), "{what}");
+            let kept = case.expect == Expect::Keeps;
+            assert_eq!((downloading, page.asked() > 0), (!kept, !kept), "{what}");
+            let pack = std::fs::read(remote.guest.join(PACK)).expect("the pack");
+            let want = if case.expect == Expect::Downloads {
+                NEW
+            } else {
+                OLD
+            };
+            assert_eq!(pack, want, "{what}");
         });
     }
+}
+
+/// Without a pack the daemon takes, sharing tries once and says why.
+#[cfg(all(unix, ssh))]
+#[test]
+fn sharing_without_a_usable_pack_says_why() {
+    let source = GuestPackSource::Release(semver::Version::new(0, 27, 0));
+    let refused = GuestPackError::Refused("no pack".to_owned());
+    let missing = GuestPackError::Unreleased("0.27.0".to_owned());
+    for (page, asks, why) in [
+        (
+            Page::with_pack(crate::fake_daemon::REFUSED_PACK),
+            2,
+            refused,
+        ),
+        (Page::start(|_| Answer::NotFound), 1, missing),
+    ] {
+        let remote = Remote::start(&page);
+        smol::block_on(async {
+            let (daemon, _events) = remote.connect().await;
+            assert_eq!(daemon.prepare_guest(&source, || ()).await, Err(why));
+        });
+        assert_eq!(page.asked(), asks);
+    }
+}
+
+/// Share opened twice at once downloads once, and opened again uses that
+/// pack; an active link shows at
+/// once, though the pack is gone since.
+#[cfg(all(unix, ssh))]
+#[test]
+fn sharing_again_downloads_nothing() {
+    let page = Page::with_pack(b"new pack");
+    let remote = Remote::start(&page);
+    let source = GuestPackSource::Release(semver::Version::new(0, 27, 0));
+    smol::block_on(async {
+        let (daemon, _events) = remote.connect().await;
+        let (one, other) = futures::join!(
+            daemon.prepare_guest(&source, || ()),
+            daemon.prepare_guest(&source, || ())
+        );
+        assert!(one.is_ok() && other.is_ok());
+        assert_eq!(page.asked(), 2, "one release's sums and pack");
+        let again = || daemon.prepare_guest(&source, || panic!("a second download"));
+        assert!(again().await.is_ok());
+        daemon
+            .guest_create(
+                &crate::SessionId::from("old"),
+                "https://guests.example.com".to_owned(),
+                crate::GuestAccess::View,
+            )
+            .await
+            .expect("a link");
+        std::fs::remove_dir_all(&remote.guest).expect("the pack goes");
+        let status = again().await.expect("the link's status");
+        assert_eq!(status.active, remote.fake.guest_grant());
+        assert!(status.active.is_some());
+    });
 }

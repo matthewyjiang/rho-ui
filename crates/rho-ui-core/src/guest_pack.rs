@@ -14,11 +14,9 @@ mod here;
 
 use std::path::Path;
 
-use futures::channel::oneshot;
-
 #[cfg(local)]
 use crate::rho_install::on_own_thread;
-use crate::{Daemon, DaemonError, GuestStatusResponse, Host, HostError, HostFile};
+use crate::{Daemon, DaemonError, GuestStatusResponse, Host, HostError, HostFile, Link};
 
 /// The pack's name, in a release and in `guest`, as rho reads it.
 #[cfg(local)]
@@ -55,9 +53,10 @@ pub enum GuestPackError {
     /// The daemon or the connection failed, not the pack.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
-    /// rho-ui runs nothing on a machine it reaches over a bridge.
-    #[error("Rho UI can’t download the guest page to a machine it reaches through a bridge.")]
-    Bridge,
+    /// rho-ui runs nothing on a machine it reaches over a bridge. Why the
+    /// daemon can't share, which says where it looks for the pack.
+    #[error("Rho UI can’t download the guest page to a machine it reaches through a bridge. {0}")]
+    Bridge(String),
     /// There is no `curl` there.
     #[error(
         "Downloading the guest page needs curl, which the machine running this session lacks."
@@ -83,10 +82,24 @@ pub enum GuestPackError {
     Refused(String),
 }
 
+/// A machine rho-ui can install the pack on.
+struct Place<'a> {
+    host: &'a Host,
+    via: Via<'a>,
+}
+
+/// What runs the install there.
+enum Via<'a> {
+    /// This process, on this machine.
+    #[cfg(local)]
+    Here,
+    Link(&'a Link),
+}
+
 impl Daemon {
     /// The state of sharing, once the machine has a pack to share with:
     /// first downloads it there if it is missing, refused or, for
-    /// `source`, too old, and sends on `downloading` as that starts. An
+    /// `source`, too old, and calls `downloading` as that starts. An
     /// active link comes back at once. A pack the daemon accepts serves on
     /// if a newer one can't be had.
     ///
@@ -97,75 +110,90 @@ impl Daemon {
     pub async fn prepare_guest(
         &self,
         source: &GuestPackSource,
-        downloading: oneshot::Sender<()>,
+        downloading: impl FnOnce(),
     ) -> Result<GuestStatusResponse, GuestPackError> {
         let status = self.guest_status().await?;
-        if status.active.is_some() {
+        let Some(place) = self.guest_pack_place() else {
+            return match (&status.active, &status.pack_error) {
+                (None, Some(error)) => Err(GuestPackError::Bridge(error.clone())),
+                _ => Ok(status),
+            };
+        };
+        if !place.needs_pack(source, &status).await {
             return Ok(status);
         }
-        let usable = status.pack_error.is_none();
-        if usable && !self.has_older_pack(source).await {
+        downloading();
+        let _turn = self.guest_installs.lock().await;
+        // Share opened before may have just installed it.
+        let status = self.guest_status().await?;
+        if !place.needs_pack(source, &status).await {
             return Ok(status);
         }
-        let _ = downloading.send(());
-        if let Err(error) = self.install_guest_pack(source).await {
-            return if usable { Ok(status) } else { Err(error) };
-        }
+        let installed = place.install(source).await;
         let status = self.guest_status().await?;
         match (&status.active, &status.pack_error) {
-            (None, Some(error)) => Err(GuestPackError::Refused(error.clone())),
+            (None, Some(error)) => Err(installed
+                .err()
+                .unwrap_or_else(|| GuestPackError::Refused(error.clone()))),
             _ => Ok(status),
         }
     }
 
-    /// Whether `source` would replace the pack there, which the daemon
-    /// accepts. One whose record can't be read stays.
-    async fn has_older_pack(&self, source: &GuestPackSource) -> bool {
-        let GuestPackSource::Release(own) = source else {
-            return false;
+    fn guest_pack_place(&self) -> Option<Place<'_>> {
+        let via = match self.link() {
+            Some(link) => Via::Link(link),
+            #[cfg(local)]
+            None if self.is_direct() => Via::Here,
+            None => return None,
         };
-        let Some(host) = self.host().filter(|_| self.runs_scripts()) else {
+        let host = self.host()?;
+        Some(Place { host, via })
+    }
+}
+
+impl Place<'_> {
+    /// Whether to download a pack before a link is made: the daemon has
+    /// none it can use, or `source` replaces it. One whose record can't be
+    /// read stays.
+    async fn needs_pack(&self, source: &GuestPackSource, status: &GuestStatusResponse) -> bool {
+        if status.active.is_some() {
             return false;
-        };
-        match read_record(host).await {
-            Ok(record) => older(record.as_deref(), own),
-            Err(_) => false,
+        }
+        match source {
+            _ if status.pack_error.is_some() => true,
+            GuestPackSource::Newest => false,
+            GuestPackSource::Release(own) => match read_record(self.host).await {
+                Ok(record) => older(record.as_deref(), own),
+                Err(_) => false,
+            },
         }
     }
 
-    /// Whether rho-ui can run anything on the machine: through a link, or
-    /// here, as the `CLIProxyAPI` monitor's setup does; not over a bridge.
-    fn runs_scripts(&self) -> bool {
-        self.link().is_some() || self.can_setup_monitor()
-    }
-
-    async fn install_guest_pack(&self, source: &GuestPackSource) -> Result<(), GuestPackError> {
-        let host = self.host().filter(|_| self.runs_scripts());
-        let host = host.ok_or(GuestPackError::Bridge)?;
+    async fn install(&self, source: &GuestPackSource) -> Result<(), GuestPackError> {
         // The daemon's own word: a script's environment may lack the
         // `RHO_HOME` it runs with.
-        let info = host.info().await?;
+        let info = self.host.info().await?;
         let home = info.rho_home.as_str();
         let version = match source {
             GuestPackSource::Release(own) => Some(own.to_string()),
             GuestPackSource::Newest => None,
         };
-        if let Some(link) = self.link() {
-            let version = version.as_deref().unwrap_or_default();
-            let args = [home, version, CONNECT_SECS, STALL_SECS];
-            let printed = link.run_long_script(INSTALL, &args).await?;
-            return outcome(&String::from_utf8_lossy(&printed));
+        match self.via {
+            Via::Link(link) => {
+                let version = version.as_deref().unwrap_or_default();
+                let args = [home, version, CONNECT_SECS, STALL_SECS];
+                let printed = link.run_long_script(INSTALL, &args).await?;
+                outcome(&String::from_utf8_lossy(&printed))
+            }
+            #[cfg(local)]
+            Via::Here => {
+                let home = home.to_owned();
+                on_own_thread(move || {
+                    here::Releases::github().install(Path::new(&home), version.as_deref())
+                })
+                .await?
+            }
         }
-        #[cfg(local)]
-        {
-            let home = home.to_owned();
-            on_own_thread(move || {
-                here::Releases::github().install(Path::new(&home), version.as_deref())
-            })
-            .await?
-        }
-        #[cfg(not(local))]
-        Err(GuestPackError::Bridge)
     }
 }
 
@@ -181,10 +209,10 @@ impl From<HostError> for GuestPackError {
 /// The release the pack on `host`'s machine came from, as rho-ui noted.
 async fn read_record(host: &Host) -> Result<Option<String>, HostError> {
     let info = host.info().await?;
-    // `/` on Windows too, which takes it. The longest version is far
-    // under this many bytes.
-    let guest = format!("{}/guest", info.rho_home.as_str());
-    let read = host.read(Path::new(&guest), RECORD, 256).await?;
+    // The daemon joins the two: the home may be a `\\?\` path on Windows,
+    // which takes no `/`. The longest version is far under this many bytes.
+    let home = Path::new(info.rho_home.as_str());
+    let read = host.read(home, &format!("guest/{RECORD}"), 256).await?;
     Ok(match read {
         HostFile::Bytes(bytes) => String::from_utf8(bytes).ok(),
         HostFile::TooLarge | HostFile::Gone => None,
