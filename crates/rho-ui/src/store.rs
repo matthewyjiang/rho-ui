@@ -3,7 +3,9 @@
 //! everything it remembers between runs, in one SQLite database,
 //! [`StateDb`].
 
-use std::{fmt::Write as _, io, path::Path, rc::Rc};
+use std::{fmt::Write as _, rc::Rc};
+#[cfg(not(target_family = "wasm"))]
+use std::{io, path::Path};
 
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};

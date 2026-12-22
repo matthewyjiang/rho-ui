@@ -503,11 +503,11 @@ impl Settings {
         Self::from_file(file, Saved::Server(writer))
     }
 
-    /// Whether the page changed a setting after the `writes` that news of
-    /// the settings knows of ([`StateWriter::wrote_since`]).
+    /// Whether the page changed a setting after the `heard` changes that
+    /// news of the settings knows of ([`StateWriter::wrote_since`]).
     #[cfg(target_family = "wasm")]
-    pub(crate) fn wrote_since(&self, writes: u64) -> bool {
-        matches!(&self.saved, Saved::Server(writer) if writer.wrote_since(writes))
+    pub(crate) fn wrote_since(&self, heard: u64) -> bool {
+        matches!(&self.saved, Saved::Server(writer) if writer.wrote_since(heard))
     }
 
     /// Shows the settings file's `text`, which another app changed.
