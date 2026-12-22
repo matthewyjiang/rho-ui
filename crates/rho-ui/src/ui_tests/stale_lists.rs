@@ -1,15 +1,19 @@
 //! A daemon that refuses to list its sessions or their jobs, its
 //! connection up: the sidebar says each list is stale until it answers. And
-//! one slow to list them while its jobs change.
+//! one slow to list them while its jobs change. And lists another client
+//! changed.
 
 use std::path::Path;
 
+use gpui_kit::test::TestWindowExt as _;
+
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
-    JobFeed,
+    JobFeed, NewSessionMark,
 };
 
-use super::{advance_until, is_visible, keep, Harness, Machines};
+use super::{advance_until, bounds, click_label, is_visible, keep, Harness, Machines};
+use crate::app::RELIST;
 
 /// Refused lists each show why in the sidebar's footer, the connection
 /// staying up. The job feed asks again every [`JobFeed::POLL`]; once the
@@ -105,4 +109,121 @@ fn a_list_lands_while_the_jobs_keep_changing() {
 
     ui.fake().release(Answers::SessionLists);
     ui.wait_for_label("session-local-plain", &title);
+}
+
+/// Three saved sessions, newest first, none with work under way: no change
+/// of the jobs has the app read them again.
+fn at_rest(name: &'static str) -> Harness {
+    let daemon = FakeDaemon::start(Script::default());
+    for id in ["oldest", "older", "newest"] {
+        daemon.save_session(id, Path::new("/w/plain"), id);
+    }
+    keep(&daemon, &["oldest", "older", "newest"]);
+    let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), Machines::default());
+    ui.wait_until("the saved sessions", |window, _, _| {
+        is_visible(window, "session-local-newest") && is_visible(window, "session-local-oldest")
+    });
+    ui
+}
+
+fn is_above(ui: &mut Harness, top: &'static str, below: &'static str) -> bool {
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            bounds(window, top)
+                .zip(bounds(window, below))
+                .is_some_and(|(top, below)| top.origin.y < below.origin.y)
+        })
+        .expect("window is open")
+}
+
+/// A window that can't be seen asks for nothing, and reads the list once it
+/// can. What another client renamed and pinned then shows with nothing done
+/// here.
+#[test]
+fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
+    let mut ui = at_rest("changed-elsewhere");
+    let app = ui.app.clone();
+    let reads = |ui: &mut Harness| ui.cx.update(|cx| app.read(cx).reads_sessions());
+    let see = |ui: &mut Harness, visible| {
+        ui.act(|_, cx| app.update(cx, |app, cx| app.set_visible(visible, cx)));
+    };
+    ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
+    see(&mut ui, false);
+    ui.fake().retitle("older", "Renamed meanwhile");
+    for _ in 0..5 {
+        ui.cx.advance_clock(RELIST);
+        assert!(!reads(&mut ui), "out of sight");
+    }
+    see(&mut ui, true);
+    ui.wait_for_label("session-local-older", "Renamed meanwhile");
+
+    ui.fake().retitle("oldest", "Renamed elsewhere");
+    ui.fake().set_mark("oldest", &NewSessionMark::Pinned);
+    advance_until(&mut ui, RELIST, "the rename and the pin", |ui| {
+        ui.label("session-local-oldest").as_deref() == Some("Renamed elsewhere")
+            && is_above(ui, "session-local-oldest", "session-local-newest")
+    });
+}
+
+/// A mark being saved holds back every read of the list, which would show
+/// the session without it: the row stays where the user put it.
+#[test]
+fn a_list_read_waits_for_the_mark_being_saved() {
+    let mut ui = at_rest("mark-saving");
+    ui.fake().hold(Answers::SessionChanges);
+    ui.act(|window, cx| window.right_click("session-local-older", cx));
+    click_label(&mut ui, "Pin");
+    ui.wait_for_daemon("the pin asked for", |fake| {
+        fake.waiting(Answers::SessionChanges) == 1
+    });
+
+    // Each of these has the app read the list: work that starts, the
+    // window coming to the front, and time.
+    let asked = ui.fake().detailed_lists();
+    ui.fake().pose("oldest", Pose::Working);
+    advance_until(&mut ui, JobFeed::POLL, "the work", |ui| {
+        ui.label("session-local-oldest-busy").is_some()
+    });
+    let app = ui.app.clone();
+    ui.act(|_, cx| app.update(cx, |app, cx| app.set_visible(true, cx)));
+    ui.cx.advance_clock(RELIST);
+    ui.frame();
+    assert_eq!(ui.fake().detailed_lists(), asked, "no list read meanwhile");
+    assert!(is_above(
+        &mut ui,
+        "session-local-older",
+        "session-local-newest"
+    ));
+
+    ui.fake().retitle("newest", "Listed after");
+    ui.fake().release(Answers::SessionChanges);
+    ui.wait_for_label("session-local-newest", "Listed after");
+    assert!(is_above(
+        &mut ui,
+        "session-local-older",
+        "session-local-newest"
+    ));
+}
+
+/// A list read again while a new title is typed changes the rows around
+/// it, and leaves the title being typed alone.
+#[test]
+fn a_rename_being_typed_outlasts_a_list_read_again() {
+    let mut ui = at_rest("rename-typed");
+    ui.act(|window, cx| window.right_click("session-local-older", cx));
+    click_label(&mut ui, "Rename…");
+    ui.act(|window, cx| window.input("Half of ", cx));
+    ui.fake().retitle("older", "Another's title");
+    ui.fake().retitle("oldest", "Renamed elsewhere");
+    ui.fake().set_mark("oldest", &NewSessionMark::Pinned);
+    advance_until(&mut ui, RELIST, "the list read again", |ui| {
+        ui.label("session-local-oldest").as_deref() == Some("Renamed elsewhere")
+    });
+    ui.act(|window, cx| {
+        window.input("a title", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_for_daemon("the whole title saved", |fake| {
+        fake.title("older").as_deref() == Some("Half of a title")
+    });
 }

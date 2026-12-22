@@ -13,8 +13,9 @@ use std::{
 };
 
 use rho_protocol::{
-    BackgroundItem, Budget, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
-    MachineStarter, SessionAddress, SessionId as WireSessionId, SessionSeen,
+    Ask, BackgroundItem, Budget, InputAsker, JobId, JobKind, JobState, JobSummary,
+    ListedSessionBackground, MachineStarter, SessionAddress, SessionId as WireSessionId,
+    SessionSeen,
 };
 
 use crate::{
@@ -214,6 +215,7 @@ pub struct Job {
     started_by_machine: Option<MachineStarter>,
     runtime: Option<Runtime>,
     updated: i64,
+    waits_since: Option<i64>,
     person_requests: Vec<InputRequest>,
 }
 
@@ -280,6 +282,13 @@ impl Job {
         self.updated
     }
 
+    /// When the turn began to wait for the person, in Unix seconds on the
+    /// daemon's clock; `None` where the daemon doesn't date it, as with a
+    /// subagent's question, or one another session may have held first.
+    pub fn waits_since(&self) -> Option<i64> {
+        self.waits_since
+    }
+
     /// The requests open on the session that wait on a person, oldest
     /// first ([`InputRequest::for_person`]): its turn's own and its
     /// subagents'. A question a session holds isn't one. A daemon before
@@ -301,6 +310,7 @@ impl Job {
             && self.started_by_machine == other.started_by_machine
             && self.runtime == other.runtime
             && self.updated == other.updated
+            && self.waits_since == other.waits_since
             && self.person_requests == other.person_requests
     }
 
@@ -374,6 +384,19 @@ impl Job {
             },
             _ => return None,
         };
+        let updated = i64::try_from(job.updated_at).unwrap_or(i64::MAX);
+        // A turn's own request moves the job to this state, once for all
+        // that are open together. A subagent's doesn't, and may have waited
+        // longer. Nor does a question passing to the person from the
+        // session that started this one, which held it first: how long ago
+        // that was, nothing says. An approval is never held.
+        let started = job.parent.is_some() || job.parent_address.is_some();
+        let dated = job.state == JobState::WaitingForInput
+            && inputs.iter().all(|request| {
+                request.for_person()
+                    && request.asker == InputAsker::Turn
+                    && (!started || matches!(request.ask, Ask::Approval(_)))
+            });
         Some(Self {
             session: job.session.clone()?.into(),
             cwd: job.workspace.clone(),
@@ -390,7 +413,8 @@ impl Job {
                 .as_ref()
                 .and_then(|child| child.engine)
                 .and_then(Runtime::from_wire),
-            updated: i64::try_from(job.updated_at).unwrap_or(i64::MAX),
+            updated,
+            waits_since: dated.then_some(updated),
             person_requests: inputs
                 .iter()
                 .filter(|request| request.for_person())
@@ -681,6 +705,48 @@ mod tests {
             activity(job("session", "completed", &live(5, &asks))),
             Some(JobActivity::Waiting)
         );
+    }
+
+    /// Only a wait that began as the job's state changed is dated by it: not
+    /// one with a subagent's question, nor a question the session that
+    /// started this one may have held before it passed to the person.
+    #[test]
+    fn a_wait_is_dated_only_when_its_state_change_began_it() {
+        let question = json!({"id": 1, "ask": {"kind": "question", "title": "Which?",
+            "questions": []}});
+        let approval = json!({"id": 2, "ask": {"kind": "approval",
+            "source": {"kind": "built_in_tool", "name": "bash"}, "reason": "a test's",
+            "operation": {"kind": "run_process", "program": "ls", "args": [], "cwd": "/w"}}});
+        let mut subagents = question.clone();
+        subagents["asker"] = json!("subagent");
+        let cases = [
+            ("its question", None, json!([question]), Some(0)),
+            ("a subagent's too", None, json!([question, subagents]), None),
+            (
+                "a started one's question",
+                Some("top"),
+                json!([question]),
+                None,
+            ),
+            (
+                "a started one's approval",
+                Some("top"),
+                json!([approval]),
+                Some(0),
+            ),
+        ];
+        for (case, parent, inputs, dated) in cases {
+            let live = live(5, &inputs);
+            let jobs = vec![
+                summary("top", "session", "running", None, &json!(null)),
+                summary("j1", "session", "waiting_for_input", parent, &live),
+            ];
+            let jobs = Jobs::from_list(jobs, &[]).active;
+            let job = jobs.iter().find(|job| job.session().as_str() == "s-j1");
+            let job = job.expect("listed");
+            assert_eq!(job.activity(), JobActivity::Waiting, "{case}");
+            assert_eq!(job.waits_since(), dated, "{case}");
+        }
     }
 
     /// A job asks the person only what no session holds: a question a

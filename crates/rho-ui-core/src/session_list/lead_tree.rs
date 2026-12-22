@@ -9,6 +9,7 @@ use std::{
 
 use crate::{
     Kind, PullRequestRollup, PullRequestState, QueuePlace, SessionKey, SessionPullRequests,
+    TurnInstant,
 };
 
 use super::{family::Families, shelf, Activity, Attention, Row, SessionList, Status};
@@ -263,8 +264,10 @@ impl SessionList {
             };
             Stream { row, kind, workers }
         });
-        // Stable, so a session's own requests keep their order.
-        asks.sort_by_key(|&(since, _)| since);
+        // Longest first, and before them those that waited already when the
+        // app first heard. Stable, so a session's own requests keep their
+        // order.
+        asks.sort_by_key(|&(since, _)| since.map(TurnInstant::wall));
         let (mut active, done): (Vec<Stream>, Vec<Stream>) =
             streams.partition(|stream| !self.rows[stream.row].finished());
         // Stable, so streams that tie keep their order, newest first.
@@ -605,7 +608,7 @@ impl PrState {
 mod tests {
     use std::collections::HashMap;
 
-    use web_time::Instant;
+    use crate::TurnInstant;
 
     use crate::{JobActivity, SessionMark};
 
@@ -656,7 +659,7 @@ mod tests {
             .iter()
             .map(|&(text, activity)| job(text, activity, None))
             .collect();
-        list.set_jobs(&here(), jobs, Instant::now(), 10);
+        list.set_jobs(&here(), jobs, TurnInstant::now(), 10);
         rebuild(&mut list, 10);
         list
     }
@@ -1187,7 +1190,7 @@ mod tests {
             parent: Some(id("asks")),
             ..job("w2", JobActivity::Waiting, None)
         };
-        list.set_jobs(&here(), vec![asking], Instant::now(), 10);
+        list.set_jobs(&here(), vec![asking], TurnInstant::now(), 10);
         list.toggle_section(Section::Leads);
         rebuild(&mut list, 10);
         let folded = "[Leads › 3, 1 waiting, 1 done]";
@@ -1217,7 +1220,7 @@ mod tests {
         let mut list = list_of(saved(), &[], &["orch"]);
         assert_eq!(active(&list), 0);
         let running = vec![job("orch", JobActivity::Working, None)];
-        list.set_jobs(&here(), running, Instant::now(), 11);
+        list.set_jobs(&here(), running, TurnInstant::now(), 11);
         rebuild(&mut list, 11);
         assert_eq!(active(&list), 1, "its turn runs");
 
@@ -1252,7 +1255,7 @@ mod tests {
             asks,
             ..job(text, JobActivity::Waiting, None)
         };
-        let early = Instant::now();
+        let early = TurnInstant::now();
         list.set_jobs(
             &here(),
             vec![
@@ -1270,7 +1273,9 @@ mod tests {
             waits("w1", vec![question(2, "Rebase?"), question(3, "Squash?")]),
             waits("solo", vec![question(1, "Ship it?")]),
         ];
-        let later = early + std::time::Duration::from_secs(1);
+        let later = early
+            .checked_add(std::time::Duration::from_secs(1))
+            .expect("a second on");
         list.set_jobs(&here(), both, later, 12);
         list.set_query("lead");
         rebuild(&mut list, 12);

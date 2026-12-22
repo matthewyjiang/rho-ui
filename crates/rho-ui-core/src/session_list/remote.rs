@@ -812,8 +812,8 @@ mod tests {
     #[test]
     fn a_subagent_wakes_only_the_session_that_started_it() {
         use crate::session_list::{shelf::Shelf, tests::job, JobSession};
+        use crate::TurnInstant;
         use crate::{JobActivity, RunEnd, SessionMark};
-        use web_time::Instant;
 
         let mut list = SessionList::default();
         list.set_daemon(&mac(), Some(&daemon(2)));
@@ -843,7 +843,12 @@ mod tests {
             parent: Some(first.clone()),
             ..job("sub", activity, None)
         };
-        list.set_jobs(&mac(), vec![run(JobActivity::Working)], Instant::now(), 25);
+        list.set_jobs(
+            &mac(),
+            vec![run(JobActivity::Working)],
+            TurnInstant::now(),
+            25,
+        );
         rebuild(&mut list, 25);
         assert_eq!(list.count(Shelf::Active), 1);
         assert_eq!(list.count(Shelf::Settled), 1);
@@ -854,7 +859,7 @@ mod tests {
         list.set_jobs(
             &mac(),
             vec![run(JobActivity::Ended(RunEnd::Done))],
-            Instant::now(),
+            TurnInstant::now(),
             26,
         );
         rebuild(&mut list, 26);
