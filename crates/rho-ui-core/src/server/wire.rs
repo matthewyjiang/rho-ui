@@ -80,8 +80,9 @@ pub enum Ending {
 /// open the server sends a [`StateSnapshot`] as JSON text, then the
 /// database's image, as SQLite serializes it, as one binary message. Text
 /// messages from the client are [`StateWrite`]s, which the server applies
-/// in order, answering each with an empty text message; it closes once the
-/// client has closed and it applied them all.
+/// in order; it closes once the client has closed and it applied them all.
+/// The server's later messages are [`StateNews`] as JSON text: an answer to
+/// each write, and the settings file when it changes.
 ///
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
@@ -139,9 +140,35 @@ pub enum StateWrite {
         /// The statement.
         sql: String,
     },
-    /// The settings file's new text.
+    /// The settings changed in the page. The server writes only what did
+    /// ([`super::settings::with_changes`]).
     Settings {
-        /// The text.
+        /// The page's settings before. One from before 0.27 gives none, and
+        /// its `text` is the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
+        /// The page's settings now.
+        text: String,
+        /// Its number among the page's changes, which count up. The server
+        /// skips one it has saved, so a page that lost the answer and sends
+        /// it again undoes nothing changed since.
+        #[serde(default)]
+        number: u64,
+    },
+}
+
+/// What the server says after the state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StateNews {
+    /// It is done with the oldest write it hadn't answered.
+    Answer {
+        /// Why that isn't saved, in words for people, as "couldn't write …".
+        unsaved: Option<String>,
+    },
+    /// The settings file changed, or may have with a write of the page's.
+    Settings {
+        /// Its text now.
         text: String,
     },
 }
