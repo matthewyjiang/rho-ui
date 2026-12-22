@@ -2181,6 +2181,7 @@ impl SessionView {
                         // A turn another client began meanwhile is not
                         // what failed.
                         if this.session.state().is_busy() {
+                            this.session.prompt_returned();
                             this.error = Some(format!("Couldn't send the message: {error}"));
                         } else {
                             this.session.fail(error.to_string());

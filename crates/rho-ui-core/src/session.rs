@@ -1582,7 +1582,9 @@ impl Session {
         self.answered = answered;
         self.start = start;
         if kept == 0 {
-            self.last_turn = ending::LastTurn::Unknown;
+            // Until the replay ends a turn: the conversation may have moved
+            // to before the one that failed.
+            self.last_turn = ending::LastTurn::Nothing;
         }
         self.inputs.clear();
         // A view draws placements only once caught up: those the entries
@@ -2684,8 +2686,11 @@ impl Session {
         }
         let was_busy = self.state.is_busy();
         self.settle(state);
-        // An attach may have said the turn runs before its replay does.
-        if self.state.is_busy() != was_busy || self.entries.is_empty() {
+        // The attach may have said already that the turn runs. A replay's
+        // saved conversation carries no states, so one starts a turn.
+        let unseen = matches!(self.start, ending::Start::Unseen);
+        let runs = matches!(state, JobState::Running | JobState::Queued);
+        if self.state.is_busy() != was_busy || (unseen && runs) {
             self.start = ending::Start::Unopened;
         }
         if self.state.is_busy() != was_busy {

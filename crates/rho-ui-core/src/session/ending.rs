@@ -62,6 +62,8 @@ impl Entry {
 
 /// What the session saw of how the turn under way opened, or the next one.
 /// A turn's end names no entry, so this says which turn it is the end of.
+/// Unlike [`super::TurnOpening`], a result that came after the reply leaves
+/// it: the turn is the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Start {
     /// Nothing: a replay of the saved conversation marks no turn starts.
@@ -105,8 +107,9 @@ pub(super) enum LastTurn {
     /// The turn was cut short so, and its opener is in older history not
     /// loaded yet.
     Older(Cut),
-    /// Nothing: its prompt went back to the person.
-    Returned,
+    /// Nothing: its prompt went back to the person, or the conversation
+    /// moved to before it.
+    Nothing,
 }
 
 /// Notes `cut` on the entry that opens the last turn of `entries`, and
@@ -121,6 +124,10 @@ impl Session {
     /// opened it has none.
     pub(super) fn close_turn(&mut self, turn: &TurnId, cut: Option<Cut>) -> Option<usize> {
         let start = std::mem::replace(&mut self.start, Start::Unopened);
+        // The daemon may refuse a prompt before it says its turn ended.
+        if start == Start::Unopened && self.last_turn == LastTurn::Nothing {
+            return None;
+        }
         self.last_turn = LastTurn::Unknown;
         let cut = cut?;
         let whole = match start {
@@ -158,7 +165,7 @@ impl Session {
     /// The failed turn's prompt went back to the person, as the daemon
     /// refused it: there is nothing to go on from.
     pub fn prompt_returned(&mut self) {
-        self.last_turn = LastTurn::Returned;
+        self.last_turn = LastTurn::Nothing;
     }
 
     /// How the person can go on, if the last turn failed. `None` for one
@@ -169,7 +176,7 @@ impl Session {
             return None;
         }
         match self.last_turn {
-            LastTurn::Returned => return None,
+            LastTurn::Nothing => return None,
             LastTurn::Unknown | LastTurn::Older(_) => return Some(Recovery::Continue),
             LastTurn::Opener => {}
         }

@@ -2762,6 +2762,43 @@ fn a_replayed_turn_end_claims_only_what_it_can_tell() {
     }
 }
 
+/// A turn that runs as the session is opened keeps how it was cut short,
+/// though the attach said it runs before the replay did.
+#[test]
+fn a_turn_joined_midway_says_it_was_stopped() {
+    let mut session = Session::new(SessionId::from("s1"));
+    let reply =
+        |id: &str| update(json!({"type": "agent_message_chunk", "message": id, "text": "So,"}));
+    session.attached(attach_response(JobState::Running, 5));
+    session.apply(asked("u1", "one"));
+    session.apply(reply("m1"));
+    session.apply(turn_starts("t2"));
+    session.apply(asked("u2", "two"));
+    session.apply(reply("m2"));
+    session.apply(update(
+        json!({"type": "turn_ended", "turn": "t2", "outcome": {"type": "cancelled"}}),
+    ));
+    assert_eq!(cuts(&session), [None, Some(CutShort::Stopped)]);
+}
+
+/// A prompt the daemon refused is back with the person, so there is nothing
+/// to continue, whichever comes first: the refusal or its turn's end.
+#[test]
+fn a_refused_prompt_offers_no_way_on() {
+    for refused_first in [true, false] {
+        let mut session = session();
+        session.apply(turn_starts("t1"));
+        if refused_first {
+            session.prompt_returned();
+        }
+        session.apply(turn_fails("t1"));
+        if !refused_first {
+            session.prompt_returned();
+        }
+        assert_eq!(session.recovery(), None, "refused first: {refused_first}");
+    }
+}
+
 /// A replay that starts later than the entries it replaced, with a message
 /// it no longer marks as a steer, keeps how each turn was cut short.
 #[test]
@@ -2838,7 +2875,5 @@ fn a_failed_turn_offers_its_prompt_again_only_if_it_ran_no_tools() {
             Recovery::Continue
         };
         assert_eq!(session.recovery(), Some(want), "{case}");
-        session.fail("refused".to_owned());
-        assert_eq!(session.recovery(), None, "{case}: a refused prompt after");
     }
 }
