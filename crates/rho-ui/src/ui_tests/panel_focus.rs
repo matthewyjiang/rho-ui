@@ -4,7 +4,7 @@
 use super::*;
 
 /// Whether the active session's composer has the keyboard.
-fn composer_focused(ui: &mut Harness) -> bool {
+pub(super) fn composer_focused(ui: &mut Harness) -> bool {
     let app = ui.app.clone();
     ui.frame();
     ui.cx

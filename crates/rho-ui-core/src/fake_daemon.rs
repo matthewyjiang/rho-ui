@@ -678,6 +678,15 @@ pub const QUESTION_REASON_AT_LENGTH: &str = "## Where things stand\n\n\
      Format and Clippy take under a minute together. Tests take about eight, so \
      running them on every push doubles the queue on a busy day.";
 
+/// The plan the prompt "plan" asks to carry out, in Markdown, with a type
+/// and a comment that HTML would hide.
+const PLAN: &str = "## Split the parser\n\n\
+     The parser reads and checks rules in one pass, so **every new check** touches \
+     `parse.rs`.\n\n\
+     1. Read the parser\n\
+     2. Split it in two: `parse.rs` reads, `check.rs` checks\n\
+     3. Return Vec<Rule> <!-- and nothing else -->";
+
 /// The line `rho daemon start --json` prints, from rho 3.9 on, for a
 /// daemon someone uses that speaks an older protocol than the rho that
 /// started it, which speaks the client's, saying a restart costs `cost`:

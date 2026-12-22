@@ -33,6 +33,13 @@ On desktop, type part of a command in the palette, then use the arrows and <kbd>
 | <kbd>Escape</kbd> | Close the completion menu. Otherwise, cancel a message edit you haven't changed, or stop a running turn |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
+## Approvals, plans and questions
+
+| Key | Action |
+| --- | --- |
+| <kbd>Tab</kbd> | Move from a new approval or plan to its answers. Until then, <kbd>Space</kbd> and <kbd>Enter</kbd> do nothing |
+| <kbd>Escape</kbd> | Go to the composer, keeping the answers you've entered. Press it again to stop the turn. In a request for a secret, decline it |
+
 ## Project window
 
 | Key | Action |

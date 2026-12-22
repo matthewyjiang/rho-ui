@@ -724,7 +724,7 @@ fn other_ask(
         }
         "plan" => Some((
             Ask::PlanApproval(PlanApprovalAsk {
-                plan: "1. Read the parser\n2. Split it in two".to_owned(),
+                plan: super::PLAN.to_owned(),
                 modes: vec![PermissionMode::AllowEdits, PermissionMode::Auto],
             }),
             None,

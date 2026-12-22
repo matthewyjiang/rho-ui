@@ -111,7 +111,7 @@ pub use host::{
 };
 pub use input::{
     Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
-    Questions, SecretRefusal, SecretTarget, Suggestion, SuggestionStyle, TextBox, Timeout,
+    Questions, SecretRefusal, SecretTarget, Subject, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
 pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs};
 pub use join::{add_through, Added, Join, JoinRow, JoinStep, NotAdded};

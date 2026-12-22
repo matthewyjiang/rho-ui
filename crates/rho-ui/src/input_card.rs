@@ -4,6 +4,9 @@
 //!
 //! An approval or a plan approval is a row of buttons, with a text box for
 //! what some of them carry: a denial's reason, a plan approval's feedback.
+//! It opens with the keyboard on the card itself, where Space and Enter do
+//! nothing, so a key meant for the composer never answers; Tab goes to its
+//! buttons.
 //! Questions are GPUI Kit's questionnaire, one question at a time, beside
 //! Decline, under why the agent asks, if it says. A secret is the sign-in
 //! screen's masked key box, with Give (Save for an MCP server's) on Enter
@@ -13,8 +16,8 @@
 //! secret never lingers in the card.
 //!
 //! Between its header and its answers, which stay put, the card's middle
-//! (why the agent asks, a plan, the question that shows) scrolls once the
-//! card reaches the height the session view gives it
+//! (a command to run, why the agent asks, a plan, the question that shows)
+//! scrolls once the card reaches the height the session view gives it
 //! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
 //! into view.
 //!
@@ -28,6 +31,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
+    path::Path,
     rc::Rc,
     time::Duration,
 };
@@ -35,7 +39,9 @@ use std::{
 use web_time::SystemTime;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{questionnaire::handle_key_down, ScrollBounce, TestSupportExt as _};
+use gpui_kit::base::{
+    questionnaire::handle_key_down, ScrollBounce, SelectableText, TestSupportExt as _,
+};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -50,16 +56,16 @@ use gpui_kit::component::{
     },
     scroll::ScrollableElement as _,
     tag::Tag,
-    text::{TextView, TextViewState, TextViewStyle},
+    text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
-    Size,
+    Size, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
@@ -69,7 +75,9 @@ use rho_ui_core::{
 
 use crate::{
     design::{problem_line, space, Pill as _, TOOL},
-    sign_in, StopTurn,
+    sign_in,
+    workspaces::tilde,
+    StopTurn,
 };
 
 /// How often the countdown redraws.
@@ -133,8 +141,6 @@ enum Body {
         minimized: bool,
         last_answer: Option<FocusHandle>,
         decline: InputChoice,
-        /// Why the agent asks, parsed once as Markdown.
-        reason: Option<Entity<TextViewState>>,
     },
     Secret {
         /// The variable or header it is given as.
@@ -143,8 +149,6 @@ enum Body {
         /// The masked box the user types the secret in.
         value: Entity<InputState>,
         decline: InputChoice,
-        /// Why the agent asks, parsed once as Markdown.
-        reason: Option<Entity<TextViewState>>,
         /// Why the last Enter sent nothing, until the user types.
         refused: Option<SecretRefusal>,
     },
@@ -183,11 +187,16 @@ pub(crate) struct InputCard {
     request: InputRequest,
     queue: Queue,
     body: Body,
+    /// The request's [`prose`], parsed once.
+    prose: Option<Entity<TextViewState>>,
+    /// The folder a command to approve runs in, with home as `~`.
+    folder: Option<SharedString>,
     middle: Middle,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
+    /// An approval takes the keyboard here.
     focus_handle: FocusHandle,
-    /// Tracked by the default answer or the questionnaire toggle.
-    default_focus: FocusHandle,
+    /// Tracked by the questionnaire toggle.
+    toggle_focus: FocusHandle,
     /// An answer is on its way to the daemon.
     sending: bool,
     /// A hold went out for this request.
@@ -200,9 +209,11 @@ pub(crate) struct InputCard {
 impl EventEmitter<InputCardEvent> for InputCard {}
 
 impl InputCard {
+    /// The card for `request`, on a machine whose home directory is `home`.
     pub(crate) fn new(
         request: InputRequest,
         queue: Queue,
+        home: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -253,20 +264,18 @@ impl InputCard {
                         }
                     }));
                 }
-                let reason = questions.reason.as_deref();
                 Body::Questions {
                     state,
                     minimized: false,
                     last_answer: None,
                     decline: questions.decline.clone(),
-                    reason: reason.map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
             }
             Form::Secret {
                 name,
-                reason,
                 decline,
                 target,
+                ..
             } => {
                 let value = sign_in::key_box(name.clone(), window, cx);
                 subscriptions.push(cx.subscribe_in(
@@ -283,21 +292,25 @@ impl InputCard {
                     target: *target,
                     value,
                     decline: decline.clone(),
-                    reason: reason
-                        .as_deref()
-                        .map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                     refused: None,
                 }
             }
             Form::Unsupported => Body::Unsupported,
         };
+        let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
+        let folder = request
+            .subject()
+            .and_then(|subject| subject.folder.as_deref())
+            .map(|folder| tilde(folder, home).into());
         let mut card = Self {
             request,
             queue,
             body,
+            prose,
+            folder,
             middle: Middle::default(),
             focus_handle: cx.focus_handle(),
-            default_focus: cx.focus_handle(),
+            toggle_focus: cx.focus_handle(),
             sending: false,
             held: false,
             _subscriptions: subscriptions,
@@ -358,8 +371,8 @@ impl InputCard {
     }
 
     /// Moves the keyboard into the card: to the current question, or its
-    /// choice the agent marked, or a secret's box, or else the default
-    /// answer.
+    /// choice the agent marked, or a secret's box, or else the card itself,
+    /// from which Tab goes to the first answer.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
         let state = match &self.body {
             Body::Questions {
@@ -373,10 +386,12 @@ impl InputCard {
             }
             Body::Questions {
                 minimized: true, ..
+            } => {
+                window.focus(&self.toggle_focus, cx);
+                return;
             }
-            | Body::Choices { .. }
-            | Body::Unsupported => {
-                window.focus(&self.default_focus, cx);
+            Body::Choices { .. } | Body::Unsupported => {
+                window.focus(&self.focus_handle, cx);
                 return;
             }
         };
@@ -477,7 +492,8 @@ impl InputCard {
     }
 
     /// Declines the secret, as Esc in its card does: Esc would otherwise
-    /// stop the turn, which withdraws the ask without an answer.
+    /// move the keyboard to the composer, and the rest of a secret typed
+    /// there could reach the agent.
     fn decline_secret(&mut self, cx: &mut Context<'_, Self>) {
         if let Body::Secret { decline, .. } = &self.body {
             let decline = decline.clone();
@@ -537,7 +553,7 @@ impl InputCard {
         };
         *minimized = !*minimized;
         if *minimized {
-            window.focus(&self.default_focus, cx);
+            window.focus(&self.toggle_focus, cx);
         } else if let Some(answer) = last_answer {
             window.focus(answer, cx);
         } else {
@@ -570,7 +586,7 @@ impl InputCard {
             .accessibility_label(label)
             .tooltip(label)
             .aria_expanded(!minimized)
-            .track_focus(&self.default_focus)
+            .track_focus(&self.toggle_focus)
             .on_click(cx.listener(|this, event, window, cx| {
                 if !matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
                     this.toggle_questions(window, cx);
@@ -590,8 +606,9 @@ impl InputCard {
             .child(button)
     }
 
-    /// The title, then icons for who asks and what waits behind it, each
-    /// named by its tooltip. Questions are no warning, and their title only
+    /// The title, or the question alone where the middle shows what it is
+    /// about, then icons for who asks and what waits behind it, each named
+    /// by its tooltip. Questions are no warning, and their title only
     /// names the subject of the question under it, so both are quiet; of
     /// several, it says which one shows.
     fn render_header(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -637,6 +654,10 @@ impl InputCard {
             ),
         };
         let toggle = questions.map(|_| self.question_toggle(cx));
+        let words = match self.request.subject() {
+            Some(subject) => subject.question,
+            None => self.request.title(),
+        };
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
             .map(|state| {
@@ -659,7 +680,7 @@ impl InputCard {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title)
                     .when(self.minimized(), gpui_kit::Styled::truncate)
-                    .child(self.request.title().to_owned()),
+                    .child(words.to_owned()),
             )
             .children(progress)
             .when(self.request.from_subagent(), |this| {
@@ -719,7 +740,45 @@ impl InputCard {
         )
     }
 
+    /// What an approval lets through, such as a command, under the folder it
+    /// runs in: whole, as the user must read it to answer.
+    fn render_subject(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let subject = self.request.subject()?;
+        let folder = self.folder.clone().map(|folder| {
+            h_flex()
+                .id("approval-folder")
+                .aria_label(folder.clone())
+                .test_support()
+                .gap_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(Lucide::Folder).xsmall().flex_shrink_0())
+                .child(div().min_w_0().child(folder))
+        });
+        let text = div()
+            .id("approval-subject")
+            .test_support()
+            .text_sm()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(SelectableText::new(
+                "approval-subject-text",
+                subject.text.clone(),
+            ));
+        Some(
+            v_flex()
+                .gap(space::PART)
+                .children(folder)
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    /// Small print under the title: why rho asks for approval, or what gets
+    /// a secret. A plan's description is its [`Self::prose`].
     fn render_description(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        if self.request.form().is_plan() {
+            return None;
+        }
         let description = self.request.description()?.to_owned();
         Some(
             div()
@@ -733,14 +792,13 @@ impl InputCard {
         )
     }
 
-    /// Why the agent asks questions or for a secret, as body text: it
-    /// carries what the user needs to answer, sometimes a whole design. A
-    /// hairline under it sets it apart from the question.
-    fn render_reason(&self, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let reason = match &self.body {
-            Body::Questions { reason, .. } | Body::Secret { reason, .. } => reason.as_ref()?,
-            Body::Choices { .. } | Body::Unsupported => return None,
-        };
+    /// Why the agent asks questions or for a secret, or the plan to
+    /// approve, as body text: it carries what the user needs to answer,
+    /// sometimes a whole design. A hairline under a reason sets it apart
+    /// from the question.
+    fn render_prose(&self, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let prose = self.prose.as_ref()?;
+        let plan = self.request.form().is_plan();
         // Its headings, bold at the questions' text size, stay under the
         // question they lead to; Kit's would set a `##` larger than it.
         let style = TextViewStyle {
@@ -748,31 +806,34 @@ impl InputCard {
             ..TextViewStyle::default()
         }
         .heading_font_size(|_, body| body);
-        let text = div()
-            .id("question-reason-text")
-            .test_support()
-            .text_sm()
-            .child(
-                TextView::new(reason)
-                    .style(style)
-                    .on_link_click(crate::web_link::open)
-                    .selectable(true),
-            );
+        let (id, text_id) = if plan {
+            ("approval-plan", "approval-plan-text")
+        } else {
+            ("question-reason", "question-reason-text")
+        };
+        let text = div().id(text_id).test_support().text_sm().child(
+            TextView::new(prose)
+                .style(style)
+                // As HTML, `Vec<Rule>` would lose its `<Rule>` and a comment
+                // would not show, in a plan the user approves.
+                .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+                .on_link_click(crate::web_link::open)
+                .selectable(true),
+        );
         Some(
             div()
-                .id("question-reason")
+                .id(id)
                 .test_support()
-                .pb_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
+                .when(!plan, |this| {
+                    this.pb_2().border_b_1().border_color(cx.theme().border)
+                })
                 .child(text)
                 .into_any_element(),
         )
     }
 
-    /// `choices` as buttons. With [`Emphasis::Default`], the choice Enter should pick
-    /// is primary and tracks [`Self::default_focus`]: the one that lets the
-    /// turn go on once, else the first.
+    /// `choices` as buttons. With [`Emphasis::Default`], one is primary: the
+    /// one that lets the turn go on once, else the first.
     fn buttons(
         &self,
         choices: &[InputChoice],
@@ -796,7 +857,7 @@ impl InputCard {
                     .disabled(self.sending)
                     .map(|button| {
                         if Some(ix) == default_ix {
-                            button.primary().track_focus(&self.default_focus)
+                            button.primary()
                         } else if kind == ChoiceKind::Reject {
                             button.outline()
                         } else {
@@ -905,6 +966,17 @@ impl InputCard {
                 .test_support()
                 .into_any_element(),
         )
+    }
+}
+
+/// The Markdown the user reads to answer `request`: why the agent asks, or
+/// the plan to approve.
+fn prose(request: &InputRequest) -> Option<&str> {
+    match request.form() {
+        Form::Questions(questions) => questions.reason.as_deref(),
+        Form::Secret { reason, .. } => reason.as_deref(),
+        form if form.is_plan() => request.description(),
+        Form::Choices { .. } | Form::Unsupported => None,
     }
 }
 
@@ -1097,7 +1169,7 @@ fn render_question(
         .child(QuestionnaireError::new(state, item))
 }
 
-/// Whether a row of buttons stresses the one Enter should pick.
+/// Whether a row of buttons stresses its default answer.
 #[derive(Clone, Copy)]
 enum Emphasis {
     Default,
@@ -1174,9 +1246,10 @@ impl Render for InputCard {
             }
         };
         let parts = (!minimized)
-            .then(|| self.render_reason(window, cx))
+            .then(|| self.render_prose(window, cx))
             .flatten()
             .into_iter()
+            .chain(self.render_subject(cx))
             .chain(self.render_description(cx))
             .chain(questions)
             .collect();
@@ -1187,9 +1260,13 @@ impl Render for InputCard {
         v_flex()
             .id("input-card")
             .test_support()
+            // Named, so a screen reader reads the whole request, command and
+            // all, as the card takes the keyboard.
+            .role(Role::Group)
+            .aria_label(self.request.title().to_owned())
             .track_focus(&self.focus_handle)
             // Esc anywhere in a secret's card declines, before the session
-            // view takes it to stop the turn.
+            // view takes it to leave the card.
             .when(self.asks_secret(), |this| {
                 this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
             })
@@ -1203,6 +1280,9 @@ impl Render for InputCard {
             // The composer's frame, which the card sits on.
             .border_color(cx.theme().input)
             .bg(cx.theme().secondary)
+            .when(self.focus_handle.is_focused(window), |this| {
+                this.focus_ring_style(window, cx)
+            })
             // The first key, paste or click in the card starts on it.
             .capture_key_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.start(cx)))
