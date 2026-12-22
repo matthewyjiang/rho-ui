@@ -4,6 +4,7 @@ stops, or puts an error in the console. How to add one: docs/testing.md."""
 import pytest
 
 on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
+on_a_phone = pytest.mark.parametrize("computer", ["phone"], indirect=True)
 
 
 def open_session(page, panel=None):
@@ -96,3 +97,57 @@ def test_the_wheel_scrolls_its_distance(page):
     page.scroll(end, -200)
     moved = page.wait_still("the transcript to move", lambda: (at := page.says("Answer 19")) != end and at)
     assert moved[1] - end[1] == pytest.approx(200, abs=1)
+
+
+def test_a_page_behind_another_tab_sends_a_notification(page, daemon):
+    page.allow_notifications()
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
+    assert not page.find("session-local-old")
+    daemon.start_turn("old")
+    page.wait("its turn", lambda: page.find("session-local-old"))
+    daemon.finish_turn("old")
+    page.wait("the count in the title", lambda: page.tab.title() == "(1) Rho")
+    page.leave()
+    daemon.start_turn("tally")
+    daemon.finish_turn("tally")
+    page.wait("a notification", page.notifications)
+    # None of "old", which ended with the page in front.
+    assert page.notifications() == [["Count the words", "Done"]]
+    page.click_notification()
+    page.wait("the session", lambda: page.says("Done."))
+
+
+def test_two_tabs_keep_each_others_settings(page, second_page, machine):
+    settings = machine.home / ".config/rho-ui/settings"
+    # A page takes no news while Settings is open, so each has an old copy.
+    page.click("open-settings")
+    second_page.click("open-settings")
+    page.click("appearance-light")
+    page.wait("the first change", lambda: settings.exists() and "appearance = light" in settings.read_text())
+    second_page.click("send-mod_enter")
+    page.wait("the second change", lambda: "send_key = mod_enter" in settings.read_text())
+    assert "appearance = light" in settings.read_text()
+
+
+@on_a_phone
+def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    assert not page.keyboard_is_up()
+    page.tap("input-state")  # The composer's text: its middle has buttons.
+    page.wait("the keyboard", page.keyboard_is_up)
+
+
+def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
+    page.open(network.url)
+    open_session(page)
+    with network.lost():
+        page.wait("the notice", lambda: page.find("link-notice"))
+    page.wait("the notice to go", lambda: not page.find("link-notice"))
+    page.type("are you there")
+    page.press("Enter")
+    page.click("approval-allow-once")
+    page.wait("the reply", lambda: page.says("you chose"))
+    assert daemon.prompts("tally") == 1

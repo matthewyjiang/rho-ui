@@ -1,15 +1,15 @@
 //! The daemon behind the browser test's page: rho-ui-core's fake one, run
 //! as a program, with a session "tally" in the folder its argument names.
 //! It prints the path of its socket, then answers each line of its input
-//! with a line of JSON: what the daemon got from the page. It stops when
-//! its input ends.
+//! with a line of JSON: what the daemon got from the page, or null once it
+//! did what the line says. It stops when its input ends.
 
 use std::{
     io::{self, BufRead as _, Write as _},
     path::Path,
 };
 
-use rho_ui_core::fake_daemon::FakeDaemon;
+use rho_ui_core::fake_daemon::{FakeDaemon, Pose};
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
@@ -33,6 +33,16 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         ["prompts", id] => json!(fake.prompts(id)),
         // The session each upload was for.
         ["upload_sessions"] => json!(fake.upload_sessions()),
+        // Starts a turn of session `id`, as another client would, and ends
+        // it.
+        ["start_turn", id] => {
+            fake.pose(id, Pose::Working);
+            Value::Null
+        }
+        ["finish_turn", id] => {
+            fake.finish(id);
+            Value::Null
+        }
         // How many terminals' shells run.
         ["running_shells"] => json!(fake.running_shells()),
         _ => panic!("the browser test's daemon doesn't know {question:?}"),

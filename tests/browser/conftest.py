@@ -6,7 +6,8 @@ import shutil
 import pytest
 from playwright.sync_api import Error, sync_playwright
 
-from page import Page
+from network import Network
+from page import COMPUTERS, Page
 from rho import ROOT, Machine
 
 LOGS = ROOT / "target/browser-test"
@@ -48,8 +49,11 @@ def computer(request):
 def page(request, chromium, computer, machine, logs):
     # Its environment has no display, so its clipboard isn't yours.
     env = {"HOME": str(machine.home), "PATH": "/usr/bin:/bin"}
-    browser = chromium.launch(env=env, args=["--enable-unsafe-swiftshader"])
-    page = Page(browser, computer)
+    # The whole Chromium, as its headless shell refuses every notification.
+    browser = chromium.launch(channel="chromium", env=env, args=["--enable-unsafe-swiftshader"])
+    context = browser.new_context(**COMPUTERS[computer][-1])
+    context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = Page(context, computer)
     request.node.passed = False
     try:
         page.open(machine.url)
@@ -65,6 +69,25 @@ def page(request, chromium, computer, machine, logs):
         except Error as error:  # A page that hangs has no picture to give.
             (logs / "no-page.txt").write_text(str(error))
         browser.close()
+
+
+@pytest.fixture
+def second_page(request, page, computer, machine, logs):
+    """Another tab of the same browser and machine."""
+    second = Page(page.context, computer)
+    try:
+        second.open(machine.url)
+        yield second
+        if request.node.passed:
+            second.check()
+    finally:
+        (logs / "second-console.txt").write_text("\n".join(second.console))
+
+
+@pytest.fixture
+def network(machine):
+    """A way to the machine's server that a step can lose."""
+    return Network(machine.url)
 
 
 @pytest.hookimpl(wrapper=True)

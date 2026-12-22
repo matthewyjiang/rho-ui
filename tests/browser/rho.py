@@ -18,8 +18,8 @@ def built():
 
 
 class Daemon:
-    """The fake daemon, `daemon.rs`. Any method asks it what it got:
-    `daemon.prompts("tally")`."""
+    """The fake daemon, `daemon.rs`. Any method asks it what it got,
+    `daemon.prompts("tally")`, or has it do something."""
 
     def __init__(self, program: Path, folder: Path, env: dict, log):
         self.process = subprocess.Popen(
