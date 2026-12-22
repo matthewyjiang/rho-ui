@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use rho_protocol::WorktreeVerdict;
+
 use super::{export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script};
 
 impl FakeDaemon {
@@ -37,6 +39,8 @@ impl FakeDaemon {
         });
         fake.enable_uploads();
         fake.save_session("tally", folder, "Count the words");
+        // For Settings → Worktrees to list, and offer to delete.
+        fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
         fake
     }
 }

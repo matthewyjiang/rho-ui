@@ -5,36 +5,57 @@
 //! or picking a machine, checks them afresh; the refresh beside the title
 //! checks again.
 //!
+//! Where Rho deletes worktrees one by one, each row that can be deleted has
+//! a checkbox and Delete…, and [`words`] says what that would lose. Folders
+//! that are no longer worktrees have a section of their own.
+//!
 //! Every machine's Rho keeps its own worktrees: the page shows those of
 //! the machine picked for all of Settings.
 
-use std::{path::Path, rc::Rc};
+mod folder_row;
+mod words;
+
+use std::{collections::BTreeSet, path::Path};
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    h_flex,
     setting::{SettingField, SettingItem},
     Disableable as _, IconName, Sizable as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, Context, Entity, ParentElement as _, SharedString, Subscription};
-use rho_ui_core::{ReportedWorktree, WorktreeVerdict};
+use gpui_kit::{
+    App, Context, Entity, ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity,
+    Window,
+};
+use rho_ui_core::{ReportedWorktree, WorktreeContents, WorktreeFolder, WorktreeVerdict};
 
-use super::{described, machine_picker, status_field, unreachable_item, Mark, SettingsView};
+use super::{
+    described, machine_picker, narrow::Front, status_field, unreachable_item, Mark, SettingsView,
+    WORKTREES_PAGE,
+};
 use crate::{
+    confirm,
+    design::{problem_line, space},
     machines::{MachineId, Machines, SessionKey},
     repo::folder_name,
     sidebar::SidebarView,
-    worktrees::{Listing, Pass, Worktrees},
+    time,
+    words::{counted, size},
+    worktrees::{ChangedSince, Confirmed, Deletable, Listing, Pass, Rows, Worktrees},
 };
+use folder_row::{folder_title, Controls, FolderRow};
+use words::{Asked, Asking};
 
 /// What the page reads.
 pub(super) struct WorktreesFields {
     worktrees: Entity<Worktrees>,
     /// The listed sessions, whose titles name their worktrees.
     sidebar: Entity<SidebarView>,
-    _subscriptions: [Subscription; 3],
+    /// The folders ticked on the machine shown, by name.
+    ticked: BTreeSet<String>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl WorktreesFields {
@@ -42,10 +63,21 @@ impl WorktreesFields {
         machines: &Entity<Machines>,
         worktrees: Entity<Worktrees>,
         sidebar: Entity<SidebarView>,
+        window: &Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let subscriptions = [
-            cx.observe(&worktrees, |_, _, cx| cx.notify()),
+            cx.observe(&worktrees, |this, _, cx| {
+                this.drop_stale_ticks(cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &worktrees,
+                window,
+                |this, _, changed: &ChangedSince, window, cx| {
+                    this.ask_again(changed, window, cx);
+                },
+            ),
             // A session's title arriving.
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
             // A machine connecting: check it, if it is the one shown.
@@ -60,6 +92,7 @@ impl WorktreesFields {
         Self {
             worktrees,
             sidebar,
+            ticked: BTreeSet::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -67,7 +100,12 @@ impl WorktreesFields {
     /// Checks `machine`'s worktrees afresh.
     pub(super) fn check(&self, machine: &MachineId, cx: &mut App) {
         self.worktrees
-            .update(cx, |worktrees, cx| worktrees.run(machine, Pass::Check, cx));
+            .update(cx, |worktrees, cx| worktrees.check(machine, cx));
+    }
+
+    /// Unticks every folder, as another machine's are shown.
+    pub(super) fn clear_ticks(&mut self) {
+        self.ticked.clear();
     }
 }
 
@@ -79,13 +117,20 @@ struct Summary {
     removable: bool,
 }
 
+/// What of the page's folders is ticked.
+struct Ticked {
+    folders: usize,
+    /// What they take together, once every size is known.
+    bytes: Option<u64>,
+}
+
 impl SettingsView {
     pub(super) fn worktrees_page(&self, cx: &mut Context<'_, Self>) -> Destination {
         let machine = self.machine(cx);
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let mut page = Destination::new("Worktrees", Lucide::FolderGit2);
-        let scope = machine_picker(machines, &machine, view);
+        let scope = machine_picker(machines, &machine, view.clone());
         if let Some(status) = unreachable_item(machines, &machine) {
             return page.tools(scope).group(Section::new().item(status));
         }
@@ -93,74 +138,281 @@ impl SettingsView {
         let running = state.running(&machine);
         let refresh = refresh_button(&self.worktrees.worktrees, &machine, running);
         page = page.tools(move |window, cx| scope(window, cx).child(refresh(window, cx)));
-        let (summary, shown): (Summary, Vec<&ReportedWorktree>) = match state.listing(&machine) {
-            Some(Listing::Unchecked) | None => (
-                Summary {
-                    title: "Checking worktrees…".to_owned(),
-                    error: None,
-                    removable: false,
-                },
-                Vec::new(),
-            ),
-            Some(Listing::Failed(why)) => (
-                Summary {
-                    title: "Couldn't check worktrees".to_owned(),
-                    error: Some(why.to_string()),
-                    removable: false,
-                },
-                Vec::new(),
-            ),
-            Some(Listing::Checked(all)) => (checked(all), all.iter().collect()),
-            Some(Listing::Pruned { removed, kept }) => (pruned(*removed), kept.iter().collect()),
+        let mut sections = Vec::new();
+        let summary = match state.listing(&machine) {
+            Some(Listing::Unchecked) | None => Summary {
+                title: "Checking worktrees…".to_owned(),
+                error: None,
+                removable: false,
+            },
+            Some(Listing::Failed(why)) => Summary {
+                title: "Couldn't check worktrees".to_owned(),
+                error: Some(why.to_string()),
+                removable: false,
+            },
+            Some(Listing::Listed {
+                rows,
+                pruned: removed,
+            }) => {
+                let found = match rows {
+                    Rows::Reports(reports) => {
+                        sections = self.report_sections(&machine, reports, cx);
+                        checked(reports.iter().map(|worktree| &worktree.verdict))
+                    }
+                    Rows::Folders(folders) => {
+                        sections = self.folder_sections(&machine, folders, running, cx);
+                        checked_folders(folders)
+                    }
+                };
+                removed.map_or(found, pruned)
+            }
         };
-        page = page.group(Section::new().item(summary_item(
+        let ticked = self.ticked(state.folders(&machine));
+        let mut top = Section::new().item(summary_item(
             summary,
+            ticked,
             &self.worktrees.worktrees,
             &machine,
             running,
-        )));
+            view,
+            cx,
+        ));
+        let kept: Vec<String> = state.kept(&machine).map(words::kept).collect();
+        if !kept.is_empty() {
+            let kept = SharedString::from(kept.join("\n"));
+            let keywords = [kept.clone()];
+            top = top.item(
+                SettingItem::render(move |_, _, cx| {
+                    problem_line("worktrees-kept", kept.clone(), cx)
+                })
+                .keywords(keywords),
+            );
+        }
+        page.group(top).groups(sections)
+    }
+
+    /// `reports` by project, those that need the user first.
+    fn report_sections(
+        &self,
+        machine: &MachineId,
+        reports: &[ReportedWorktree],
+        cx: &App,
+    ) -> Vec<Section> {
         let sidebar = self.worktrees.sidebar.read(cx);
         let title = |worktree: &ReportedWorktree| {
             let key = SessionKey::new(machine.clone(), worktree.session.clone()?);
             sidebar.session_title(&key)
         };
-        for (project, mut worktrees) in by_project(shown) {
-            worktrees.sort_by_key(|worktree| describe(&worktree.verdict).0);
-            let items: Vec<SettingItem> = worktrees
-                .into_iter()
-                .map(|worktree| worktree_item(worktree, title(worktree)))
-                .collect();
-            page = page.group(Section::named(folder_name(project)).items(items));
+        let mut projects = Vec::new();
+        for report in reports {
+            add_to_project(&mut projects, &report.worktree.origin, report);
         }
-        page
+        projects
+            .into_iter()
+            .map(|(project, mut worktrees)| {
+                worktrees.sort_by_key(|worktree| describe(&worktree.verdict).0);
+                Section::named(folder_name(project)).items(
+                    worktrees
+                        .into_iter()
+                        .map(|worktree| worktree_item(worktree, title(worktree))),
+                )
+            })
+            .collect()
+    }
+
+    /// `folders` by project, then those that are no longer worktrees, then
+    /// those Rho can't identify, each the longest unused first.
+    fn folder_sections(
+        &self,
+        machine: &MachineId,
+        folders: &[WorktreeFolder],
+        running: Option<Pass>,
+        cx: &Context<'_, Self>,
+    ) -> Vec<Section> {
+        let sidebar = self.worktrees.sidebar.read(cx);
+        let now = time::now_unix();
+        let view = cx.entity().downgrade();
+        let rows = |mut folders: Vec<&WorktreeFolder>| {
+            folders.sort_by_key(|folder| folder.used_at.unwrap_or(u64::MAX));
+            folders
+                .into_iter()
+                .map(|folder| {
+                    let controls = Controls {
+                        ticked: self.worktrees.ticked.contains(&folder.name),
+                        busy: running.is_some(),
+                    };
+                    let title = folder_title(folder, machine, sidebar);
+                    FolderRow::new(folder, title, controls, now).item(view.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut projects: Vec<(&Path, Vec<&WorktreeFolder>)> = Vec::new();
+        let (mut leftovers, mut others) = (Vec::new(), Vec::new());
+        for folder in folders {
+            match &folder.contents {
+                WorktreeContents::Worktree { origin, .. } => {
+                    add_to_project(&mut projects, origin, folder);
+                }
+                WorktreeContents::Leftover => leftovers.push(folder),
+                _ => others.push(folder),
+            }
+        }
+        let projects = projects
+            .into_iter()
+            .map(|(project, folders)| (folder_name(project), folders));
+        projects
+            .chain([
+                ("Leftover folders".into(), leftovers),
+                ("Other folders".into(), others),
+            ])
+            .filter(|(_, folders)| !folders.is_empty())
+            .map(|(name, folders)| Section::named(name).items(rows(folders)))
+            .collect()
+    }
+
+    /// What is ticked of `folders`, if any is.
+    fn ticked(&self, folders: &[WorktreeFolder]) -> Option<Ticked> {
+        let ticked = &self.worktrees.ticked;
+        let sizes: Vec<Option<u64>> = folders
+            .iter()
+            .filter(|folder| ticked.contains(&folder.name))
+            .map(|folder| folder.bytes)
+            .collect();
+        (!sizes.is_empty()).then(|| Ticked {
+            folders: sizes.len(),
+            bytes: sizes.into_iter().sum(),
+        })
+    }
+
+    /// Unticks the folders of the machine shown that are gone or can no
+    /// longer be deleted.
+    fn drop_stale_ticks(&mut self, cx: &App) {
+        let machine = self.machine(cx);
+        let folders = self.worktrees.worktrees.read(cx).folders(&machine);
+        self.worktrees.ticked.retain(|name| {
+            folders
+                .iter()
+                .any(|folder| folder.name == *name && Deletable::of(folder).is_some())
+        });
+    }
+
+    fn toggle(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        if !self.worktrees.ticked.remove(name) {
+            self.worktrees.ticked.insert(name.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Asks whether to delete the folders `picks` picks of those shown.
+    fn ask_to_delete(
+        &self,
+        picks: impl Fn(&WorktreeFolder) -> bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let machine = self.machine(cx);
+        let folders = self.worktrees.worktrees.read(cx).folders(&machine);
+        let picked = folders
+            .iter()
+            .filter(|folder| picks(folder))
+            .filter_map(Deletable::of)
+            .collect();
+        self.ask(machine, picked, Asking::Picked, window, cx);
+    }
+
+    /// Asks again about the folders that changed after the user confirmed
+    /// deleting them, if the page still shows their machine and no
+    /// other dialog is over Settings: a click meant for that one would
+    /// confirm this. The machine's page says why they stayed either way.
+    fn ask_again(&self, changed: &ChangedSince, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let on_page = self.front(window) != Front::List
+            && self.panel.read(cx).selected_index().page_ix == WORKTREES_PAGE;
+        if !on_page || self.machine(cx) != changed.machine || confirm::open_dialogs(cx) > 1 {
+            return;
+        }
+        let asking = Asking::Changed {
+            deleted: changed.deleted,
+            kept: changed.kept,
+        };
+        let folders = changed.folders.clone();
+        self.ask(changed.machine.clone(), folders, asking, window, cx);
+    }
+
+    /// Asks whether to delete `folders` of `machine`, and has its daemon
+    /// delete them, as they were shown here, once confirmed.
+    fn ask(
+        &self,
+        machine: MachineId,
+        folders: Vec<Deletable>,
+        asking: Asking,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if folders.is_empty() {
+            return;
+        }
+        let sidebar = self.worktrees.sidebar.read(cx);
+        let mut asked: Vec<Asked> = folders
+            .into_iter()
+            .map(|folder| Asked {
+                title: folder_title(&folder.folder, &machine, sidebar),
+                folder,
+            })
+            .collect();
+        let question = words::question(&mut asked, asking, time::now_unix());
+        let worktrees = self.worktrees.worktrees.clone();
+        let shown_at = worktrees.read(cx).address(&machine);
+        question.ask(window, cx, move |_, cx| {
+            let confirmed = asked
+                .into_iter()
+                .map(|one| Confirmed {
+                    folder: one.folder.to_delete(),
+                    title: one.title,
+                })
+                .collect();
+            worktrees.update(cx, |worktrees, cx| {
+                worktrees.delete(&machine, shown_at, confirmed, cx);
+            });
+        });
     }
 }
 
-/// The summary of a check of `all`.
-fn checked(all: &[ReportedWorktree]) -> Summary {
-    let removable = all
-        .iter()
-        .filter(|worktree| matches!(worktree.verdict, WorktreeVerdict::Merged { .. }))
-        .count();
-    let total = all.len();
-    if total == 0 {
-        return Summary {
-            title: "No session worktrees".to_owned(),
-            error: None,
-            removable: false,
-        };
+/// The summary of a check that found worktrees with `verdicts`.
+fn checked<'a>(verdicts: impl Iterator<Item = &'a WorktreeVerdict>) -> Summary {
+    let (mut total, mut removable) = (0, 0);
+    for verdict in verdicts {
+        total += 1_u64;
+        removable += u64::from(matches!(verdict, WorktreeVerdict::Merged { .. }));
     }
-    if removable == 0 {
-        return Summary {
-            title: "Nothing to remove".to_owned(),
-            error: None,
-            removable: false,
-        };
+    let title = match (total, removable) {
+        (0, _) => "No session worktrees".to_owned(),
+        (_, 0) => "Nothing to remove".to_owned(),
+        _ => format!(
+            "{removable} of {} can be removed",
+            counted(total, "worktree")
+        ),
+    };
+    Summary {
+        title,
+        error: None,
+        removable: removable > 0,
+    }
+}
+
+/// [`checked`] for a daemon that also deletes the others, which "Nothing to
+/// remove" would deny.
+fn checked_folders(folders: &[WorktreeFolder]) -> Summary {
+    let verdicts = folders.iter().filter_map(|folder| match &folder.contents {
+        WorktreeContents::Worktree { verdict, .. } => Some(verdict),
+        _ => None,
+    });
+    let summary = checked(verdicts.clone());
+    if summary.removable || verdicts.count() == 0 {
+        return summary;
     }
     Summary {
-        title: format!("{removable} of {} can be removed", count(total)),
-        error: None,
-        removable: true,
+        title: "No merged worktrees".to_owned(),
+        ..summary
     }
 }
 
@@ -168,7 +420,8 @@ fn checked(all: &[ReportedWorktree]) -> Summary {
 fn pruned(removed: usize) -> Summary {
     let title = match removed {
         0 => "Nothing was removed".to_owned(),
-        n => format!("Removed {}", count(n)),
+        1 => "Removed 1 worktree".to_owned(),
+        n => format!("Removed {n} worktrees"),
     };
     Summary {
         title,
@@ -177,53 +430,89 @@ fn pruned(removed: usize) -> Summary {
     }
 }
 
-/// "1 worktree", "3 worktrees".
-fn count(n: usize) -> String {
-    match n {
-        1 => "1 worktree".to_owned(),
-        n => format!("{n} worktrees"),
-    }
-}
-
-/// `summary`, with Remove when there is something to remove.
+/// `summary`, with Remove when there is something to remove, and under what
+/// is `ticked`, if anything is, with what unticks and deletes it.
 fn summary_item(
     summary: Summary,
+    ticked: Option<Ticked>,
     worktrees: &Entity<Worktrees>,
     machine: &MachineId,
     running: Option<Pass>,
+    view: WeakEntity<SettingsView>,
+    cx: &App,
 ) -> SettingItem {
-    let prune = run_pass(worktrees, machine, Pass::Prune);
+    let (worktrees, machine) = (worktrees.clone(), machine.clone());
+    let sizes_due = worktrees.read(cx).sizes_due(&machine);
     let removable = summary.removable;
-    let field = SettingField::render(move |options, _, _| {
-        let prune = Rc::clone(&prune);
-        div().when(removable, |this| {
-            this.child(
-                Button::new("worktrees-remove")
-                    .danger()
-                    .with_size(options.size())
-                    .label("Remove merged")
-                    .loading(running == Some(Pass::Prune))
-                    .disabled(running.is_some())
-                    .on_click(move |_, _, cx| prune(cx)),
-            )
-        })
+    let selected = ticked.as_ref().map(|ticked| ticked.folders);
+    let (title, description) = match ticked {
+        Some(ticked) => (
+            match ticked.bytes {
+                Some(bytes) => format!("{} selected, {}", ticked.folders, size(bytes)),
+                None => format!("{} selected", ticked.folders),
+            },
+            Some(summary.title),
+        ),
+        None => (summary.title, summary.error),
+    };
+    let field = SettingField::render(move |options, window, cx| {
+        // Settings builds every page and draws the one on screen, which is
+        // when its sizes are worth reading every file for.
+        if sizes_due {
+            let (worktrees, machine) = (worktrees.clone(), machine.clone());
+            window.defer(cx, move |_, cx| {
+                worktrees.update(cx, |worktrees, cx| worktrees.measure(&machine, cx));
+            });
+        }
+        let (clear, delete) = (view.clone(), view.clone());
+        let clear = selected.map(|_| {
+            Button::new("worktrees-clear")
+                .ghost()
+                .with_size(options.size())
+                .label("Clear")
+                .on_click(move |_, _, cx| {
+                    let _ = clear.update(cx, |this, cx| {
+                        this.worktrees.clear_ticks();
+                        cx.notify();
+                    });
+                })
+        });
+        let delete = selected.map(|count| {
+            Button::new("worktrees-delete")
+                .outline()
+                .with_size(options.size())
+                .label(format!("Delete {count}…"))
+                .loading(running == Some(Pass::Delete))
+                .disabled(running.is_some())
+                .on_click(move |_, window, cx| {
+                    let _ = delete.update(cx, |this, cx| {
+                        let ticked = &this.worktrees.ticked;
+                        this.ask_to_delete(|folder| ticked.contains(&folder.name), window, cx);
+                    });
+                })
+        });
+        let (worktrees, machine) = (worktrees.clone(), machine.clone());
+        let remove = removable.then(|| {
+            Button::new("worktrees-remove")
+                .outline()
+                .with_size(options.size())
+                .label("Remove merged")
+                .loading(running == Some(Pass::Prune))
+                .disabled(running.is_some())
+                .on_click(move |_, _, cx| {
+                    worktrees.update(cx, |worktrees, cx| worktrees.prune(&machine, cx));
+                })
+        });
+        h_flex()
+            .gap(space::SIBLING)
+            .children(clear)
+            .children(delete)
+            .children(remove)
     });
     described(
-        SettingItem::new(summary.title, field).keywords(["prune", "remove merged", "clean up"]),
-        summary.error,
+        SettingItem::new(title, field).keywords(["prune", "remove merged", "clean up", "delete"]),
+        description,
     )
-}
-
-/// Runs `pass` on `machine`'s worktrees, from a click.
-fn run_pass(
-    worktrees: &Entity<Worktrees>,
-    machine: &MachineId,
-    pass: Pass,
-) -> Rc<dyn Fn(&mut App)> {
-    let (worktrees, machine) = (worktrees.clone(), machine.clone());
-    Rc::new(move |cx| {
-        worktrees.update(cx, |worktrees, cx| worktrees.run(&machine, pass, cx));
-    })
 }
 
 /// Checks `machine`'s worktrees again; it spins while a check runs.
@@ -231,10 +520,10 @@ fn refresh_button(
     worktrees: &Entity<Worktrees>,
     machine: &MachineId,
     running: Option<Pass>,
-) -> impl Fn(&mut gpui_kit::Window, &mut App) -> Button + 'static {
-    let check = run_pass(worktrees, machine, Pass::Check);
+) -> impl Fn(&mut Window, &mut App) -> Button + 'static {
+    let (worktrees, machine) = (worktrees.clone(), machine.clone());
     move |_, _| {
-        let check = Rc::clone(&check);
+        let (worktrees, machine) = (worktrees.clone(), machine.clone());
         // Small, as Kit's own Reset in the page's header is.
         Button::new("worktrees-refresh")
             .ghost()
@@ -244,22 +533,23 @@ fn refresh_button(
             .tooltip("Check again")
             .loading(running == Some(Pass::Check))
             .disabled(running.is_some())
-            .on_click(move |_, _, cx| check(cx))
+            .on_click(move |_, _, cx| {
+                worktrees.update(cx, |worktrees, cx| worktrees.refresh(&machine, cx));
+            })
     }
 }
 
-/// `worktrees` by the project each was added from, in the order each
-/// project first comes.
-fn by_project(worktrees: Vec<&ReportedWorktree>) -> Vec<(&Path, Vec<&ReportedWorktree>)> {
-    let mut projects: Vec<(&Path, Vec<&ReportedWorktree>)> = Vec::new();
-    for worktree in worktrees {
-        let origin = worktree.worktree.origin.as_path();
-        match projects.iter_mut().find(|(project, _)| *project == origin) {
-            Some((_, of)) => of.push(worktree),
-            None => projects.push((origin, vec![worktree])),
-        }
+/// Adds `worktree` to those added from `origin`, projects being in the
+/// order each first comes.
+fn add_to_project<'a, T>(
+    projects: &mut Vec<(&'a Path, Vec<&'a T>)>,
+    origin: &'a Path,
+    worktree: &'a T,
+) {
+    match projects.iter_mut().find(|(project, _)| *project == origin) {
+        Some((_, of)) => of.push(worktree),
+        None => projects.push((origin, vec![worktree])),
     }
-    projects
 }
 
 /// How much a worktree's verdict asks of the user, most first: a project

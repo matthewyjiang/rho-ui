@@ -34,6 +34,7 @@
   "settings-providers": { "from": "settings-rho", "open": ["Providers"], "shows": "providers-store-file" },
   "settings-source-control": { "from": "settings-providers", "open": ["Source control"], "shows": "source-control-github.com" },
   "settings-worktrees": { "from": "settings-source-control", "open": ["Worktrees"], "shows": "worktrees-refresh" },
+  "settings-delete-worktree": { "from": "settings-worktrees", "open": ["worktree-delete-rho-tally"], "shows": "confirm-ok" },
   "settings-mcp-and-hooks": { "from": "settings-worktrees", "open": ["MCP & hooks"], "shows": "hooks-file-user" },
   "settings-plugins": { "from": "settings-mcp-and-hooks", "open": ["Plugins"], "shows": "plugin-details-user-notes" },
   "settings-prompts": { "from": "settings-plugins", "open": ["Prompts"], "shows": "prompt-add" },

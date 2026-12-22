@@ -1,12 +1,19 @@
 //! Cleaning up the git worktrees the daemon added for sessions, as
 //! `rho worktrees prune` does: each one that is clean, merged and unused
 //! goes, keeping its branch, and the daemon says why each other one stays.
+//! A daemon that names [`DaemonFeature::WorktreeDelete`] also lists every
+//! folder in its worktree directory with what deleting it loses, and
+//! deletes those a person picked.
 
 use std::collections::HashMap;
 
-use rho_protocol::{methods, JobListParams, SessionWorktree, WorktreePruneParams, WorktreeVerdict};
+use rho_protocol::{
+    methods, DaemonFeature, JobListParams, SessionWorktree, WorktreeDeleteParams,
+    WorktreeDeleteResult, WorktreeFolder, WorktreeListParams, WorktreePruneParams,
+    WorktreeToDelete, WorktreeVerdict,
+};
 
-use super::{Daemon, DaemonError, SessionId};
+use super::{Daemon, DaemonError, DaemonInfo, SessionId};
 
 /// A session worktree on disk, and what a prune would do, or did, with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +31,64 @@ pub struct ReportedWorktree {
     pub stale: bool,
 }
 
+/// Whether a list of worktree folders says how large each is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderSizes {
+    /// Leaves [`WorktreeFolder::bytes`] out, so the list comes at once.
+    Omitted,
+    /// Reads every file in each folder, which takes a while.
+    Measured,
+}
+
+impl DaemonInfo {
+    /// Whether it lists its worktree folders and deletes them one by one
+    /// ([`Daemon::worktree_folders`], [`Daemon::delete_worktrees`]).
+    pub fn deletes_worktrees(&self) -> bool {
+        self.features.contains(&DaemonFeature::WorktreeDelete)
+    }
+}
+
 impl Daemon {
+    /// Every folder in the daemon's worktree directory, by name, with what
+    /// deleting it loses or why it can't be deleted.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the request, as one whose
+    /// [`DaemonInfo::deletes_worktrees`] is false, or the connection is gone.
+    pub async fn worktree_folders(
+        &self,
+        sizes: FolderSizes,
+    ) -> Result<Vec<WorktreeFolder>, DaemonError> {
+        let params = WorktreeListParams::new(sizes == FolderSizes::Measured);
+        let response = self
+            .client
+            .request::<methods::WorktreeList>(&params)
+            .await?;
+        Ok(response.folders)
+    }
+
+    /// Deletes `worktrees` with everything in them, uncommitted work
+    /// included, and keeps their branches. The daemon deletes each only
+    /// while it is as its `seen` says the person saw it, and reports what
+    /// it did with each, in order.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the request as a whole, or the
+    /// connection is gone, when some may be deleted. One it kept is no
+    /// error: its result says why.
+    pub async fn delete_worktrees(
+        &self,
+        worktrees: Vec<WorktreeToDelete>,
+    ) -> Result<Vec<WorktreeDeleteResult>, DaemonError> {
+        let response = self
+            .client
+            .request::<methods::WorktreeDelete>(&WorktreeDeleteParams::new(worktrees))
+            .await?;
+        Ok(response.results)
+    }
+
     /// Every session worktree on disk, with what a prune would do with it,
     /// removing nothing.
     ///

@@ -156,6 +156,15 @@ pub enum Answers {
     /// `rho/model/list`, read and answered once released, as when a
     /// provider is slow to answer.
     ModelLists,
+    /// A `rho/worktree/list` that measures, read as it is asked but answered
+    /// once released, as reading every file of big worktrees takes a while.
+    WorktreeSizes,
+    /// A `rho/worktree/list` that doesn't measure, read as it is asked but
+    /// answered once released, as when it waits behind others' measuring.
+    WorktreeLists,
+    /// `rho/worktree/delete`, carried out and answered once released, as by
+    /// a daemon slow to get to it.
+    WorktreeDeletes,
 }
 
 /// One [`Hold`] for each kind of [`Answers`], made as it is first asked for.
