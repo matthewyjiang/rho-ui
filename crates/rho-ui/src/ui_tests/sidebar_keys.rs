@@ -69,6 +69,12 @@ fn the_search_opens_a_match_from_the_keyboard() {
     press(&mut ui, "down");
     assert_eq!(highlighted(&mut ui).as_ref(), Some(&second), "the last");
     shots(&mut ui, "second-match");
+    // The open session leaves the screen and comes back, as it also does
+    // when its machine reconnects.
+    ui.click("open-limits");
+    ui.click("limits-back");
+    press(&mut ui, "secondary-p");
+    assert_eq!(highlighted(&mut ui).as_ref(), Some(&second), "it stays");
     press(&mut ui, "escape");
     ui.act(|window, cx| window.input("!", cx));
     assert_eq!(ui.composer_text(), "hello!");
@@ -224,7 +230,6 @@ fn the_list_is_one_tab_stop() {
     // Scrolled away meanwhile, the row Enter would open comes back in view
     // with the search.
     press(&mut ui, "tab");
-    press(&mut ui, "tab");
     let up = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(5000.)));
     ui.act(|window, cx| window.scroll("session-local-past-23", up, cx));
     ui.frame();
@@ -245,7 +250,8 @@ fn the_list_is_one_tab_stop() {
 }
 
 /// The list starts at the row drawn as open, which for a subagent is its
-/// parent's. Escape leaves it although the subagent takes no message.
+/// parent's. Escape leaves it although the subagent takes no message, and
+/// discarding the open draft from its row keeps the keyboard in the list.
 #[test]
 fn the_list_starts_at_the_open_row() {
     let mut ui = Harness::start("list-open-row", Script::default());
@@ -276,4 +282,19 @@ fn the_list_starts_at_the_open_row() {
     assert_eq!(highlighted(&mut ui), Some(parent));
     press(&mut ui, "escape");
     assert_eq!(highlighted(&mut ui), None);
+
+    // The open draft's row, whose menu only discards it.
+    let (draft, _) = leave_a_draft(&mut ui, "later");
+    ui.act(|window, cx| window.click(draft.clone(), cx));
+    press(&mut ui, "secondary-p");
+    press(&mut ui, "tab");
+    assert_eq!(highlighted(&mut ui).as_deref(), Some(draft.as_ref()));
+    press(&mut ui, "shift-f10");
+    press(&mut ui, "down");
+    press(&mut ui, "enter");
+    ui.wait_until("the draft to go", |window, _, _| {
+        window.try_find(draft.clone()).is_none()
+    });
+    ui.settle();
+    assert_eq!(highlighted(&mut ui), Some(pinned), "the row in its place");
 }

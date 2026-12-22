@@ -3008,13 +3008,7 @@ impl RhoApp {
             Pane::Empty | Pane::Draft(_) => false,
         };
         if gone {
-            if self.sidebar.read(cx).has_keyboard(window, cx) {
-                // The list goes on to the next row.
-                self.set_pane(Pane::Empty, cx);
-                self.sync_following(window, cx);
-            } else {
-                self.replace_pane(Pane::Empty, window, cx);
-            }
+            self.empty_pane(window, cx);
         }
         cx.notify();
     }
@@ -3070,6 +3064,18 @@ impl RhoApp {
     fn show(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.limits = None;
         self.replace_pane(pane, window, cx);
+        self.sidebar.update(cx, SidebarView::restart_cursor);
+    }
+
+    /// Empties the pane, as what it showed is gone. The keyboard stays in
+    /// the sidebar if it is there: its list goes on to the next row.
+    fn empty_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sidebar.read(cx).has_keyboard(window, cx) {
+            self.set_pane(Pane::Empty, cx);
+            self.sync_following(window, cx);
+        } else {
+            self.replace_pane(Pane::Empty, window, cx);
+        }
     }
 
     /// A launch or removal updates the destination of Back without navigating.

@@ -77,10 +77,12 @@ impl SidebarView {
         }
     }
 
-    /// Forgets the highlighted row, so the next walk starts over.
-    pub(super) fn restart_cursor(&mut self) {
+    /// Forgets the highlighted row, so the next walk starts over, as when
+    /// the user opened one or left.
+    pub(crate) fn restart_cursor(&mut self, cx: &mut Context<'_, Self>) {
         self.cursor.clear();
         self.follow_rows();
+        cx.notify();
     }
 
     /// Shows the highlight while the search or the list has the keyboard.
@@ -130,7 +132,7 @@ impl SidebarView {
                 self.cursor.open_menu(window, cx);
             }
             RowKey::Leave => {
-                self.restart_cursor();
+                self.restart_cursor(cx);
                 cx.emit(SidebarEvent::Leave);
             }
         }
@@ -138,7 +140,7 @@ impl SidebarView {
     }
 
     /// Does what a click on the highlighted row does. The highlight stays
-    /// on a row that can't open; one that comes on screen restarts it.
+    /// on a row that can't open; the app restarts it once one shows.
     fn open_highlighted(&mut self, cx: &mut Context<'_, Self>) {
         let Some(row) = self.cursor.at().cloned() else {
             return;

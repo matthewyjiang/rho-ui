@@ -378,7 +378,7 @@ struct Renaming {
     id: SessionKey,
     input: Entity<InputState>,
     /// What had the keyboard before the menu that started it, which gets
-    /// it back on Enter or Escape.
+    /// it back once the box is done with.
     back: FocusHandle,
     _subscription: Subscription,
 }
@@ -719,9 +719,6 @@ impl SidebarView {
     ) {
         if self.active_draft != active {
             self.active_draft = active;
-            if active.is_some() {
-                self.restart_cursor();
-            }
             cx.notify();
         }
         if self.list.set_drafts(drafts) {
@@ -902,9 +899,6 @@ impl SidebarView {
         }
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
-            if id.is_some() {
-                self.restart_cursor();
-            }
             if focus == Focus::Focused {
                 self.see_on_screen(cx);
             }

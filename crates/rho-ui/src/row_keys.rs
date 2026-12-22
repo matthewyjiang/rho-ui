@@ -76,10 +76,16 @@ pub(crate) struct RowCursor<K> {
     /// The highlight's, never focused: an action sent to it reaches the
     /// row around it.
     row: FocusHandle,
-    /// Whether the list had the keyboard as it was last drawn.
-    in_list: bool,
-    /// Whether the list or its search box did, which shows the highlight.
-    shown: bool,
+    /// Which had the keyboard as the list was last drawn, if either did,
+    /// which shows the highlight.
+    keyboard: Option<Holder>,
+}
+
+/// What has the keyboard, of what walks the rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Search,
+    List,
 }
 
 struct At<K> {
@@ -96,8 +102,7 @@ impl<K: Clone + PartialEq> RowCursor<K> {
             // GPUI takes this from the handle, not the element it is on.
             list: cx.focus_handle().tab_stop(true),
             row: cx.focus_handle(),
-            in_list: false,
-            shown: false,
+            keyboard: None,
         }
     }
 
@@ -160,11 +165,17 @@ impl<K: Clone + PartialEq> RowCursor<K> {
         search: Option<&FocusHandle>,
         window: &Window,
     ) -> bool {
-        let (in_list, shown) = (self.in_list, self.shown);
-        self.in_list = self.list.is_focused(window);
-        self.shown = self.in_list || search.is_some_and(|search| search.is_focused(window));
-        window.last_input_was_keyboard()
-            && (self.shown && !shown || self.in_list && (!in_list || self.at.is_none()))
+        let keyboard = if self.list.is_focused(window) {
+            Some(Holder::List)
+        } else if search.is_some_and(|search| search.is_focused(window)) {
+            Some(Holder::Search)
+        } else {
+            None
+        };
+        let moved = keyboard.is_some() && keyboard != self.keyboard;
+        self.keyboard = keyboard;
+        let nowhere = keyboard == Some(Holder::List) && self.at.is_none();
+        window.last_input_was_keyboard() && (moved || nowhere)
     }
 
     /// Makes `element`, which has an accessible name, the list: a Tab stop
@@ -198,7 +209,7 @@ impl<K: Clone + PartialEq> RowCursor<K> {
         E: StatefulInteractiveElement + ParentElement + Styled,
     {
         let row = row.relative().role(Role::ListBoxOption);
-        if !self.shown || self.at() != Some(key) {
+        if self.keyboard.is_none() || self.at() != Some(key) {
             return row;
         }
         let highlight = div()
