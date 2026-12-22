@@ -26,7 +26,6 @@ use rho_ui_core::{BridgeAddress, Daemon, HookTrust, LocalNetwork};
 
 use crate::{
     attention::Call,
-    forge::{CliPaths, ForgeCli},
     keys::mac_keys,
     machine_icon::MachineIcon,
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
@@ -383,8 +382,6 @@ pub(crate) struct Settings {
     /// Where this machine clones projects; see
     /// [`crate::machines::Machine::clone_folder`].
     pub(crate) local_clone_folder: String,
-    /// This machine's forge CLIs' programs; see [`CliPaths`].
-    pub(crate) local_cli: CliPaths,
     /// Whether this machine's sessions trust their projects' hooks.
     pub(crate) local_hook_trust: HookTrust,
     /// The remote machines, in the order added.
@@ -433,7 +430,6 @@ impl Default for Settings {
             local_label: LOCAL.into(),
             local_icon: None,
             local_clone_folder: String::new(),
-            local_cli: CliPaths::default(),
             local_hook_trust: HookTrust::default(),
             machines: Vec::new(),
             saved: Saved::Nowhere,
@@ -605,24 +601,6 @@ impl Settings {
         MachineId::new_remote(host, |id| self.machine(id).is_some())
     }
 
-    /// The program of `cli` set for `machine`; empty finds it there.
-    pub(crate) fn cli_path(&self, machine: &MachineId, cli: ForgeCli) -> &str {
-        if machine.is_local() {
-            return self.local_cli.get(cli);
-        }
-        self.machine(machine.as_str())
-            .map_or("", |remote| remote.cli.get(cli))
-    }
-
-    /// Sets the program of `cli` for `machine`; empty clears it.
-    pub(crate) fn set_cli_path(&mut self, machine: &MachineId, cli: ForgeCli, path: String) {
-        if machine.is_local() {
-            self.local_cli.set(cli, path);
-        } else if let Some(remote) = self.machine_mut(machine.as_str()) {
-            remote.cli.set(cli, path);
-        }
-    }
-
     /// Whether the user chose to have `machine`'s sessions trust their
     /// projects' hooks. The environment they run in may say otherwise:
     /// [`rho_ui_core::Daemon::hook_trust`].
@@ -771,9 +749,6 @@ impl Settings {
         if self.local_hook_trust == HookTrust::Trusted {
             line("local.trust_project_hooks", &true);
         }
-        for (cli, path) in self.local_cli.iter() {
-            line(&format!("local.{}", cli.program()), &path);
-        }
         for machine in &self.machines {
             let mut line = |field: &str, value: &dyn Display| {
                 line(&format!("machine.{}.{field}", machine.id), value);
@@ -796,9 +771,6 @@ impl Settings {
             }
             if machine.hook_trust == HookTrust::Trusted {
                 line("trust_project_hooks", &true);
-            }
-            for (cli, path) in machine.cli.iter() {
-                line(cli.program(), &path);
             }
         }
         text
@@ -1016,9 +988,7 @@ fn parse(text: &str) -> Settings {
             "local.trust_project_hooks" => settings.local_hook_trust = (value == "true").into(),
             "local.clone_folder" => value.clone_into(&mut settings.local_clone_folder),
             key => {
-                if let Some(cli) = key.strip_prefix("local.").and_then(ForgeCli::from_program) {
-                    settings.local_cli.set(cli, value.to_owned());
-                } else if let Some((id, field)) = key
+                if let Some((id, field)) = key
                     .strip_prefix("machine.")
                     .and_then(|rest| rest.rsplit_once('.'))
                 {
@@ -1071,11 +1041,7 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
         ("trusted", Reach::Bridge { trusted, .. }) => {
             *trusted = value.split(';').filter_map(LocalNetwork::parse).collect();
         }
-        (program, _) => {
-            if let Some(cli) = ForgeCli::from_program(program) {
-                machine.cli.set(cli, value.to_owned());
-            }
-        }
+        _ => {}
     }
     true
 }
@@ -1201,9 +1167,6 @@ mod tests {
             local_hook_trust: HookTrust::Trusted,
             ..Settings::default()
         };
-        settings
-            .local_cli
-            .set(ForgeCli::Gh, "/opt/gh/bin/gh".to_owned());
         let mut workstation = RemoteMachine::new("workstation");
         workstation.label = "Workstation".to_owned();
         workstation.reach = Reach::Ssh {
@@ -1213,9 +1176,6 @@ mod tests {
         workstation.clone_folder = "/scratch/me".to_owned();
         workstation.icon = Some(MachineIcon::Gpu);
         workstation.hook_trust = HookTrust::Trusted;
-        workstation
-            .cli
-            .set(ForgeCli::Gh, "~/.local/bin/gh".to_owned());
         let address = BridgeAddress::parse("ws://192.168.1.20:8766").expect("an address");
         let devbox = RemoteMachine {
             reach: Reach::Bridge {
@@ -1242,7 +1202,6 @@ mod tests {
         assert_eq!(read.local_label, "laptop");
         assert_eq!(read.local_icon, Some(MachineIcon::Desktop));
         assert_eq!(read.local_clone_folder, "~/code");
-        assert_eq!(read.local_cli, settings.local_cli);
         assert_eq!(read.local_hook_trust, HookTrust::Trusted);
         assert_eq!(read.machines[1].shown_label(), "me@node0.example.edu");
         assert!(

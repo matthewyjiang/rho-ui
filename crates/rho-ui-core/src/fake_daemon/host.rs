@@ -38,17 +38,25 @@ pub const OLDER_RHO: &str = "3.10.0";
 /// runs: one from before those.
 pub const RHO_WITHOUT_SHELL: &str = "3.11.0";
 
+/// The version a fake daemon that takes the forge's program from its
+/// client says it runs: one from before it chose the forge itself.
+pub const RHO_WITHOUT_FORGES: &str = "3.28.0";
+
 /// Whether the fake daemon serves host calls, and updates its rho
-/// ([`super::FakeUpdate`]), as rho does from 3.11, and runs terminals, as
-/// from 3.12.
+/// ([`super::FakeUpdate`]), as rho does from 3.11, runs terminals, as from
+/// 3.12, and chooses forges, as from 3.29.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HostMethods {
     /// It names `host`, `host_fs`, `host_git`, `host_forge`, `host_shell`,
-    /// `host_stream_queued_reads` and `host_shell_foreground`, as rho 3.12
-    /// does, and serves those it has on the
-    /// test's files.
+    /// `host_stream_queued_reads`, `host_shell_foreground` and `forges`, as
+    /// rho 3.29 does, and serves those it has on the test's files.
     #[default]
     Served,
+    /// As rho 3.28, of version [`RHO_WITHOUT_FORGES`]: it names them all
+    /// but `forges`, and says of no pull request what can be done to it.
+    /// It still serves those calls, which rho-ui doesn't make without the
+    /// feature.
+    NoForges,
     /// As rho main between its shell (rho#2301) and its queued reads
     /// (#2309): it names `host_shell` but neither
     /// `host_stream_queued_reads` nor `host_shell_foreground`.
@@ -71,7 +79,7 @@ pub(super) struct FakeHost {
     pub(super) home: PathBuf,
     /// Its rho home, where leads and scratch sessions keep their folders.
     pub(super) rho_home: PathBuf,
-    /// Its `gh`, and what was done with it.
+    /// Its forges, and what was done through them.
     pub(super) forge: FakeForge,
     /// What its updater does.
     pub(super) update: super::FakeUpdate,

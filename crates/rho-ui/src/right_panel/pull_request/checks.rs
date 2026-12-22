@@ -14,7 +14,7 @@ use gpui_kit::{
 use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};
 
 use super::{header::web_url, row, PullRequestSurface};
-use crate::design::space;
+use crate::{design::space, pull_requests::site_name};
 
 /// A row per check, those that need a look first; each opens its log.
 /// Says how many more there are past those read.
@@ -49,7 +49,10 @@ pub(super) fn checks(
                     .pt_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{more} more on GitHub")),
+                    .child(format!(
+                        "{more} more on {}",
+                        site_name(&detail.summary.id.host)
+                    )),
             )
         })
         .into_any_element()

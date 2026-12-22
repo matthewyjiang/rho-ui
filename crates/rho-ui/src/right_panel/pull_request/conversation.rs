@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    PullRequestDetail, PullRequestPost, PullRequestThread, PullRequestThreadState,
-    PullRequestVerdict,
+    PullRequestActionKind, PullRequestDetail, PullRequestPost, PullRequestThread,
+    PullRequestThreadState, PullRequestVerdict,
 };
 
 use super::{header::web_url, quiet, row, PullRequestSurface};
@@ -29,7 +29,10 @@ use crate::design::{space, TOOL};
 use crate::keys::mac_keys;
 use rho_ui_core::ForgePullRequestAction;
 
-use crate::{pull_requests, time};
+use crate::{
+    pull_requests::{self, site_name},
+    time,
+};
 
 /// Where the comment being written stands.
 #[derive(Default)]
@@ -105,23 +108,32 @@ impl PullRequestSurface {
         });
     }
 
-    /// The comment box, with who it posts as, or why it can't, and the
-    /// button that posts it.
-    fn comment_form(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    /// The comment box, with who it posts as and the button that posts it,
+    /// if the forge takes comments.
+    fn comment_form(
+        &self,
+        detail: &PullRequestDetail,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        if !detail.actions.contains(&PullRequestActionKind::Comment) {
+            return None;
+        }
         let pr = self.pr()?;
         let (input, _) = pr.comment_box.as_ref()?;
         let theme = cx.theme();
         let sending = matches!(pr.posting, Posting::Sending);
         let empty = input.read(cx).value().trim().is_empty();
-        let poster = self.prs.read(cx).poster(cx);
-        let (note, color) = match (&pr.posting, &poster) {
-            (Posting::Failed(why), _) => (why.clone(), theme.danger),
-            (_, Err(why)) => (why.clone(), theme.muted_foreground),
-            (_, Ok(poster)) => {
-                let from = pull_requests::on(&poster.machine);
-                let note = format!("As @{} from {from}", poster.login);
-                (note.into(), theme.muted_foreground)
-            }
+        let (note, color) = if let Posting::Failed(why) = &pr.posting {
+            (why.clone(), theme.danger)
+        } else {
+            let machine = &self.session.machine;
+            let from = pull_requests::on(machine);
+            let host = &detail.summary.id.host;
+            let note = match self.prs.read(cx).login(machine, host, cx) {
+                Some(login) => format!("As @{login} from {from}"),
+                None => format!("From {from}"),
+            };
+            (note.into(), theme.muted_foreground)
         };
         let shortcut = if mac_keys(cx) {
             "Comment (⌘Enter)"
@@ -157,7 +169,7 @@ impl PullRequestSurface {
                             .label("Comment")
                             .tooltip(shortcut)
                             .loading(sending)
-                            .disabled(empty || sending || poster.is_err())
+                            .disabled(empty || sending)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.send_comment(window, cx);
                             })),
@@ -173,18 +185,25 @@ impl PullRequestSurface {
         now: i64,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let site = site_name(&detail.summary.id.host);
         v_flex()
             .gap_4()
             .when(detail.posts.is_empty() && detail.older_posts == 0, |this| {
                 this.child(quiet("No comments yet.", cx))
             })
             .when(detail.older_posts > 0, |this| {
-                this.child(quiet(format!("{} older on GitHub", detail.older_posts), cx))
+                this.child(quiet(format!("{} older on {site}", detail.older_posts), cx))
             })
             .children(detail.posts.iter().enumerate().map(|(ix, post)| {
-                self.post(format!("pull-request-post-{ix}").into(), post, now, cx)
+                self.post(
+                    format!("pull-request-post-{ix}").into(),
+                    post,
+                    site,
+                    now,
+                    cx,
+                )
             }))
-            .children(self.comment_form(cx))
+            .children(self.comment_form(detail, cx))
             .into_any_element()
     }
 
@@ -193,6 +212,7 @@ impl PullRequestSurface {
         &self,
         id: SharedString,
         post: &PullRequestPost,
+        site: &str,
         now: i64,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -214,6 +234,7 @@ impl PullRequestSurface {
             _ => None,
         });
         let url = web_url(&post.url);
+        let open = SharedString::from(format!("Open on {site}"));
         let muted = theme.muted_foreground;
         let foreground = theme.foreground;
         // The author's picture once it is fetched, their initials until
@@ -260,8 +281,8 @@ impl PullRequestSurface {
                             .when_some(url, |this, url| {
                                 this.cursor_pointer()
                                     .hover(move |style| style.text_color(foreground))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Open on GitHub").build(window, cx)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(open.clone()).build(window, cx)
                                     })
                                     .on_click(move |_, _, cx| cx.open_url(&url))
                             }),
@@ -281,11 +302,12 @@ impl PullRequestSurface {
         now: i64,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let site = site_name(&detail.summary.id.host);
         v_flex()
             .gap_1()
             .when(detail.older_threads > 0, |this| {
                 this.child(quiet(
-                    format!("{} older on GitHub", detail.older_threads),
+                    format!("{} older on {site}", detail.older_threads),
                     cx,
                 ))
             })
@@ -294,7 +316,7 @@ impl PullRequestSurface {
                     .threads
                     .iter()
                     .enumerate()
-                    .map(|(ix, thread)| self.thread(ix, thread, now, cx)),
+                    .map(|(ix, thread)| self.thread(ix, thread, site, now, cx)),
             )
             .into_any_element()
     }
@@ -322,6 +344,7 @@ impl PullRequestSurface {
         &self,
         ix: usize,
         thread: &PullRequestThread,
+        site: &str,
         now: i64,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -409,13 +432,14 @@ impl PullRequestSurface {
                             self.post(
                                 format!("pull-request-thread-{ix}-{jx}").into(),
                                 post,
+                                site,
                                 now,
                                 cx,
                             )
                         }))
                         .when(thread.more_comments > 0, |this| {
                             this.child(quiet(
-                                format!("{} more on GitHub", thread.more_comments),
+                                format!("{} more on {site}", thread.more_comments),
                                 cx,
                             ))
                         }),

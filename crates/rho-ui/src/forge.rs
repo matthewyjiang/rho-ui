@@ -1,296 +1,212 @@
-//! The forges rho-ui reaches through their command-line tools, such as
-//! GitHub through `gh`, on each machine: where the tool is, its version,
-//! and the accounts it is signed in to, which Settings → Source control
-//! shows. A machine's tools are checked once something asks
-//! ([`Forges::ensure_checked`]), again on Refresh, and afresh after its
-//! daemon reconnects; never on a timer.
+//! The source control forges each machine's rho reads and acts on pull
+//! requests through, such as GitHub through `gh`: which host each serves,
+//! whether its program works, and the accounts it lists, which Settings →
+//! Source control shows. The daemon chooses the forge for a pull request
+//! by its host, so nothing here steers it: an action on one needs no
+//! answer from here (see [`crate::pull_requests::PullRequests::act`]).
 //!
-//! Each machine's daemon checks its CLIs, acts on a pull request with
-//! one, and fetches the pictures a forge's pages show (see [`picture`]),
-//! through its host calls (`rho/forge/*`), which know `gh` alone: another
-//! CLI needs rho to serve it first, then a [`ForgeCli`] variant with what
-//! its daemon says of it read in a module of its own, as [`gh`] has.
+//! A machine's forges are listed once something asks
+//! ([`Forges::ensure_listed`]), again on Refresh, and afresh after its
+//! daemon reconnects; never on a timer. What the last list said shows
+//! while the next one runs, which takes up to a minute if a forge hangs.
 //!
-//! Each machine's rho daemon reads pull requests, with a `gh` it finds on
-//! its own; rho-ui only acts on one, through the CLI here, and signs in
-//! with it to fetch the images in one's text, so the program Settings name
-//! steers those alone.
+//! The pictures a forge's pages show are fetched through the daemon too
+//! (see [`picture`]).
 
-mod gh;
 pub(crate) mod picture;
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use gpui_kit::{Context, Entity, SharedString, Task};
-use rho_ui_core::Host;
+use rho_ui_core::{ForgeKind, GhAccount, GhAuth, GhStatus, Host, HostError, ListedForge};
 
-use crate::{folders::NoHost, machines::MachineId, settings::Settings, workspaces::Workspaces};
+use crate::{folders::NoHost, machines::MachineId, pictures::Signing, workspaces::Workspaces};
 
-/// A forge's command-line tool that rho-ui knows how to drive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum ForgeCli {
-    /// GitHub's CLI.
-    Gh,
+/// The command that signs `gh` in to `host`, which a person runs in a
+/// terminal, as it asks questions.
+pub(crate) fn login_command(host: &str) -> String {
+    format!("gh auth login --hostname {host}")
 }
 
-impl ForgeCli {
-    /// Every CLI, in the order Settings lists them.
-    pub(crate) const ALL: [ForgeCli; 1] = [ForgeCli::Gh];
-
-    /// The program's usual name, which is also its key in the settings
-    /// file and its part of element IDs.
-    pub(crate) fn program(self) -> &'static str {
-        match self {
-            ForgeCli::Gh => "gh",
-        }
-    }
-
-    /// The CLI named `program`, as the settings file writes it.
-    pub(crate) fn from_program(program: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|cli| cli.program() == program)
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            ForgeCli::Gh => "GitHub CLI",
-        }
-    }
-
-    /// The forge it reaches.
-    pub(crate) fn forge_name(self) -> &'static str {
-        match self {
-            ForgeCli::Gh => "GitHub",
-        }
-    }
-
-    /// Where to get it.
-    pub(crate) fn install_url(self) -> &'static str {
-        match self {
-            ForgeCli::Gh => "https://cli.github.com",
-        }
-    }
-
-    /// The command that signs it in, to `host` or to the forge's own
-    /// site, which a person runs in a terminal, as it asks questions.
-    pub(crate) fn login_command(self, host: Option<&str>) -> String {
-        match (self, host) {
-            (ForgeCli::Gh, Some(host)) => format!("gh auth login --hostname {host}"),
-            (ForgeCli::Gh, None) => "gh auth login".to_owned(),
-        }
-    }
-
-    /// Checks it on the machine `host` works on, at `program`, as
-    /// Settings name it: empty finds it there.
-    ///
-    /// # Errors
-    ///
-    /// Says why if the machine can't be asked.
-    async fn check(self, host: Host, program: String) -> Result<CliProbe, String> {
-        let program = (!program.is_empty()).then_some(program);
-        match self {
-            ForgeCli::Gh => {
-                let status = host.gh_status(program).await;
-                status.and_then(gh::probe).map_err(|why| why.to_string())
-            }
-        }
-    }
-}
-
-/// The program of each CLI on one machine, as Settings → Source control
-/// sets it: an absolute or `~/` path, or a name to find on the `PATH`. A
-/// CLI with none is found on the machine: on its `PATH`, through the
-/// login shell, or among mise's shims.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CliPaths(BTreeMap<ForgeCli, String>);
-
-impl CliPaths {
-    /// `cli`'s program; empty when none is set.
-    pub(crate) fn get(&self, cli: ForgeCli) -> &str {
-        self.0.get(&cli).map_or("", String::as_str)
-    }
-
-    /// Sets `cli`'s program; empty clears it.
-    pub(crate) fn set(&mut self, cli: ForgeCli, path: String) {
-        if path.is_empty() {
-            self.0.remove(&cli);
-        } else {
-            self.0.insert(cli, path);
-        }
-    }
-
-    /// Each CLI that has a program set, and its program.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (ForgeCli, &str)> {
-        self.0.iter().map(|(cli, path)| (*cli, path.as_str()))
-    }
-}
-
-/// What checking a CLI on a machine found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CliProbe {
-    /// Not on the `PATH`, nor through the login shell, nor among mise's
-    /// shims, and Settings name no program.
-    Missing,
-    /// Found, but it doesn't run or doesn't answer as rho-ui needs, and why.
-    Broken {
-        path: PathBuf,
-        why: SharedString,
-    },
-    Found(CliStatus),
-}
-
-/// A CLI that runs, and what it says of itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CliStatus {
-    pub(crate) path: PathBuf,
-    /// Its version, such as `2.99.0`.
-    pub(crate) version: SharedString,
-    /// Every account it knows, on every host.
-    pub(crate) accounts: Vec<Account>,
-}
-
-/// An account a CLI is signed in to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Account {
-    /// Such as `github.com`.
-    pub(crate) host: SharedString,
-    /// Empty when the forge refused the token, as it then can't say whose
-    /// it was.
-    pub(crate) login: SharedString,
-    /// Whether the CLI uses this account for its host; a host can hold
-    /// several.
-    pub(crate) active: bool,
-    pub(crate) auth: AuthState,
-    /// How it clones: `ssh` or `https`.
-    pub(crate) git_protocol: Option<SharedString>,
-    pub(crate) token_source: Option<TokenSource>,
-    pub(crate) scopes: Option<SharedString>,
-}
-
-/// Where an account's token comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TokenSource {
-    /// An environment variable, such as `GH_TOKEN`. Signing in again can't
-    /// replace its token, as the CLI prefers the variable.
-    Variable(SharedString),
-    /// The desktop's keyring.
-    Keyring,
-    /// A file, such as gh's `hosts.yml`.
-    File(SharedString),
-}
-
-/// Whether an account's token works.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AuthState {
-    SignedIn,
-    /// The forge refused it, and why: signing in again would help.
-    Refused(SharedString),
-    /// The forge couldn't be asked, as when the network is down, and why:
-    /// the token may be fine.
-    Unreachable(SharedString),
-}
-
-/// Where a CLI's check on a machine stands.
+/// What a machine's daemon last said of its forges.
 #[derive(Debug)]
-pub(crate) enum Check {
-    Checking,
-    Done(CliProbe),
-    /// The check couldn't run on the machine, in its daemon's words.
+pub(crate) enum Listing {
+    Listed(Vec<ListedForge>),
+    /// Its rho is from before it chose forges. It still reads pull
+    /// requests with a `gh`, which signs their pictures.
+    Older {
+        gh: Option<OlderGh>,
+    },
+    /// The daemon couldn't say, in its own words.
     Failed(SharedString),
 }
 
-/// One CLI's check on one machine.
-struct Entry {
-    check: Check,
-    /// The check under way; a newer one replaces it.
-    _task: Task<()>,
+/// The `gh` a rho from before [`Listing::Listed`] finds.
+#[derive(Debug)]
+pub(crate) struct OlderGh {
+    program: PathBuf,
+    accounts: Vec<GhAccount>,
 }
 
-/// Every CLI checked on every machine so far.
+/// One machine's forges.
+#[derive(Default)]
+struct Entry {
+    /// `None` until the daemon first answers.
+    listing: Option<Listing>,
+    /// The list under way.
+    task: Option<Task<()>>,
+}
+
+/// Every machine's forges, as each last listed them.
 pub(crate) struct Forges {
     /// How to reach each machine's daemon.
     workspaces: Entity<Workspaces>,
-    entries: HashMap<(MachineId, ForgeCli), Entry>,
+    machines: HashMap<MachineId, Entry>,
 }
 
 impl Forges {
     pub(crate) fn new(workspaces: Entity<Workspaces>) -> Self {
         Self {
             workspaces,
-            entries: HashMap::new(),
+            machines: HashMap::new(),
         }
     }
 
-    /// Where `cli`'s check on `machine` stands; `None` before one starts.
-    pub(crate) fn check(&self, machine: &MachineId, cli: ForgeCli) -> Option<&Check> {
-        let key = (machine.clone(), cli);
-        self.entries.get(&key).map(|entry| &entry.check)
+    /// What `machine` last said of its forges; `None` until it answers.
+    pub(crate) fn listing(&self, machine: &MachineId) -> Option<&Listing> {
+        self.machines.get(machine)?.listing.as_ref()
     }
 
-    /// Checks each CLI on `machine` that hasn't been since it last
-    /// connected. A machine that isn't connected waits.
-    pub(crate) fn ensure_checked(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        for cli in ForgeCli::ALL {
-            if !self.entries.contains_key(&(machine.clone(), cli)) {
-                self.start(machine, cli, cx);
+    /// Whether `machine` is being asked for its forges.
+    pub(crate) fn is_listing(&self, machine: &MachineId) -> bool {
+        let entry = self.machines.get(machine);
+        entry.is_some_and(|entry| entry.task.is_some())
+    }
+
+    /// The login that acts on `host` from `machine`, once its forge named
+    /// one the forge didn't refuse.
+    pub(crate) fn login(&self, machine: &MachineId, host: &str) -> Option<&str> {
+        let Listing::Listed(forges) = self.listing(machine)? else {
+            return None;
+        };
+        let forge = forges.iter().find(|forge| forge.host == host)?;
+        active_account(&forge.accounts, host)
+            .filter(|account| !is_refused(account) && !account.login.is_empty())
+            .map(|account| account.login.as_str())
+    }
+
+    /// How `machine` signs in to `host` to fetch its pictures: with its
+    /// `gh`, unless the forge refused that one's token. An adapter signs
+    /// nothing.
+    pub(crate) fn signing(&self, machine: &MachineId, host: &str) -> Signing {
+        let (program, accounts) = match self.listing(machine) {
+            // Never answered; it is asked while a pull request shows.
+            None => return Signing::Checking,
+            Some(Listing::Failed(_)) => return Signing::Without,
+            Some(Listing::Older { gh }) => match gh {
+                Some(gh) => (gh.program.clone(), &gh.accounts),
+                None => return Signing::Without,
+            },
+            Some(Listing::Listed(forges)) => {
+                match forges
+                    .iter()
+                    .find(|forge| forge.host == host)
+                    .map(|forge| (&forge.kind, &forge.accounts))
+                {
+                    Some((
+                        ForgeKind::Gh {
+                            program: Some(program),
+                            ..
+                        },
+                        accounts,
+                    )) => (PathBuf::from(program.as_str()), accounts),
+                    _ => return Signing::Without,
+                }
             }
+        };
+        // One with no account listed may hold a token that names none, as
+        // from `GH_ENTERPRISE_TOKEN`: rho fetches unsigned if it doesn't.
+        if active_account(accounts, host).is_some_and(is_refused) {
+            Signing::Without
+        } else {
+            Signing::With(program)
         }
     }
 
-    /// Checks every CLI on `machine` again, as on Refresh or after its
-    /// program changed in Settings.
-    pub(crate) fn recheck(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        for cli in ForgeCli::ALL {
-            self.start(machine, cli, cx);
+    /// Lists `machine`'s forges unless that was asked since it last
+    /// connected. A machine that isn't connected waits.
+    pub(crate) fn ensure_listed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if !self.machines.contains_key(machine) {
+            self.list(machine, cx);
         }
     }
 
-    /// Drops what is known of `machine`'s CLIs, as it reconnected or is
-    /// gone; the next [`Self::ensure_checked`] checks them afresh.
+    /// Lists `machine`'s forges again, as on Refresh, unless a list runs.
+    pub(crate) fn list_again(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if !self.is_listing(machine) {
+            self.list(machine, cx);
+        }
+    }
+
+    /// Drops what is known of `machine`'s forges, as it reconnected or is
+    /// gone; the next [`Self::ensure_listed`] lists them afresh.
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let before = self.entries.len();
-        self.entries.retain(|(known, _), _| known != machine);
-        if self.entries.len() != before {
+        if self.machines.remove(machine).is_some() {
             cx.notify();
         }
     }
 
-    fn start(&mut self, machine: &MachineId, cli: ForgeCli, cx: &mut Context<'_, Self>) {
-        let host = match self.workspaces.read(cx).host(machine) {
-            Ok(host) => Ok(host),
-            Err(NoHost::Unconnected) => return,
-            Err(older @ NoHost::Older { .. }) => Err(older.to_string()),
+    fn list(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let workspaces = self.workspaces.read(cx);
+        let (chooses, host) = match (workspaces.forges(machine), workspaces.host(machine)) {
+            (Err(NoHost::Unconnected), _) => return,
+            (Ok(host), _) => (true, Some(host)),
+            (Err(NoHost::Older { .. }), host) => (false, host.ok()),
         };
-        let program = cx.global::<Settings>().cli_path(machine, cli).to_owned();
-        let key = (machine.clone(), cli);
-        let task = cx.spawn({
-            let key = key.clone();
-            async move |this, cx| {
-                let probe = match host {
-                    Ok(host) => cli.check(host, program).await,
-                    Err(why) => Err(why),
-                };
-                let check = match probe {
-                    Ok(probe) => Check::Done(probe),
-                    Err(why) => Check::Failed(why.into()),
-                };
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(entry) = this.entries.get_mut(&key) {
-                        entry.check = check;
-                        cx.notify();
-                    }
-                });
-            }
+        let listed = machine.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let listing = match host {
+                Some(host) if chooses => host.forges().await.map(Listing::Listed),
+                Some(host) => older_gh(&host).await.map(|gh| Listing::Older { gh }),
+                None => Ok(Listing::Older { gh: None }),
+            };
+            let listing = listing.unwrap_or_else(|why| Listing::Failed(why.to_string().into()));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.machines.get_mut(&listed) {
+                    entry.listing = Some(listing);
+                    entry.task = None;
+                    cx.notify();
+                }
+            });
         });
-        self.entries.insert(
-            key,
-            Entry {
-                check: Check::Checking,
-                _task: task,
-            },
-        );
+        self.machines.entry(machine.clone()).or_default().task = Some(task);
         cx.notify();
     }
+}
+
+/// The `gh` that `host`, whose rho is from before [`Host::forges`], finds.
+async fn older_gh(host: &Host) -> Result<Option<OlderGh>, HostError> {
+    let GhStatus::Found { path, state, .. } = host.gh_status(None).await? else {
+        return Ok(None);
+    };
+    let rho_ui_core::GhState::Ready { accounts, .. } = state else {
+        return Ok(None);
+    };
+    Ok(Some(OlderGh {
+        program: PathBuf::from(path.as_str()),
+        accounts,
+    }))
+}
+
+/// The account a forge uses on `host`; a host can hold several.
+fn active_account<'a>(accounts: &'a [GhAccount], host: &str) -> Option<&'a GhAccount> {
+    accounts
+        .iter()
+        .find(|account| account.active && account.host == host)
+}
+
+/// Whether the forge refused `account`'s token. One it couldn't be asked
+/// about may work.
+fn is_refused(account: &GhAccount) -> bool {
+    matches!(account.auth, GhAuth::Refused { .. })
 }

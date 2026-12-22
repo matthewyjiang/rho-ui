@@ -29,9 +29,7 @@ use rho_ui_core::{
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
-use crate::{
-    forge::CliPaths, machine_icon::MachineIcon, settings::Settings, workspaces::reads_here,
-};
+use crate::{machine_icon::MachineIcon, settings::Settings, workspaces::reads_here};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
@@ -90,8 +88,6 @@ pub(crate) struct RemoteMachine {
     /// The icon chosen for it; `None` shows [`MachineIcon::default_for`]
     /// it.
     pub(crate) icon: Option<MachineIcon>,
-    /// Its forge CLIs' programs, as Settings → Source control sets them.
-    pub(crate) cli: CliPaths,
     /// Whether its sessions trust their projects' hooks. Changing its ssh
     /// host or its bridge's address forgets it.
     pub(crate) hook_trust: HookTrust,
@@ -162,7 +158,6 @@ impl RemoteMachine {
             label: String::new(),
             clone_folder: String::new(),
             icon: None,
-            cli: CliPaths::default(),
             hook_trust: HookTrust::default(),
         }
     }

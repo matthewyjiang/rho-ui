@@ -10,17 +10,20 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window,
 };
 
 use rho_ui_core::{
-    PullRequestCheckStatus, PullRequestDetail, PullRequestId, PullRequestMergeMethod,
-    PullRequestMergeable, PullRequestRollup, PullRequestState,
+    PullRequestActionKind, PullRequestCheckStatus, PullRequestDetail, PullRequestId,
+    PullRequestMergeMethod, PullRequestMergeable, PullRequestRollup, PullRequestState,
 };
 
 use super::{header::full_name, PrState, PullRequestSurface};
-use crate::design::{space, TOOL};
+use crate::{
+    design::{space, TOOL},
+    updates::UpdateRho,
+};
 use rho_ui_core::ForgePullRequestAction;
 
 /// Where an action on the PR stands.
@@ -90,23 +93,37 @@ impl PullRequestSurface {
         cx.notify();
     }
 
-    /// The PR's actions, while it is open or a draft: none once it merged
-    /// or closed. They are off while one runs, or while no machine's
-    /// account can act, which the note under them explains.
+    /// The PR's actions, of those its forge can do, while it is open or a
+    /// draft: none once it merged or closed. They are off while one runs.
+    /// A machine whose rho is too old to act says so in their place.
     pub(super) fn actions(
         &self,
         detail: &PullRequestDetail,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
+        let machine = &self.session.machine;
+        if let Some(why) = self.prs.read(cx).too_old_to_act(machine, cx) {
+            let color = cx.theme().muted_foreground;
+            return Some(
+                v_flex()
+                    .items_start()
+                    .gap(space::SIBLING)
+                    .child(note("pull-request-actions-outdated", why, color))
+                    .child(UpdateRho::new("pull-request-actions", machine))
+                    .into_any_element(),
+            );
+        }
+        let can = |action| detail.actions.contains(&action);
         let acting = &self.pr()?.acting;
         let running = match acting {
             Acting::Running(action) => Some(action),
             Acting::Idle | Acting::Confirming { .. } | Acting::Failed(_) => None,
         };
-        let refused = self.prs.read(cx).poster(cx).err();
-        let off = running.is_some() || refused.is_some();
+        let off = running.is_some();
+        let merge = can(PullRequestActionKind::Merge);
+        let draft = can(PullRequestActionKind::Draft);
         let buttons = match (detail.summary.state, acting) {
-            (PullRequestState::Draft, _) => h_flex().child(
+            (PullRequestState::Draft, _) if can(PullRequestActionKind::Ready) => h_flex().child(
                 Button::new("pull-request-ready")
                     .with_size(TOOL)
                     .primary()
@@ -119,14 +136,14 @@ impl PullRequestSurface {
             ),
             // One asked of a commit since replaced is asked again.
             (PullRequestState::Open, Acting::Confirming { method, head })
-                if *head == detail.summary.head_oid =>
+                if merge && *head == detail.summary.head_oid =>
             {
                 confirm(*method, head, detail, cx)
             }
-            (PullRequestState::Open, _) => h_flex()
+            (PullRequestState::Open, _) if merge || draft => h_flex()
                 .gap(space::SIBLING)
-                .children(merge_button(detail, running, refused.as_ref(), cx))
-                .child(
+                .children(merge.then(|| merge_button(detail, running, cx)).flatten())
+                .children(draft.then(|| {
                     Button::new("pull-request-draft")
                         .with_size(TOOL)
                         .ghost()
@@ -135,29 +152,21 @@ impl PullRequestSurface {
                         .disabled(off)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.act(ForgePullRequestAction::Draft, window, cx);
-                        })),
-                ),
+                        }))
+                })),
             // Merged, closed, or a state a newer rho sends: nothing to do.
             _ => return None,
         };
         let theme = cx.theme();
-        let conflicts = detail.mergeable == PullRequestMergeable::Conflicting
+        let conflicts = merge
+            && detail.mergeable == PullRequestMergeable::Conflicting
             && detail.summary.state == PullRequestState::Open;
-        // Why they are off now, under what the last one failed for, which
-        // may be long past.
-        let off = refused
-            .or_else(|| conflicts.then(|| format!("It conflicts with {}.", detail.base).into()));
+        // Why merging is off now, under what the last action failed for,
+        // which may be long past.
+        let off = conflicts.then(|| format!("It conflicts with {}.", detail.base).into());
         let failed = match acting {
             Acting::Failed(why) => Some(why.clone()),
             Acting::Idle | Acting::Confirming { .. } | Acting::Running(_) => None,
-        };
-        let note = |id: &'static str, why: SharedString, color| {
-            div()
-                .id(id)
-                .test_support()
-                .text_xs()
-                .text_color(color)
-                .child(why)
         };
         Some(
             v_flex()
@@ -170,6 +179,17 @@ impl PullRequestSurface {
                 .into_any_element(),
         )
     }
+}
+
+/// A line of `text` in the actions' place or under them.
+fn note(id: &'static str, text: SharedString, color: Hsla) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .text_xs()
+        .text_color(color)
+        .child(text)
+        .into_any_element()
 }
 
 /// What a failed `action` on PR `id` is called where the PR isn't on
@@ -188,12 +208,11 @@ fn failed(action: &ForgePullRequestAction, id: &PullRequestId) -> String {
 /// Merge, in the viewer's default way, with the repository's other
 /// ways in its menu; each asks to confirm. While a merge is `running`,
 /// it is that way's, loading. Off as the other actions are, by what is
-/// `running` or why gh is `refused`, and while the PR conflicts. Methods a
-/// newer rho sends aren't offered.
+/// `running`, and while the PR conflicts. Methods a newer rho sends aren't
+/// offered.
 fn merge_button(
     detail: &PullRequestDetail,
     running: Option<&ForgePullRequestAction>,
-    refused: Option<&SharedString>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> Option<AnyElement> {
     let merging = match running {
@@ -208,9 +227,7 @@ fn merge_button(
     methods.sort_by_key(|&(method, _)| Some(method) != merging);
     let ((first, first_words), others) = methods.split_first()?;
     let first = *first;
-    let disabled = running.is_some()
-        || refused.is_some()
-        || detail.mergeable == PullRequestMergeable::Conflicting;
+    let disabled = running.is_some() || detail.mergeable == PullRequestMergeable::Conflicting;
     let button = Button::new("pull-request-merge")
         .with_size(TOOL)
         .primary()

@@ -26,10 +26,14 @@ fn icon(url: &str) -> Option<LinkIcon> {
     if let Some(icon) = resource_icon(&url) {
         return Some(LinkIcon::Resource(icon));
     }
-    let host = url.domain()?;
+    provider_svg(url.domain()?).map(LinkIcon::Provider)
+}
+
+/// The outline mark of the site at `host`, as an SVG.
+pub(crate) fn provider_svg(host: &str) -> Option<&'static [u8]> {
     PROVIDERS
         .iter()
-        .find_map(|&(domain, svg)| (domain == host).then_some(LinkIcon::Provider(svg)))
+        .find_map(|&(domain, svg)| (domain == host).then_some(svg))
 }
 
 fn resource_icon(url: &url::Url) -> Option<Lucide> {

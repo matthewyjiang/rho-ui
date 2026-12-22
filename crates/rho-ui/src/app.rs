@@ -582,7 +582,7 @@ pub(crate) struct RhoApp {
     onboarding: Entity<Onboarding>,
     /// rho-ui's and every Rho's updates, which the footer and About offer.
     updates: Entity<Updates>,
-    /// The forge CLIs on each machine, for Settings and pull requests.
+    /// Each machine's forges, for Settings and pull requests.
     forges: Entity<Forges>,
     /// The pull requests the right panel shows, and the sidebar and the
     /// title bar mark.
@@ -1113,7 +1113,7 @@ impl RhoApp {
         connection.awaited = None;
         let epoch = connection.epoch;
         self.reattach_all(machine, window, cx);
-        // Its CLIs may have changed while it was away; check them afresh
+        // Its forges may have changed while it was away; list them afresh
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));

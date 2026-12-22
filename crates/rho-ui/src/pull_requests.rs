@@ -1,14 +1,13 @@
 //! Pull requests: each session's, as its machine's rho daemon reads them
-//! with its own `gh`. rho-ui only asks: `list` for the sidebar's rows and
-//! the title bar, `show` for the PR on the Pull request surface, `link`
-//! and `unlink` for the user's links; and each change to a followed
-//! session's set arrives as an event ([`PullRequests::replaced`]). What rho-ui does *to* a PR (comment,
-//! merge, ready, draft) still runs `gh` on the session's machine
-//! ([`PullRequests::act`]); see [`PullRequests`].
+//! through the forge that serves each one's host. rho-ui only asks: `list`
+//! for the sidebar's rows and the title bar, `show` for the PR on the Pull
+//! request surface, `link` and `unlink` for the user's links, `act` to
+//! comment, merge, or mark ready or draft ([`PullRequests::act`]); and
+//! each change to a followed session's set arrives as an event
+//! ([`PullRequests::replaced`]).
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -25,13 +24,13 @@ use rho_ui_core::{
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
-pub(crate) use self::reading::{Reading, Seen};
+pub(crate) use self::reading::{site_name, Reading, Seen};
 
 use crate::{
     folders::NoHost,
-    forge::{self, AuthState, Check, CliProbe, ForgeCli, Forges},
+    forge::{self, Forges},
     machines::{MachineId, SessionKey},
-    pictures::{Signing, Site},
+    pictures::Site,
     web_link,
     workspaces::Workspaces,
 };
@@ -61,9 +60,6 @@ const LIST_EVERY: Duration = Duration::from_secs(60);
 /// just-started app shouldn't wait a minute. It ends by itself: a read
 /// that fails sets a trouble.
 const LOOKING_EVERY: Duration = Duration::from_secs(5);
-
-/// The one host whose branches a daemon looks up.
-const GITHUB: &str = "github.com";
 
 /// What an answer says when `PullRequests` went away first.
 const GONE: &str = "rho-ui is closing.";
@@ -267,6 +263,12 @@ fn unserved(machine: &MachineId) -> SharedString {
     format!("Update rho on {on} to see its pull requests here.").into()
 }
 
+/// What is said of a machine whose daemon can act on no pull request.
+fn cannot_act(machine: &MachineId) -> SharedString {
+    let on = on(machine);
+    format!("Update Rho on {on} to act on its pull requests here.").into()
+}
+
 /// The identity stays pinned even if the workspace changes branches.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Selection {
@@ -358,67 +360,6 @@ fn still_looking(set: &SessionPullRequests) -> bool {
         .iter()
         .any(|linked| linked.summary.is_none() && linked.trouble.is_none());
     branch || linked
-}
-
-/// The machine, CLI and account that comment on a PR.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Poster {
-    pub(crate) machine: MachineId,
-    program: PathBuf,
-    pub(crate) login: SharedString,
-}
-
-/// What a machine's `gh` can do on a host, as its check says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Gh {
-    Use {
-        program: PathBuf,
-        login: SharedString,
-    },
-    /// Its check is under way, or not started.
-    Checking,
-    /// It can't, and why.
-    Unusable(SharedString),
-}
-
-impl Gh {
-    /// What `machine`'s `gh` can do on `host`, by its `check`.
-    fn of(machine: &MachineId, host: &str, check: Option<&Check>) -> Self {
-        let on = on(machine);
-        match check {
-            None | Some(Check::Checking) => Gh::Checking,
-            Some(Check::Failed(failed)) => {
-                Gh::Unusable(format!("Couldn't check gh on {on}: {failed}").into())
-            }
-            Some(Check::Done(CliProbe::Missing)) => Gh::Unusable(
-                format!("gh isn't installed on {on}. See Settings → Source control.").into(),
-            ),
-            Some(Check::Done(CliProbe::Broken { why, .. })) => {
-                Gh::Unusable(format!("gh doesn't run on {on}: {why}").into())
-            }
-            Some(Check::Done(CliProbe::Found(status))) => {
-                // One that couldn't reach the forge when checked may be
-                // signed in: acting says if it isn't.
-                let account = status.accounts.iter().find(|account| {
-                    account.active
-                        && account.host == host
-                        && !matches!(account.auth, AuthState::Refused(_))
-                });
-                let Some(account) = account else {
-                    return Gh::Unusable(
-                        format!(
-                            "gh on {on} isn't signed in to {host}. See Settings → Source control."
-                        )
-                        .into(),
-                    );
-                };
-                Gh::Use {
-                    program: status.path.clone(),
-                    login: account.login.clone(),
-                }
-            }
-        }
-    }
 }
 
 /// What one connected machine's daemon said of its sessions' pull
@@ -574,9 +515,9 @@ impl MachinePrs {
 /// while the window is unfocused, for a machine that isn't connected, or
 /// for one whose daemon is [`Serving::Unserved`].
 pub(crate) struct PullRequests {
-    /// The `gh` that acts: [`Self::poster`].
+    /// Whose account acts, and what signs in to fetch pictures.
     forges: Entity<Forges>,
-    /// How to run `gh` on a machine.
+    /// How to act on a machine's pull requests, and fetch their pictures.
     workspaces: Entity<Workspaces>,
     machines: HashMap<MachineId, MachinePrs>,
     connections: u64,
@@ -604,7 +545,7 @@ impl PullRequests {
         workspaces: Entity<Workspaces>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        // A machine's CLI check ending changes who comments.
+        // A machine's forges answering changes whose account comments.
         let forges_changed = cx.observe(&forges, |_, _, cx| cx.notify());
         Self {
             forges,
@@ -654,10 +595,10 @@ impl PullRequests {
             .as_ref()
             .is_some_and(|shown| shown.session.machine == *machine)
         {
-            // Who comments on it and fetches its images, checked afresh:
-            // the connection dropped what was known.
+            // Whose account comments on it and fetches its images, asked
+            // afresh: the connection dropped what was known.
             self.forges
-                .update(cx, |forges, cx| forges.ensure_checked(machine, cx));
+                .update(cx, |forges, cx| forges.ensure_listed(machine, cx));
             self.show_now(cx);
         }
     }
@@ -782,9 +723,9 @@ impl PullRequests {
             .summary(&shown)
             .is_some_and(|pr| self.detail(&machine, &pr.id).is_none());
         self.shown = Some(shown);
-        // Who comments on it.
+        // Whose account comments on it.
         self.forges
-            .update(cx, |forges, cx| forges.ensure_checked(&machine, cx));
+            .update(cx, |forges, cx| forges.ensure_listed(&machine, cx));
         if missing {
             self.show_now(cx);
         } else {
@@ -815,27 +756,15 @@ impl PullRequests {
         self.show_now(cx);
     }
 
-    /// Refresh: [`Self::show_fresh`], and pictures that
-    /// didn't load are asked for again, and so is the check of a `gh` that
-    /// can't comment.
+    /// Refresh: [`Self::show_fresh`], and pictures that didn't load are
+    /// asked for again, and so are the machine's forges, one of which the
+    /// user may have just signed in to.
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         self.avatars.forget_failed();
         if let Some(shown) = &self.shown {
             let machine = shown.session.machine.clone();
-            let check = self.forges.read(cx).check(&machine, ForgeCli::Gh);
-            let unusable = matches!(
-                Gh::of(&machine, self.host_of(shown), check),
-                Gh::Unusable(_)
-            );
-            self.forges.update(cx, |forges, cx| {
-                if unusable {
-                    // A CLI installed or signed in since its check.
-                    forges.recheck(&machine, cx);
-                } else {
-                    // One that couldn't start, its machine not connected.
-                    forges.ensure_checked(&machine, cx);
-                }
-            });
+            self.forges
+                .update(cx, |forges, cx| forges.list_again(&machine, cx));
         }
         self.show_fresh(cx);
     }
@@ -1046,74 +975,60 @@ impl PullRequests {
         self.avatars.get(url)
     }
 
-    /// What the Pull request surface on screen shows.
-    fn on_screen(&self) -> Result<&Shown, SharedString> {
-        self.shown
-            .as_ref()
-            .ok_or_else(|| "No pull request is on screen.".into())
+    /// Why nothing can be done to `machine`'s pull requests: its rho is from
+    /// before it chose the forge that acts on each.
+    pub(crate) fn too_old_to_act(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
+        let forges = self.workspaces.read(cx).forges(machine);
+        matches!(forges, Err(NoHost::Older { .. })).then(|| cannot_act(machine))
     }
 
-    /// Who comments on the PR on screen: the session machine's `gh`, with
-    /// its account there for the PR's host, as the session's own work goes;
-    /// or why no one can.
-    pub(crate) fn poster(&self, cx: &App) -> Result<Poster, SharedString> {
-        let shown = self.on_screen()?;
-        let machine = &shown.session.machine;
-        let check = self.forges.read(cx).check(machine, ForgeCli::Gh);
-        match Gh::of(machine, self.host_of(shown), check) {
-            Gh::Use { program, login } => Ok(Poster {
-                machine: machine.clone(),
-                program,
-                login,
-            }),
-            Gh::Checking => Err("Checking gh…".into()),
-            Gh::Unusable(why) => Err(why),
-        }
+    /// The login that comments on `host`'s pull requests from `machine`,
+    /// once its forge named one.
+    pub(crate) fn login<'a>(
+        &self,
+        machine: &MachineId,
+        host: &str,
+        cx: &'a App,
+    ) -> Option<&'a str> {
+        self.forges.read(cx).login(machine, host)
     }
 
-    /// The forge whose pictures PR `shown` shows, and how its machine's
-    /// `gh` signs in to it.
-    pub(crate) fn picture_site(&self, shown: &Shown, cx: &App) -> Site {
-        let machine = &shown.session.machine;
-        let host = self.host_of(shown);
-        let check = self.forges.read(cx).check(machine, ForgeCli::Gh);
-        let signing = match Gh::of(machine, host, check) {
-            Gh::Use { program, .. } => Signing::With(program),
-            Gh::Checking => Signing::Checking,
-            Gh::Unusable(_) => Signing::Without,
+    /// The forge whose pictures PR `shown` shows, and how its machine signs
+    /// in to it; `None` until the daemon found the PR.
+    pub(crate) fn picture_site(&self, shown: &Shown, cx: &App) -> Option<Site> {
+        let host = match (self.summary(shown), &shown.which) {
+            (Some(summary), _) => &summary.id.host,
+            (None, Which::Linked(id)) => &id.host,
+            (None, Which::Branch) => return None,
         };
-        Site {
-            host: host.to_owned(),
-            signing,
-        }
+        let machine = &shown.session.machine;
+        Some(Site {
+            host: host.clone(),
+            signing: self.forges.read(cx).signing(machine, host),
+        })
     }
 
-    /// Does `action` to PR `id`, the one on screen, as [`Self::poster`],
-    /// then has the PR read again to show what it did. One that changes
-    /// the PR's state is done once that read lands or fails, on screen or
-    /// not, so no one acts on the state it left behind.
+    /// Does `action` to PR `id`, the one on screen, through its machine's
+    /// daemon, which chooses the forge by the PR's host, then has the PR
+    /// read again to show what it did. One that changes the PR's state is
+    /// done once that read lands or fails, on screen or not, so no one acts
+    /// on the state it left behind.
     pub(crate) fn act(
         &mut self,
         id: PullRequestId,
         action: ForgePullRequestAction,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
-        let on_screen = self.on_screen().cloned();
-        let (poster, mut shown) = match self.poster(cx).and_then(|poster| Ok((poster, on_screen?)))
-        {
-            Ok(acts) => acts,
-            Err(why) => return Task::ready(Err(why)),
+        let Some(mut shown) = self.shown.clone() else {
+            return Task::ready(Err("No pull request is on screen.".into()));
         };
         let comments = matches!(action, ForgePullRequestAction::Comment { .. });
-        let host = self.workspaces.read(cx).host(&poster.machine);
+        let host = self.workspaces.read(cx).forges(&shown.session.machine);
         cx.spawn(async move |this, cx| {
-            let acted = async {
-                let host = host.map_err(|why| why.to_string())?;
-                host.act_on_pull_request(&poster.program, id.clone(), action)
-                    .await
-                    .map_err(|why| why.to_string())
-            };
-            acted.await.map_err(SharedString::from)?;
+            let host = host.map_err(|why| SharedString::from(why.to_string()))?;
+            host.act_on_pull_request(id.clone(), action)
+                .await
+                .map_err(|why| SharedString::from(why.to_string()))?;
             let read = this.update(cx, |this, cx| {
                 // Its branch may have moved on, and left it to its link.
                 if let Some(target) = this.target(&shown.session, &id) {
@@ -1159,16 +1074,6 @@ impl PullRequests {
             })
             .unwrap_or_else(|_| Err(GONE.into()))
         })
-    }
-
-    /// The host of the PR `shown` names: its summary's, a link's own, or
-    /// github.com, the one host whose branches a daemon looks up.
-    fn host_of<'a>(&'a self, shown: &'a Shown) -> &'a str {
-        match (self.summary(shown), &shown.which) {
-            (Some(summary), _) => &summary.id.host,
-            (None, Which::Linked(id)) => &id.host,
-            (None, Which::Branch) => GITHUB,
-        }
     }
 
     /// `machine`'s state, if it is connected and its daemon may serve pull

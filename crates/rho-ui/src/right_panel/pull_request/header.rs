@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{
     LinkedPullRequest, PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary,
@@ -24,7 +24,7 @@ use crate::{
     design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
     pictures::Pictures,
     pr_mark::state_look,
-    pull_requests::{PullRequests, Reading, Seen, Which},
+    pull_requests::{site_name, PullRequests, Reading, Seen, Which},
 };
 
 /// What Unlink says it does to the session's `link`: it ends the agent's
@@ -62,14 +62,15 @@ pub(super) fn toolbar(
     let tools = h_flex()
         .flex_shrink_0()
         .gap(space::PART)
-        .when_some(url, |this, url| {
+        .when_some(pr.zip(url), |this, (pr, url)| {
+            let open = SharedString::from(format!("Open on {}", site_name(&pr.id.host)));
             this.child(
                 Button::new("pull-request-open")
                     .ghost()
                     .with_size(TOOL)
                     .icon(IconName::ExternalLink)
-                    .accessibility_label("Open on GitHub")
-                    .tooltip("Open on GitHub")
+                    .accessibility_label(open.clone())
+                    .tooltip(open)
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
         })
