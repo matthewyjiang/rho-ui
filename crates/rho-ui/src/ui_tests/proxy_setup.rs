@@ -512,6 +512,58 @@ fn store_and_cancel() {
     assert!(inbox.0.borrow().is_empty());
 }
 
+/// A read of the credential store that lands after a newer choice is dropped:
+/// the choice stays, and each choice checks the saved key once.
+#[test]
+fn a_late_store_read_keeps_the_newer_choice() {
+    let (mut ui, inbox) = start("proxy-late-store", Profile::Installed(model(), None));
+    scale_window(&mut ui, 100, (1200., 1200.));
+    ui.wait_until("the store read", |w, cx, app| {
+        is_usable(w, "providers-store-os")
+            && app.auths().read(cx).store(&MachineId::local()).is_some()
+    });
+    ui.fake().hold(Answers::Statuses);
+    // So a read held from here on names another store than the file, the one
+    // chosen last below, and landing late would show.
+    ui.fake().use_default_store();
+    let choose = |ui: &mut Harness, store: &'static str, reads: usize| {
+        ui.click(store);
+        let Intent::Reload(tx) = inbox.take(ui) else {
+            panic!("a new store checks the key")
+        };
+        // The answer reads the store again, which waits, as may the read
+        // that opening Settings made.
+        ui.wait_for_daemon("the read after the choice", |fake| {
+            fake.waiting(Answers::Statuses) >= reads
+        });
+        tx
+    };
+    let _old = choose(&mut ui, "providers-store-os", 1);
+    let current = choose(&mut ui, "providers-store-file", 2);
+
+    ui.fake().release(Answers::Statuses);
+    ui.wait_for_daemon("both reads answered", |fake| {
+        fake.waiting(Answers::Statuses) == 0
+    });
+    ui.click("providers-store-os");
+    let Intent::Reload(last) = inbox.take(&mut ui) else {
+        panic!("a new store checks the key")
+    };
+    assert!(
+        current
+            .send(Some(Profile::Installed(model(), None)))
+            .is_err(),
+        "the newest choice replaces the check before it"
+    );
+    assert!(last
+        .send(Some(Profile::Installed(model(), Some("current".into()))))
+        .is_ok());
+    ui.wait_until("the key of the store chosen last", |w, _, _| {
+        is_usable(w, "cp-sign-out")
+    });
+    assert!(inbox.0.borrow().is_empty(), "one check for each choice");
+}
+
 /// Rechecking an uncertain enable can confirm an association, not which key won.
 #[test]
 fn uncertain_enable() {
