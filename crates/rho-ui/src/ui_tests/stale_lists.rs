@@ -12,26 +12,38 @@ use rho_ui_core::{
     JobFeed, NewSessionMark,
 };
 
-use super::{advance_until, bounds, click_label, is_visible, keep, Harness, Machines};
+use super::{advance_until, bounds, click_label, is_visible, keep, restore, Harness, Machines};
 use crate::app::RELIST;
 
-/// Refused lists each show why in the sidebar's footer, the connection
-/// staying up. The job feed asks again every [`JobFeed::POLL`]; once the
-/// daemon answers it, its first jobs list the saved sessions again, and
-/// both warnings clear.
+/// Whether element `id` is in sight.
+fn shows(ui: &mut Harness, id: &'static str) -> bool {
+    ui.cx
+        .update_window(ui.window, |_, window, _| is_visible(window, id))
+        .expect("window is open")
+}
+
+/// Lists the daemon goes on refusing each show why in the sidebar's footer,
+/// the connection staying up, and the warnings clear once it answers. The
+/// job feed asks again every [`JobFeed::POLL`]; the sessions are listed
+/// again as the jobs change.
 #[test]
 fn refused_lists_show_stale_until_the_daemon_answers() {
     let script = Script {
-        failed_session_lists: 1,
+        failed_session_lists: usize::MAX,
         failed_job_reads: 1,
         ..Script::default()
     };
     let mut ui = Harness::start("stale-lists", script);
-    ui.wait_until("both lists shown stale", |window, _, _| {
-        is_visible(window, "sessions-error-local") && is_visible(window, "jobs-error-local")
+    ui.wait_until("the jobs shown stale", |window, _, _| {
+        is_visible(window, "jobs-error-local")
+    });
+    advance_until(&mut ui, JobFeed::POLL, "the sessions shown stale", |ui| {
+        shows(ui, "sessions-error-local")
     });
     ui.shot("stale");
 
+    ui.fake().fail_session_lists(0);
+    ui.fake().start_session("s1", "next", "Next", Started::Idle);
     advance_until(&mut ui, JobFeed::POLL, "both lists current", |ui| {
         ui.cx
             .update_window(ui.window, |_, window, _| {
@@ -43,6 +55,35 @@ fn refused_lists_show_stale_until_the_daemon_answers() {
     });
     assert_eq!(ui.fake().hellos(), 1, "the connection stayed up");
     ui.shot("current");
+}
+
+/// A session list refused once is read again without a word: at launch the
+/// last session still reopens, and later the rows stay as they are.
+#[test]
+fn a_session_list_refused_once_is_read_again_quietly() {
+    let (local, remote) = (restore::machine(), restore::machine());
+    let state = restore::saved(&local, &remote);
+    remote.fail_session_lists(1);
+    let mut ui = restore::launch(&local, &remote, &state);
+    advance_until(&mut ui, JobFeed::POLL, "the last session reopened", |ui| {
+        assert!(!shows(ui, "sessions-error-box"), "no error");
+        let app = ui.app.clone();
+        ui.cx.update(|cx| app.read(cx).active_session().is_some())
+    });
+
+    remote.fail_session_lists(1);
+    remote.save_session("later", Path::new("/w/later"), "Later");
+    // Its job has the sessions listed again.
+    remote.start_session("old", "child", "Child", Started::Idle);
+    advance_until(&mut ui, JobFeed::POLL, "the list read again", |ui| {
+        assert!(!shows(ui, "sessions-error-box"), "no error");
+        assert!(shows(ui, "session-box-old"), "the row stays");
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            let listed = app.read(cx).listed_sessions(cx);
+            listed.iter().any(|(key, _)| key.id.as_str() == "later")
+        })
+    });
 }
 
 /// A list read page by page lands though the jobs change before every

@@ -154,6 +154,12 @@ pub(crate) const RESTART_DEADLINE: Duration = Duration::from_secs(15);
 /// (306 ms, see [`RESTART_DEADLINE`]), so one lands soon after it's back.
 pub(crate) const RESTART_RETRY: Duration = Duration::from_millis(250);
 
+/// How long rho-ui waits before it reads a session list the daemon refused
+/// once more: as long as a refused job list waits. It needn't outlast a
+/// locked database itself, as rho waits up to 5 s for the lock at each read
+/// (`BUSY_TIMEOUT` in rho's `crates/rho/src/sqlite_support.rs`).
+const SESSIONS_RETRY: Duration = rho_ui_core::JobFeed::POLL;
+
 /// How long rho-ui connects again, without starting a daemon, to one that
 /// another client replaces ([`DaemonEnding::Replace`]) before it starts
 /// one itself: rho's bound for a replacement to answer, its
@@ -2126,6 +2132,10 @@ impl RhoApp {
 
     /// Reads `machine`'s saved sessions, and again [`relist_after`] each
     /// read while the window can be seen, until another read takes over.
+    ///
+    /// A list the daemon refuses is read once more after [`SESSIONS_RETRY`],
+    /// and only a second refusal counts: until then the sidebar, and a
+    /// session waiting to reopen, stay as they are.
     fn read_sessions(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(daemon) = self.daemon(machine).cloned() else {
             return;
@@ -2133,8 +2143,22 @@ impl RhoApp {
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| loop {
             // On the executor's clock, which tests move.
-            let began = cx.background_executor().now();
-            let result = daemon.list_sessions().await;
+            let mut began = cx.background_executor().now();
+            let mut result = daemon.list_sessions().await;
+            if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
+                cx.background_executor().timer(SESSIONS_RETRY).await;
+                // This read has what changed until now.
+                let again = this.update(cx, |this, _| {
+                    if let Some(connection) = this.connection_mut(&id) {
+                        connection.sessions_read = SessionsRead::Reading;
+                    }
+                });
+                if again.is_err() {
+                    return;
+                }
+                began = cx.background_executor().now();
+                result = daemon.list_sessions().await;
+            }
             let took = cx.background_executor().now() - began;
             #[cfg(not(target_family = "wasm"))]
             let pending = this.update(cx, |this, _| {
