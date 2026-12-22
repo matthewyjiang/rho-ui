@@ -2,7 +2,7 @@
 title: Keyboard shortcuts
 ---
 
-On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the menu bar lists them, with <kbd>Cmd</kbd>+<kbd>H</kbd> to hide and <kbd>Cmd</kbd>+<kbd>M</kbd> to minimize.
+On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the menu bar lists them.
 
 ## App
 
@@ -58,15 +58,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 ## Lists
 
-<kbd>Tab</kbd> goes to the sidebar's sessions, the Agents tab and the tree in Files as one stop each.
-
-| Key | Action |
-| --- | --- |
-| <kbd>Up</kbd>, <kbd>Down</kbd> | Move through the rows |
-| <kbd>Enter</kbd> or <kbd>Space</kbd> | Open the row, or fold what is under it |
-| <kbd>Left</kbd>, <kbd>Right</kbd> | Close or open a folder in Files |
-| <kbd>Tab</kbd> | Go on past the list. In Agents, the row's pull request comes first |
-| <kbd>Escape</kbd> | Go to the composer |
+The sidebar, Agents and Files are one <kbd>Tab</kbd> stop each. The arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, and <kbd>Escape</kbd> leaves.
 
 ## Terminal
 

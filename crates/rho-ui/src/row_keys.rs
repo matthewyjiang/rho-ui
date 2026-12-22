@@ -1,7 +1,8 @@
 //! Walking a list's rows with the keyboard. The list is one Tab stop: the
 //! arrows move a highlight through its rows, Enter or Space opens the
-//! highlighted one, and Shift+F10 or the menu key opens its menu. The list's search box
-//! can take the same keys but Space, so the user needn't leave it.
+//! highlighted one, and Shift+F10 or the menu key opens its menu. The
+//! list's search box can take the same keys but Space, so the user needn't
+//! leave it.
 //!
 //! A view keeps a [`RowCursor`] over its rows' keys and gives it the rows
 //! again whenever they change ([`RowCursor::follow`]). As it renders, it
