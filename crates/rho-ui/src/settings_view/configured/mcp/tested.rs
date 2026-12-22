@@ -5,11 +5,14 @@
 
 use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{notification::Notification, v_flex, ActiveTheme as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, IntoElement, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{
+    div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+};
 use rho_ui_core::{McpProbeError, McpProbeOutcome};
 
-use crate::{machines::MachineId, settings_view::configured::form::alerted, updates::UpdateRho};
+use crate::{
+    failure, machines::MachineId, settings_view::configured::form::alerted, updates::UpdateRho,
+};
 
 /// How many tools a result names before it says how many more.
 const TOOLS_NAMED: usize = 4;
@@ -207,16 +210,15 @@ impl Tested {
             Tone::Missing => Notification::warning(text),
             Tone::Bad => Notification::error(text),
         };
-        notification
+        let notification = notification
             .title(title)
             .id1::<Self>(server.to_owned())
-            .autohide(self.tone == Tone::Good)
-            .when_some(self.outdated.clone(), |notification, machine| {
-                notification.content(move |_, _, _| {
-                    let update = UpdateRho::new("mcp-tested", &machine);
-                    div().pt_2().child(update).into_any_element()
-                })
-            })
+            .autohide(self.tone == Tone::Good);
+        let outdated = self.outdated.clone();
+        failure::closed_by_tap(notification, move |_, _| {
+            let update = UpdateRho::new("mcp-tested", outdated.as_ref()?);
+            Some(div().pt_2().occlude().child(update).into_any_element())
+        })
     }
 }
 
