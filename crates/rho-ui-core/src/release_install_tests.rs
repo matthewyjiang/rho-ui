@@ -172,7 +172,8 @@ exec /bin/mv "$@"
     /// An update while someone runs the script by hand, which takes no
     /// lock: both install, and leave one whole rho-ui. The new program is
     /// asked for `--help` once it is in place under its temporary name, and
-    /// there runs the other install from start to end.
+    /// there runs the other install from start to end. Neither touches what
+    /// a third has under way.
     #[test]
     fn two_scripts_at_once_both_install() {
         let program = r#"#!/bin/sh
@@ -188,6 +189,12 @@ exit 2
         );
         release(release_dir.path(), program);
         let installation = installed(apps.path(), "old");
+        let third = apps.path().join(if cfg!(target_os = "macos") {
+            ".Rho.app.new.third"
+        } else {
+            "rho-ui.new.third"
+        });
+        fs::write(&third, "whole soon").expect("a third install's file");
 
         let mut script = install(release_dir.path(), apps.path(), home.path());
         let first = installation.install_with(&mut script, || panic!("nothing else installs"));
@@ -198,7 +205,8 @@ exit 2
         assert!(second.join("installed").exists(), "{said:?}");
         let now = fs::read_to_string(program_in(apps.path())).expect("the program");
         assert_eq!(now, program);
-        assert_eq!(entries(apps.path()).len(), 1, "{:?}", entries(apps.path()));
+        assert!(third.exists(), "the third's file");
+        assert_eq!(entries(apps.path()).len(), 2, "{:?}", entries(apps.path()));
     }
 
     /// A build that doesn't run here, a script told to stop, and a new
