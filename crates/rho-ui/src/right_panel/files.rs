@@ -578,11 +578,17 @@ impl FilesSurface {
                 if let Some(at) = open.jump.take() {
                     editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
                 }
-                Editor::new(editor)
-                    .readonly(true)
-                    .bordered(false)
-                    .h_full()
-                    .aria_label(open.path.clone())
+                div()
+                    .id("files-text")
+                    .test_support()
+                    .size_full()
+                    .child(
+                        Editor::new(editor)
+                            .readonly(true)
+                            .bordered(false)
+                            .h_full()
+                            .aria_label(open.path.clone()),
+                    )
                     .into_any_element()
             }
         }
