@@ -1,14 +1,16 @@
 //! What Settings → Notifications adds in a page: whether its browser lets
 //! it send any, and the button that has the browser ask.
 
+use gpui_kit::component::setting::SettingGroup;
+
 use super::*;
 use crate::attention::browser::{Browser, Impossible, Permission};
 
 /// `choice`, which picks the sessions that send one, and what the browser
 /// allows; where it can allow none, why, in place of a choice that would do
 /// nothing here. On the desktop, `choice` alone.
-pub(super) fn items(choice: SettingItem, cx: &App) -> SettingGroup {
-    let group = SettingGroup::new();
+pub(super) fn items(front: Front, choice: SettingItem, cx: &App) -> SettingGroup {
+    let group = front.group();
     let Some(browser) = cx.try_global::<Browser>() else {
         return group.item(choice);
     };

@@ -262,6 +262,7 @@ fn host_row(
     let control = v_flex()
         .gap_1()
         .w(rems(CONTROL_REMS))
+        .max_w_full()
         .child(
             Input::new(host)
                 .id(SharedString::from(format!("{}-{id}", Field::Host.id())))
@@ -317,6 +318,7 @@ fn field_row(
             // `=`, which no host has, keeps it apart from another machine's.
             InputGroup::new(SharedString::from(format!("{id}=group")))
                 .w(rems(CONTROL_REMS))
+                .max_w_full()
                 // The fields below it are Inputs: a group is clear in light
                 // mode, where an Input fills with the background.
                 .bg(cx.theme().input_background())
@@ -331,7 +333,7 @@ fn field_row(
                 .into_any_element()
         }
         Field::Host | Field::Rho | Field::Address | Field::CloneFolder => {
-            input.w(rems(CONTROL_REMS)).into_any_element()
+            input.w(rems(CONTROL_REMS)).max_w_full().into_any_element()
         }
     };
     Row::new(field.title(), control).into_any_element()

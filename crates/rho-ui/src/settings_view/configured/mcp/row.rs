@@ -197,6 +197,7 @@ pub(super) fn server_item(
         });
         h_flex()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .justify_between()
             .child(gpui_kit::div().flex_1().min_w_0().child(status))
             .child(

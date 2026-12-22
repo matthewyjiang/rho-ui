@@ -652,11 +652,16 @@ fn folder_field(
     let field = Input::new(input)
         .id(SharedString::from(format!("grant-folder-path-{keeper}")))
         .aria_label(list::control_name("Folder", keeper, cx))
-        .w(gpui_kit::rems(16.));
+        .w(gpui_kit::rems(16.))
+        .max_w_full();
     // Enter adds the folder and goes no further: the dialog would take it for
     // a Confirm, which closes the popover the field is in.
-    let field = div().on_action(|_: &Enter, _, _| {}).child(field);
-    h_flex().gap_2().child(field).child(
+    let field = div()
+        .flex_shrink_1()
+        .min_w_0()
+        .on_action(|_: &Enter, _, _| {})
+        .child(field);
+    h_flex().max_w_full().gap_2().child(field).child(
         Button::new(SharedString::from(format!("grant-folder-confirm-{keeper}")))
             .primary()
             .small()
