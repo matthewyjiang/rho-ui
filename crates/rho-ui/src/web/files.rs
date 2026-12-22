@@ -125,7 +125,7 @@ pub(super) fn listen(cx: &App) {
     });
     let window = web_sys::window().expect("rho-ui runs in a browser window");
     listen_to(&window, "beforeunload", move |event: BeforeUnloadEvent| {
-        if app.update(|cx| loses_files(cx)) {
+        if app.update(loses_files) {
             event.prevent_default();
             // What browsers before 2024 ask for.
             event.set_return_value("unsent files");
@@ -167,12 +167,13 @@ fn has_files(data: &DataTransfer) -> bool {
 }
 
 /// Where `event` is in the window, which fills the page.
+#[expect(
+    clippy::disallowed_methods,
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "the browser says where in CSS pixels, small numbers"
+)]
 fn position(event: &DragEvent) -> gpui_kit::Point<gpui_kit::Pixels> {
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a place on a screen is a small number"
-    )]
     point(px(event.client_x() as f32), px(event.client_y() as f32))
 }
 
