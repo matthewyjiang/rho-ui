@@ -32,6 +32,12 @@ fn mode_choices(ui: &mut Harness) -> Vec<String> {
         .expect("window is open")
 }
 
+/// [`shots`], once the panel has risen into place and its menu has gone.
+fn settled_shots(ui: &mut Harness, step: &str) {
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(ui, step);
+}
+
 /// In a lead's agents, an orchestrator on Claude Code is one before it has
 /// workers, while a plain Claude Code session the lead started is a worker.
 #[test]
@@ -92,7 +98,7 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
             "Small's levels"
         );
     });
-    shots(&mut ui, "default");
+    settled_shots(&mut ui, "default");
 
     ui.click("model-fake/five-levels");
     ui.wait_for_session("one of rho's models", |session| {
@@ -120,7 +126,7 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
     ui.wait_for_session("a mode Claude Code doesn't take", |session| {
         started_mode(session) == Some(StartedMode::Chosen(PermissionMode::AllowEdits))
     });
-    shots(&mut ui, "rho");
+    settled_shots(&mut ui, "rho");
 
     ui.act(|window, cx| window.input("opus", cx));
     ui.wait_until("Opus found", |window, _, _| {
@@ -145,7 +151,7 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
     ui.wait_for_session("a mode Claude Code takes", |session| {
         started_mode(session) == Some(StartedMode::Chosen(PermissionMode::Supervised))
     });
-    shots(&mut ui, "claude");
+    settled_shots(&mut ui, "claude");
 }
 
 /// On a session on rho's loop too, the modes are those of the runtime its
