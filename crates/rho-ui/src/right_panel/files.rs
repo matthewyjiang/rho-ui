@@ -54,10 +54,13 @@ use crate::design::space;
 use crate::{
     attachments::ImagePreview,
     design::{IconLine, OnIconLine as _, TOOL},
+    download,
     folders::{self, NoHost, ReadError},
+    keys::in_page,
     machines::Place,
-    path_links::Located,
+    path_links::{self, Located},
     row_keys::RowCursor,
+    work::deferred::size,
     workspaces::{tilde, Workspaces},
 };
 
@@ -72,6 +75,17 @@ const LIST_LIMIT: usize = 8 << 20;
 /// up to about 50,000 lines: 2 MiB of rho-ui's own Rust is 55,000, which
 /// the editor took in 215 ms in a debug build.
 const FILE_LIMIT: usize = 2 << 20;
+
+/// How much of a longer text file a page shows until asked for all of it,
+/// in bytes. A page has one thread, which Kit blocks to color a file, and
+/// to wrap one that replaces another in its editor: rho-ui's own Rust took
+/// a release build 2.8 ms a KiB for the first and 2.4 ms for the second in
+/// Chromium, so 1.9 MB took 9.7 s, and this much 0.3 s, colors alone.
+const PAGE_PART: usize = 96 << 10;
+
+/// The most text a page wraps, colors or previews as Markdown, in bytes: it
+/// took 0.6 s to wrap and 0.7 s to color. More of it shows plain.
+const PAGE_STYLED: usize = 256 << 10;
 
 /// How much of a file is searched for a NUL to call it binary, as git
 /// does.
@@ -94,13 +108,39 @@ enum Read {
     /// Text that previews as Markdown, and as its source on request.
     Markdown(Arc<Markdown>),
     Image(ImagePreview),
+    /// A PDF's first page.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a page can't draw one")
+    )]
     Pdf(ImagePreview),
+    /// A PDF in a page, which has no `pdftocairo` to draw it with.
+    PdfInPage,
     /// It holds a NUL, so it isn't text.
     Binary,
     /// Over [`FILE_LIMIT`].
     TooLarge,
     /// It isn't there, or isn't a file.
     Gone,
+}
+
+/// How much of a text file to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// All, as the desktop does.
+    Whole,
+    /// In a page, the first [`PAGE_PART`], or up to as much after the start
+    /// of line `reach`, from 0.
+    First { reach: u32 },
+    /// In a page, all, once asked for.
+    All,
+}
+
+/// That only the first part of a text file shows, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cut {
+    shown: usize,
+    of: usize,
 }
 
 /// What the file list shows.
@@ -140,6 +180,13 @@ struct OpenFile {
     in_editor: InEditor,
     markdown: Option<Entity<MarkdownPreview>>,
     source: bool,
+    /// How much of it to show, if it is text.
+    part: Part,
+    /// How much of its text [`Self::read`] holds, unless all.
+    cut: Option<Cut>,
+    /// Whether [`FilesSurface::editor`] holds it unwrapped and uncolored,
+    /// as more than [`PAGE_STYLED`] in a page.
+    plain: bool,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
     /// Whether that read hasn't landed yet.
@@ -284,8 +331,9 @@ impl FilesSurface {
             Status::Loading | Status::Failed(_) => self.revealing = Some(path.clone()),
         }
         if self.open.as_ref().is_none_or(|open| open.path != path) {
-            self.open_file(path, cx);
+            self.open_file(path.clone(), cx);
         }
+        let mut more = false;
         if let Some(open) = &mut self.open {
             let zero_based =
                 |number: Option<std::num::NonZeroU32>| number.map_or(0, |n| n.get() - 1);
@@ -293,6 +341,14 @@ impl FilesSurface {
             open.jump = target
                 .line
                 .map(|line| Position::new(line.get() - 1, zero_based(target.column)));
+            // The read under way, if any, takes it from here.
+            if let (Part::First { reach }, Some(at)) = (&mut open.part, open.jump) {
+                *reach = at.line.max(*reach);
+                more = open.lacks(at) && !open.reading;
+            }
+        }
+        if more {
+            self.read_file(path, cx);
         }
         cx.notify();
     }
@@ -322,6 +378,13 @@ impl FilesSurface {
             in_editor: InEditor::Nothing,
             markdown: None,
             source: false,
+            part: if in_page(cx) {
+                Part::First { reach: 0 }
+            } else {
+                Part::Whole
+            },
+            cut: None,
+            plain: false,
             load: Task::ready(()),
             reading: false,
             jump: None,
@@ -338,20 +401,43 @@ impl FilesSurface {
         let host = self.workspaces.read(cx).host(&place.machine);
         let folder = place.path.clone();
         let executor = cx.background_executor().clone();
+        // Not read only to say that it can't show.
+        if in_page(cx) && language(&path).eq_ignore_ascii_case("pdf") {
+            return self.file_read(&path, Ok((Read::PdfInPage, None)), cx);
+        }
         open.load = cx.spawn(async move |this, cx| {
-            let read = match folders::read_file(host, &folder, &path, limit(&path)).await {
+            let file = folders::read_file(host, &folder, &path, limit(&path)).await;
+            // As it is now: a link may have asked for more since.
+            let part = this.read_with(cx, |this, _| {
+                this.open.as_ref().map_or(Part::Whole, |open| open.part)
+            });
+            let part = part.unwrap_or(Part::Whole);
+            let read = match file {
                 Ok(HostFile::Bytes(bytes)) if bytes.starts_with(b"%PDF-") => {
                     executor
-                        .spawn(async move { first_page(bytes).await.map(Read::Pdf) })
+                        .spawn(async move { Ok((first_page(bytes).await?, None)) })
                         .await
                 }
                 Ok(file) => {
                     let path = path.clone();
-                    executor.spawn(async move { Read::new(file, &path) }).await
+                    executor
+                        .spawn(async move { Read::new(file, &path, part) })
+                        .await
                 }
                 Err(why) => Err(why.to_string()),
             };
-            let _ = this.update(cx, |this, cx| this.file_read(&path, read, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.file_read(&path, read, cx);
+                // A link asked for a line past this part as it was made.
+                let behind = this.open.as_ref().is_some_and(|open| {
+                    open.path == path
+                        && open.part != part
+                        && open.jump.is_some_and(|at| open.lacks(at))
+                });
+                if behind {
+                    this.read_file(path, cx);
+                }
+            });
         });
         open.reading = true;
         cx.notify();
@@ -360,7 +446,7 @@ impl FilesSurface {
     fn file_read(
         &mut self,
         path: &SharedString,
-        read: Result<Read, String>,
+        read: Result<(Read, Option<Cut>), String>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(open) = self.open.as_mut().filter(|open| open.path == *path) else {
@@ -369,6 +455,10 @@ impl FilesSurface {
         cx.notify();
         open.reading = false;
         open.failed = None;
+        let read = read.map(|(read, cut)| {
+            open.cut = cut;
+            read
+        });
         let read = match (&open.read, read) {
             (Some(Ok(_)), Err(why)) => {
                 open.failed = Some(why.into());
@@ -407,6 +497,24 @@ impl FilesSurface {
     fn close_file(&mut self, cx: &mut Context<'_, Self>) {
         self.release_preview(cx);
         cx.notify();
+    }
+
+    /// Shows all of the open file, which a page showed the first part of.
+    fn show_all(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(open) = &mut self.open {
+            open.part = Part::All;
+            let path = open.path.clone();
+            self.read_file(path, cx);
+        }
+    }
+
+    /// Downloads the open file.
+    fn download(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(open) = &self.open {
+            let host = self.workspaces.read(cx).host(&self.place.machine);
+            let path = path_links::absolute(&self.place.path, &open.path);
+            download::file(host, &self.place.machine, path, window, cx);
+        }
     }
 
     /// The open file's path and the text its preview shows, for UI tests.
@@ -544,6 +652,16 @@ impl FilesSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
+        let page = in_page(cx);
+        let offer = page.then(|| {
+            Button::new("files-message-download")
+                .outline()
+                .with_size(TOOL)
+                .icon(Icon::new(Lucide::Download))
+                .label("Download")
+                .on_click(cx.listener(|this, _, window, cx| this.download(window, cx)))
+                .into_any_element()
+        });
         match &open.read {
             None => message("Reading the file…", Some(Spinner::new().into_any_element())),
             Some(Err(why)) => {
@@ -553,13 +671,20 @@ impl FilesSurface {
                 message_with_action(why.clone(), None, Some(retry.into_any_element()))
             }
             Some(Ok(Read::Gone)) => message("This file isn't there anymore.", None),
-            Some(Ok(Read::Binary)) => message("No preview for this file type.", None),
-            Some(Ok(Read::TooLarge)) => message(
+            Some(Ok(Read::PdfInPage)) => {
+                message_with_action("PDF previews require the desktop app.", None, offer)
+            }
+            Some(Ok(Read::Binary)) => {
+                message_with_action("No preview for this file type.", None, offer)
+            }
+            Some(Ok(Read::TooLarge)) => message_with_action(
                 format!(
                     "This file is over {} MiB, too large to show here.",
                     limit(&open.path) >> 20
                 ),
                 None,
+                // One over an image's limit is over a download's too.
+                offer.filter(|_| limit(&open.path) == FILE_LIMIT),
             ),
             Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
                 // Kit has no uncropped, fit-to-pane image tile.
@@ -587,41 +712,110 @@ impl FilesSurface {
                 .text_sm()
                 .children(open.markdown.clone())
                 .into_any_element(),
-            Some(Ok(read @ (Read::Text(_) | Read::Markdown(_)))) => {
-                let editor = editor.get_or_insert_with(|| {
-                    cx.new(|cx| EditorState::new(window, cx).folding(false))
-                });
-                let text = read.text().unwrap_or_default();
-                match std::mem::replace(&mut open.in_editor, InEditor::Latest) {
-                    InEditor::Nothing => {
-                        let language = language(&open.path);
-                        editor.update(cx, |editor, cx| {
-                            editor.set_highlighter(language, cx);
-                            editor.set_value(text.to_owned(), window, cx);
-                        });
-                    }
-                    InEditor::Earlier => {
-                        editor.update(cx, |editor, cx| replace_text(editor, text, window, cx));
-                    }
-                    InEditor::Latest => {}
-                }
-                if let Some(at) = open.jump.take() {
-                    editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
-                }
-                div()
-                    .id("files-text")
-                    .test_support()
-                    .size_full()
-                    .child(
-                        Editor::new(editor)
-                            .readonly(true)
-                            .bordered(false)
-                            .h_full()
-                            .aria_label(open.path.clone()),
-                    )
-                    .into_any_element()
+            Some(Ok(Read::Text(_) | Read::Markdown(_))) => {
+                Self::render_text(open, editor, window, cx)
             }
         }
+    }
+
+    /// `open`'s text, in the editor.
+    fn render_text(
+        open: &mut OpenFile,
+        editor: &mut Option<Entity<EditorState>>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let text = match &open.read {
+            Some(Ok(read)) => read.text().unwrap_or_default(),
+            _ => "",
+        };
+        let plain = open.part.shows_plain(text);
+        let was_plain = std::mem::replace(&mut open.plain, plain);
+        // A new editor wraps a file as it is drawn, one that held another
+        // file all at once, which would block a page. One that shows plain
+        // text can't go back.
+        if in_page(cx) && open.in_editor == InEditor::Nothing || was_plain && !plain {
+            *editor = None;
+            open.in_editor = InEditor::Nothing;
+        }
+        let editor =
+            editor.get_or_insert_with(|| cx.new(|cx| EditorState::new(window, cx).folding(false)));
+        let unstyle =
+            |editor: &mut EditorState, window: &mut Window, cx: &mut Context<'_, EditorState>| {
+                if plain && !was_plain {
+                    editor.set_highlighter("text", cx);
+                    editor.set_soft_wrap(false, window, cx);
+                }
+            };
+        match std::mem::replace(&mut open.in_editor, InEditor::Latest) {
+            InEditor::Nothing => {
+                let language = language(&open.path);
+                editor.update(cx, |editor, cx| {
+                    editor.set_highlighter(language, cx);
+                    unstyle(editor, window, cx);
+                    editor.set_value(text.to_owned(), window, cx);
+                });
+            }
+            InEditor::Earlier => {
+                editor.update(cx, |editor, cx| {
+                    replace_text(editor, text, unstyle, window, cx);
+                });
+            }
+            InEditor::Latest => {}
+        }
+        // A line past the part shown waits for the read that has it.
+        let waits = open.reading && open.jump.is_some_and(|at| open.lacks(at));
+        if let Some(at) = open.jump.take_if(|_| !waits) {
+            editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
+        }
+        div()
+            .id("files-text")
+            .test_support()
+            .size_full()
+            .child(
+                Editor::new(editor)
+                    .readonly(true)
+                    .bordered(false)
+                    .h_full()
+                    .aria_label(open.path.clone()),
+            )
+            .into_any_element()
+    }
+
+    /// That only the first part of `open` shows, and Show all.
+    fn render_cut(open: &OpenFile, cut: Cut, cx: &Context<'_, Self>) -> impl IntoElement {
+        let bytes = |bytes| size(u64::try_from(bytes).unwrap_or(u64::MAX));
+        h_flex()
+            .id("files-cut")
+            .test_support()
+            .flex_shrink_0()
+            .gap(space::SIBLING)
+            .px_4()
+            .py_1()
+            .text_xs()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("First {} of {}", bytes(cut.shown), bytes(cut.of)))
+            .child(
+                Button::new("files-show-all")
+                    .ghost()
+                    .with_size(TOOL)
+                    .label("Show all")
+                    .loading(open.reading && open.part == Part::All)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_all(cx))),
+            )
+    }
+
+    /// Downloads the open file, from a page.
+    fn download_button(cx: &Context<'_, Self>) -> Button {
+        Button::new("files-download")
+            .ghost()
+            .with_size(TOOL)
+            .icon(Icon::new(Lucide::Download))
+            .accessibility_label("Download")
+            .tooltip("Download")
+            .on_click(cx.listener(|this, _, window, cx| this.download(window, cx)))
     }
 
     /// The selected file below the tree.
@@ -639,6 +833,7 @@ impl FilesSurface {
                 button.loading(open.reading).on_click(retry)
             })
         });
+        let cut = open.cut.map(|cut| Self::render_cut(open, cut, cx));
         let home = self.workspaces.read(cx).home(&self.place.machine);
         let (name, folder) = header_parts(&path, home.as_deref());
         let whole = path;
@@ -701,6 +896,7 @@ impl FilesSurface {
                         })),
                 )
             })
+            .when(in_page(cx), |row| row.child(Self::download_button(cx)))
             .child(
                 Button::new("files-close")
                     .ghost()
@@ -714,6 +910,7 @@ impl FilesSurface {
                 .size_full()
                 .child(header)
                 .children(failed)
+                .children(cut)
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),
         )
@@ -830,10 +1027,11 @@ impl Render for FilesSurface {
 
 /// Replaces the text of `editor` with `text`, a later read of the same file,
 /// with the line at the top of the view where it was, and the selection too
-/// if its ends are still there.
+/// if its ends are still there. `restyle` readies the editor for it.
 fn replace_text(
     editor: &mut EditorState,
     text: &str,
+    restyle: impl FnOnce(&mut EditorState, &mut Window, &mut Context<'_, EditorState>),
     window: &mut Window,
     cx: &mut Context<'_, EditorState>,
 ) {
@@ -870,6 +1068,7 @@ fn replace_text(
         selections.push((caret..caret, false));
     }
 
+    restyle(editor, window, cx);
     editor.set_value(text.to_owned(), window, cx);
     editor.set_selections(selections, cx);
     // Last, as moving the caret scrolls to it.
@@ -993,6 +1192,15 @@ fn limit(path: &str) -> usize {
 }
 
 impl OpenFile {
+    /// Whether `at` is past the part of the text that was read.
+    fn lacks(&self, at: Position) -> bool {
+        let Some(Ok(read)) = self.read.as_ref().filter(|_| self.cut.is_some()) else {
+            return false;
+        };
+        let text = read.text().unwrap_or_default();
+        usize::try_from(at.line).unwrap_or(usize::MAX) > text.matches('\n').count()
+    }
+
     fn release_image(&self, cx: &mut gpui_kit::App) {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
             crate::decoded::release(&image.image(), cx);
@@ -1014,7 +1222,12 @@ impl Read {
         match self {
             Self::Text(text) => Some(text),
             Self::Markdown(text) => Some(&text.source),
-            Self::Image(_) | Self::Pdf(_) | Self::Binary | Self::TooLarge | Self::Gone => None,
+            Self::Image(_)
+            | Self::Pdf(_)
+            | Self::PdfInPage
+            | Self::Binary
+            | Self::TooLarge
+            | Self::Gone => None,
         }
     }
 
@@ -1029,9 +1242,11 @@ impl Read {
         }
     }
 
-    /// What `read`, of the file at `path`, found.
-    fn new(read: HostFile, path: &str) -> Result<Self, String> {
-        Ok(match read {
+    /// What `read`, of the file at `path`, found, with `part` of it if it is
+    /// text, and what that left out.
+    fn new(read: HostFile, path: &str, part: Part) -> Result<(Self, Option<Cut>), String> {
+        let mut cut = None;
+        let read = match read {
             HostFile::Bytes(bytes)
                 if matches!(
                     image::guess_format(&bytes),
@@ -1067,8 +1282,14 @@ impl Read {
                 Self::Binary
             }
             HostFile::Bytes(bytes) => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                if is_markdown(path) {
+                let mut text = String::from_utf8_lossy(&bytes).into_owned();
+                let of = text.len();
+                text.truncate(part.end(&text));
+                cut = (text.len() < of).then_some(Cut {
+                    shown: text.len(),
+                    of,
+                });
+                if is_markdown(path) && !part.shows_plain(&text) {
                     Self::Markdown(Arc::new(Markdown::new(text)))
                 } else {
                     Self::Text(text)
@@ -1076,17 +1297,47 @@ impl Read {
             }
             HostFile::TooLarge => Self::TooLarge,
             HostFile::Gone => Self::Gone,
-        })
+        };
+        Ok((read, cut))
+    }
+}
+
+impl Part {
+    /// Whether `text`, which it took, is too much for a page to style.
+    fn shows_plain(self, text: &str) -> bool {
+        self != Self::Whole && text.len() > PAGE_STYLED
+    }
+
+    /// Where it ends in `text`: after a whole line, unless that line alone
+    /// is over [`PAGE_PART`].
+    fn end(self, text: &str) -> usize {
+        let Self::First { reach } = self else {
+            return text.len();
+        };
+        let from = match reach {
+            0 => 0,
+            line => text
+                .match_indices('\n')
+                .nth(usize::try_from(line).unwrap_or(usize::MAX) - 1)
+                // Past the end, a link goes to the last line.
+                .map_or(text.len(), |(at, _)| at + 1),
+        };
+        let end = from + PAGE_PART;
+        if end >= text.len() {
+            return text.len();
+        }
+        let end = text.floor_char_boundary(end);
+        text[from..end].rfind('\n').map_or(end, |at| from + at)
     }
 }
 
 #[cfg(target_family = "wasm")]
-fn first_page(_: Vec<u8>) -> std::future::Ready<Result<ImagePreview, String>> {
-    std::future::ready(Err("PDF previews require the desktop app.".to_owned()))
+fn first_page(_: Vec<u8>) -> std::future::Ready<Result<Read, String>> {
+    std::future::ready(Ok(Read::PdfInPage))
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn first_page(bytes: Vec<u8>) -> Result<ImagePreview, String> {
+async fn first_page(bytes: Vec<u8>) -> Result<Read, String> {
     use crate::pictures::MAX_SIDE;
     use futures::{AsyncReadExt as _, FutureExt as _};
     use std::{
@@ -1145,7 +1396,7 @@ async fn first_page(bytes: Vec<u8>) -> Result<ImagePreview, String> {
         {
             return Err("Could not render the first page of this PDF.".to_owned());
         }
-        ImagePreview::from_file(png)
+        ImagePreview::from_file(png).map(Read::Pdf)
     };
     futures::select! {
         page = render.fuse() => page,
@@ -1176,7 +1427,10 @@ mod tests {
     /// as git tells them.
     #[test]
     fn a_read_tells_text_from_the_rest() {
-        let bytes = |bytes: &[u8]| Read::new(HostFile::Bytes(bytes.to_vec()), "file").unwrap();
+        let bytes = |bytes: &[u8]| {
+            let read = Read::new(HostFile::Bytes(bytes.to_vec()), "file", Part::Whole);
+            read.unwrap().0
+        };
         assert!(matches!(bytes(b"fn main() {}\n"), Read::Text(text) if text == "fn main() {}\n"));
         assert!(matches!(bytes(b"\x7fELF\0\0"), Read::Binary));
         let late_nul = [vec![b'x'; BINARY_PROBE], vec![0]].concat();
@@ -1184,5 +1438,22 @@ mod tests {
             matches!(bytes(&late_nul), Read::Text(_)),
             "a NUL past the probe"
         );
+    }
+
+    /// A page's first part ends with a whole line, but for a line longer
+    /// than the part, and holds the line a link asked for.
+    #[test]
+    fn a_first_part_ends_with_a_line_and_holds_the_one_asked_for() {
+        let first = |reach| Part::First { reach };
+        let lines = "0123456\n".repeat(PAGE_PART);
+        assert_eq!(first(0).end(&lines), PAGE_PART - 1);
+        let asked = u32::try_from(PAGE_PART).unwrap() / 2;
+        assert_eq!(first(asked).end(&lines), PAGE_PART * 5 - 1);
+        assert_eq!(first(u32::MAX).end(&lines), lines.len(), "past the end");
+        assert_eq!(first(0).end(&lines[..PAGE_PART]), PAGE_PART, "it all fits");
+        let long = format!("{}\n", "é".repeat(PAGE_PART));
+        assert_eq!(first(0).end(&long), PAGE_PART);
+        assert_eq!(first(0).end(&format!("x{long}")), PAGE_PART - 1);
+        assert_eq!(Part::Whole.end(&lines), lines.len());
     }
 }

@@ -33,6 +33,7 @@ mod scroll;
 pub(crate) mod streaming;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
+mod video_block;
 use scroll::Scroll;
 use streaming::Release;
 mod viewport;
@@ -2152,8 +2153,16 @@ fn reply_part(
         .map(|offer| moves::continue_button(ix, &reach, offer));
     let text = text.map(|text| {
         let extensions = message_extensions(pictures, links, ix, search);
+        let page = crate::keys::in_page(cx);
+        let extensions = if page {
+            extensions.plugin(video_block::InPage {
+                links: links.clone(),
+            })
+        } else {
+            extensions
+        };
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let extensions = match videos {
+        let extensions = match videos.filter(|_| !page) {
             Some(source) => extensions.plugin(source.block(ix, text, pictures)),
             None => extensions,
         };

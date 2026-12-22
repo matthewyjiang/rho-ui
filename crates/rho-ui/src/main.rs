@@ -33,6 +33,7 @@ mod confirm;
 mod decoded;
 mod design;
 mod desktop;
+mod download;
 mod draft;
 mod failure;
 mod figures;

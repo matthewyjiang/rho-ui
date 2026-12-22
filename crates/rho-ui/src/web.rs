@@ -15,6 +15,7 @@ pub(crate) mod files;
 mod notifications;
 mod paste;
 mod reduce_motion;
+pub(crate) mod save;
 #[cfg(feature = "browser-test")]
 mod seen;
 mod tab;

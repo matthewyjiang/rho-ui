@@ -49,7 +49,7 @@ pub(crate) struct Fetches<'a> {
 }
 
 /// `bytes` as people read a download's size: "840 B", "227 KB", "1.4 MB".
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
         1_000..1_000_000 => format!("{} KB", (bytes + 500) / 1_000),

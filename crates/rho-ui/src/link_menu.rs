@@ -31,6 +31,7 @@ use url::{Host, Url};
 
 use crate::{
     desktop::{self, FileAct, Handed},
+    download,
     path_links::{LinksEvent, Located, PathLinks},
     right_panel::PanelRequest,
     web_link,
@@ -109,6 +110,9 @@ pub(crate) enum Act {
     /// Copies a file of the session's machine here, then opens the copy
     /// ([`copy`]).
     OpenCopy(String),
+    /// Saves a file of the session's machine from the page
+    /// ([`download`]).
+    Download(String),
     /// Shows a file on this machine in the system's file manager.
     ShowFile(String),
     /// Copies text.
@@ -236,20 +240,22 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
         Lucide::Folder,
         PanelRequest::File(file.located.clone()),
     )];
-    if desktop::OPENS_FILES {
-        if here.runs == Runs::Here {
-            entries.push(item(
+    match here.runs {
+        Runs::Here => entries.extend([
+            item(
                 "Open in default app",
                 Lucide::ExternalLink,
                 Act::OpenFile(path()),
-            ));
-            entries.push(item(SHOW_FILE, Lucide::FolderOpen, Act::ShowFile(path())));
-        } else {
-            entries.push(item(
-                "Open a copy in default app",
-                Lucide::ExternalLink,
-                Act::OpenCopy(path()),
-            ));
+            ),
+            item(SHOW_FILE, Lucide::FolderOpen, Act::ShowFile(path())),
+        ]),
+        Runs::Remote => entries.push(item(
+            "Open a copy in default app",
+            Lucide::ExternalLink,
+            Act::OpenCopy(path()),
+        )),
+        Runs::BehindPage => {
+            entries.push(item("Download", Lucide::Download, Act::Download(path())));
         }
     }
     entries.extend([
@@ -310,6 +316,13 @@ pub(crate) fn act(act: Act, links: &Entity<PathLinks>, window: &mut Window, cx: 
         Act::OpenFile(path) => desktop::hand_file(&path, FileAct::Open, window, cx),
         Act::ShowFile(path) => desktop::hand_file(&path, FileAct::Show, window, cx),
         Act::OpenCopy(path) => copy::open_copy(links, path, window, cx),
+        Act::Download(path) => {
+            let (host, machine) = {
+                let links = links.read(cx);
+                (links.host(cx), links.machine().clone())
+            };
+            download::file(host, &machine, path, window, cx);
+        }
         Act::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
     }
 }
@@ -469,7 +482,8 @@ mod tests {
     /// a remote session's `localhost` in its Browser panel unless the agent
     /// drives it, or a linked pull request in its own panel. Any other scheme only
     /// copies. A file opens in the Files panel, then in this machine's app
-    /// when it is this machine's, or a copy of it when it isn't.
+    /// when it is this machine's, or a copy of it when it isn't; a page,
+    /// which has no apps, downloads it.
     #[test]
     fn a_menu_starts_with_what_a_click_does() {
         let docs = url("https://gpui-kit.com/docs", None);
@@ -507,7 +521,7 @@ mod tests {
         let panel = "Open in Browser panel";
         let copy = "Copy link";
         let (show, path, relative) = (SHOW_FILE, "Copy path", "Copy relative path");
-        let cases: [(&MenuLink, Here, Vec<&str>); 12] = [
+        let cases: [(&MenuLink, Here, Vec<&str>); 13] = [
             (&docs, local, vec![open, panel, "-", copy]),
             (&docs, Here::default(), vec![open, "-", copy]),
             (&docs, remote, vec![open, panel, "-", copy]),
@@ -544,6 +558,11 @@ mod tests {
                     path,
                     relative,
                 ],
+            ),
+            (
+                &file,
+                page,
+                vec!["Open in Files panel", "Download", "-", path, relative],
             ),
         ];
         for (link, here, want) in cases {
