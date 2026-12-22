@@ -82,6 +82,7 @@ mod browser;
 mod browser_notifications;
 mod cards;
 mod claude_children;
+mod claude_leads;
 mod command_refresh;
 mod composer_footer;
 mod configured;
@@ -405,13 +406,18 @@ impl Harness {
     }
 
     /// [`Self::reopen`] with `projects` as the user's projects.
-    fn reopen_with(mut self, name: &'static str, projects: Projects) -> Self {
-        let (target, daemon, state) = (self.target.clone(), self.daemon.take(), self.state.clone());
-        drop(self);
+    fn reopen_with(self, name: &'static str, projects: Projects) -> Self {
         let machines = Machines {
             projects,
             ..Machines::default()
         };
+        self.reopen_on(name, machines)
+    }
+
+    /// [`Self::reopen`] with `machines`.
+    fn reopen_on(mut self, name: &'static str, machines: Machines) -> Self {
+        let (target, daemon, state) = (self.target.clone(), self.daemon.take(), self.state.clone());
+        drop(self);
         Self::open_on(name, target, daemon, machines, state)
     }
 

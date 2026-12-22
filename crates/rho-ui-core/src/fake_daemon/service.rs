@@ -1174,6 +1174,10 @@ fn open_session(
     session.worktree.clone_from(&worktree);
     session.run_on(engine);
     if let Some(agent) = params.agent {
+        // Its workers open there too, as rho saves for such a lead.
+        if engine == AgentRuntime::ClaudeCli && agent == crate::LEAD_AGENT {
+            session.start_on(engine);
+        }
         session.agent = agent;
     }
     if let Some(model) = model.filter(|_| engine == AgentRuntime::Rho) {
