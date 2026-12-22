@@ -246,8 +246,9 @@ impl FilesSurface {
                         tree.set_items(items, cx);
                         let ix = selected
                             .and_then(|id| tree.index_of(&id))
-                            // It's gone: the keyboard goes to the row in
-                            // its place, or the last.
+                            // It's gone: the keyboard, if the tree had it
+                            // as last drawn, goes to the row in its place,
+                            // or the last.
                             .or_else(|| (0..=place?).rev().find(|&ix| tree.entry(ix).is_some()));
                         tree.set_selected_index(ix, cx);
                     });

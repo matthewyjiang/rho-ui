@@ -210,7 +210,8 @@ impl<K: Clone + PartialEq> RowCursor<K> {
     /// Makes `element`, which has an accessible name, the list: a Tab stop
     /// that hands `act` the keys. A click in it leaves the keyboard where it
     /// was, as on Kit's Button: a text box in a row must end itself on a
-    /// press outside it. The rows' own buttons should be no Tab stops.
+    /// press outside it. The rows' own buttons should be no Tab stops, but
+    /// for the highlighted row's in a list that [`leaves`] is around.
     pub(crate) fn list<E: StatefulInteractiveElement, V: 'static>(
         &self,
         element: E,

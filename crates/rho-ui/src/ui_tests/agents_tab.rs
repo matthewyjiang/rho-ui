@@ -442,6 +442,11 @@ fn lead_filters_follow_workers_between_layouts() {
     ui.click("title-back");
     ui.wait_for_session("the lead again", |session| session.id().as_str() == "new-2");
     tab_to(&mut ui, "agents-item-local-lexer-pr");
+    // Escape leaves the list from there too.
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.input("hi", cx));
+    assert_eq!(ui.composer_text(), "hi");
+    tab_to(&mut ui, "agents-item-local-lexer-pr");
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_session("the worker", |session| session.id().as_str() == "lexer");
     ui.wait_for_label("pull-request-title", "lexer");

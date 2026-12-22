@@ -31,7 +31,7 @@ impl RowId {
 
     pub(super) fn element_id(&self) -> SharedString {
         match self {
-            Self::Ask(id, ask) => format!("agents-row-{id}-ask-{ask:?}").into(),
+            Self::Ask(id, ask) => format!("agents-row-{id}-ask-{ask}").into(),
             Self::Session(id) => format!("agents-row-{id}").into(),
             Self::Finished => "agents-row-finished".into(),
         }
