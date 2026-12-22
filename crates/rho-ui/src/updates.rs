@@ -48,7 +48,7 @@ pub(crate) use update_rho::{AppUpdates, UpdateRho};
 pub(crate) const RESTART_COUNTDOWN: Duration = Duration::from_secs(5);
 
 /// How long the footer says "Up to date" after a run: as long as GPUI Kit
-/// shows a notification (`gpui-component` 0.12.0, `notification.rs:885`).
+/// shows a notification (`gpui-component` 1.1.0, `NotificationList::push`).
 const DONE_SHOWN: Duration = Duration::from_secs(5);
 
 /// How often it looks whether the countdown has ended, or what holds it

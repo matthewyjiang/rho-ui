@@ -31,8 +31,8 @@ pub(crate) fn tell(
 /// under its text. A button in `more` has to `occlude`, or a tap on it closes
 /// the notice too.
 ///
-/// Kit shows a notice's Close only under a mouse (gpui-component 0.13.0 and
-/// 1.1.0, `Notification::render`), so without this a finger can't close one.
+/// Kit shows a notice's Close only under a mouse (gpui-component 1.1.0's
+/// `Notification::render`), so without this a finger can't close one.
 /// Drop it once Kit shows Close on a touch screen. Kit's own `on_click` would
 /// close it on a mouse's click as well, which could lose an error unread.
 pub(crate) fn closed_by_tap(

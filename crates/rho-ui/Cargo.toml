@@ -88,9 +88,9 @@ async-io = "2"
 async-process = "2"
 # Anonymous input for desktop PDF previews.
 tempfile = "3"
-# Watches the custom themes folder (src/themes/folder.rs). GPUI Kit 0.12
-# moved to notify 9, whose event paths and renames differ; this stays on
-# 8 until the folder's tests run on 9, so both build meanwhile.
+# Watches the custom themes folder (src/themes/folder.rs). GPUI Kit is on
+# notify 9, whose event paths and renames differ; this stays on 8 until
+# the folder's tests run on 9, so both build meanwhile.
 notify = "8"
 # Runs pele, vendored in vendor/pele, for Mermaid diagrams; see src/pele.rs.
 rquickjs = "0.11"

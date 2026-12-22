@@ -2,7 +2,7 @@
 //! small icon on a disc at its bottom right, as a machine's asleep moon.
 //!
 //! Not Kit's `Badge`: that sizes its mark in pixels (`badge.rs` in
-//! gpui-component 0.12), so on the Machines graph zoomed out the mark
+//! gpui-component 1.1.0), so on the Machines graph zoomed out the mark
 //! stays big while the icon under it shrinks, and runs over the card's
 //! border. Here the mark is sized in rems, as the icon is, and scales
 //! with it. At the default text size both are the same size as Kit's.

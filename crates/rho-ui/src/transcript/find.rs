@@ -423,7 +423,7 @@ pub(crate) struct Found {
 
 /// How much of the transcript stays between a match and the view's edges
 /// when it scrolls to one: the height of the fade Kit draws over the bottom
-/// (gpui-component 0.13.0's `message_scroller.rs`), which also clears the
+/// (gpui-component 1.1.0's `message_scroller.rs`), which also clears the
 /// jump button.
 const CLEAR: Rems = Rems(3.);
 
