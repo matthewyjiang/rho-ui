@@ -1,14 +1,20 @@
 //! The page's files: the web build (`index.html` at `/`, its JS and wasm,
 //! and fonts), and at `/assets/` GPUI Kit's icons, which the page fetches
 //! as it draws each, from this binary's own.
+//!
+//! The browser keeps them, but asks about each on every load and reload
+//! (`Cache-Control: no-cache`) by its tag, a hash of its bytes: one that
+//! hasn't changed isn't sent again, and one that has always is. Only its
+//! Back button shows the page as it kept it, without asking.
 
 use std::{
     borrow::Cow,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
 };
 
 use axum::{
-    http::{header, StatusCode, Uri},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, MethodRouter},
 };
@@ -101,13 +107,13 @@ enum Encoding {
 /// `/assets/`. A path with a `..`, or any segment that names no plain file
 /// name, gets 404, so nothing outside the web build is served.
 pub(crate) fn serve(web: Web) -> MethodRouter {
-    get(move |uri: Uri| {
+    get(move |uri: Uri, headers: HeaderMap| {
         let web = web.clone();
-        async move { file(&web, uri.path()).await }
+        async move { file(&web, uri.path(), &headers).await }
     })
 }
 
-async fn file(web: &Web, path: &str) -> Response {
+async fn file(web: &Web, path: &str, headers: &HeaderMap) -> Response {
     let relative = match path.trim_start_matches('/') {
         "" => "index.html",
         relative => relative,
@@ -129,11 +135,43 @@ async fn file(web: &Web, path: &str) -> Response {
     let Some((bytes, encoding)) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let tag = tag(&bytes);
+    let known = has(headers, &tag);
+    let caching = [
+        (header::CACHE_CONTROL, "no-cache".to_owned()),
+        (header::ETAG, tag),
+    ];
+    if known {
+        return (StatusCode::NOT_MODIFIED, caching).into_response();
+    }
     let kind = (header::CONTENT_TYPE, content_type(Path::new(relative)));
     match encoding {
-        Encoding::Plain => ([kind], bytes).into_response(),
-        Encoding::Gzip => ([kind, (header::CONTENT_ENCODING, "gzip")], bytes).into_response(),
+        Encoding::Plain => (caching, [kind], bytes).into_response(),
+        Encoding::Gzip => {
+            let gzip = (header::CONTENT_ENCODING, "gzip");
+            (caching, [kind, gzip], bytes).into_response()
+        }
     }
+}
+
+/// The `ETag` of a file with these `bytes`. Hashed anew for each request:
+/// the largest, the wasm, takes 3 ms gzipped, 10 ms from a folder.
+fn tag(bytes: &[u8]) -> String {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("\"{:016x}\"", hasher.finish())
+}
+
+/// Whether the browser that sent `headers` has the file tagged `tag`. A
+/// proxy that packs a file anew marks its tag weak, `W/`, which changes
+/// nothing here.
+fn has(headers: &HeaderMap, tag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|known| known.trim().trim_start_matches("W/") == tag)
 }
 
 /// The type a browser needs to use the file: wasm must be
