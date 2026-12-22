@@ -839,8 +839,9 @@ fn methods_line(provider: &Provider) -> SharedString {
 }
 
 /// What a person should know of `agent` before picking it: only what the
-/// daemon says and where it signs in and runs, or that it needs signing in; for one missing, how installing it goes. Where the session
-/// would open in a `mode` it doesn't take, why it can't be picked.
+/// daemon says and where it signs in and runs, or that it needs signing in;
+/// for one missing, how installing it goes. Where the session would open in
+/// a `mode` it doesn't take, why it can't be picked.
 fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     let modes = agent.modes.as_deref().unwrap_or_default();
     let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();

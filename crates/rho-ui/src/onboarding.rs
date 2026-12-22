@@ -737,7 +737,8 @@ impl Onboarding {
         let machine = under.machine.clone();
         let auths = &self.auths;
         let sign_in = cx.new(|cx| AgentSignIn::new(auths, &machine, runtime, window, cx));
-        sign_in.read(cx).take_keyboard(window, cx);
+        let focus = sign_in.read(cx).first_focus(window, cx);
+        focus.focus(window, cx);
         let done = cx.subscribe_in(
             &sign_in,
             window,

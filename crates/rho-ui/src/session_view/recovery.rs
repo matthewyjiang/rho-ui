@@ -129,7 +129,7 @@ impl SessionView {
                 cx.notify();
             });
         };
-        agent_sign_in::open(&auths.clone(), &machine.clone(), runtime, after, window, cx);
+        agent_sign_in::open(auths, machine, runtime, after, window, cx);
     }
 
     /// A turn failed as what runs it isn't signed in: reads the sign-ins

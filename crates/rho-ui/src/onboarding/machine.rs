@@ -13,12 +13,11 @@
 //! Provider. Install is there only while rho is missing. The provider step
 //! also lists the agents found on the machine, such as Claude Code:
 //! continuing with one ends the onboarding, with no model for rho. One the
-//! daemon can install is listed too, and installs from there. One that
-//! is signed out is signed in at a step of its own first, or continued with
+//! daemon can install is listed too, and installs from there. One that is
+//! signed out is signed in at a step of its own first, or continued with
 //! anyway; Antigravity is asked whether it is as the user continues with it.
-//! Without any
-//! found, choosing a provider is passed over when the daemon already lists
-//! models. Signing in is when the provider picked is signed in. A server the user
+//! Without any found, choosing a provider is passed over when the daemon
+//! already lists models. Signing in is when the provider picked is signed in. A server the user
 //! runs, as a local Ollama, signs in by its address: always asked, since
 //! its models list only once rho has it.
 

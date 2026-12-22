@@ -96,7 +96,8 @@ pub(crate) fn open(
     let initial_focus = Cell::new(true);
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
-            view.read(cx).take_keyboard(window, cx);
+            let focus = view.read(cx).first_focus(window, cx);
+            focus.focus(window, cx);
         }
         let content = view.clone();
         dialog
@@ -149,11 +150,11 @@ impl AgentSignIn {
         this
     }
 
-    /// Gives the code box the keyboard.
-    pub(crate) fn take_keyboard(&self, window: &mut Window, cx: &mut App) {
+    /// What takes the keyboard as it shows: the code box, where there is a
+    /// keyboard to type with.
+    pub(crate) fn first_focus(&self, window: &Window, cx: &App) -> FocusHandle {
         let code = self.code.read(cx).focus_handle(cx);
-        let to = keys::field_or_view(code, &self.focus, window, cx);
-        to.focus(window, cx);
+        keys::field_or_view(code, &self.focus, window, cx)
     }
 
     fn start(&mut self, cx: &mut Context<'_, Self>) {
@@ -311,11 +312,7 @@ impl AgentSignIn {
                 "Paste the code it gives you.",
                 v_flex()
                     .gap(space::SIBLING)
-                    .child(
-                        Input::new(&self.code)
-                            .id("agent-sign-in-code")
-                            .disabled(checking),
-                    )
+                    .child(Input::new(&self.code).id("agent-sign-in-code"))
                     .children(again)
                     .child(h_flex().justify_end().child(send)),
                 cx,
@@ -334,7 +331,7 @@ impl AgentSignIn {
                         .label("Try again")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start(cx);
-                            this.take_keyboard(window, cx);
+                            this.first_focus(window, cx).focus(window, cx);
                         })),
                 ),
             )
