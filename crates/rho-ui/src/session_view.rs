@@ -119,7 +119,7 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
-    composer::{Composer, ComposerMode, ComposerState, McpLink},
+    composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     link_menu::{self, LinkMenu, MenuLink, Pick},
@@ -1012,7 +1012,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
-            InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
+            event if composer::sends(event, cx) => self.send(window, cx),
             InputEvent::Change => self.message_changed(cx),
             _ => {}
         }

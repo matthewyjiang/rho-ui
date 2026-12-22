@@ -22,7 +22,7 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 
 | Key | Action |
 | --- | --- |
-| <kbd>Enter</kbd> | Send. While a turn runs, steer it |
+| <kbd>Enter</kbd> | Send or steer, unless [set](./appearance#sending) to <kbd>Ctrl</kbd>+<kbd>Enter</kbd> |
 | <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Alt</kbd>+<kbd>Enter</kbd> | New line |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd>, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on any platform | Paste text, an image, or a copied file |
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |

@@ -1,8 +1,9 @@
 //! The prompt box under the transcript. Enter sends, Shift+Enter or
-//! Alt+Enter starts a new line; while a turn runs Send becomes Stop, and
-//! Enter steers the turn. Its footer holds the attach button and the session
-//! settings on the left, then the context ring, the model, and the round Send
-//! button.
+//! Alt+Enter starts a new line; with [`SendKey::ModEnter`], Enter starts a
+//! line too. Cmd+Enter or Ctrl+Enter ([`main_modifier`]) sends either way.
+//! While a turn runs Send becomes Stop, and the send key steers the turn.
+//! Its footer holds the attach button and the session settings on the
+//! left, then the context ring, the model, and the round Send button.
 //!
 //! What the user attaches shows above the text and goes with it, after it,
 //! as one message, as rho's terminal UI sends one: an image pasted, or any
@@ -45,7 +46,10 @@ use gpui_kit::component::{
     attachment::AttachmentGroup,
     button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
-    input::{Backspace, Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea, TextareaState},
+    input::{
+        Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea,
+        TextareaState,
+    },
     list::ListItem,
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
@@ -53,9 +57,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
     ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Rems,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
+    PathPromptOptions, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
     check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
@@ -66,7 +70,9 @@ use crate::design::ghost_on_secondary;
 use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
+    keys::main_modifier,
     machines::MachineId,
+    settings::{SendKey, Settings},
     updates::UpdateRho,
     usage::UsageRing,
 };
@@ -109,7 +115,7 @@ pub(crate) struct ComposerState {
     /// The text as last put back rather than typed. The menu stays shut
     /// over it, as it would take Escape and Enter; typing on opens it.
     put_back: Option<SharedString>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
     /// The label of the remote machine the message goes to, whose agent
     /// can't read a file that would go by its path here.
     remote: Option<SharedString>,
@@ -279,11 +285,16 @@ impl ComposerState {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, MAX_ROWS)
-                .submit_on_enter(true)
+                .submit_on_enter(cx.global::<Settings>().send_key == SendKey::Enter)
                 .placeholder(Kind::Session.placeholder())
         });
         // The text box notifies when its text or cursor moves.
-        let subscription = cx.observe(&input, |this, _, cx| this.update_menu(cx));
+        let typed = cx.observe(&input, |this, _, cx| this.update_menu(cx));
+        let send_key = cx.observe_global::<Settings>(|this, cx| {
+            let submit = cx.global::<Settings>().send_key == SendKey::Enter;
+            this.input
+                .update(cx, |input, cx| input.set_submit_on_enter(submit, cx));
+        });
         Self {
             input,
             attachments: Vec::new(),
@@ -300,7 +311,7 @@ impl ComposerState {
             menu: None,
             dismissed: None,
             put_back: None,
-            _subscription: subscription,
+            _subscriptions: [typed, send_key],
             remote,
             attach_refused: None,
         }
@@ -654,8 +665,8 @@ impl ComposerState {
         cx.notify();
     }
 
-    /// The text box. Its `PressEnter` event (without Shift) is the send
-    /// request.
+    /// The text box. Its `PressEnter` event is the send request when
+    /// [`sends`] says so.
     pub(crate) fn input(&self) -> &Entity<TextareaState> {
         &self.input
     }
@@ -1044,7 +1055,8 @@ pub(crate) enum ComposerMode {
     Starting,
     #[cfg(not(target_family = "wasm"))]
     Uploading,
-    /// A turn is running: Stop replaces Send, and Enter steers the turn.
+    /// A turn is running: Stop replaces Send, and the send key steers the
+    /// turn.
     Stop,
     /// The user stopped the turn, which has yet to end: Stop spins.
     Stopping,
@@ -1201,6 +1213,8 @@ impl Composer {
                 .on_click(move |_, window, cx| on_stop(window, cx))
         } else {
             let on_send = Rc::clone(&self.on_send);
+            let send_key = cx.global::<Settings>().send_key.label(cx);
+            let send_tooltip = format!("Send ({send_key})");
             let refuses = !self.state.read(cx).can_send(cx) || self.mode != ComposerMode::Send;
             // Kit fades a disabled button's own color, which turns the
             // primary's peach to brown on the composer: fade a neutral.
@@ -1215,7 +1229,11 @@ impl Composer {
                 .icon(IconName::ArrowUp)
                 .rounded(ButtonRounded::Large)
                 .accessibility_label("Send")
-                .tooltip(self.mode.send_refusal().unwrap_or("Send (Enter)"))
+                .tooltip(
+                    self.mode
+                        .send_refusal()
+                        .map_or_else(|| send_tooltip.into(), SharedString::from),
+                )
                 .disabled(refuses)
                 .loading(self.mode == ComposerMode::Starting)
                 .on_click(move |_, window, cx| on_send(window, cx))
@@ -1378,13 +1396,14 @@ impl Composer {
         let enter = self.state.clone();
         let backspace = self.state.clone();
         let paste_into = self.state.clone();
+        let on_send = Rc::clone(&self.on_send);
         div()
             .capture_action(menu_key::<MoveUp>(&self.state, MenuKey::Up))
             .capture_action(menu_key::<MoveDown>(&self.state, MenuKey::Down))
             .capture_action(menu_key::<IndentInline>(&self.state, MenuKey::Tab))
             .capture_action(menu_key::<Escape>(&self.state, MenuKey::Escape))
             .capture_action(move |action: &Enter, window, cx| {
-                // Shift+Enter and Alt+Enter start a line, Ctrl+Enter sends.
+                // A plain Enter goes to the menu first, whichever key sends.
                 if !action.shift && !action.secondary {
                     offer_key(&enter, MenuKey::Enter, window, cx);
                 }
@@ -1404,6 +1423,13 @@ impl Composer {
             .on_action(move |_: &Backspace, _, cx| {
                 if !backspace.update(cx, ComposerState::remove_last) {
                     cx.propagate();
+                }
+            })
+            // Kit's Enter passes Cmd+Enter and Ctrl+Enter on to here.
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if is_send_chord(&event.keystroke, cx) {
+                    on_send(window, cx);
+                    cx.stop_propagation();
                 }
             })
             .child(
@@ -1532,6 +1558,26 @@ fn menu_key<A: Action>(
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     let state = state.clone();
     move |_, window, cx| offer_key(&state, key, window, cx)
+}
+
+/// Whether `event` from [`ComposerState::input`] asks to send: a plain
+/// Enter, while Enter sends. Cmd+Enter or Ctrl+Enter is [`Composer`]'s.
+pub(crate) fn sends(event: &InputEvent, cx: &App) -> bool {
+    matches!(
+        event,
+        InputEvent::PressEnter {
+            shift: false,
+            secondary: false
+        }
+    ) && cx.global::<Settings>().send_key == SendKey::Enter
+}
+
+/// Whether `keystroke` is Cmd+Enter or Ctrl+Enter, by the computer
+/// ([`main_modifier`]), which sends whichever [`SendKey`] is chosen.
+fn is_send_chord(keystroke: &Keystroke, cx: &App) -> bool {
+    keystroke.key == "enter"
+        && main_modifier(keystroke.modifiers, cx)
+        && keystroke.modifiers.number_of_modifiers() == 1
 }
 
 fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, cx: &mut App) {
@@ -1691,7 +1737,92 @@ pub(crate) fn by_path(attachment: &Attachment) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{trim_quote, with_quotes};
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui_kit::{
+        AppContext as _, Context, Entity, Focusable as _, IntoElement, OperatingSystem,
+        PlatformInfo, PlatformTarget, Render, TestAppContext, TestDispatcher, Window,
+    };
+
+    use super::{trim_quote, with_quotes, Composer, ComposerMode, ComposerState};
+    use crate::settings::{SendKey, Settings};
+    use crate::store::StateDb;
+
+    /// A composer whose Send counts.
+    struct Counted {
+        state: Entity<ComposerState>,
+        sent: Rc<Cell<usize>>,
+    }
+
+    impl Render for Counted {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            let count = Rc::clone(&self.sent);
+            let on_send = move |_: &mut Window, _: &mut gpui_kit::App| count.set(count.get() + 1);
+            Composer::new(&self.state, ComposerMode::Send, on_send, |_, _| {})
+        }
+    }
+
+    /// The send key is the computer's, Cmd+Enter on a Mac and Ctrl+Enter
+    /// elsewhere, in a page by the browser's computer, whichever Enter is
+    /// chosen. The headless UI tests can't choose the computer.
+    #[test]
+    fn the_send_key_is_the_computers() {
+        // Where the app runs, the key that sends, and one that doesn't.
+        let computers = [
+            (
+                OperatingSystem::Mac,
+                PlatformTarget::Native,
+                "cmd-enter",
+                "ctrl-enter",
+            ),
+            (
+                OperatingSystem::Mac,
+                PlatformTarget::Web,
+                "cmd-enter",
+                "ctrl-enter",
+            ),
+            (
+                OperatingSystem::Ios,
+                PlatformTarget::Web,
+                "cmd-enter",
+                "ctrl-enter",
+            ),
+            (
+                OperatingSystem::Linux,
+                PlatformTarget::Web,
+                "ctrl-enter",
+                "cmd-enter",
+            ),
+        ];
+        let cases = computers
+            .into_iter()
+            .flat_map(|computer| SendKey::CHOICES.map(|send_key| (computer, send_key)));
+        for ((os, target, sends, doesnt), send_key) in cases {
+            let text_system = crate::ui_tests::text_system();
+            let mut cx =
+                TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
+            cx.set_platform_info(PlatformInfo { os, target });
+            cx.update(|cx| {
+                crate::init(cx, &StateDb::in_memory());
+                let mut settings = cx.global::<Settings>().clone();
+                settings.send_key = send_key;
+                settings.apply(cx);
+            });
+            let sent = Rc::new(Cell::new(0));
+            let (view, cx) = cx.add_window_view(|window, cx| Counted {
+                state: cx.new(|cx| ComposerState::new(None, window, cx)),
+                sent: Rc::clone(&sent),
+            });
+            cx.update(|window, cx| {
+                let focus = view.read(cx).state.focus_handle(cx);
+                window.focus(&focus, cx);
+            });
+            cx.simulate_keystrokes(doesnt);
+            assert_eq!(sent.get(), 0, "{doesnt} on {os:?} {target:?}, {send_key:?}");
+            cx.simulate_keystrokes(sends);
+            assert_eq!(sent.get(), 1, "{sends} on {os:?} {target:?}, {send_key:?}");
+        }
+    }
 
     /// Each quote is a block quote of its own, every line marked, so a
     /// blank line inside one doesn't end it; a slash command stays first.
