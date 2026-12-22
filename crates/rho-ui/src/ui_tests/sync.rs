@@ -331,6 +331,12 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         let acme = |fake: &FakeDaemon| fake.config_table_entry(ConfigTable::Providers, "acme");
         open_settings(&mut ui);
         open_settings_page(&mut ui, "Machines");
+        if mesh == MeshMethods::Served {
+            // The graph shows once box connects, as its rho links machines.
+            let list = "machines-view-list";
+            ui.wait_until("the views", |window, _, _| is_visible(window, list));
+            ui.click(list);
+        }
         open_sync(&mut ui);
         reveal(&mut ui, "sync-submit");
         // It changes after the read, so the sync stops part way.
