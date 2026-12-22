@@ -249,6 +249,12 @@ impl SessionView {
         None
     }
 
+    /// Whether older pages are on their way to a place the transcript goes
+    /// to, so it isn't where the user left it.
+    pub(super) fn is_seeking(&self) -> bool {
+        self.paging.seek.as_ref().is_some_and(Seek::jumps)
+    }
+
     /// Pages back until `viewport`'s row is loaded, then lands there,
     /// waiting at the top of what is loaded. Returns it while its row is
     /// loaded, or nothing older is left.

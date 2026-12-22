@@ -163,6 +163,14 @@ impl AddForm {
 }
 
 impl AddedDirs {
+    /// Whether the box is empty, with no add on its way and none that
+    /// failed.
+    pub(crate) fn is_untouched(&self, cx: &App) -> bool {
+        self.form.as_ref().is_none_or(|form| {
+            form.input.read(cx).value().is_empty() && !form.adding && form.error.is_none()
+        })
+    }
+
     /// The added directories of `session`, which works in `workspace`,
     /// worded for `kind` until [`Self::set_kind`].
     pub(crate) fn of_session(
