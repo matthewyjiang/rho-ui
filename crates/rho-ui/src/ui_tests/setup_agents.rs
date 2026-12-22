@@ -7,7 +7,7 @@ use std::path::Path;
 use rho_ui_core::fake_daemon::{Answers, Antigravity, ClaudeCode, DevinOptions};
 use rho_ui_core::Runtime;
 
-use super::onboarding::{next, onboarding, unset};
+use super::onboarding::{enter_key, next, onboarding, sign_in_with_key, unset, wait_for_models};
 use super::*;
 
 /// A rho no one has set up, on a machine with every agent.
@@ -370,4 +370,47 @@ fn bypass_agreed_for_devin_ends_with_it() {
         draft.session().and_then(permission_mode)
     });
     assert_eq!(mode, Some(PermissionMode::Auto));
+}
+
+/// In the setup opened from a failed draft, Back from a model list that
+/// failed leads to the key saved, though its provider counts as signed in,
+/// and another key finishes the setup: the draft opens.
+#[test]
+fn another_key_gets_past_a_failed_model_list() {
+    let local = MachineId::local();
+    let daemon = FakeDaemon::start(with_agents());
+    daemon.fail_model_lists(usize::MAX);
+    open_in(&daemon, "bypass");
+    let mut ui = Harness::open(
+        "setup-agents-models",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    wait_for_row(&mut ui, "onboarding-agent-claude-code", Row::Picked);
+    next(&mut ui);
+    wait_for_draft(&mut ui, &local, Runtime::ClaudeCode);
+    close_project_window(&mut ui);
+    ui.fake()
+        .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    ui.fake().restart();
+    ui.click("draft-open-setup");
+
+    sign_in_with_key(&mut ui, "sk-old");
+    ui.wait_until("the list failed", |window, _, _| {
+        is_visible(window, "onboarding-problem")
+    });
+    shots(&mut ui, "failed");
+    ui.click("onboarding-back");
+    ui.fake().fail_model_lists(0);
+    enter_key(&mut ui, "sk-new");
+    wait_for_models(&mut ui);
+    assert_eq!(ui.fake().api_key(KEY_AUTH).as_deref(), Some("sk-new"));
+    next(&mut ui);
+    ui.wait_until("the model saved", |window, _, _| {
+        is_visible(window, "onboarding-model")
+    });
+    next(&mut ui);
+    wait_for_draft(&mut ui, &local, Runtime::Rho);
 }

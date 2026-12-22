@@ -41,8 +41,8 @@ use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Place,
-    Presence, Provider, Rho, Scope,
+    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Models,
+    Place, Presence, Provider, Rho, Scope,
 };
 
 /// What the setup opened from a failed draft must suit.
@@ -383,8 +383,11 @@ impl Onboarding {
                 .map(|agents| self.with_attempts(agents, machine, cx)),
         };
         let models = match self.listed(machine, cx) {
-            Listing::Ready(models) => models.into_iter().map(|(model, _)| model).collect(),
-            Listing::Reading | Listing::Failed(_) => Vec::new(),
+            Listing::Ready(models) => {
+                Models::Listed(models.into_iter().map(|(model, _)| model).collect())
+            }
+            Listing::Reading => Models::Reading,
+            Listing::Failed(_) => Models::Failed,
         };
         let signed_in = match self.auths.read(cx).profiles(machine) {
             Some(Profiles::Ready(profiles)) => profiles
@@ -693,6 +696,10 @@ impl Onboarding {
                     .update(cx, |auths, cx| auths.cancel_login(machine, cx));
             }
             Effect::SetEndpoint(setup) => self.set_endpoint(machine, setup, window, cx),
+            Effect::ReadModels => {
+                self.rho_settings
+                    .update(cx, |settings, cx| settings.read_again(machine, cx));
+            }
             Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
             Effect::InstallAgent(agent) => {
                 if let Some(daemon) = self.rho_settings.read(cx).daemon(machine) {

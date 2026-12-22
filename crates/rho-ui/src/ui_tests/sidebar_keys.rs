@@ -15,7 +15,7 @@ pub(super) fn highlighted(ui: &mut Harness) -> Option<String> {
         .expect("window is open")
 }
 
-fn press(ui: &mut Harness, key: &str) {
+pub(super) fn press(ui: &mut Harness, key: &str) {
     ui.act(|window, cx| window.press(key, cx));
 }
 

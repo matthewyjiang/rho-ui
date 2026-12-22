@@ -39,7 +39,8 @@ const PROVIDER: &str = "fake";
 /// reports.
 const CATALOG_MODELS: u32 = 1204;
 
-/// What `rho/model/refresh` finds and answers.
+/// What `rho/model/refresh` finds and answers, and whether
+/// `rho/model/list` answers.
 #[derive(Debug, Default)]
 pub(super) struct FakeModelRefresh {
     /// Models provider `fake` released that its list doesn't have yet.
@@ -51,6 +52,8 @@ pub(super) struct FakeModelRefresh {
     answered: usize,
     /// Whether the local Ollama server is stopped.
     ollama_stopped: bool,
+    /// How many `rho/model/list` requests have yet to fail.
+    pub(super) failed_lists: usize,
 }
 
 impl State {
@@ -229,6 +232,13 @@ impl FakeDaemon {
     /// `fake`'s chat list refreshed.
     pub fn answer_model_refresh(&self, lists: Option<Vec<ModelListRefresh>>) {
         self.service.lock().model_refresh.lists = lists;
+    }
+
+    /// Fails the next `count` `rho/model/list` requests. As with rho's
+    /// daemon, a client whose request failed hears of no change to the
+    /// models until it asks again.
+    pub fn fail_model_lists(&self, count: usize) {
+        self.service.lock().model_refresh.failed_lists = count;
     }
 
     /// Stops the local Ollama server, so a refresh of it fails.
