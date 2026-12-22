@@ -104,7 +104,7 @@ use crate::{
     title_bar::TOP_ROW_REMS,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
-    window_fit::{Push, Side},
+    window_fit::{Push, Room, Side},
     workspaces::{Workspace, Workspaces},
 };
 
@@ -1054,6 +1054,20 @@ impl SidebarView {
     /// The window narrowed: it may collapse the sidebar the user opened.
     pub(crate) fn release(&mut self) {
         self.layout.release();
+    }
+
+    /// The window has `room` for it: see [`crate::window_fit`].
+    pub(crate) fn set_room(&mut self, room: Room, cx: &mut Context<'_, Self>) {
+        if self.layout.set_room(room) {
+            self.hover = None;
+            self.draft_hover = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether it lies open over the page, in a narrow window.
+    pub(crate) fn is_over(&self) -> bool {
+        self.layout.squeeze().is_over()
     }
 
     /// Whether it is collapsed to its rail.
@@ -2143,6 +2157,28 @@ impl SidebarView {
         Some(shown)
     }
 
+    /// That this machine's daemon can't be reached or is stopped, as the
+    /// footer says it, for the page where the footer isn't on screen.
+    pub(crate) fn render_trouble_here(&self, cx: &App) -> Option<AnyElement> {
+        let machine = MachineId::local();
+        let machines = self.machines.read(cx);
+        let status = machines.status(&machine)?;
+        let lost = matches!(
+            status,
+            MachineStatus::Offline(_)
+                | MachineStatus::Failed(_)
+                | MachineStatus::Refused(_)
+                | MachineStatus::Stopped
+        );
+        if !lost && machines.outage(&machine).is_none() {
+            return None;
+        }
+        let label = machines.label(&machine);
+        let muted = cx.theme().muted_foreground;
+        let on = (machines.tag(&machine)).map_or_default(|_| format!(" on {label}"));
+        self.render_connection(&machine, (label.as_ref(), &on), status, muted, cx)
+    }
+
     /// The button asking for `action` on `machine`'s daemon, with element
     /// ID `{id}-{machine}`, `label` and `icon`.
     fn daemon_button(
@@ -2466,8 +2502,9 @@ impl Render for SidebarView {
             .child(contents)
             .children(stand_in)
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
-            // row the sidebar sits in.
-            .child(
+            // row the sidebar sits in. Over the page, its width is the
+            // window's to say.
+            .children((!self.layout.squeeze().is_narrow()).then(|| {
                 resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
                     .on_drag(ResizeSidebar, |drag, _, _, cx| {
@@ -2477,8 +2514,8 @@ impl Render for SidebarView {
                     .on_double_click(cx.listener(|this, _, _, cx| {
                         this.layout.reset_width();
                         cx.emit(SidebarEvent::Resized);
-                    })),
-            )
+                    }))
+            }))
     }
 }
 

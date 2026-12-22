@@ -134,7 +134,7 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelRequest, Surface, Visibility},
+    right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -4057,6 +4057,11 @@ impl Render for SessionView {
                 } else if this.edit_untouched(cx) && !this.is_busy() {
                     this.undo_history(window, cx);
                 } else {
+                    // An idle side chat leaves the key to the panel it is
+                    // in, where that shuts on it.
+                    if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
+                        cx.propagate();
+                    }
                     this.stop(window, cx);
                 }
             }))
