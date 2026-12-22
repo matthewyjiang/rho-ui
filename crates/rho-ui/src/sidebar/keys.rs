@@ -77,15 +77,21 @@ impl SidebarView {
         }
     }
 
+    /// Forgets the highlighted row, so the next walk starts over.
+    pub(super) fn restart_cursor(&mut self) {
+        self.cursor.clear();
+        self.follow_rows();
+    }
+
     /// Shows the highlight while the search or the list has the keyboard.
-    /// As the list gets it, scrolls to the highlighted row, or if none is,
-    /// highlights the open one, else the first.
+    /// As either gets it, scrolls to the highlighted row. With none, the
+    /// list highlights the open one, else the first.
     pub(super) fn follow_keyboard(&mut self, window: &Window, cx: &App) {
         let search = self.search_focus_handle(cx);
         if !self.cursor.follow_keyboard(Some(&search), window) {
             return;
         }
-        if self.cursor.at().is_none() {
+        if self.cursor.at().is_none() && self.cursor.focus_handle().is_focused(window) {
             let rows = self.row_ids();
             let active = self.active_row();
             let ix = active.and_then(|active| rows.iter().position(|row| *row == active));
@@ -124,15 +130,15 @@ impl SidebarView {
                 self.cursor.open_menu(window, cx);
             }
             RowKey::Leave => {
-                self.cursor.clear();
-                self.follow_rows();
+                self.restart_cursor();
                 cx.emit(SidebarEvent::Leave);
             }
         }
         cx.notify();
     }
 
-    /// Does what a click on the highlighted row does.
+    /// Does what a click on the highlighted row does. The highlight stays
+    /// on a row that can't open; one that comes on screen restarts it.
     fn open_highlighted(&mut self, cx: &mut Context<'_, Self>) {
         let Some(row) = self.cursor.at().cloned() else {
             return;
@@ -142,18 +148,15 @@ impl SidebarView {
             RowId::Session(id) => {
                 self.open(&id, cx);
             }
-            RowId::Leads => return self.toggle_leads(cx),
-            RowId::Shelf(which) => return self.toggle(which, cx),
+            RowId::Leads => self.toggle_leads(cx),
+            RowId::Shelf(which) => self.toggle(which, cx),
             RowId::More(which) => {
                 // On to the first row it shows, not down with the button.
                 let ix = self.cursor.index().unwrap_or_default();
                 self.show_more(which, cx);
                 self.cursor.go_to(ix, &self.row_ids());
-                return self.reveal_highlight();
+                self.reveal_highlight();
             }
         }
-        // The next search starts over.
-        self.cursor.clear();
-        self.follow_rows();
     }
 }

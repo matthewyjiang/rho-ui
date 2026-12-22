@@ -46,6 +46,8 @@ pub(crate) fn init(cx: &mut App) {
             ("shift-f10", RowKey::Menu),
             // Windows' Apps key, and Menu on Linux. Macs have none.
             ("menu", RowKey::Menu),
+            // The same key in a browser.
+            ("contextmenu", RowKey::Menu),
             ("escape", RowKey::Leave),
         ]
         .map(|(key, action)| KeyBinding::new(key, action, Some(CONTEXT))),
@@ -149,23 +151,26 @@ impl<K: Clone + PartialEq> RowCursor<K> {
     }
 
     /// Notes, as the list is drawn, whether it or its `search` box has the
-    /// keyboard. True when the list has just got it, or has it with no row
-    /// highlighted: the view then goes to a row and scrolls to it.
+    /// keyboard. True when a key just gave it to either, or the list has it
+    /// with no row highlighted: the view then scrolls to the highlighted
+    /// row, so Enter opens nothing unseen, and in the list goes to one if
+    /// none is. Not after a press, which must find its row where it was.
     pub(crate) fn follow_keyboard(
         &mut self,
         search: Option<&FocusHandle>,
         window: &Window,
     ) -> bool {
-        let had = self.in_list;
+        let (in_list, shown) = (self.in_list, self.shown);
         self.in_list = self.list.is_focused(window);
         self.shown = self.in_list || search.is_some_and(|search| search.is_focused(window));
-        self.in_list && (!had || self.at.is_none())
+        window.last_input_was_keyboard()
+            && (self.shown && !shown || self.in_list && (!in_list || self.at.is_none()))
     }
 
     /// Makes `element`, which has an accessible name, the list: a Tab stop
     /// that hands `act` the keys. A click in it leaves the keyboard where it
-    /// was, as on Kit's Button, but takes it from a text box in a row. The
-    /// rows' own buttons should be no Tab stops.
+    /// was, as on Kit's Button: a text box in a row must end itself on a
+    /// press outside it. The rows' own buttons should be no Tab stops.
     pub(crate) fn list<E: StatefulInteractiveElement, V: 'static>(
         &self,
         element: E,
@@ -173,15 +178,10 @@ impl<K: Clone + PartialEq> RowCursor<K> {
         window: &Window,
         cx: &Context<'_, V>,
     ) -> E {
-        let handle = self.list.clone();
         let list = element
             .role(Role::ListBox)
             .track_focus(&self.list)
-            .on_any_mouse_down(move |_, window, cx| {
-                if handle.is_focused(window) || !handle.contains_focused(window, cx) {
-                    window.prevent_default();
-                }
-            });
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
         // Not for a text box in a row, which has Enter and Escape of its own.
         if self.list.is_focused(window) {
             listen(list, act, cx)

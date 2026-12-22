@@ -379,7 +379,7 @@ struct Renaming {
     input: Entity<InputState>,
     /// What had the keyboard before the menu that started it, which gets
     /// it back on Enter or Escape.
-    back: Option<FocusHandle>,
+    back: FocusHandle,
     _subscription: Subscription,
 }
 
@@ -719,6 +719,9 @@ impl SidebarView {
     ) {
         if self.active_draft != active {
             self.active_draft = active;
+            if active.is_some() {
+                self.restart_cursor();
+            }
             cx.notify();
         }
         if self.list.set_drafts(drafts) {
@@ -899,6 +902,9 @@ impl SidebarView {
         }
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
+            if id.is_some() {
+                self.restart_cursor();
+            }
             if focus == Focus::Focused {
                 self.see_on_screen(cx);
             }
@@ -1243,7 +1249,7 @@ impl SidebarView {
     fn start_rename(
         &mut self,
         id: &SessionKey,
-        back: Option<FocusHandle>,
+        back: FocusHandle,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1276,9 +1282,8 @@ impl SidebarView {
 
     /// Gives the keyboard back to what had it before the rename.
     fn leave_rename(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let back = self.renaming.as_ref().and_then(|it| it.back.as_ref());
-        if let Some(back) = back {
-            window.focus(back, cx);
+        if let Some(renaming) = &self.renaming {
+            window.focus(&renaming.back, cx);
         }
     }
 
@@ -1330,6 +1335,11 @@ impl SidebarView {
                 .min_w_0()
                 // A click in the box must not also open the session.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // The buttons and the list take no focus from the box.
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.leave_rename(window, cx);
+                    this.finish_rename(cx);
+                }))
                 .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         this.leave_rename(window, cx);
@@ -3022,7 +3032,7 @@ fn row_menu(
     let back = window
         .focused(cx)
         .filter(|focused| !list.contains(focused, window))
-        .or_else(|| Some(list.clone()));
+        .unwrap_or_else(|| list.clone());
     let delete = delete_item(view, row, back.clone());
     let mut menu = menu.item(
         PopupMenuItem::new("Rename…")
@@ -3188,11 +3198,7 @@ fn copy_menu(
 /// Delete…, which asks first, and is greyed out while the session is busy,
 /// or for a starter, while any of its family is. The question gives the
 /// keyboard to `back` once answered.
-fn delete_item(
-    view: &WeakEntity<SidebarView>,
-    row: &MenuRow,
-    back: Option<FocusHandle>,
-) -> PopupMenuItem {
+fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle) -> PopupMenuItem {
     let (view, id, title) = (view.clone(), row.id.clone(), row.title.clone());
     PopupMenuItem::new("Delete…")
         .icon(Icon::new(Lucide::Trash))
@@ -3201,9 +3207,7 @@ fn delete_item(
             let (view, id) = (view.clone(), id.clone());
             // A dialog gives it back to what has it now: the menu, which is
             // closing.
-            if let Some(back) = &back {
-                window.focus(back, cx);
-            }
+            window.focus(&back, cx);
             Confirmation {
                 icon: Lucide::Trash,
                 stakes: Stakes::Loss,

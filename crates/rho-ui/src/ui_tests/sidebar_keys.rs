@@ -80,8 +80,9 @@ fn the_search_opens_a_match_from_the_keyboard() {
 }
 
 /// A row's menu opens from the keyboard, and the highlight stays with its
-/// session as a pin moves it, then goes to a neighbor once it is deleted.
-/// A rename gives the keyboard back, and its Enter doesn't open the row.
+/// session as a pin moves it, then goes to a neighbor once it is deleted,
+/// even the open one. A rename gives the keyboard back, its Enter doesn't
+/// open the row, and a click on another row ends it and opens that.
 #[test]
 fn the_highlight_follows_its_session() {
     let mut ui = start("row-highlight", &["a", "b", "c"]);
@@ -128,31 +129,25 @@ fn the_highlight_follows_its_session() {
     assert!(!open, "Enter saved the title and opened nothing");
     assert_eq!(highlighted(&mut ui).as_ref(), Some(&row));
 
-    // A click elsewhere in the list saves a title too. This menu is opened
-    // twice, the second time over itself.
+    // A click on another row saves a title too, and opens that row. This
+    // menu is opened twice, the second time over itself.
     press(&mut ui, "shift-f10");
     press(&mut ui, "shift-f10");
     press(&mut ui, "down");
     press(&mut ui, "enter");
     ui.act(|window, cx| window.input("Again", cx));
-    // Only the active window's boxes hear that they lost the keyboard.
-    ui.act(|window, _| window.activate_window());
-    let below = ["a", "b", "c"]
-        .map(|id| ui.bounds_of(SharedString::from(format!("session-local-{id}"))))
-        .into_iter()
-        .map(|row| gpui_kit::point(row.center().x, row.bottom() + px(30.)))
-        .reduce(|a, b| if a.y > b.y { a } else { b })
-        .expect("three rows");
-    ui.act(|window, cx| {
-        window.pointer_move(below, None, cx);
-        window.pointer_down(below, MouseButton::Left, cx);
-        window.pointer_up(below, MouseButton::Left, cx);
-    });
+    let other = SharedString::from(first.clone());
+    ui.act(|window, cx| window.click(other, cx));
     ui.wait_for_daemon("the second title", |fake| {
         fake.title(&id).as_deref() == Some("Again")
     });
-    assert_eq!(highlighted(&mut ui).as_ref(), Some(&row));
+    let open = first.trim_start_matches("session-local-").to_owned();
+    ui.wait_for_session("the clicked row", |session| session.id().as_str() == open);
 
+    // The open row's session goes, and the keyboard stays in the list.
+    press(&mut ui, "secondary-p");
+    press(&mut ui, "tab");
+    assert_eq!(highlighted(&mut ui).as_ref(), Some(&first));
     press(&mut ui, "shift-f10");
     press(&mut ui, "up");
     press(&mut ui, "enter");
@@ -161,13 +156,14 @@ fn the_highlight_follows_its_session() {
     });
     press(&mut ui, "tab");
     press(&mut ui, "enter");
-    ui.wait_for_daemon("the deletion", |fake| fake.title(&id).is_none());
-    let gone = SharedString::from(row);
+    ui.wait_for_daemon("the deletion", |fake| fake.title(&open).is_none());
+    let gone = SharedString::from(first.clone());
     ui.wait_until("the row to go", |window, _, _| {
         window.try_find(gone.clone()).is_none()
     });
     ui.settle();
-    assert_eq!(highlighted(&mut ui), Some(first), "the row in its place");
+    let next = highlighted(&mut ui).expect("the row in its place");
+    assert!(next != first && next != row, "not back to the top");
 }
 
 /// Tab goes from the search to the list, then past every row and button
@@ -224,6 +220,20 @@ fn the_list_is_one_tab_stop() {
     );
     press(&mut ui, "shift-tab");
     assert!(searching(&mut ui));
+
+    // Scrolled away meanwhile, the row Enter would open comes back in view
+    // with the search.
+    press(&mut ui, "tab");
+    press(&mut ui, "tab");
+    let up = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(5000.)));
+    ui.act(|window, cx| window.scroll("session-local-past-23", up, cx));
+    ui.frame();
+    let row = "session-local-past-23";
+    ui.act(|window, _| assert!(!is_visible(window, row), "scrolled away"));
+    press(&mut ui, "secondary-p");
+    ui.settle();
+    assert_eq!(highlighted(&mut ui).as_deref(), Some(row));
+
     press(&mut ui, "tab");
     press(&mut ui, "secondary-b");
     ui.settle();
@@ -249,7 +259,6 @@ fn the_list_starts_at_the_open_row() {
     }
     ui.settle();
     let pinned = highlighted(&mut ui).expect("the pinned row");
-    press(&mut ui, "escape");
     ui.open_draft();
     ui.send("subagent");
     ui.wait_for_session("its subagent running", |session| {

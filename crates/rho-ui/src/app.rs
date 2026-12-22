@@ -3008,7 +3008,13 @@ impl RhoApp {
             Pane::Empty | Pane::Draft(_) => false,
         };
         if gone {
-            self.replace_pane(Pane::Empty, window, cx);
+            if self.sidebar.read(cx).has_keyboard(window, cx) {
+                // The list goes on to the next row.
+                self.set_pane(Pane::Empty, cx);
+                self.sync_following(window, cx);
+            } else {
+                self.replace_pane(Pane::Empty, window, cx);
+            }
         }
         cx.notify();
     }
