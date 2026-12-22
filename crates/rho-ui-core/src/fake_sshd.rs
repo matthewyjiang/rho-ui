@@ -116,6 +116,8 @@ pub struct FakeSshd {
     links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>>,
     /// Whether it drops each new connection at once.
     unreachable: Arc<AtomicBool>,
+    /// The connections it dropped for that.
+    turned_away: Arc<AtomicUsize>,
     /// What its clients' heartbeats run on.
     clock: HeartbeatClock,
     _runtime: Runtime,
@@ -201,12 +203,14 @@ impl FakeSshd {
             open_sessions: Arc::new(Semaphore::new(MAX_SESSIONS)),
         };
         let unreachable: Arc<AtomicBool> = Arc::default();
+        let turned_away: Arc<AtomicUsize> = Arc::default();
         runtime.spawn(serve(
             listener,
             config,
             sshd,
             Arc::clone(&links),
             Arc::clone(&unreachable),
+            Arc::clone(&turned_away),
         ));
         Self {
             port,
@@ -219,6 +223,7 @@ impl FakeSshd {
             targets: AtomicUsize::new(0),
             links,
             unreachable,
+            turned_away,
             clock: HeartbeatClock::default(),
             _runtime: runtime,
         }
@@ -253,6 +258,11 @@ impl FakeSshd {
     /// Takes new connections again.
     pub fn reachable(&self) {
         self.unreachable.store(false, Ordering::Relaxed);
+    }
+
+    /// How many connections it dropped while [`Self::unreachable`].
+    pub fn turned_away(&self) -> usize {
+        self.turned_away.load(Ordering::Relaxed)
     }
 
     fn set_links(&self, state: u8) {
@@ -366,16 +376,18 @@ impl FakeSshd {
 
 /// Takes each connection to `listener`, through a link of its own that
 /// `links` keeps, and serves it as `sshd`; drops it at once while
-/// `unreachable`.
+/// `unreachable`, counting those in `turned_away`.
 async fn serve(
     listener: TcpListener,
     config: Arc<server::Config>,
     sshd: Sshd,
     links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>>,
     unreachable: Arc<AtomicBool>,
+    turned_away: Arc<AtomicUsize>,
 ) {
     while let Ok((stream, _)) = listener.accept().await {
         if unreachable.load(Ordering::Relaxed) {
+            turned_away.fetch_add(1, Ordering::Relaxed);
             continue;
         }
         let config = Arc::clone(&config);

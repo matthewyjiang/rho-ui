@@ -30,25 +30,25 @@ pub enum Link {
 
 impl Link {
     /// How long nothing had moved over the link when it stalled, now and
-    /// as it changes (`None` while it flows): an ssh link's heartbeat;
-    /// `None` for a link that has none.
+    /// as it changes (`None` while it flows): the heartbeat of an ssh link,
+    /// or of a page's daemon connection.
     pub(crate) fn stalls(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Duration>>> {
         match self {
             #[cfg(ssh)]
             Self::Ssh(ssh) => Some(ssh.stalls()),
-            Self::Server(_) => None,
+            Self::Server(server) => server.stalls(),
         }
     }
 
-    /// Closes an ssh link at once, as one a fresh link replaced after it
-    /// stalled; a server's link closes with its last user.
+    /// Closes the link at once, as one a fresh link replaced after it
+    /// stalled: an ssh link and all on it, or a page's daemon connection.
     pub(crate) fn close(&self) {
         match self {
             #[cfg(ssh)]
             Self::Ssh(ssh) => ssh.close(),
-            Self::Server(_) => {}
+            Self::Server(server) => server.close(),
         }
     }
 

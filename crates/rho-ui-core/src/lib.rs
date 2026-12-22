@@ -16,7 +16,6 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
-#[cfg(not(target_family = "wasm"))]
 mod heartbeat;
 #[cfg(all(feature = "test-support", local))]
 mod hold;

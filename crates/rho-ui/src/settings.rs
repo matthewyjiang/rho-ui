@@ -466,16 +466,15 @@ impl Settings {
     /// defaults, as [`Self::load`] does.
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
-        match file {
-            SettingsFile::Missing => Self {
-                saved: Saved::Server(writer),
-                ..Self::default()
-            },
-            SettingsFile::Text { text } => Self {
-                saved: Saved::Server(writer),
-                ..parse(&text)
-            },
-            SettingsFile::Unreadable { why } => Self::unreadable(why),
+        let loaded = match file {
+            SettingsFile::Missing => Self::default(),
+            SettingsFile::Text { text } => parse(&text),
+            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        };
+        writer.loaded(loaded.to_text());
+        Self {
+            saved: Saved::Server(writer),
+            ..loaded
         }
     }
 
