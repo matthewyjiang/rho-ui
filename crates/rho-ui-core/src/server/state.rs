@@ -75,9 +75,10 @@ impl StateWriter {
     /// Sends `write`, over a new connection if the last one went. Returns
     /// whether it can: a server that refused that, as one that restarted
     /// does, saves nothing any more ([`NO_SERVER`]).
-    pub fn write(&self, write: StateWrite) -> bool {
-        if matches!(write, StateWrite::Settings { .. }) {
+    pub fn write(&self, mut write: StateWrite) -> bool {
+        if let StateWrite::Settings { trust_offs, .. } = &mut write {
             self.settings.fetch_add(1, Ordering::Relaxed);
+            *trust_offs = self.trust.offs();
         }
         self.queue.unbounded_send(write).is_ok()
     }
@@ -115,16 +116,19 @@ struct HookTrustSaid {
     /// How many of the page's changes of the settings it had answered, if
     /// all it was sent.
     writes: Option<u64>,
+    /// [`StateNews::HookTrust`]'s.
+    offs: u64,
 }
 
 impl HookTrustNow {
-    /// The server said `lines` at `now`, having answered `writes`. Returns
-    /// whether the lines are new.
-    fn hear(&self, lines: String, writes: Option<u64>, now: SystemTime) -> bool {
+    /// The server said `lines` and `offs` at `now`, having answered
+    /// `writes`. Returns whether the lines are new.
+    fn hear(&self, lines: String, offs: u64, writes: Option<u64>, now: SystemTime) -> bool {
         let new = self.at(now).as_ref() != Some(&lines);
         *self.0.lock().expect("the trust's lock") = HookTrustSaid {
             lines: Some((lines, now)),
             writes,
+            offs,
         };
         new
     }
@@ -142,6 +146,11 @@ impl HookTrustNow {
     /// [`HookTrustSaid::writes`].
     fn writes(&self) -> Option<u64> {
         self.0.lock().expect("the trust's lock").writes
+    }
+
+    /// [`HookTrustSaid::offs`].
+    fn offs(&self) -> u64 {
+        self.0.lock().expect("the trust's lock").offs
     }
 
     /// Whether it said some machine trusts, so it goes on saying so.
@@ -254,6 +263,8 @@ struct Socket {
     /// The page's number ([`StateSnapshot::page`]). A server that gives one
     /// answers each change.
     page: Option<u64>,
+    /// [`StateSnapshot::trust_offs`].
+    trust_offs: u64,
     /// The settings file's text, as the server sent it and this connection
     /// changed it since, for a server from before 0.27, which writes the
     /// text it is sent over the whole file.
@@ -265,7 +276,8 @@ impl Socket {
     /// returns whether that is new. A server that won't say when it changes
     /// gives none.
     fn hear_trust(&self, trust: &HookTrustNow, writes: Option<u64>) -> bool {
-        self.page.is_some() && trust.hear(trust_lines(&self.file), writes, SystemTime::now())
+        let lines = trust_lines(&self.file);
+        self.page.is_some() && trust.hear(lines, self.trust_offs, writes, SystemTime::now())
     }
 
     /// What the server says next, or that it is gone if it says nothing
@@ -290,12 +302,14 @@ impl Socket {
                 was: Some(was),
                 text,
                 number,
+                trust_offs,
             } if self.page.is_none() => {
                 self.file = with_changes(&self.file, was, text);
                 serde_json::to_string(&StateWrite::Settings {
                     was: None,
                     text: without_trust(&self.file),
                     number: *number,
+                    trust_offs: *trust_offs,
                 })
             }
             _ => serde_json::to_string(write),
@@ -327,6 +341,7 @@ async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSn
         send,
         receive,
         page: snapshot.page,
+        trust_offs: snapshot.trust_offs,
         file: match &snapshot.settings {
             SettingsFile::Text { text } => text.clone(),
             SettingsFile::Missing | SettingsFile::Unreadable { .. } => String::new(),
@@ -349,6 +364,9 @@ struct Outbox {
     /// The page's settings as the server last had them, while it doesn't
     /// have the latest.
     saved: Option<String>,
+    /// How often trust was turned off, as the page knew at the first of the
+    /// changes in `latest`: the earliest that may turn it on.
+    trust_offs: u64,
     /// How many changes of the settings came, ever.
     settings: u64,
     /// Why settings, then why anything else, isn't saved.
@@ -358,8 +376,16 @@ struct Outbox {
 impl Outbox {
     fn add(&mut self, write: StateWrite) {
         match write {
-            StateWrite::Settings { was, text, .. } => {
+            StateWrite::Settings {
+                was,
+                text,
+                trust_offs,
+                ..
+            } => {
                 self.settings += 1;
+                if self.latest.is_none() {
+                    self.trust_offs = trust_offs;
+                }
                 self.saved = match (self.saved.take(), was) {
                     (Some(saved), Some(was)) => Some(with_new_trust(&saved, &was, &text)),
                     (saved, was) => saved.or(was),
@@ -418,6 +444,7 @@ impl Outbox {
                     was: self.saved.clone(),
                     text,
                     number: self.settings,
+                    trust_offs: self.trust_offs,
                 }));
         }
         self.waiting.get(self.sent)
@@ -573,8 +600,8 @@ async fn save(
                     let _ = tell.unbounded_send(SharedNews::Settings { text, writes });
                 }
             }
-            Next::News(StateNews::HookTrust { lines }) => {
-                if trust.hear(lines, outbox.settled(), SystemTime::now()) {
+            Next::News(StateNews::HookTrust { lines, trust_offs }) => {
+                if trust.hear(lines, trust_offs, outbox.settled(), SystemTime::now()) {
                     let _ = tell.unbounded_send(SharedNews::HookTrust);
                 }
             }
@@ -611,16 +638,16 @@ mod tests {
         let trust = HookTrustNow::default();
         let said = SystemTime::now();
         assert_eq!(trust.at(said), None);
-        assert!(trust.hear("local".to_owned(), None, said));
+        assert!(trust.hear("local".to_owned(), 0, None, said));
         let soon = said + ANSWER_WAIT / 2;
         assert_eq!(trust.at(soon).as_deref(), Some("local"));
         assert_eq!(trust.at(said + ANSWER_WAIT), None);
         assert_eq!(trust.at(said - Duration::from_secs(1)), None);
-        assert!(!trust.hear("local".to_owned(), None, soon));
+        assert!(!trust.hear("local".to_owned(), 0, None, soon));
         assert_eq!(trust.at(said + ANSWER_WAIT).as_deref(), Some("local"));
         let late = said + ANSWER_WAIT * 2;
-        assert!(trust.hear("local".to_owned(), None, late), "known again");
-        assert!(trust.hear(String::new(), None, late));
+        assert!(trust.hear("local".to_owned(), 0, None, late), "known again");
+        assert!(trust.hear(String::new(), 0, None, late));
         assert_eq!(trust.at(late + ANSWER_WAIT).as_deref(), Some(""));
     }
 
@@ -635,6 +662,7 @@ mod tests {
                 was: Some(change[0].to_owned()),
                 text: change[1].to_owned(),
                 number: 0,
+                trust_offs: 0,
             });
             outbox.unsent();
         }
@@ -679,6 +707,31 @@ mod tests {
         }
     }
 
+    /// Trust turned on while another change is under way goes with what the
+    /// page knew then, whatever it heard by its last change.
+    #[test]
+    fn merged_changes_go_with_the_earliest_trust_offs() {
+        let mut outbox = Outbox::default();
+        let trusting = "size = 2\nlocal.trust_project_hooks = true\n";
+        let last = format!("{trusting}font = a\n");
+        let texts = ["size = 1\n", "size = 2\n", trusting, &last];
+        for (change, heard) in texts.windows(2).zip([0, 0, 1]) {
+            outbox.add(StateWrite::Settings {
+                was: Some(change[0].to_owned()),
+                text: change[1].to_owned(),
+                number: 0,
+                trust_offs: heard,
+            });
+            outbox.unsent();
+        }
+        outbox.answered(None);
+        let next = outbox.unsent();
+        assert!(
+            matches!(next, Some(StateWrite::Settings { text, trust_offs: 0, .. }) if *text == last),
+            "{next:?}"
+        );
+    }
+
     /// Trust in projects that a person turns on is saved at once or not at
     /// all: another may have turned it off by the time a new connection, or
     /// the next change, brings it. The rest of the change is saved.
@@ -688,6 +741,7 @@ mod tests {
             was: Some(was.to_owned()),
             text: text.to_owned(),
             number: 0,
+            trust_offs: 0,
         };
         let on = "size = 2\nlocal.trust_project_hooks = true\n";
         let next = "size = 2\nlocal.trust_project_hooks = true\nfont = a\n";

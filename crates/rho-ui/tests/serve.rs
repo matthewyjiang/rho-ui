@@ -478,6 +478,7 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
             was: Some(std::mem::replace(&mut was, text.clone())),
             text,
             number: 0,
+            trust_offs: 0,
         });
     }
     drop(shared.writer);
@@ -734,6 +735,7 @@ fn a_settings_file_the_server_cant_read_is_never_written_over() {
             was,
             text: "appearance = dark\n".to_owned(),
             number: 0,
+            trust_offs: 0,
         });
     }
     drop(shared.writer);
@@ -748,6 +750,7 @@ fn settings(was: &str, text: &str) -> StateWrite {
         was: Some(was.to_owned()),
         text: text.to_owned(),
         number: 0,
+        trust_offs: 0,
     }
 }
 
@@ -818,6 +821,7 @@ fn trust_once_turned_off_stays_off_whatever_an_older_page_changes() {
         was: None,
         text: "ui_scale = 90\nlocal.trust_project_hooks = true\n".to_owned(),
         number: 0,
+        trust_offs: 0,
     });
     hears(&mut old, "ui_scale = 90\n");
     let reloaded = open(server.target());
@@ -827,6 +831,44 @@ fn trust_once_turned_off_stays_off_whatever_an_older_page_changes() {
             text: "ui_scale = 90\n".to_owned()
         }
     );
+}
+
+/// Trust in projects' hooks that a person turned on in a page whose network
+/// then stalled comes late, over the same connection: if it was turned off
+/// elsewhere since, it stays off, and the page hears so. Turned on again
+/// there, it is on. The page's own off and on, faster than the server
+/// answers, count in order.
+#[test]
+fn a_late_on_loses_to_a_newer_off() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
+    let on = |scale: u32| format!("ui_scale = {scale}\nlocal.trust_project_hooks = true\n");
+    let off = |scale: u32| format!("ui_scale = {scale}\n");
+    std::fs::write(&file, off(100)).expect("settings");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let mut page = block_on(proxied.open_state()).expect("the state loads");
+    let mut other = block_on(server.target().open_state()).expect("the state loads");
+
+    let stalled = proxy.take().pop().expect("the page's connection");
+    stalled.gate.close();
+    stalled.answers.close();
+    page.writer.write(settings(&off(100), &on(110)));
+    other.writer.write(settings(&off(100), &on(100)));
+    other.writer.write(settings(&on(100), &off(100)));
+    hears(&mut other, &off(100));
+    stalled.gate.open();
+    stalled.answers.open();
+    hears(&mut page, &off(110));
+
+    page.writer.write(settings(&off(110), &on(110)));
+    hears(&mut page, &on(110));
+    page.writer.write(settings(&on(110), &off(110)));
+    page.writer.write(settings(&off(110), &on(125)));
+    hears(&mut page, &on(125));
 }
 
 /// Two pages open on the same settings each save only what changed in them,
