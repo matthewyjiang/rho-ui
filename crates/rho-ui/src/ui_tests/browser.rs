@@ -1255,7 +1255,7 @@ fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
 /// New tab shows the tab at once, before the daemon answers: its chip, a
 /// skeleton of its page, and the address, which takes the keyboard. A URL
 /// typed meanwhile loads in the tab once the browser lists it, before or
-/// after the daemon answers, and + opens no second tab meanwhile. Reload,
+/// after the daemon answers, and + opens no second tab meanwhile. Refresh,
 /// as back and forward, shows the tab loading from the click until the
 /// daemon answers.
 #[test]

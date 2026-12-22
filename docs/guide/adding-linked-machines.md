@@ -14,4 +14,4 @@ Pairing Rho UI with one machine can add the machines it's [linked](./linked-mach
 - **Needs an update**: the machine you paired with and each other machine need a Rho that vouches (see [Rho versions](./versions)). Once a machine's Rho is updated, it's added at the next check.
 - **Auto-pairing blocked**: the destination machine has turned off [vouched devices](./every-linked-machine#vouched-devices) or restricted the first machine's access, even if only to certain folders. While Rho UI stays open, it tries again when the destination reports that it accepts devices through that link. To keep the restriction, pair using the destination's own string.
 - **Pair directly**: the first machine couldn't vouch for this device. Use the destination's own pairing string.
-- **Its code expired**: Rho UI asks for a new one once by itself; **Try again** asks again.
+- **Its code expired**: Rho UI asks for a new one once by itself; **Retry** asks again.

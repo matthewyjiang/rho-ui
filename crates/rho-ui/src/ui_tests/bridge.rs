@@ -466,11 +466,11 @@ fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
 }
 
 /// A locked keychain says so in one line on each path: on the token row,
-/// with Try again and no box to paste into, as nothing could be kept there
+/// with Retry and no box to paste into, as nothing could be kept there
 /// either, and under Add machine, which adds nothing and is the retry.
-/// Once unlocked, Try again connects.
+/// Once unlocked, Retry connects.
 #[test]
-fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
+fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
     let keychain = keychain_with(TOKEN);
     keychain.fail_with(Some(KeychainError::Locked));
     let Rig {
@@ -532,7 +532,7 @@ fn wait_for_rho(ui: &mut Harness, version: &str, shown: &str) {
 
 /// Update on a bridge machine has its daemon update rho: the row shows the
 /// updater's newest line as it runs, and a failure with what rho said and
-/// Try again, which installs it; the daemon restarts onto it and rho-ui
+/// Retry, which installs it; the daemon restarts onto it and rho-ui
 /// connects to it again.
 #[test]
 fn a_bridge_machine_updates_rho_through_its_daemon() {

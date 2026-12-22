@@ -238,7 +238,7 @@ impl BrowserSurface {
         let reload = nav(
             "browser-reload",
             Lucide::RotateCw,
-            "Reload",
+            "Refresh",
             BrowserDestination::Reload,
         );
         // A person types an address while they drive, to start a browser

@@ -44,7 +44,7 @@ enum Shown {
     Older { update: bool },
     /// The daemon is updating rho, its updater's newest line `said`.
     Updating { said: Option<SharedString> },
-    /// The update failed, `why`: Try again.
+    /// The update failed, `why`: Retry.
     Failed { why: SharedString },
     /// The daemon restarts into rho `version` once `tasks` end, or now.
     Restarts { version: SharedString, tasks: u64 },
@@ -132,7 +132,7 @@ pub(super) fn rho_rows(
     };
     let names = Names {
         update: list::control_name("Update", machine, cx),
-        retry: list::control_name("Try again", machine, cx),
+        retry: list::control_name("Retry", machine, cx),
         copy: list::control_name("Copy", machine, cx),
     };
     let row = Row::new("Rho", render(&shown, machine, installs, &names, cx));
@@ -246,7 +246,7 @@ fn render(
             .into_any_element(),
         Shown::Failed { .. } => {
             let shown = status(Some(Lucide::CircleX), "Couldn't update".into(), danger);
-            let button = update("retry", "Try again", Lucide::RotateCw, &names.retry);
+            let button = update("retry", "Retry", Lucide::RotateCw, &names.retry);
             with(shown.into_any_element(), Some(button))
         }
         Shown::Restarts { tasks: 0, .. } => working("Restarting…").into_any_element(),

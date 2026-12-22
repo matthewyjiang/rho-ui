@@ -3,7 +3,7 @@
 //!
 //! The token goes to the keychain as the machine is added, and never shows
 //! again: a refused one, or none, reopens the box for a new pairing string
-//! (or a token alone), and a keychain that is locked offers Try again. A
+//! (or a token alone), and a keychain that is locked offers Retry. A
 //! refusal the address can fix shows under it, with Trust this network
 //! where `ws://` would cross a private network ([`BridgeRefusal`]).
 //!
@@ -575,7 +575,7 @@ pub(super) fn token_row(
                 let (id, view) = (id.clone(), view.clone());
                 Button::new(SharedString::from(format!("machine-token-retry-{id}")))
                     .outline()
-                    .label("Try again")
+                    .label("Retry")
                     .on_click(move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| {
                             let connect = DaemonAction::Connect(id.clone());
@@ -665,7 +665,7 @@ enum TokenRow {
     /// In the keychain, with Replace.
     Kept,
     /// The keychain couldn't give the token, so nothing pasted could be
-    /// kept either: why, with Try again where unlocking it may help.
+    /// kept either: why, with Retry where unlocking it may help.
     Unreadable { why: SharedString, retry: bool },
     /// A box for a new pairing string or token, with Save: as the bridge
     /// refused the one kept, the keychain has none, or Replace opened it.

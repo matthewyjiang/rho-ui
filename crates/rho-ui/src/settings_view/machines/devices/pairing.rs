@@ -174,7 +174,7 @@ impl Pairing {
     }
 
     /// Its QR code and string, counting down; once expired, New code; with
-    /// the bridge off, Turn on…; or why it failed, with Try again.
+    /// the bridge off, Turn on…; or why it failed, with Retry.
     fn body(&self, label: &str, view: &WeakEntity<SettingsView>, cx: &App) -> AnyElement {
         let machine = &self.machine;
         let close = || {
@@ -207,7 +207,7 @@ impl Pairing {
                 return v_flex()
                     .gap_2()
                     .child(problem_line(id, machine, problem, words, cx))
-                    .child(h_flex().gap_2().child(again("Try again")).child(close()))
+                    .child(h_flex().gap_2().child(again("Retry")).child(close()))
                     .into_any_element();
             }
             Minted::Code(code) => code,

@@ -569,7 +569,8 @@ fn sign_in_button(
         .outline()
         .with_size(TOOL)
         .icon(Lucide::LogIn)
-        .label("Sign in")
+        .label("Sign in…")
+        .accessibility_label(format!("Sign in to {identity}"))
         .on_click(move |_, window, cx| {
             let this = this.clone();
             let after = move |_: &mut Window, cx: &mut App| {

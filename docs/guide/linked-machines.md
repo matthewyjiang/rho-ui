@@ -33,7 +33,7 @@ The graph zooms with Ctrl+wheel (Cmd+wheel on macOS) or a pinch; a plain wheel s
 
 ## Unlinking
 
-**Unlink**, or `rho machines unlink` on either machine, ends the link at once. Sessions one machine started on the other stay there, [detached](./machine-states#what-happens-to-work).
+**Unlink…**, or `rho machines unlink` on either machine, ends the link at once. Sessions one machine started on the other stay there, [detached](./machine-states#what-happens-to-work).
 
 ![Unlinking asks first](/shots/machines-unlink.webp)
 

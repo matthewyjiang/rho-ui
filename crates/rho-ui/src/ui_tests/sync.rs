@@ -211,9 +211,10 @@ fn prompts_fit_a_phone(ui: &mut Harness) {
 
 /// A sync writes the checked rows to the other machine: a setting that
 /// belongs to one machine starts unchecked, so its group's header shows as
-/// mixed, as do instructions that would replace box's, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
-/// user's checks kept, and the next sync joins it even after a Re-read, and
-/// a revision moved with no value since doesn't stop it; an
+/// mixed, as do instructions that would replace box's, a plugin from a
+/// folder can't be copied, a target changed since the read stops it part
+/// way with the user's checks kept, and the next sync joins it even after a
+/// Refresh, and a revision moved with no value since doesn't stop it; an
 /// install that fails keeps Retry, and a setting that applies on restart
 /// offers one. Revert then holds back the row the target changed since,
 /// and puts back the rest, both passes' rows.

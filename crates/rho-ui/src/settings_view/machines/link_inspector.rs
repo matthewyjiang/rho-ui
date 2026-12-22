@@ -307,7 +307,7 @@ impl SettingsView {
                     .outline()
                     .danger()
                     .icon(Lucide::Unlink)
-                    .label("Unlink")
+                    .label("Unlink…")
                     .accessibility_label(format!("Unlink {} and {}", labels[0], labels[1]))
                     .disabled(link.reached().is_none())
                     .on_click(move |_, window, cx| {

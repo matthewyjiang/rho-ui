@@ -1061,7 +1061,7 @@ impl Plugin {
                         })
                         .child(failed(
                             wanted,
-                            format!("{why} Click to try again.").into(),
+                            format!("{why} Click to retry.").into(),
                             &self.on_link,
                             cx,
                         )),

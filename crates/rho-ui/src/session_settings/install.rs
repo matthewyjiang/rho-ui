@@ -217,7 +217,7 @@ pub(super) fn install_item(
     let (label, says) = match &offer.attempt {
         None => ("Install", format!("Install {name}")),
         Some(Attempt::Running) => ("Installing…", format!("Installing {name}…")),
-        Some(Attempt::Failed(_)) => ("Try again", format!("Try to install {name} again")),
+        Some(Attempt::Failed(_)) => ("Retry", format!("Retry installing {name}")),
     };
     let running = offer.attempt == Some(Attempt::Running);
     let start = Button::new(id("runtime-install"))

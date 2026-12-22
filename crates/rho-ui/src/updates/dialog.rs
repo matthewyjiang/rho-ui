@@ -643,7 +643,7 @@ impl UpdatesDialog {
         Need::new(alert, buttons)
     }
 
-    /// `row`'s update failed, saying `why`: Details and Try again.
+    /// `row`'s update failed, saying `why`: Details and Retry.
     fn failed(&self, row: &Row, why: &SharedString, cx: &App) -> Need {
         let id = key(&row.item);
         let (toggle, said) = self.details(row, why, cx);
@@ -651,7 +651,7 @@ impl UpdatesDialog {
             SharedString::from(format!("update-failed-{id}")),
             "Update failed.",
         );
-        let retry = row_button("retry", &id, "Try again")
+        let retry = row_button("retry", &id, "Retry")
             .outline()
             .icon(Lucide::RotateCw)
             .on_click(self.on_item(&row.item, Updates::update_one));

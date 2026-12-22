@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(left, ["m4"]);
     }
 
-    /// Try again puts back only a machine that wasn't added.
+    /// Retry puts back only a machine that wasn't added.
     #[test]
     fn try_again_retries_a_failure_but_not_an_added_machine() {
         let links = [link(1, online(), None), link(2, online(), None)];

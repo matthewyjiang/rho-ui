@@ -732,7 +732,7 @@ pub(crate) fn render_install(
             )
             .child(
                 h_flex().justify_end().child(
-                    button("retry", "Try again")
+                    button("retry", "Retry")
                         .icon(IconName::RotateCw)
                         .on_click(install),
                 ),

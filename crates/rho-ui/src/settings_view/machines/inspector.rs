@@ -124,7 +124,7 @@ impl SettingsView {
                     Button::new(SharedString::from(format!("remove-machine-{id}")))
                         .outline()
                         .danger()
-                        .label("Remove machine")
+                        .label("Remove machine…")
                         .accessibility_label(format!("Remove {}", list::spoken_label(id, cx)))
                         .on_click(move |_, window, cx| confirm_removal(&remove_id, window, cx)),
                 )

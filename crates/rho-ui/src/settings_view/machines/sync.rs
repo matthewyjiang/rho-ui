@@ -157,7 +157,7 @@ fn machine_row(
         .into_any_element()
 }
 
-/// What the comparison stands at, with Swap and Re-read.
+/// What the comparison stands at, with Swap and Refresh.
 fn compare_row(
     sync: &SettingsSync,
     machines: &Machines,
@@ -207,7 +207,7 @@ fn compare_row(
             Button::new("sync-reread")
                 .outline()
                 .icon(Lucide::RotateCw)
-                .label("Re-read")
+                .label("Refresh")
                 .disabled(!idle)
                 .on_click(move |_, _, cx| reread.update(cx, SettingsSync::reread)),
         );
