@@ -11,6 +11,7 @@
 //! its changes back.
 
 mod copy;
+pub(crate) mod files;
 mod notifications;
 mod paste;
 mod reduce_motion;
@@ -136,6 +137,7 @@ pub(crate) fn main() {
         cx.update(|cx| {
             notifications::init(cx);
             open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            files::listen(cx);
             paste::listen(cx);
         });
         follow_settings(news, cx).await;

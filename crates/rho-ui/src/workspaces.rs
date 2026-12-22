@@ -227,7 +227,8 @@ struct Remote {
 
 /// Whether `machine` is this machine, reached without a link, where
 /// rho-ui runs programs itself, such as a terminal's shell and `rho`: not
-/// in a browser, which reaches even this machine only through its link.
+/// in a browser, which reaches even this machine only through its link. A
+/// file attached here is there too, for its agent to read by its path.
 pub(crate) fn reads_here(machine: &MachineId) -> bool {
     machine.is_local() && cfg!(not(target_family = "wasm"))
 }

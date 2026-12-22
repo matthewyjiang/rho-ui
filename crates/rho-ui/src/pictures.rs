@@ -439,7 +439,8 @@ async fn fetch(
             let preview = ImagePreview::from_file(bytes)?;
             let (width, height) = preview.pixels();
             let frame = u64::from(width) * u64::from(height) * 4;
-            let frames = frames(preview.image().bytes(), most / frame.max(1) + 1);
+            let frames = frames(preview.image().bytes(), most / frame.max(1) + 1)
+                .ok_or("Part of it can't be decoded.")?;
             Ok::<_, String>((preview, frame * frames))
         })
         .await;
@@ -460,10 +461,13 @@ async fn fetch(
 }
 
 /// How many frames GPUI decodes the image `bytes` to, as it keeps every
-/// frame of a GIF or WebP, counted up to `most`.
-pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
+/// frame of a GIF or WebP, counted up to `most`. `None` for a GIF with one
+/// before that which doesn't decode: GPUI would try the end of a GIF cut
+/// short again without end. It skips a WebP's.
+pub(crate) fn frames(bytes: &[u8], most: u64) -> Option<u64> {
     let cursor = std::io::Cursor::new(bytes);
-    let frames = if bytes.starts_with(b"GIF8") {
+    let gif = bytes.starts_with(b"GIF8");
+    let frames = if gif {
         image::codecs::gif::GifDecoder::new(cursor)
             .ok()
             .map(image::AnimationDecoder::into_frames)
@@ -475,12 +479,17 @@ pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
     } else {
         None
     };
-    let most = usize::try_from(most).unwrap_or(usize::MAX);
-    frames
-        .map_or(1, |frames| frames.take(most).count())
-        .max(1)
-        .try_into()
-        .unwrap_or(u64::MAX)
+    let Some(frames) = frames else {
+        return Some(1);
+    };
+    let mut count = 0;
+    for frame in frames.take(usize::try_from(most).unwrap_or(usize::MAX)) {
+        if gif {
+            frame.ok()?;
+        }
+        count += 1;
+    }
+    Some(count.max(1))
 }
 
 /// `bytes` read as the image they are, off the UI thread.
@@ -1049,7 +1058,7 @@ mod tests {
     }
 
     /// GPUI keeps every frame of an animated GIF, so each counts, up to
-    /// the most asked; a still image is one.
+    /// the most asked; a still image is one, and a GIF cut short has none.
     #[test]
     fn every_frame_of_a_gif_counts() {
         use image::{codecs::gif::GifEncoder, Frame, RgbaImage};
@@ -1061,8 +1070,9 @@ mod tests {
         let still = crate::attachments::png(4, 4, [0, 0, 0, 255]);
         assert_eq!(
             (frames(&gif, 100), frames(&gif, 3), frames(&still, 100)),
-            (5, 3, 1)
+            (Some(5), Some(3), Some(1))
         );
+        assert_eq!(frames(&gif[..gif.len() - 1], 100), None);
     }
 
     /// HTML of nothing but `<img>` tags, as GitHub's site writes an

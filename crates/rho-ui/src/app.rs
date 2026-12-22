@@ -70,6 +70,8 @@ mod links;
 pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
+#[cfg(any(target_family = "wasm", test))]
+mod reload;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
 mod server_notice;
@@ -1393,10 +1395,7 @@ impl RhoApp {
         if shown {
             self.replace_pane(Pane::Empty, window, cx);
         }
-        #[cfg(not(target_family = "wasm"))]
         let moved = self.move_uploads(machine, window, cx);
-        #[cfg(target_family = "wasm")]
-        let moved: Vec<SessionKey> = Vec::new();
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
         // Once dropped: a save while a session is open keeps its message.
         for id in &moved {
@@ -1415,7 +1414,6 @@ impl RhoApp {
 
     /// Moves each message with files here, unsent in a session on
     /// `machine`, to a draft on this one. Returns the sessions it left.
-    #[cfg(not(target_family = "wasm"))]
     fn move_uploads(
         &mut self,
         machine: &MachineId,
@@ -2417,7 +2415,6 @@ impl RhoApp {
 
     /// A discarded first session or removed machine can't own the message
     /// any more. Don't create another session until the person sends again.
-    #[cfg(not(target_family = "wasm"))]
     fn recover_upload(
         &mut self,
         composer: Entity<ComposerState>,
@@ -2532,7 +2529,6 @@ impl RhoApp {
     ) {
         self.drop_discarded(machine, window, cx);
         let gone = self.drafts_on(machine, cx);
-        #[cfg(not(target_family = "wasm"))]
         for draft in &gone {
             if let Some(prompt) = draft.read(cx).recoverable(cx) {
                 self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
@@ -2808,7 +2804,6 @@ impl RhoApp {
         if !self.is_current(&id.machine, epoch) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         let missing = matches!(attached, Err(DaemonError::SessionMissing(_)));
         let followed = attached.is_ok();
         if let Some(draft) = self.draft_with(id, cx) {
@@ -2820,7 +2815,6 @@ impl RhoApp {
             if followed && matches!(&self.pane, Pane::Session(active) if *active == view) {
                 self.remember_session(cx);
             }
-            #[cfg(not(target_family = "wasm"))]
             if let Some(cwd) = view.read(cx).lost_first_session().filter(|_| missing) {
                 if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
                     let shown = matches!(&self.pane,Pane::Session(active) if *active==view);

@@ -1008,7 +1008,8 @@ impl Read {
                 let (width, height) = preview.pixels();
                 let frame = u64::from(width) * u64::from(height) * 4;
                 let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
+                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1)
+                    .ok_or("Part of this image can’t be decoded.")?;
                 if frame * frames > budget {
                     return Err(format!(
                         "Image preview needs at least {} bytes decoded. The limit is {} MiB.",

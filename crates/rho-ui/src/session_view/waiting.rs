@@ -74,9 +74,7 @@ impl SessionView {
             }
             Outgoing::Sent(prompt) if connecting => (&**prompt, CONFIRMS.into(), false),
             Outgoing::Sent(_) => return None,
-            #[cfg(not(target_family = "wasm"))]
             Outgoing::Fork(prompt) => (&**prompt, "Sends once the side chat opens".into(), false),
-            #[cfg(not(target_family = "wasm"))]
             Outgoing::Upload(upload) => {
                 let (prompt, why) = self.uploading(upload, cx)?;
                 (prompt, why, self.preparing())
@@ -131,7 +129,6 @@ impl SessionView {
     /// Takes back the message that waits to go, into the composer.
     fn take_back_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.focus_composer(window, cx);
-        #[cfg(not(target_family = "wasm"))]
         if self.preparing() {
             self.cancel_upload(window, cx);
             return;
