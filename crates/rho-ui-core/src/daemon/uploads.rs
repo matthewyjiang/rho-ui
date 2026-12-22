@@ -4,6 +4,7 @@
 use std::{
     fmt,
     future::Future,
+    path::Path,
     sync::{Arc, Weak},
 };
 
@@ -36,6 +37,13 @@ pub struct UploadProgress {
     pub acknowledged: u64,
 }
 
+/// The extension the daemon keeps on an uploaded file: only a plain one.
+pub(crate) fn upload_extension(name: &Path) -> Option<String> {
+    let extension = name.extension()?.to_str()?;
+    (!extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| extension.to_owned())
+}
+
 /// What stopped a remote send. Never contains a path or a remote error string.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteSendError {
@@ -53,10 +61,12 @@ pub enum RemoteSendError {
     #[error("upload cancelled")]
     Cancelled,
     /// A named, measured limit, from the client or daemon.
-    #[error("{name}: asked {}, limit {}", amount(*asked), amount(*limit))]
+    #[error("{name}: {}", unit.compare(*asked, *limit))]
     Limit {
         /// A known budget name.
         name: String,
+        /// What the amounts count.
+        unit: LimitUnit,
         /// Requested amount.
         asked: u64,
         /// Allowed amount.
@@ -79,13 +89,24 @@ pub enum RemoteSendError {
     Uncertain,
 }
 
-/// `count` as a person reads it: in MiB from one up, which only a number of
-/// bytes reaches.
-fn amount(count: u64) -> String {
-    if count < 1 << 20 {
-        count.to_string()
-    } else {
-        crate::mebibytes(count)
+/// What a limit of a remote send counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitUnit {
+    /// Files, or other whole things.
+    Count,
+    /// Bytes, worded in MiB.
+    Bytes,
+}
+
+impl LimitUnit {
+    fn compare(self, asked: u64, limit: u64) -> String {
+        let mib = (crate::mebibytes(asked), crate::mebibytes(limit));
+        match self {
+            Self::Bytes if mib.0 != mib.1 => format!("asked {}, limit {}", mib.0, mib.1),
+            // So close that only the bytes tell them apart.
+            Self::Bytes => format!("asked {asked} bytes, limit {limit}"),
+            Self::Count => format!("asked {asked}, limit {limit}"),
+        }
     }
 }
 
@@ -98,6 +119,14 @@ impl From<UploadLimit> for RemoteSendError {
                     UploadBudget::SessionBytes => "files kept for one session".to_owned(),
                     UploadBudget::StorageBytes => "room for files on that machine".to_owned(),
                     name => format!("{name:?}"),
+                },
+                unit: match name {
+                    UploadBudget::ExtensionBytes
+                    | UploadBudget::ChunkBytes
+                    | UploadBudget::BodyBytes
+                    | UploadBudget::StorageBytes
+                    | UploadBudget::SessionBytes => LimitUnit::Bytes,
+                    _ => LimitUnit::Count,
                 },
                 asked,
                 limit,
@@ -356,7 +385,8 @@ async fn unreadable(original: &Prompt, stopped_at: Option<u32>) -> RemoteSendErr
 fn dispatch_error(error: ClientError) -> RemoteSendError {
     match error {
         ClientError::Frame(FrameError::LineTooLong { limit, observed }) => RemoteSendError::Limit {
-            name: "message bytes".to_owned(),
+            name: "message size".to_owned(),
+            unit: LimitUnit::Bytes,
             asked: u64::try_from(observed).unwrap_or(u64::MAX),
             limit: u64::try_from(limit).unwrap_or(u64::MAX),
         },

@@ -178,7 +178,8 @@ impl Image {
 /// or is too long to send, only where it is. Cheap to clone.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AttachedFile {
-    /// `file://` and the path, for a file on this machine.
+    /// `file://` and the path, for a file on this machine, or
+    /// [`GIVEN_TO_PAGE`] and the name.
     uri: String,
     body: FileBody,
 }
@@ -283,8 +284,8 @@ impl AttachedFile {
             .unwrap_or(&self.uri)
     }
 
-    /// Whether a daemon on another machine needs its bytes uploaded: it goes
-    /// as a link, and that machine doesn't have it from a send before.
+    /// Whether a daemon that can't read this path needs its bytes uploaded: it goes
+    /// as a link, and its machine doesn't have it from a send before.
     pub fn needs_upload(&self) -> bool {
         match self.body {
             FileBody::Selected(_) => true,

@@ -13,7 +13,7 @@ use gpui_kit::component::attachment::{
     Attachment as Card, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle,
 };
 use gpui_kit::component::Icon;
-use gpui_kit::{rems, App, Axis, ParentElement as _, PlatformTarget, SharedString, Styled as _};
+use gpui_kit::{rems, App, Axis, ParentElement as _, SharedString, Styled as _};
 use rho_ui_core::{Attachment, Image, ImageFormat};
 
 use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
@@ -36,15 +36,14 @@ pub(crate) fn picked_name(picked: &Picked) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Whether the app runs in a browser, as rho-ui's web build does.
-pub(crate) fn in_page(cx: &App) -> bool {
-    cx.platform_info().target == PlatformTarget::Web
-}
+/// Whether files come from a browser, which gives a page none of their
+/// paths.
+pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
 
 /// Whether a file attached here is on `machine` too, so its agent can read
 /// it by its path: not in a browser, whose computer is another one.
-pub(crate) fn shares_files(machine: &MachineId, cx: &App) -> bool {
-    machine.is_local() && !in_page(cx)
+pub(crate) fn shares_files(machine: &MachineId) -> bool {
+    machine.is_local() && !IN_PAGE
 }
 
 /// The narrowest and widest a tile gets, as width over height: a phone's

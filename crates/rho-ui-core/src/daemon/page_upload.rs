@@ -115,7 +115,10 @@ async fn send(
                 data: UploadChunk::new(data)?,
             };
             offset += u64::from(len);
-            let reply = client.request::<UploadWrite>(&write).await?;
+            let reply = client
+                .request::<UploadWrite>(&write)
+                .await
+                .map_err(upload_error)?;
             if reply.next_offset != offset {
                 return Err(RemoteSendError::Refused);
             }
@@ -127,7 +130,10 @@ async fn send(
         sha256.push(UploadDigest::from(<[u8; 32]>::from(hash.finalize())));
     }
     let finish = UploadFinishParams { upload, sha256 };
-    let answer = client.request::<UploadFinish>(&finish).await?;
+    let answer = client
+        .request::<UploadFinish>(&finish)
+        .await
+        .map_err(upload_error)?;
     answer.check_size()?;
     let mut uris = HashSet::new();
     let answers_each = answer.files.len() == files.len()
@@ -160,7 +166,10 @@ async fn begin(
             (batch, begun.upload, begun.max_chunk_bytes)
         }));
     });
-    let begun = answered.await.map_err(|_| RemoteSendError::Interrupted)??;
+    let begun = answered
+        .await
+        .map_err(|_| RemoteSendError::Interrupted)?
+        .map_err(upload_error)?;
     if !(1..=UPLOAD_CHUNK_MAX_BYTES).contains(&begun.2) {
         return Err(RemoteSendError::Refused);
     }
@@ -173,24 +182,23 @@ fn links_its_path(sent: &UploadedAttachment) -> bool {
         .is_ok_and(|canonical| canonical.uri == sent.uri)
 }
 
-/// Why a request of an upload failed; none of them sends the message.
-impl From<ClientError> for RemoteSendError {
-    fn from(error: ClientError) -> Self {
-        match error {
-            ClientError::Rpc { error, .. } => {
-                match error.error_code() {
-                    Some(ErrorCode::MethodNotFound) => return Self::Unsupported,
-                    Some(ErrorCode::DaemonStopping) => return Self::Interrupted,
-                    _ => {}
-                }
-                let limit = error
-                    .data
-                    .and_then(|data| serde_json::from_value::<UploadLimit>(data).ok());
-                limit.map_or(Self::Refused, Self::from)
+/// Why a request of an upload failed. None of them sends the message, so
+/// unlike [`super::uploads`]'s `dispatch_error`, a lost connection is no doubt.
+fn upload_error(error: ClientError) -> RemoteSendError {
+    match error {
+        ClientError::Rpc { error, .. } => {
+            match error.error_code() {
+                Some(ErrorCode::MethodNotFound) => return RemoteSendError::Unsupported,
+                Some(ErrorCode::DaemonStopping) => return RemoteSendError::Interrupted,
+                _ => {}
             }
-            ClientError::DecodeResult { .. } => Self::Refused,
-            _ => Self::Interrupted,
+            let limit = error
+                .data
+                .and_then(|data| serde_json::from_value::<UploadLimit>(data).ok());
+            limit.map_or(RemoteSendError::Refused, RemoteSendError::from)
         }
+        ClientError::DecodeResult { .. } => RemoteSendError::Refused,
+        _ => RemoteSendError::Interrupted,
     }
 }
 

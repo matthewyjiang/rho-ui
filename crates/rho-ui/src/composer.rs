@@ -586,7 +586,7 @@ impl ComposerState {
                     .collect();
                 let one = failed.len() == 1;
                 let failed = crate::words::listed(&failed);
-                Some(if attachments::in_page(cx) {
+                Some(if attachments::IN_PAGE {
                     let them = if one { "it" } else { "them" };
                     format!(
                         "Couldn’t read {failed}, changed or deleted since. Attach {them} again."
@@ -1668,7 +1668,7 @@ fn update_required(target: &str, file: &str) -> String {
 }
 
 /// Whether `attachment` goes as its path here, for the agent to read
-/// itself.
+/// itself, or uploads where the agent has no such path.
 pub(crate) fn by_path(attachment: &Attachment) -> bool {
     path_name(attachment).is_some()
 }

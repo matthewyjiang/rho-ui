@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     fmt, io,
+    path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -17,8 +18,10 @@ use rho_protocol::methods::UploadFile;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    daemon::page_upload::Slices, exec::on_io, prompt::GIVEN_TO_PAGE, AttachedFile,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    daemon::{page_upload::Slices, uploads::upload_extension},
+    exec::on_io,
+    prompt::GIVEN_TO_PAGE,
+    AttachedFile, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 
 thread_local! {
@@ -180,13 +183,7 @@ impl Upload {
 
 impl Slices for Upload {
     fn descriptor(&self) -> UploadFile {
-        let extension = self
-            .0
-            .name
-            .rsplit_once('.')
-            .map(|(_, extension)| extension)
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .map(str::to_owned);
+        let extension = upload_extension(Path::new(&self.0.name));
         UploadFile {
             bytes: self.0.bytes(),
             extension,

@@ -50,8 +50,8 @@ impl SessionView {
             .then(|| self.composer.clone())
     }
 
-    pub(super) fn needs_upload(&self, prompt: &Prompt, cx: &App) -> bool {
-        !shares_files(&self.cwd.machine, cx) && paths(prompt).next().is_some()
+    pub(super) fn needs_upload(&self, prompt: &Prompt) -> bool {
+        !shares_files(&self.cwd.machine) && paths(prompt).next().is_some()
     }
 
     /// Whether files are attached to the message being written, or to one
@@ -68,6 +68,7 @@ impl SessionView {
                 .into_iter()
                 .chain(self.opening.as_ref())
                 .chain(self.session.held())
+                .chain(self.in_flight.iter().map(|prompt| &**prompt))
                 .any(|prompt| !prompt.attachments().is_empty())
     }
 
@@ -311,21 +312,21 @@ impl SessionView {
         if self.preparing() {
             self.finish_upload(Err(RemoteSendError::Interrupted), window, cx);
         }
-        if matches!(&self.outgoing,Some(Outgoing::Waiting(message)) if self.needs_upload(&message.prompt, cx))
+        if matches!(&self.outgoing,Some(Outgoing::Waiting(message)) if self.needs_upload(&message.prompt))
         {
             self.give_back_waiting(window, cx);
         }
         if self
             .session
             .held()
-            .is_some_and(|prompt| self.needs_upload(prompt, cx))
+            .is_some_and(|prompt| self.needs_upload(prompt))
         {
             self.take_back_held(window, cx);
         }
         if self
             .opening
             .as_ref()
-            .is_some_and(|prompt| self.needs_upload(prompt, cx))
+            .is_some_and(|prompt| self.needs_upload(prompt))
         {
             self.give_back_opening(window, cx);
         }

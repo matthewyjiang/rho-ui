@@ -534,7 +534,7 @@ struct Selected {
 
 impl SessionView {
     fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
-        let remote = self.machines.read(cx).upload_label(&self.cwd.machine, cx);
+        let remote = self.machines.read(cx).upload_label(&self.cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         cx.notify();
@@ -553,7 +553,7 @@ impl SessionView {
     ) -> Self {
         let cwd = workspace.read(cx).place().clone();
         let transcript = Transcript::new(&cwd, workspace.table(), cx);
-        let remote = machines.read(cx).upload_label(&cwd.machine, cx);
+        let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
         let settings = cx.new(|cx| {
@@ -2122,7 +2122,7 @@ impl SessionView {
             return;
         }
         let current = self.composer.read(cx).prompt(cx);
-        if self.needs_upload(&current, cx)
+        if self.needs_upload(&current)
             && (self.link != Link::Following
                 || !self.composer.update(cx, |composer, cx| {
                     composer.accepts(&current, &self.daemon, cx)
@@ -2142,7 +2142,7 @@ impl SessionView {
             return;
         }
         if let Some(question) = side {
-            if self.needs_upload(&current, cx) && self.settings.read(cx).changing() {
+            if self.needs_upload(&current) && self.settings.read(cx).changing() {
                 self.composer.update(cx, |composer, cx| {
                     composer.refuse("Wait for the settings change, then send again.".into(), cx);
                 });
@@ -2204,14 +2204,14 @@ impl SessionView {
         // stalled: it goes once one follows it again. Its turn runs on the
         // settings the user picked: it goes once they are answered.
         if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
-            || (self.session.is_replaying() && self.needs_upload(&message.prompt, cx))
+            || (self.session.is_replaying() && self.needs_upload(&message.prompt))
             || self.settings.read(cx).changing()
         {
             self.outgoing = Some(Outgoing::Waiting(message));
             self.after_change(window, cx);
             return;
         }
-        if self.needs_upload(&message.prompt, cx) {
+        if self.needs_upload(&message.prompt) {
             let action = rho_ui_core::UploadAction::Prompt;
             self.start_upload(message.prompt, action, window, cx);
             return;
@@ -2333,7 +2333,7 @@ impl SessionView {
     /// Adds `steer` to the running turn. It shows above the composer until
     /// the model reads it; a refused steer goes back in the composer.
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.needs_upload(&steer, cx) {
+        if self.needs_upload(&steer) {
             if let Some(turn) = self.session.running_turn().cloned() {
                 self.start_upload(steer, rho_ui_core::UploadAction::Steer(turn), window, cx);
             } else {

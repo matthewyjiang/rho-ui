@@ -882,8 +882,8 @@ impl Machines {
 
     /// The label of `id` when files attached here upload to it, as its agent
     /// can't read them here; see [`crate::composer::ComposerState`].
-    pub(crate) fn upload_label(&self, id: &MachineId, cx: &App) -> Option<SharedString> {
-        (!shares_files(id, cx)).then(|| self.label(id))
+    pub(crate) fn upload_label(&self, id: &MachineId) -> Option<SharedString> {
+        (!shares_files(id)).then(|| self.label(id))
     }
 
     pub(crate) fn status(&self, id: &MachineId) -> Option<&MachineStatus> {

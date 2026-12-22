@@ -73,7 +73,7 @@ impl SessionView {
             .update(cx, |composer, cx| composer.take(window, cx))
             .into_parts();
         let prompt = Rc::new(Prompt::new(question, attachments));
-        if self.needs_upload(&prompt, cx) {
+        if self.needs_upload(&prompt) {
             self.outgoing = Some(Outgoing::Fork(Rc::clone(&prompt)));
             cx.notify();
         } else if !prompt.is_empty() {
@@ -91,7 +91,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        if !self.needs_upload(question, cx) {
+        if !self.needs_upload(question) {
             return self.finish_message(question);
         }
         if !matches!(&self.outgoing,Some(Outgoing::Fork(current)) if Rc::ptr_eq(question,current)) {
@@ -112,7 +112,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(mut prompt) = prompt {
-            if self.needs_upload(&prompt, cx) {
+            if self.needs_upload(&prompt) {
                 let (question, files) = prompt.into_parts();
                 prompt = Prompt::new(format!("/side {question}"), files);
             }

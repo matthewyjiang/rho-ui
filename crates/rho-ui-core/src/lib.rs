@@ -79,7 +79,7 @@ pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, 
 #[cfg(not(target_family = "wasm"))]
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 pub use daemon::uploads::{
-    PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+    LimitUnit, PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,

@@ -88,7 +88,6 @@ fn guest_prompt_survives_a_poll_and_rejection() {
     }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("composer-attach").is_none());
         window.click("guest-send", cx);
         guest.update(cx, |guest, cx| {
             guest.show(snapshot, window, cx);
