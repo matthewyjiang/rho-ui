@@ -765,7 +765,9 @@ pub(crate) fn link(
             });
         })
         .aria_label(whole.clone())
-        .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+        .tooltip(crate::tooltip::unless_menu(move || {
+            Tooltip::new(whole.clone())
+        }))
         .child(
             Link::new("link")
                 // Underlined only under the pointer.

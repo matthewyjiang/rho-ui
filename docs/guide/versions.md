@@ -20,7 +20,7 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.22 | [File uploads](./attachments#files-on-another-machine) to sessions on another machine, [usage limits](./limits) and [CLIProxyAPI quota](./providers#cliproxyapi-quota). |
 | 3.23 | [CLIProxyAPI setup](./providers#cliproxyapi) and optional local quota monitoring. |
 | 3.24 | [Usage history](./limits#usage-history) across connected machines. |
-| 3.25 | [Conversation exports](./sessions#conversation-exports) on desktop. |
+| 3.25 | [Conversation exports](./sessions#conversation-exports). |
 | 3.26 | Plan-weighted estimates for [CLIProxyAPI subscription limits](./limits) on desktop. |
 | 3.27 | [Guest links](./guest-links) hosted by the session machine. |
 | 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system, whose path means nothing on this machine, no longer keeps the machine's other projects from showing their names, branches and icons. [Syncing settings](./machines#syncing-settings) copies an MCP server's stored secrets with it. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |

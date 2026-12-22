@@ -217,10 +217,13 @@ enum Reached {
     Bridge(BridgeFields),
 }
 
-/// What a settings search finds the page by: Kit matches its one item by
-/// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 33] = [
-    "Machines",
+/// The page's title.
+const TITLE: &str = "Machines";
+
+/// What a settings search finds the page by, beside its title: Kit matches
+/// its one item by these alone. The inspector's row titles, and the
+/// toolbar's tools.
+const KEYWORDS: [&str; 32] = [
     "Graph",
     "Link",
     "Unlink",
@@ -499,7 +502,7 @@ impl SettingsView {
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .keywords(KEYWORDS);
-        SettingPage::new("Machines")
+        SettingPage::new(TITLE)
             .icon(Lucide::Server)
             .header_style(&super::page_header().pb_3())
             .title_suffix(move |_, cx| {
@@ -573,7 +576,7 @@ impl SettingsView {
             })
             .group(
                 // Unboxed: the view and the inspector draw their own.
-                front.group().variant(GroupBoxVariant::Normal).item(shell),
+                front.group(TITLE, [shell]).variant(GroupBoxVariant::Normal),
             )
     }
 

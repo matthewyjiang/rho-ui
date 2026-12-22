@@ -26,16 +26,13 @@ use std::{borrow::Cow, rc::Rc, time::Duration};
 use futures::{
     channel::mpsc,
     future::{select, Either},
-    StreamExt as _,
+    FutureExt as _, StreamExt as _,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncApp};
 use js_sys::Uint8Array;
 use rho_ui_core::{
-    server::{
-        wire::{StateWrite, ThemeFile},
-        SharedNews,
-    },
+    server::{wire::StateWrite, SharedNews},
     DaemonTarget, RhoInstall, ServerTarget,
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
@@ -48,7 +45,7 @@ use crate::{
     open_app,
     settings::Settings,
     store::StateDb,
-    themes::CustomThemes,
+    themes::{self, CustomThemes, ServerFolder},
     Assets,
 };
 
@@ -142,11 +139,11 @@ pub(crate) fn main() {
         cx.update(|cx| {
             notifications::init(cx);
             tab::listen(cx);
-            open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            open_app(launch, &db, settings, custom, cx);
             files::listen(cx);
             paste::listen(cx);
         });
-        follow_settings(news, cx).await;
+        follow_others(news, cx).await;
     });
 }
 
@@ -173,15 +170,15 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
 }
 
 /// The desktop app's state database, settings and custom themes on the
-/// server's machine; the page writes the first two back, and hears of the
-/// settings from then on. If they can't be had, ones in memory, which the
-/// page forgets, and it says why.
+/// server's machine; the page writes the first two back, adds themes to the
+/// folder, and hears of the settings and themes from then on. If they can't
+/// be had, ones in memory, which the page forgets, and it says why.
 async fn shared_state(
     server: &ServerTarget,
 ) -> (
     StateDb,
     Settings,
-    Vec<ThemeFile>,
+    CustomThemes,
     mpsc::UnboundedReceiver<SharedNews>,
 ) {
     let shared = match server.open_state().await {
@@ -192,7 +189,7 @@ async fn shared_state(
             return (
                 StateDb::in_memory(),
                 Settings::unreadable(error.to_string()),
-                Vec::new(),
+                CustomThemes::Files(Vec::new()),
                 no_news,
             );
         }
@@ -210,6 +207,15 @@ async fn shared_state(
             StateDb::in_memory()
         }
     };
+    let writer = shared.writer.clone();
+    let folder = shared.themes_folder.map(|path| ServerFolder {
+        path: path.into(),
+        add: Rc::new(move |text| writer.add_theme(text).boxed_local()),
+    });
+    let custom = CustomThemes::Server {
+        files: shared.themes,
+        folder,
+    };
     let settings = Settings::shared(shared.settings, shared.writer);
     // The page holds its writer while open, so this ends only if the server
     // refused it a new connection.
@@ -220,17 +226,18 @@ async fn shared_state(
             "rho-ui: rho-ui serve refused a new connection; changes from now on aren't saved"
         );
     });
-    (db, settings, shared.themes, shared.news)
+    (db, settings, custom, shared.news)
 }
 
 /// How long to wait before looking again whether the dialog has closed.
 const DIALOG_LOOK: Duration = Duration::from_millis(500);
 
-/// Shows the settings as other apps change them, and says when the
-/// server can't save the page's, for as long as the page is open. An open
-/// dialog is left alone until it closes: its boxes hold what is typed, and
-/// the theme picker shows a theme that isn't saved.
-async fn follow_settings(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut AsyncApp) {
+/// Shows the settings and the custom themes as other apps change them, and
+/// says when the server can't save the page's, for as long as the page is
+/// open. The settings leave an open dialog alone until it closes: its boxes
+/// hold what is typed, and the theme picker shows a theme that isn't saved.
+/// The themes don't wait, as on the desktop.
+async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut AsyncApp) {
     let mut held: Option<(String, u64)> = None;
     loop {
         let next = if held.is_some() {
@@ -251,6 +258,10 @@ async fn follow_settings(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut
                 cx.set_global(settings);
             }),
             Some(Some(SharedNews::HookTrust)) => cx.update(Settings::show_hook_trust),
+            Some(Some(SharedNews::Themes(files))) => cx.update(|cx| themes::take_over(files, cx)),
+            Some(Some(SharedNews::Garbled(why))) => {
+                log::error!("rho-ui: the server said something that doesn't read: {why}");
+            }
             None => {}
         }
         cx.update(|cx| {

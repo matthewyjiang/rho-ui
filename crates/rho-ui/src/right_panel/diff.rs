@@ -528,7 +528,9 @@ fn file_header(
                 // Keep the filename and, on a rename, the destination.
                 .text_ellipsis_start()
                 .font_semibold()
-                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+                .tooltip(crate::tooltip::unless_menu(move || {
+                    Tooltip::new(whole.clone())
+                }))
                 .child(name),
         )
         .children(status.map(|status| {

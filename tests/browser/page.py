@@ -3,6 +3,7 @@
 import io
 import json
 import time
+from pathlib import Path
 
 from PIL import Image
 from playwright.sync_api import Error
@@ -138,6 +139,14 @@ class Page:
         found = self.wait_still(f"{id} to click", lambda: self.find(id))
         self.tab.mouse.click(*middle(found["box"]))
 
+    def click_item(self, label):
+        """Clicks the item `label` of the open menu, whose ids are places."""
+        def item():
+            shown = (e for e in self.seen()["elements"] if e["visible"] and "popup-menu" in e["path"])
+            return next((e["box"] for e in shown if e["label"] == label), None)
+
+        self.tab.mouse.click(*middle(self.wait_still(f"{label!r} in the menu", item)))
+
     def choose(self, id, *files):
         """Clicks `id`, and chooses `files` in the browser's file picker."""
         self.click(id)
@@ -187,6 +196,13 @@ class Page:
         self.tab.evaluate("sent.at(-1).dispatchEvent(new Event('click'))")
         self.tab.bring_to_front()
         self.wait("the page to have the focus", lambda: self.tab.evaluate("document.hasFocus()"))
+
+    def saved(self, id):
+        """Clicks `id`, and returns the name and bytes of the file the
+        browser saves."""
+        with self.tab.expect_download(timeout=LIMIT * 1000) as saved:
+            self.click(id)
+        return saved.value.suggested_filename, Path(saved.value.path()).read_bytes()
 
     def type(self, text):
         self.tab.keyboard.type(text)

@@ -161,6 +161,18 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     );
     ui.shot("untrusted");
 
+    // The page's title names both, but a search for hooks leaves out the
+    // servers.
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("hooks", cx));
+    ui.wait_until("the hooks alone", |window, _, _| {
+        is_visible(window, "hooks-file-project") && !is_visible(window, "mcp-config-docs")
+    });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+
     // Another project, whose hooks file doesn't parse, which disables the
     // user's.
     scroll_page(&mut ui, End::Top);

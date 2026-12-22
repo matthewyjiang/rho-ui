@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 # What the page lacks today, by id or label.
-LACKS = {"Export conversation…", "scroll-system", "scroll-on", "scroll-off"}
+LACKS = {"scroll-system", "scroll-on", "scroll-off"}
 
 
 def control(id, label):

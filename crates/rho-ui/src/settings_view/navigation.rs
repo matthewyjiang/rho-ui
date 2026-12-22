@@ -22,6 +22,8 @@ pub(super) struct Section {
     title: Option<SharedString>,
     icon: Option<Icon>,
     items: Vec<SettingItem>,
+    /// What the search finds it by in place of its page's title.
+    subject: Option<&'static str>,
 }
 
 impl Section {
@@ -30,6 +32,7 @@ impl Section {
             title: None,
             icon: None,
             items: Vec::new(),
+            subject: None,
         }
     }
 
@@ -38,7 +41,15 @@ impl Section {
             title: Some(title.into()),
             icon: None,
             items: Vec::new(),
+            subject: None,
         }
+    }
+
+    /// Has the search find it by `subject` alone, not by its page's whole
+    /// title, which names another subject too.
+    pub(super) fn about(mut self, subject: &'static str) -> Self {
+        self.subject = Some(subject);
+        self
     }
 
     /// Shows `icon` before the title.
@@ -47,18 +58,24 @@ impl Section {
         self
     }
 
-    fn into_group(mut self, front: Front, scope: &[&'static str]) -> SettingGroup {
+    fn into_group(
+        mut self,
+        front: Front,
+        page: &'static str,
+        scope: &[&'static str],
+    ) -> SettingGroup {
         // Scope lives outside Kit's search surface now. A search for a
         // target should still lead to the settings it controls.
         for item in &mut self.items {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
             keywords.extend(scope.iter().copied().map(SharedString::from));
         }
-        let mut group = front.group();
-        if let Some(title) = self.title {
-            group = group.item(heading(title, self.icon, &self.items));
-        }
-        group.items(self.items)
+        let title = self.title;
+        let heading = title.map(|title| heading(title, self.icon, &self.items));
+        front.group(
+            self.subject.unwrap_or(page),
+            heading.into_iter().chain(self.items),
+        )
     }
 
     pub(super) fn item(self, item: SettingItem) -> Self {
@@ -107,6 +124,7 @@ fn heading(title: SharedString, icon: Option<Icon>, items: &[SettingItem]) -> Se
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Div>;
 
 pub(super) struct Destination {
+    name: &'static str,
     page: SettingPage,
     sections: Vec<Section>,
     tools: Option<Tools>,
@@ -116,6 +134,7 @@ pub(super) struct Destination {
 impl Destination {
     pub(super) fn new(name: &'static str, icon: impl Into<Icon>) -> Self {
         Self {
+            name,
             page: SettingPage::new(name)
                 .icon(icon)
                 .header_style(&page_header()),
@@ -156,7 +175,7 @@ impl Destination {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group(front, self.scope));
+            page = page.group(section.into_group(front, self.name, self.scope));
         }
         let panel = panel.clone();
         page.title_suffix(move |window, cx| {

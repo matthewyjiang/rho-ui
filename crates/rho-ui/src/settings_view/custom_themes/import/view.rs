@@ -30,14 +30,12 @@ impl Render for Import {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let reads = matches!(self.check, Check::Reads { .. });
         let source = match &self.file {
-            None => Self::drop_zone(cx),
+            None => self.drop_zone(cx),
             Some(file) => self.picked(file, cx),
         };
         let paste = self.file.is_none().then(|| self.paste_field(cx));
         let on_drop = cx.listener(|this, paths: &ExternalPaths, _, cx| {
-            if let Some(path) = paths.paths().first() {
-                this.pick(path.clone(), cx);
-            }
+            this.dropped(paths.paths(), cx);
         });
         let add = cx.listener(|this, _, window, cx| this.add(window, cx));
         let theme = cx.theme();
@@ -74,6 +72,7 @@ impl Render for Import {
                             .primary()
                             .label("Add theme")
                             .disabled(!reads)
+                            .loading(self.adding.is_some())
                             .on_click(add),
                     ),
             )
@@ -82,7 +81,7 @@ impl Render for Import {
 
 impl Import {
     /// Where to drop the file, with a button to choose it instead.
-    fn drop_zone(cx: &mut Context<'_, Self>) -> AnyElement {
+    fn drop_zone(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         v_flex()
             .items_center()
@@ -101,6 +100,7 @@ impl Import {
                     .outline()
                     .with_size(TOOL)
                     .label("Choose file…")
+                    .disabled(self.adding.is_some())
                     .on_click(cx.listener(|_, _, _, cx| Self::choose(cx))),
             )
             .into_any_element()
@@ -131,6 +131,7 @@ impl Import {
                         .icon(gpui_kit::component::IconName::Close)
                         .accessibility_label("Choose another")
                         .tooltip("Choose another")
+                        .disabled(self.adding.is_some())
                         .on_click(clear),
                 )
                 .into_any_element(),
@@ -138,17 +139,22 @@ impl Import {
                 .items_start()
                 .gap(space::SIBLING)
                 .child(
-                    div().id("theme-file-problem-notice").test_support().child(
-                        Alert::error("theme-file-problem", why.to_string())
-                            .title(format!("{} didn't read", file.name))
-                            .small(),
-                    ),
+                    div()
+                        .id("theme-file-problem-notice")
+                        .test_support()
+                        .w_full()
+                        .child(
+                            Alert::error("theme-file-problem", why.to_string())
+                                .title(format!("{} didn't read", file.name))
+                                .small(),
+                        ),
                 )
                 .child(
                     Button::new("clear-theme-file")
                         .ghost()
                         .with_size(TOOL)
                         .label("Choose another or paste JSON")
+                        .disabled(self.adding.is_some())
                         .on_click(clear),
                 )
                 .into_any_element(),
@@ -193,7 +199,11 @@ impl Import {
                 v_flex()
                     .w_full()
                     .gap_2()
-                    .child(Textarea::new(&self.paste).font_family(theme.mono_font_family.clone()))
+                    .child(
+                        Textarea::new(&self.paste)
+                            .font_family(theme.mono_font_family.clone())
+                            .disabled(self.adding.is_some()),
+                    )
                     .children(status.map(|status| {
                         div()
                             .text_sm()

@@ -1,6 +1,7 @@
 //! The Appearance page's custom themes group: Import… and Open folder in
 //! its title, then a row for each theme in the folder, name first, and one
-//! for each file that doesn't read, saying why in plain words.
+//! for each file that doesn't read, saying why in plain words. A page has
+//! Import… alone, and says where the folder is.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -22,10 +23,9 @@ use super::appearance::{swatches, SWATCHES_PX};
 use crate::{
     design::space,
     settings::Settings,
-    themes::{self, custom::Problem, CustomFile, Offered, Themes},
+    themes::{self, custom::Problem, CustomFile, Offered, ServerThemes, Themes},
 };
 
-#[cfg(not(target_family = "wasm"))]
 pub(super) mod import;
 
 /// The group, as one item of an untitled, unboxed setting group.
@@ -35,7 +35,7 @@ pub(super) fn item(cx: &App) -> SettingItem {
             .chain(file.themes.iter().map(|theme| theme.name().as_ref()))
     });
     SettingItem::render(|options, _, cx| section(options.size(), cx)).keywords(
-        ["custom themes", "import", "json", "folder", "appearance"]
+        ["custom themes", "import", "json", "folder"]
             .into_iter()
             .chain(names),
     )
@@ -58,12 +58,25 @@ fn section(size: Size, cx: &App) -> GroupBox {
         .content_style(StyleRefinement::default().p(space::PART))
         .title(title)
         .child(rows(size, cx))
+        .children(on_server(cx))
 }
 
-/// Import… and Open folder at `size`, where there's a folder.
-#[cfg(not(target_family = "wasm"))]
+/// Import… and Open folder at `size`, where there's a folder: a page can't
+/// open the server's.
 fn buttons(size: Size, cx: &App) -> Option<impl IntoElement> {
-    let folder = themes::watched(cx)?.to_owned();
+    let folder = themes::watched(cx).map(std::path::Path::to_owned);
+    let server = cx.try_global::<ServerThemes>();
+    if folder.is_none() && server.is_none_or(|server| server.0.is_none()) {
+        return None;
+    }
+    let open_folder = folder.map(|folder| {
+        Button::new("open-themes-folder")
+            .ghost()
+            .with_size(size)
+            .icon(Lucide::FolderOpen)
+            .label("Open folder")
+            .on_click(move |_, _, cx| cx.open_with_system(&folder))
+    });
     Some(
         h_flex()
             .gap(space::SIBLING)
@@ -75,20 +88,22 @@ fn buttons(size: Size, cx: &App) -> Option<impl IntoElement> {
                     .label("Import…")
                     .on_click(|_, window, cx| import::open(window, cx)),
             )
-            .child(
-                Button::new("open-themes-folder")
-                    .ghost()
-                    .with_size(size)
-                    .icon(Lucide::FolderOpen)
-                    .label("Open folder")
-                    .on_click(move |_, _, cx| cx.open_with_system(&folder)),
-            ),
+            .children(open_folder),
     )
 }
 
-#[cfg(target_family = "wasm")]
-fn buttons(_: Size, _: &App) -> Option<gpui_kit::Div> {
-    None
+/// In a page, how to do what it can't.
+fn on_server(cx: &App) -> Option<impl IntoElement> {
+    let server = cx.try_global::<ServerThemes>()?;
+    let how = match &server.0 {
+        Some(folder) => format!(
+            "To edit a theme, open {} on the computer running rho-ui serve.",
+            folder.path
+        ),
+        None => "Update Rho UI on the computer running rho-ui serve to add themes here.".to_owned(),
+    };
+    // A row's inset, as Kit's ListItem pads the theme rows.
+    Some(div().px_3().py_1().child(detail(how, cx)))
 }
 
 fn rows(size: Size, cx: &App) -> AnyElement {

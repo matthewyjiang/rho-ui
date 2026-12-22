@@ -3,12 +3,13 @@
 //! database as they are on the server's machine, then sends each change
 //! back, as the desktop app writes its own. A change the server never
 //! answered goes again over a new connection, so one made while the network
-//! was away is saved once it is back. The server also sends the settings
-//! when another app changed them.
+//! was away is saved once it is back, but for a custom theme, whose sender
+//! hears that it was lost. The server also sends the settings and the custom
+//! themes when they change.
 
 use std::{
     collections::VecDeque,
-    future,
+    future::{self, Future},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -24,7 +25,7 @@ use web_time::SystemTime;
 
 use super::{
     settings::{trust_lines, with_changes, with_new_trust, without_late_trust, without_trust},
-    wire::{self, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+    wire::{self, themes_digest, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
     ws::{self, Frame, Unopened},
     ServerLink, ServerTarget,
 };
@@ -41,6 +42,11 @@ use crate::{
 /// takes the server about 10 ms.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
+/// The slowest a theme may go to the server before the connection counts as
+/// lost, in bytes a millisecond: GPRS, at 40 kbit/s. The largest then has
+/// 31 s.
+const SLOWEST: usize = 5;
+
 /// The state on the server's machine, as it was when opened, and where to
 /// send changes to it.
 #[derive(Debug)]
@@ -49,6 +55,9 @@ pub struct SharedState {
     pub settings: SettingsFile,
     /// The custom theme files.
     pub themes: Vec<ThemeFile>,
+    /// The folder they are in there, to show a person; `None` if the server
+    /// is too old to take one ([`StateWriter::add_theme`]).
+    pub themes_folder: Option<String>,
     /// The state database's image, for SQLite to deserialize, in rollback
     /// journal mode, as an image in memory can't use a WAL.
     pub database: Vec<u8>,
@@ -65,10 +74,28 @@ pub struct SharedState {
 /// server applied what was sent.
 #[derive(Clone, Debug)]
 pub struct StateWriter {
-    queue: mpsc::UnboundedSender<StateWrite>,
+    queue: mpsc::UnboundedSender<Change>,
     /// How many of them were the settings.
     settings: Arc<AtomicU64>,
     trust: HookTrustNow,
+}
+
+/// What the page has for the server.
+#[derive(Debug)]
+struct Change {
+    write: StateWrite,
+    /// Takes whether the server saved it, or why not, in words for people,
+    /// where someone waits for that.
+    answer: Option<oneshot::Sender<Result<(), String>>>,
+}
+
+impl From<StateWrite> for Change {
+    fn from(write: StateWrite) -> Self {
+        Self {
+            write,
+            answer: None,
+        }
+    }
 }
 
 impl StateWriter {
@@ -80,7 +107,29 @@ impl StateWriter {
             self.settings.fetch_add(1, Ordering::Relaxed);
             *trust_offs = self.trust.offs();
         }
-        self.queue.unbounded_send(write).is_ok()
+        self.queue.unbounded_send(write.into()).is_ok()
+    }
+
+    /// Adds a custom theme file, `text`, on the server's machine, which
+    /// names it. Unlike other changes, one the server didn't answer isn't
+    /// sent again: adding a theme that is there already changes nothing, so
+    /// a person can. Only for a server that has a
+    /// [`SharedState::themes_folder`].
+    ///
+    /// # Errors
+    ///
+    /// Says why it wasn't added, in words for people, or that the server
+    /// went before it said.
+    pub fn add_theme(
+        &self,
+        text: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.queue.unbounded_send(Change {
+            write: StateWrite::Theme { text },
+            answer: Some(answer),
+        });
+        async move { answered.await.unwrap_or_else(|_| Err(LOST.to_owned())) }
     }
 
     /// Whether a change to the settings came after the `writes` that
@@ -165,6 +214,9 @@ impl HookTrustNow {
 /// [`SharedNews::Unsaved`] says it.
 pub const NO_SERVER: &str = "lost the server that saves them";
 
+/// Why a theme wasn't added when the server went before it said.
+const LOST: &str = "the connection to rho-ui serve was lost";
+
 /// What the server says of the shared state while the page is open.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SharedNews {
@@ -182,6 +234,11 @@ pub enum SharedNews {
     /// Maybe another answer from [`StateWriter::hook_trust`], also while the
     /// page's own changes keep [`Self::Settings`] back.
     HookTrust,
+    /// The custom theme files, which changed.
+    Themes(Vec<ThemeFile>),
+    /// It said something that doesn't read, and why; the page connects
+    /// again.
+    Garbled(String),
 }
 
 /// When the server is done with the shared state; see [`SharedState::done`].
@@ -221,7 +278,7 @@ impl ServerTarget {
                     "couldn't load Rho UI's state through {name}: {why}"
                 ))
             };
-            let (mut socket, snapshot) = Box::pin(open(&server, None))
+            let (mut socket, snapshot) = Box::pin(open(&server, None, 0))
                 .await
                 .map_err(|error| failed(&error))?;
             let Some(Frame::Binary(database)) = socket.receive.recv().await else {
@@ -233,8 +290,13 @@ impl ServerTarget {
             let trust = HookTrustNow::default();
             socket.hear_trust(&trust, Some(0));
             let hears = trust.clone();
+            let outbox = Outbox {
+                themes: themes_digest(&snapshot.themes),
+                ..Outbox::default()
+            };
             spawn_io(async move {
-                let saved = Box::pin(save(&server, socket, queued, tell, hears)).await;
+                let saved = save(&server, socket, outbox, queued, tell, hears);
+                let saved = Box::pin(saved).await;
                 if saved.is_ok() {
                     let _ = finished.send(());
                 }
@@ -242,6 +304,7 @@ impl ServerTarget {
             Ok(SharedState {
                 settings: snapshot.settings,
                 themes: snapshot.themes,
+                themes_folder: snapshot.themes_folder,
                 database,
                 writer: StateWriter {
                     queue: writer,
@@ -289,9 +352,10 @@ impl Socket {
             None => frame.await,
         };
         match frame {
-            Some(Frame::Text(json)) => serde_json::from_str(&json).map_or(Next::Gone, Next::News),
+            Some(Frame::Text(json)) => serde_json::from_str(&json)
+                .map_or_else(|error| Next::Gone(Some(error.to_string())), Next::News),
             Some(Frame::Binary(_)) => Next::Database,
-            None => Next::Gone,
+            None => Next::Gone(None),
         }
     }
 
@@ -319,15 +383,21 @@ impl Socket {
     }
 }
 
-/// Opens one, in place of the page's last if it is `page`, and returns what
-/// it sent first.
+/// Opens one, in place of the page's last if it is `page`, which has the
+/// `themes` of that digest, and returns what it sent first.
 ///
 /// # Errors
 ///
 /// [`Unopened::Refused`] also if the server sent something else.
-async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSnapshot), Unopened> {
+async fn open(
+    server: &ServerLink,
+    page: Option<u64>,
+    themes: u64,
+) -> Result<(Socket, StateSnapshot), Unopened> {
     let page = page.map(|page| page.to_string());
-    let query: Vec<_> = page.iter().map(|page| ("page", page.as_str())).collect();
+    let themes = themes.to_string();
+    let mut query = vec![("themes", themes.as_str())];
+    query.extend(page.iter().map(|page| ("page", page.as_str())));
     let (send, mut receive) =
         ws::open(&server.url(wire::STATE, &query), &server.target.token).await?;
     let closed = || Unopened::Away("it closed before it sent the state".to_owned());
@@ -356,7 +426,7 @@ async fn open(server: &ServerLink, page: Option<u64>) -> Result<(Socket, StateSn
 #[derive(Default)]
 struct Outbox {
     /// Those the server hasn't answered, oldest first.
-    waiting: VecDeque<StateWrite>,
+    waiting: VecDeque<Change>,
     /// How many of them went over the connection there is.
     sent: usize,
     /// The page's settings, if they changed since the change under way.
@@ -369,12 +439,22 @@ struct Outbox {
     trust_offs: u64,
     /// How many changes of the settings came, ever.
     settings: u64,
+    /// The [`themes_digest`] of the custom theme files the page has.
+    themes: u64,
     /// Why settings, then why anything else, isn't saved.
     problems: [Option<String>; 2],
 }
 
 impl Outbox {
-    fn add(&mut self, write: StateWrite) {
+    /// There is no connection: themes aren't kept for the next one. Whoever
+    /// waits for one hears so ([`LOST`]).
+    fn lose_themes(&mut self) {
+        self.waiting
+            .retain(|change| !matches!(change.write, StateWrite::Theme { .. }));
+    }
+
+    fn add(&mut self, change: impl Into<Change>) {
+        let Change { write, answer } = change.into();
         match write {
             StateWrite::Settings {
                 was,
@@ -392,7 +472,9 @@ impl Outbox {
                 };
                 self.latest = Some(text);
             }
-            StateWrite::Sql { .. } => self.waiting.push_back(write),
+            StateWrite::Sql { .. } | StateWrite::Theme { .. } => {
+                self.waiting.push_back(Change { write, answer });
+            }
         }
     }
 
@@ -400,14 +482,17 @@ impl Outbox {
     /// a new one: they turn no trust in projects on any more.
     fn come_late(&mut self) {
         self.sent = 0;
-        let under_way = self.waiting.iter_mut().find_map(|write| match write {
-            StateWrite::Settings {
-                was: Some(was),
-                text,
-                ..
-            } => Some((was, text)),
-            _ => None,
-        });
+        let under_way = self
+            .waiting
+            .iter_mut()
+            .find_map(|change| match &mut change.write {
+                StateWrite::Settings {
+                    was: Some(was),
+                    text,
+                    ..
+                } => Some((was, text)),
+                _ => None,
+            });
         if let Some((was, text)) = under_way {
             *was = without_late_trust(was, text);
             if let Some(latest) = &self.latest {
@@ -437,24 +522,37 @@ impl Outbox {
 
     /// The next write to send. [`Self::sent`] counts it once it went.
     fn unsent(&mut self) -> Option<&StateWrite> {
-        let mut waiting = self.waiting.iter();
-        if !waiting.any(|write| matches!(write, StateWrite::Settings { .. })) {
-            self.waiting
-                .extend(self.latest.take().map(|text| StateWrite::Settings {
-                    was: self.saved.clone(),
-                    text,
-                    number: self.settings,
-                    trust_offs: self.trust_offs,
-                }));
+        if !self.settings_wait() {
+            let settings = self.latest.take().map(|text| StateWrite::Settings {
+                was: self.saved.clone(),
+                text,
+                number: self.settings,
+                trust_offs: self.trust_offs,
+            });
+            self.waiting.extend(settings.map(Change::from));
         }
-        self.waiting.get(self.sent)
+        self.waiting.get(self.sent).map(|change| &change.write)
     }
 
     /// How many changes of the settings came, if the server answered all.
     fn settled(&self) -> Option<u64> {
+        (!self.settings_wait() && self.latest.is_none()).then_some(self.settings)
+    }
+
+    /// How long the themes it sends take over the slowest link ([`SLOWEST`]).
+    fn themes_on_the_way(&self) -> Duration {
+        let bytes = self.waiting.iter().map(|change| match &change.write {
+            StateWrite::Theme { text } => text.len(),
+            StateWrite::Sql { .. } | StateWrite::Settings { .. } => 0,
+        });
+        let millis = bytes.sum::<usize>() / SLOWEST;
+        Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+
+    /// Whether a change of the settings is under way.
+    fn settings_wait(&self) -> bool {
         let mut waiting = self.waiting.iter();
-        let under_way = waiting.any(|write| matches!(write, StateWrite::Settings { .. }));
-        (!under_way && self.latest.is_none()).then_some(self.settings)
+        waiting.any(|change| matches!(change.write, StateWrite::Settings { .. }))
     }
 
     fn is_empty(&self) -> bool {
@@ -465,7 +563,7 @@ impl Outbox {
     /// it didn't save it. Returns what to tell the page, if that is new.
     fn answered(&mut self, unsaved: Option<String>) -> Option<SharedNews> {
         let before = self.problem().cloned();
-        let write = self.waiting.pop_front()?;
+        let Change { write, answer } = self.waiting.pop_front()?;
         self.sent = self.sent.saturating_sub(1);
         let kind = match write {
             StateWrite::Settings { text, .. } => {
@@ -478,6 +576,12 @@ impl Outbox {
                 0
             }
             StateWrite::Sql { .. } => 1,
+            StateWrite::Theme { .. } => {
+                if let Some(answer) = answer {
+                    let _ = answer.send(unsaved.map_or(Ok(()), Err));
+                }
+                return None;
+            }
         };
         self.problems[kind] = unsaved;
         let now = self.problem().cloned();
@@ -492,20 +596,21 @@ impl Outbox {
 /// What [`save`] waited for.
 enum Next {
     /// A change to send, or `None` once no writer is left.
-    Write(Option<StateWrite>),
+    Write(Option<Change>),
     /// The server said something.
     News(StateNews),
     /// The database again, which only a server from before 0.27 sends to a
     /// page that has it.
     Database,
-    /// The connection went, or went silent.
-    Gone,
+    /// The connection went, or went silent, or the server said something
+    /// that doesn't read: why.
+    Gone(Option<String>),
 }
 
 /// Sends each change in `writes` over `socket`, in order, until no writer
 /// is left and the server applied them all, and passes on to `tell` what
 /// the server says. Once the connection goes it opens another. The changes
-/// the server never answered go again first: a change sets a row or
+/// the server never answered go again first, but for themes: a change sets a row or
 /// settings, so applying one twice leaves what applying it once did. The
 /// server skips one of the settings that it saved, as another app may have
 /// changed the same since.
@@ -516,22 +621,26 @@ enum Next {
 async fn save(
     server: &ServerLink,
     socket: Socket,
-    mut writes: mpsc::UnboundedReceiver<StateWrite>,
+    mut outbox: Outbox,
+    mut writes: mpsc::UnboundedReceiver<Change>,
     tell: mpsc::UnboundedSender<SharedNews>,
     trust: HookTrustNow,
 ) -> Result<(), Unopened> {
     let page = socket.page;
     let mut socket = Some(socket);
-    let mut outbox = Outbox::default();
     let mut writers_left = true;
     while writers_left || !outbox.is_empty() {
+        if socket.is_none() {
+            outbox.lose_themes();
+        }
         // A server that answers nothing has no news either.
         if socket.is_none() && (page.is_some() || !outbox.is_empty()) {
             // A network that goes dark again closes nothing.
-            let resumed = within(CONNECT_TIMEOUT, Box::pin(open(server, page))).await;
+            let resumed =
+                within(CONNECT_TIMEOUT, Box::pin(open(server, page, outbox.themes))).await;
             // What changed meanwhile was for the connection that went.
-            while let Some(Some(write)) = writes.next().now_or_never() {
-                outbox.add(write);
+            while let Some(Some(change)) = writes.next().now_or_never() {
+                outbox.add(change);
             }
             match resumed.unwrap_or_else(|_| Err(Unopened::Away("no answer".to_owned()))) {
                 Ok((opened, _)) => {
@@ -549,7 +658,7 @@ async fn save(
                         writes.next().await
                     };
                     match within(REDIAL_WAIT, next).await {
-                        Ok(Some(write)) => outbox.add(write),
+                        Ok(Some(change)) => outbox.add(change),
                         Ok(None) => writers_left = false,
                         Err(_) => {}
                     }
@@ -575,8 +684,14 @@ async fn save(
         }
         let news = async {
             let owes = !outbox.waiting.is_empty() || trust.is_given();
+            // While trust is given the server speaks every second anyway.
+            let wait = if trust.is_given() {
+                ANSWER_WAIT
+            } else {
+                ANSWER_WAIT + outbox.themes_on_the_way()
+            };
             match &mut socket {
-                Some(socket) => socket.hear(owes.then_some(ANSWER_WAIT)).await,
+                Some(socket) => socket.hear(owes.then_some(wait)).await,
                 None => future::pending().await,
             }
         };
@@ -586,27 +701,13 @@ async fn save(
         };
         match next {
             Next::Write(None) => writers_left = false,
-            Next::Write(Some(write)) => outbox.add(write),
-            Next::News(StateNews::Answer { unsaved }) => {
-                if let Some(news) = outbox.answered(unsaved) {
-                    let _ = tell.unbounded_send(news);
-                }
-            }
-            Next::News(StateNews::Settings { text }) => {
-                // Else it lacks a change of the page's. The server sends it
-                // again after that.
-                if outbox.saved.is_none() {
-                    let writes = outbox.settings;
-                    let _ = tell.unbounded_send(SharedNews::Settings { text, writes });
-                }
-            }
-            Next::News(StateNews::HookTrust { lines, trust_offs }) => {
-                if trust.hear(lines, trust_offs, outbox.settled(), SystemTime::now()) {
-                    let _ = tell.unbounded_send(SharedNews::HookTrust);
-                }
-            }
+            Next::Write(Some(change)) => outbox.add(change),
+            Next::News(news) => heard(news, &mut outbox, &trust, &tell),
             Next::Database => {}
-            Next::Gone => {
+            Next::Gone(garbled) => {
+                if let Some(why) = garbled {
+                    let _ = tell.unbounded_send(SharedNews::Garbled(why));
+                }
                 if trust.is_given() {
                     // Unknown soon, if not already.
                     let _ = tell.unbounded_send(SharedNews::HookTrust);
@@ -623,13 +724,57 @@ async fn save(
     Ok(())
 }
 
+/// Takes in what the server said, and passes on to `tell` what the page has
+/// to know of it.
+fn heard(
+    news: StateNews,
+    outbox: &mut Outbox,
+    trust: &HookTrustNow,
+    tell: &mpsc::UnboundedSender<SharedNews>,
+) {
+    let news = match news {
+        StateNews::Answer { unsaved } => outbox.answered(unsaved),
+        // Else it lacks a change of the page's. The server sends it again
+        // after that.
+        StateNews::Settings { text } => outbox.saved.is_none().then_some(SharedNews::Settings {
+            text,
+            writes: outbox.settings,
+        }),
+        StateNews::HookTrust { lines, trust_offs } => trust
+            .hear(lines, trust_offs, outbox.settled(), SystemTime::now())
+            .then_some(SharedNews::HookTrust),
+        StateNews::Themes { themes } => {
+            outbox.themes = themes_digest(&themes);
+            Some(SharedNews::Themes(themes))
+        }
+        StateNews::Unknown => None,
+    };
+    if let Some(news) = news {
+        let _ = tell.unbounded_send(news);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
+    use futures::{SinkExt as _, StreamExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            handshake::server::{Request, Response},
+            http::header::SEC_WEBSOCKET_PROTOCOL,
+            Message,
+        },
+        WebSocketStream,
+    };
     use web_time::SystemTime;
 
-    use super::{with_changes, HookTrustNow, Outbox, SharedNews, StateWrite, ANSWER_WAIT};
+    use super::{
+        on_io, with_changes, HookTrustNow, Outbox, ServerTarget, SharedNews, StateWrite,
+        ANSWER_WAIT, LOST,
+    };
 
     /// A server that goes quiet, as one behind a network that went dark or
     /// a device that slept, may have missed telling that trust went.
@@ -805,5 +950,71 @@ mod tests {
         outbox.add(change("size = 1\n", on));
         outbox.come_late();
         assert_eq!(saves(&mut outbox, "size = 1\n"), "size = 2\n");
+    }
+
+    /// Takes a page's WebSocket at `listener` and sends it `messages`.
+    async fn accept(
+        listener: &TcpListener,
+        messages: impl IntoIterator<Item = Message>,
+    ) -> WebSocketStream<TcpStream> {
+        let (stream, _) = listener.accept().await.expect("a page connects");
+        #[expect(clippy::result_large_err, reason = "tungstenite's own callback")]
+        let name_token = |request: &Request, mut response: Response| {
+            let token = request.headers()[SEC_WEBSOCKET_PROTOCOL].clone();
+            response.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, token);
+            Ok(response)
+        };
+        let mut socket = accept_hdr_async(stream, name_token)
+            .await
+            .expect("a WebSocket");
+        for message in messages {
+            socket.send(message).await.expect("the page listens");
+        }
+        socket
+    }
+
+    /// A page and its server may be of two versions. The page passes over
+    /// news it doesn't know, and can tell that a server takes no theme.
+    /// News it knows that doesn't read has it connect again. A theme whose
+    /// answer went with the connection fails rather than wait.
+    #[test]
+    fn a_server_of_another_version_is_understood_or_left_alone() {
+        let state = |folder: &str| {
+            let settings = r#"{"type": "text", "text": ""}"#;
+            let snapshot =
+                format!(r#"{{"settings": {settings}, "themes": [], "page": 1{folder}}}"#);
+            Message::text(snapshot)
+        };
+        let page = async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let address = listener.local_addr().expect("its address");
+            let target = ServerTarget::new(format!("http://{address}"), "token");
+            let old = [
+                state(""),
+                Message::binary(Vec::new()),
+                Message::text(r#"{"type": "from_later", "text": 1}"#),
+                Message::text(r#"{"type": "settings", "text": "size = 1"}"#),
+            ];
+            let (mut old, shared) = tokio::join!(accept(&listener, old), target.open_state());
+            let mut shared = shared.expect("the state loads");
+            assert_eq!(shared.themes_folder, None);
+            let settings = SharedNews::Settings {
+                text: "size = 1".to_owned(),
+                writes: 0,
+            };
+            assert_eq!(shared.news.next().await, Some(settings));
+
+            let broken = Message::text(r#"{"type": "settings"}"#);
+            old.send(broken).await.expect("the page listens");
+            let news = shared.news.next().await;
+            assert!(matches!(news, Some(SharedNews::Garbled(_))), "{news:?}");
+            let mut new = accept(&listener, [state(r#", "themes_folder": "/themes""#)]).await;
+            let adding = shared.writer.add_theme("{}".to_owned());
+            let sent = new.next().await.expect("a message").expect("the theme");
+            assert_eq!(sent, Message::text(r#"{"type":"theme","text":"{}"}"#));
+            drop(new);
+            assert_eq!(adding.await, Err(LOST.to_owned()));
+        };
+        futures::executor::block_on(on_io(page)).expect("the page's own task");
     }
 }

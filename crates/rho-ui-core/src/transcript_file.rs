@@ -1,13 +1,17 @@
-//! A local Save As destination. The download never chooses the path.
+//! A conversation's download, checked as it comes, and the local Save As
+//! destination it goes to off the browser. The download never chooses the
+//! path.
 
+use std::fmt;
+#[cfg(local)]
 use std::{
-    fmt,
     io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
 pub use crate::daemon::export::Includes;
 use sha2::{Digest as _, Sha256};
+#[cfg(local)]
 use tempfile::NamedTempFile;
 
 /// Document type chosen before the local picker opens.
@@ -31,6 +35,7 @@ impl Format {
         }
     }
 
+    #[cfg(local)]
     fn accepts(self, path: &Path) -> bool {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             return false;
@@ -53,6 +58,7 @@ impl Format {
 }
 
 // DOS device names still name devices with an extension, even after a space.
+#[cfg(local)]
 fn device_name(name: &str) -> bool {
     let stem = name
         .split('.')
@@ -122,6 +128,9 @@ pub enum SaveError {
     /// The folder or file could not be written.
     #[error("Couldn't save the file. Check the folder and available space.")]
     Write,
+    /// The browser couldn't hold it.
+    #[error("The browser has no room for this export. Include less content.")]
+    NoRoom,
     /// The next chunk would exceed the caller's output budget.
     #[error("Export size {attempted} bytes exceeds the {limit} byte limit. Include less content.")]
     TooLarge {
@@ -135,23 +144,65 @@ pub enum SaveError {
     Incomplete,
 }
 
+/// Where a download's bytes go. Dropped, it must leave nothing behind.
+pub trait Output {
+    /// Adds `bytes`.
+    ///
+    /// # Errors
+    /// Says why there is no room for them.
+    fn write(&mut self, bytes: &[u8]) -> Result<(), SaveError>;
+
+    /// Makes what was written last, once all of it is checked.
+    ///
+    /// # Errors
+    /// Says why it can't be kept.
+    fn sync(&mut self) -> Result<(), SaveError> {
+        Ok(())
+    }
+}
+
 /// Drop on cancellation or stream failure. Only `verify` can unlock publication.
-pub struct Download {
-    file: NamedTempFile,
-    destination: PathBuf,
+pub struct Download<O> {
+    output: O,
     limit: u64,
     pub(crate) format: Format,
     pub(crate) written: u64,
     hash: Sha256,
 }
 
-impl fmt::Debug for Download {
+impl<O> fmt::Debug for Download<O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Download").finish_non_exhaustive()
     }
 }
 
-impl Download {
+/// A file private to rho-ui until [`Verified::publish`] names it.
+#[cfg(local)]
+pub struct NewFile {
+    file: NamedTempFile,
+    destination: PathBuf,
+}
+
+#[cfg(local)]
+impl fmt::Debug for NewFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewFile").finish_non_exhaustive()
+    }
+}
+
+#[cfg(local)]
+impl Output for NewFile {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), SaveError> {
+        self.file.write_all(bytes).map_err(|_| SaveError::Write)
+    }
+
+    fn sync(&mut self) -> Result<(), SaveError> {
+        self.file.as_file().sync_all().map_err(|_| SaveError::Write)
+    }
+}
+
+#[cfg(local)]
+impl Download<NewFile> {
     /// Start in the folder the person picked.
     ///
     /// # Errors
@@ -166,14 +217,21 @@ impl Download {
         }
         let folder = path.parent().ok_or(SaveError::Write)?;
         let file = NamedTempFile::new_in(folder).map_err(|_| SaveError::Write)?;
-        Ok(Self {
-            file,
-            destination: path,
+        let destination = path;
+        Ok(Self::new(NewFile { file, destination }, format, limit))
+    }
+}
+
+impl<O: Output> Download<O> {
+    /// A download of at most `limit` bytes into `output`.
+    pub fn new(output: O, format: Format, limit: u64) -> Self {
+        Self {
+            output,
             limit,
             format,
             written: 0,
             hash: Sha256::new(),
-        })
+        }
     }
 
     /// # Errors
@@ -188,48 +246,47 @@ impl Download {
                 limit: self.limit,
                 attempted: u128::from(self.written) + u128::from(count),
             })?;
-        self.file.write_all(bytes).map_err(|_| SaveError::Write)?;
+        self.output.write(bytes)?;
         self.hash.update(bytes);
         Ok(self)
     }
 
-    /// Call only after successful end of stream, off the UI thread.
+    /// Call only after successful end of stream.
     ///
     /// # Errors
     /// Discards short, corrupt or unsynced output.
-    pub(crate) fn verify(self, bytes: u64, sha256: [u8; 32]) -> Result<Verified, SaveError> {
+    pub(crate) fn verify(mut self, bytes: u64, sha256: [u8; 32]) -> Result<Verified<O>, SaveError> {
         if self.written != bytes || self.hash.finalize()[..] != sha256 {
             return Err(SaveError::Incomplete);
         }
-        self.file
-            .as_file()
-            .sync_all()
-            .map_err(|_| SaveError::Write)?;
-        Ok(Verified {
-            file: self.file,
-            destination: self.destination,
-        })
+        self.output.sync()?;
+        Ok(Verified(self.output))
     }
 }
 
 /// Complete but still private. Recheck the session before publishing.
-pub struct Verified {
-    file: NamedTempFile,
-    destination: PathBuf,
-}
+pub struct Verified<O>(O);
 
-impl fmt::Debug for Verified {
+impl<O> fmt::Debug for Verified<O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Verified").finish_non_exhaustive()
     }
 }
 
-impl Verified {
+impl<O> Verified<O> {
+    /// What the bytes went to.
+    pub fn into_output(self) -> O {
+        self.0
+    }
+}
+
+#[cfg(local)]
+impl Verified<NewFile> {
     /// # Errors
     /// A concurrent arrival, including a dangling symlink, wins the name.
     pub fn publish(self) -> Result<(), SaveError> {
-        self.file
-            .persist_noclobber(self.destination)
+        let NewFile { file, destination } = self.0;
+        file.persist_noclobber(destination)
             .map(|_| ())
             .map_err(|error| {
                 if error.error.kind() == io::ErrorKind::AlreadyExists {
@@ -241,7 +298,7 @@ impl Verified {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, local))]
 mod tests {
     use super::*;
     use std::fs;

@@ -169,7 +169,9 @@ impl RenderOnce for Badge {
                     Some(why) => tile
                         .id(SharedString::from(format!("badge-{}", self.mark.initials)))
                         .test_support()
-                        .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+                        .tooltip(crate::tooltip::unless_menu(move || {
+                            Tooltip::new(why.clone())
+                        }))
                         .into_any_element(),
                     None => tile.into_any_element(),
                 }

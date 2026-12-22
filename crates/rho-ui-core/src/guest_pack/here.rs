@@ -12,7 +12,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 use super::{GuestPackError, CONNECT_SECS, PACK, RECORD, STALL_SECS};
-use crate::platform;
+use crate::{platform, release};
 
 /// How the folders a download works in start.
 const STAGE: &str = ".rho-ui-";
@@ -64,11 +64,9 @@ impl Releases {
         if !output.status.success() {
             return Err(download_failed(&output));
         }
-        String::from_utf8_lossy(&output.stdout)
-            .rsplit_once("/tag/v")
-            .and_then(|(_, version)| semver::Version::parse(version).ok())
+        release::named(&String::from_utf8_lossy(&output.stdout))
             .map(|version| version.to_string())
-            .ok_or_else(|| GuestPackError::Download("GitHub named no release".to_owned()))
+            .map_err(|_| GuestPackError::Download("GitHub named no release".to_owned()))
     }
 
     /// Downloads `file` of release `version` into `stage`.

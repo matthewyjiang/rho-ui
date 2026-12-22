@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    setting::{SettingGroup, SettingPage, Settings as SettingsPanel},
+    setting::{SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
     ActiveTheme as _,
 };
 use gpui_kit::{
@@ -39,13 +39,24 @@ pub(super) enum Front {
 }
 
 impl Front {
-    /// A group for a page, painted unless its page isn't shown. The list's
-    /// search needs it either way.
-    pub(super) fn group(self) -> SettingGroup {
-        match self {
+    /// A group of `items`, painted unless its page isn't shown. The list's
+    /// search needs it either way, and finds every item by `name`, its
+    /// page's title: Kit's looks at no title of a page.
+    pub(super) fn group(
+        self,
+        name: &'static str,
+        items: impl IntoIterator<Item = SettingItem>,
+    ) -> SettingGroup {
+        let group = match self {
             Self::Both | Self::Page => SettingGroup::new(),
             Self::List => SettingGroup::new().invisible(),
-        }
+        };
+        group.items(items.into_iter().map(|mut item| {
+            let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) =
+                &mut item;
+            keywords.push(name.into());
+            item
+        }))
     }
 
     /// `page` with its title as this shows it.

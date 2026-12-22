@@ -856,7 +856,9 @@ impl FilesSurface {
                     .min_w_0()
                     .gap_2()
                     .on_icon_line(line)
-                    .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+                    .tooltip(crate::tooltip::unless_menu(move || {
+                        Tooltip::new(whole.clone())
+                    }))
                     .child(
                         div()
                             .min_w_0()
