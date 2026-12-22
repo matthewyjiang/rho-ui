@@ -34,7 +34,7 @@ impl TurnInstant {
     /// clock set forward meanwhile adds its jump. Zero when `earlier` is
     /// later.
     #[must_use]
-    pub(crate) fn saturating_duration_since(self, earlier: Self) -> Duration {
+    pub fn saturating_duration_since(self, earlier: Self) -> Duration {
         let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
         self.monotonic
             .saturating_duration_since(earlier.monotonic)
@@ -75,21 +75,19 @@ impl TurnInstant {
         })
     }
 
-    /// The moment `duration` before it, if the clocks reach that far back.
+    /// The moment `duration` before it, if the wall clock reaches that far
+    /// back. A browser's monotonic clock starts with the page and doesn't:
+    /// it then stays at this moment, and the wall clock alone tells how
+    /// long ago it was.
     #[must_use]
     pub(crate) fn checked_sub(self, duration: Duration) -> Option<Self> {
         Some(Self {
-            monotonic: self.monotonic.checked_sub(duration)?,
+            monotonic: self
+                .monotonic
+                .checked_sub(duration)
+                .unwrap_or(self.monotonic),
             wall: self.wall.checked_sub(duration)?,
         })
-    }
-
-    /// Its reading on the monotonic clock, which leaves sleep out on some
-    /// platforms. A stopgap for clocks still kept as an `Instant`, such as
-    /// [`crate::session_list::Activity`]'s.
-    #[must_use]
-    pub fn monotonic(self) -> Instant {
-        self.monotonic
     }
 
     /// Its reading on the wall clock, which counts a sleep but moves when

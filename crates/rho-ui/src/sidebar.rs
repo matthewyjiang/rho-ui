@@ -48,7 +48,7 @@ use std::{
     time::Duration,
 };
 
-use web_time::{Instant, SystemTime};
+use web_time::SystemTime;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -75,7 +75,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
-    Runtime, SessionId, SessionListing, SessionMark,
+    Runtime, SessionId, SessionListing, SessionMark, TurnInstant,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -778,6 +778,7 @@ impl SidebarView {
                     title: job.title().map(|title| title.to_owned().into()),
                     activity: job.activity(),
                     turn_elapsed: job.turn_elapsed(),
+                    waits_since: job.waits_since(),
                     parent: job
                         .parent()
                         .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
@@ -790,8 +791,13 @@ impl SidebarView {
                 .collect()
         });
         self.list
-            .set_jobs(machine, jobs, Instant::now(), time::now_unix());
+            .set_jobs(machine, jobs, TurnInstant::now(), time::now_unix());
         self.rebuild(cx);
+    }
+
+    /// `machine` connects anew: see [`SessionList::jobs_unheard`].
+    pub(crate) fn jobs_unheard(&mut self, machine: &MachineId) {
+        self.list.jobs_unheard(machine);
     }
 
     /// Replaces how the last turn of each of `machine`'s sessions stands,
@@ -1580,7 +1586,7 @@ impl SidebarView {
     ) -> Vec<AnyElement> {
         let clock = Clock {
             now: time::now_unix(),
-            instant: Instant::now(),
+            instant: TurnInstant::now(),
         };
         let view = cx.entity().downgrade();
         let cx: &Context<'_, Self> = cx;
@@ -2772,7 +2778,7 @@ struct Clock {
     /// Unix seconds, for ages.
     now: i64,
     /// For Working and Waiting timers.
-    instant: Instant,
+    instant: TurnInstant,
 }
 
 /// The session's projects' badges and names, those of the row
@@ -3018,9 +3024,9 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
 
 /// What [`status`] says of the session's activity.
 fn activity(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -> AnyElement {
-    let label = |word: &str, since: Instant| match time::elapsed(
-        clock.instant.duration_since(since).as_secs(),
-    ) {
+    let label = |word: &str, since: Option<TurnInstant>| match since
+        .and_then(|since| time::elapsed(clock.instant.saturating_duration_since(since).as_secs()))
+    {
         Some(elapsed) => format!("{word} {elapsed}"),
         None => word.to_owned(),
     };
@@ -3404,7 +3410,7 @@ mod tests {
             session("idle", None),
         ];
         list.set_saved(&MachineId::local(), sessions);
-        let working = Activity::Working(Instant::now());
+        let working = Activity::Working(Some(TurnInstant::now()));
         // "fresh" is a session of this run that has had no prompt.
         for (id, activity) in [
             ("busy", working),

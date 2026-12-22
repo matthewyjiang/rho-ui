@@ -2713,6 +2713,9 @@ struct FakeSession {
     title: Option<String>,
     /// Unix seconds, for the list's order.
     updated_at: u64,
+    /// When its job's state last changed, in Unix seconds, as rho dates a
+    /// job; `None` until it does, when `updated_at` stands in.
+    state_changed: Option<u64>,
     /// What `rho/session/mark` saved; a fork starts with none.
     mark: Option<rho_protocol::SessionMark>,
     /// Listed by `rho/session/list`: a new session is once it has a prompt
@@ -2863,6 +2866,7 @@ impl FakeSession {
             cwd: PathBuf::from(cwd),
             title: title.map(str::to_owned),
             updated_at,
+            state_changed: None,
             mark: None,
             saved: true,
             agent: "default".to_owned(),
@@ -3295,6 +3299,9 @@ impl FakeSession {
                 } else {
                     rho_protocol::SessionSeen::new(Some(service::unix_ms(SystemTime::now())), None)
                 };
+            }
+            if *state != self.state {
+                self.state_changed = Some(service::unix_ms(SystemTime::now()) / 1000);
             }
             self.state = *state;
             // Only a queued job has a place in line.
