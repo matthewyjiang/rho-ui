@@ -11,8 +11,8 @@ use gpui_kit::component::{
     ActiveTheme as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Task, Window,
+    div, AnyElement, App, AppContext as _, Entity, FocusHandle, Focusable as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{PromptTemplate, PromptTemplateFile, PromptTemplateSource};
 
@@ -246,10 +246,17 @@ impl TemplateForm {
     }
 }
 
-impl Beside for TemplateForm {
-    fn field(&self) -> &Entity<InputState> {
-        &self.name
+impl Beside<Replaces> for TemplateForm {
+    fn field(&self) -> Option<&Entity<InputState>> {
+        Some(&self.name)
     }
+
+    fn focus(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.name.focus_handle(cx))
+    }
+
+    /// The name is the file's own, which its text doesn't change.
+    fn loaded(&self, _: &FileText<Replaces>, _: &mut Window, _: &mut App) {}
 
     fn adds(&self) -> bool {
         self.opened.is_empty()
@@ -257,6 +264,10 @@ impl Beside for TemplateForm {
 
     fn edited(&self, cx: &App) -> bool {
         self.name.read(cx).value() != self.opened
+    }
+
+    fn load_loses(&self, _: &App) -> bool {
+        false
     }
 
     fn ready(&self, text: &str, cx: &mut App) -> bool {
