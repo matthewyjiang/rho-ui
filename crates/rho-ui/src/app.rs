@@ -1091,6 +1091,8 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let info = daemon.info();
+        // Before any request opens a session.
+        cx.global::<Settings>().give_hook_trust(machine, daemon);
         // Its open sessions follow first: reattach's tasks are spawned
         // first, and the foreground executor runs them, sending their
         // attaches, before the requests below. Asked after those, an
@@ -1636,6 +1638,15 @@ impl RhoApp {
     /// Opens Settings over the window, with rho's own settings on each
     /// machine.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.open_settings_at(settings_view::Start::FirstPage, window, cx);
+    }
+
+    fn open_settings_at(
+        &mut self,
+        start: settings_view::Start,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.close_limits(window, cx);
         self.uncover(window, cx);
         let app = settings_view::AppState {
@@ -1665,7 +1676,7 @@ impl RhoApp {
                 })
             },
         };
-        settings_view::open(app, window, cx);
+        settings_view::open(app, start, window, cx);
     }
 
     /// The machine of the session or draft on screen, which Settings shows
@@ -2743,6 +2754,9 @@ impl RhoApp {
         let opening = self.opening(draft.read(cx), /*first*/ None, cx);
         let restored = draft.read(cx).restored_settings();
         let draft = draft.downgrade();
+        // Read before the request goes: a change on its way reads as
+        // outdated, and the draft opens another.
+        let hook_trust = daemon.hook_trust();
         cx.spawn_in(window, async move |this, cx| {
             let opened = match opening.open(&daemon, &cwd.path).await {
                 Ok((setup, dir)) => {
@@ -2766,7 +2780,8 @@ impl RhoApp {
                         this.opened_in(&opening, &machine, &dir, cx);
                         let id = SessionKey::new(machine.clone(), session.id().clone());
                         let daemon = daemon.clone();
-                        draft.update(cx, |draft, cx| draft.open(daemon, session, dir, window, cx));
+                        let opened = (session, hook_trust);
+                        draft.update(cx, |draft, cx| draft.open(daemon, opened, dir, window, cx));
                         Some(id)
                     }
                     Err(error) => {
@@ -3965,9 +3980,18 @@ impl RhoApp {
                     settings.apply(cx);
                 }
             }),
-            // Machines added, removed or changed in the settings.
+            // Machines added, removed or changed in the settings, and trust
+            // in projects' hooks, which another app may have changed.
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                // First, as it lets go of the daemon of a machine that moved.
                 this.sync_machines(window, cx);
+                for connection in &this.connections {
+                    if let Some(daemon) = &connection.daemon {
+                        cx.global::<Settings>()
+                            .give_hook_trust(&connection.machine, daemon);
+                    }
+                }
+                this.configured.update(cx, Configured::follow_hook_trust);
                 this.tell_unsaved(window, cx);
             }),
             // The UI scale sets the top row's height, which the traffic
@@ -4303,6 +4327,9 @@ impl RhoApp {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {
+                this.open_settings_at(settings_view::Start::HookTrust, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

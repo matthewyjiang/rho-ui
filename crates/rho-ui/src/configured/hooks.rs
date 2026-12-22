@@ -1,6 +1,7 @@
 //! Changes Settings asks of a machine's hooks: adding or editing one,
 //! turning it on or off, and removing it, kept as [`super::changes`] keeps
-//! each kind's; and Edit file…, which writes the user's file whole.
+//! each kind's; Edit file…, which writes the user's file whole; and
+//! whether its sessions trust their projects' hooks.
 //!
 //! A machine takes one hooks change at a time ([`Configured::hooks_busy`]):
 //! each writes its file against the revision it read, so a second sent to
@@ -8,14 +9,14 @@
 
 use std::future::Future;
 
-use gpui_kit::{Context, Task};
+use gpui_kit::{App, Context, Task};
 use rho_ui_core::{
     agent_settings::ConfigRevision, Daemon, DaemonError, Enablement, HookDraft, HookEditError,
-    HooksConfigScope, HooksFileRead,
+    HookTrust, HooksConfigScope, HooksFileRead,
 };
 
 use super::{ChangeState, Changes, Configured, MachineConfig, Outcome};
-use crate::machines::MachineId;
+use crate::{machines::MachineId, settings};
 
 /// A hook, by its file and its name there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +34,51 @@ pub(crate) enum HookChange {
     Save,
 }
 
+/// Whether `machine`'s sessions trust their projects' hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MachineHookTrust {
+    pub(crate) trust: HookTrust,
+    /// Whether the environment the sessions run in says so, over what the
+    /// user chose.
+    pub(crate) by_environment: bool,
+}
+
 impl Configured {
+    /// Whether the sessions `machine` opens now trust their projects'
+    /// hooks, while it is connected.
+    pub(crate) fn hook_trust(&self, machine: &MachineId) -> Option<MachineHookTrust> {
+        let daemon = &self.entry(machine)?.daemon;
+        Some(MachineHookTrust {
+            trust: daemon.hook_trust(),
+            by_environment: daemon.environment_hook_trust().is_some(),
+        })
+    }
+
+    /// Has the sessions `machine` opens from now on trust their projects'
+    /// hooks as the user chose, and saves the choice. The app, following
+    /// the settings, gives it to the daemons and has the hooks read as they
+    /// now load ([`Self::follow_hook_trust`]).
+    pub(crate) fn set_hook_trust(machine: &MachineId, trust: HookTrust, cx: &mut App) {
+        settings::update(cx, |settings| settings.set_hook_trust(machine, trust));
+    }
+
+    /// Reads a machine's hooks again once its sessions trust their
+    /// projects' hooks otherwise than when they were last read.
+    pub(crate) fn follow_hook_trust(&mut self, cx: &mut Context<'_, Self>) {
+        let changed: Vec<MachineId> = self
+            .machines
+            .iter()
+            .filter(|entry| {
+                let read = entry.read_with;
+                read.is_some_and(|trust| trust != entry.daemon.hook_trust())
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        for machine in changed {
+            self.reread(&machine, cx);
+        }
+    }
+
     /// Whether a change to one of `machine`'s hooks is on its way, which
     /// holds back the next.
     pub(crate) fn hooks_busy(&self, machine: &MachineId) -> bool {
