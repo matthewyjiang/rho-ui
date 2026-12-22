@@ -356,7 +356,7 @@ jobs:
         working-directory: tests/browser
         run: |
           pipx install uv==0.11.20
-          uv run --locked playwright install chromium --only-shell
+          uv run --locked playwright install chromium --no-shell
       - name: Test the page
         working-directory: tests/browser
         run: uv run --locked pytest

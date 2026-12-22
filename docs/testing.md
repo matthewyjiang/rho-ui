@@ -18,7 +18,7 @@ The `web page in Chromium` job opens the web build in a headless Chromium, on `r
 cargo xtask web --test
 cargo build --profile ci --bin rho-ui --example browser-test-daemon
 cd tests/browser
-uv run playwright install chromium --only-shell
+uv run playwright install chromium --no-shell
 uv run pytest               # one step: uv run pytest -k terminal
 ```
 
@@ -35,8 +35,10 @@ def test_enter_sends_a_prompt_once(page, daemon):
 ```
 
 - `page` finds elements by the `ElementId` the headless UI tests use, not by position (`page.py`). An element that isn't one of Kit's controls needs `.test_support()`.
-- `page.says` finds text on screen, `daemon` what the daemon got, such as `daemon.prompts("tally")`, and `machine.folder` the session's files. Something new to ask the daemon is a line in `daemon.rs`.
-- `@on_each_computer` runs a step twice, with the browser saying it is on Linux and on a Mac; `page.press("Mod+c")` presses Ctrl or Cmd to match.
+- `page.says` finds text on screen, `daemon` what the daemon got, such as `daemon.prompts("tally")`, and `machine.folder` the session's files. Something new to ask the daemon, or have it do, is a line in `daemon.rs`.
+- `@on_each_computer` runs a step twice, with the browser saying it is on Linux and on a Mac; `page.press("Mod+c")` presses Ctrl or Cmd to match. `@on_a_phone` gives it a phone's page, 390 px wide, which takes a finger (`page.tap`).
+- `second_page` is another tab of the same browser. `page.leave()` puts an empty tab in front instead, so the page isn't the one in use.
+- `network` is a way to the server that a step can lose (`network.py`): open `network.url`, and nothing gets through within `with network.lost():`.
 
 The `same controls on the web` job fails if the desktop app draws a control that the page lacks or has disabled. Both open the views in `tests/browser/views.json` on the same fake daemon (`FakeDaemon::start_with_tally`), the desktop in `ui_tests/same_controls.rs` and the page in `test_views.py`, and `compare_views.py` compares the elements by id and label. One that is there but hidden counts as drawn. A PR that adds a view, a menu or a dialog adds its line there: the view it opens from, what to click there, and the last element to show once it has loaded. The desktop's half runs on Linux only. After the build above, run both and compare them:
 

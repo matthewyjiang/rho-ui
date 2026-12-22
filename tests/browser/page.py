@@ -11,12 +11,21 @@ from playwright.sync_api import Error
 # will never show it, not a time anything should take.
 LIMIT = 60
 
-# What each computer's browser says it runs on, which picks the page's keys.
+DESK = {"viewport": {"width": 1280, "height": 800}}
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
+
+# What each computer's browser says it runs on, which picks the page's keys,
+# and its screen.
 COMPUTERS = {
-    "linux": ("X11; Linux x86_64", "Linux x86_64"),
-    "mac": ("Macintosh; Intel Mac OS X 10_15_7", "MacIntel"),
+    "linux": ("X11; Linux x86_64", "Linux x86_64", DESK),
+    "mac": ("Macintosh; Intel Mac OS X 10_15_7", "MacIntel", DESK),
+    "phone": ("Linux; Android 10; K", "Linux armv81", PHONE),
 }
 
+# Waits for the browser's next frame, or about as long: it may draw none of a
+# page behind another tab.
+NEXT_FRAME = """new Promise(drawn => document.hasFocus()
+    ? requestAnimationFrame(() => drawn()) : setTimeout(drawn, 16))"""
 
 # Asks the page what its last frame drew (`web/seen.rs`): nothing, before
 # the app starts.
@@ -24,20 +33,16 @@ SEEN = """globalThis.rhoUiSeen?.() ?? '{"elements": [], "texts": []}'"""
 
 # The same, of a frame that paints everything. The page's own work for the
 # frame was asked for first, so it is done by the time this reads it.
-REPAINTED = f"""new Promise(drawn => {{
-    globalThis.rhoUiRepaint?.();
-    requestAnimationFrame(drawn);
-}}).then(() => {SEEN})"""
+REPAINTED = f"""(globalThis.rhoUiRepaint?.(), {NEXT_FRAME}).then(() => {SEEN})"""
 
 
 class Page:
     """`find`, `click` and `wait_drawn` take the `ElementId` the headless UI
     tests use, such as "open-settings", so a new layout breaks no step."""
 
-    def __init__(self, browser, computer):
-        self.context = browser.new_context(viewport={"width": 1280, "height": 800})
-        self.context.grant_permissions(["clipboard-read", "clipboard-write"])
-        self.tab = self.context.new_page()
+    def __init__(self, context, computer):
+        self.context = context
+        self.tab = context.new_page()
         # Everything the console got, and what of it no page should say.
         self.console, self.problems = [], []
         self.tab.on("console", lambda said: self._heard(said.type, said.text, said.location["url"]))
@@ -48,8 +53,8 @@ class Page:
         self.tab.on("filechooser", self.pickers.append)
         self.tab.on("crash", lambda _: self._heard("crash", "the browser's tab crashed"))
         self.mac = computer == "mac"
-        system, platform = COMPUTERS[computer]
-        version = browser.version
+        system, platform, _ = COMPUTERS[computer]
+        version = context.browser.version
         self.browser_tab = self.context.new_cdp_session(self.tab)
         self.browser_tab.send("Emulation.setUserAgentOverride", {
             "userAgent": f"Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -117,8 +122,7 @@ class Page:
         return value
 
     def frame(self):
-        """Waits for the browser's next frame."""
-        self.tab.evaluate("new Promise(drawn => requestAnimationFrame(() => drawn()))")
+        self.tab.evaluate(NEXT_FRAME)
 
     def wait_still(self, what, where):
         """Waits until `where`, tried on two frames, gives the same twice:
@@ -139,6 +143,50 @@ class Page:
         self.click(id)
         self.wait("the file picker", lambda: self.pickers)
         self.pickers.pop().set_files(list(files))
+
+    def tap(self, id):
+        """Taps `id` with a finger, which only a phone's page has."""
+        found = self.wait_still(f"{id} to tap", lambda: self.find(id))
+        self.tab.touchscreen.tap(*middle(found["box"]))
+
+    def keyboard_is_up(self):
+        """Whether a phone would show its keyboard for what has the focus."""
+        return self.tab.evaluate("document.activeElement.inputMode") == "text"
+
+    def leave(self):
+        """Puts another tab in front of the page, which loses the focus."""
+        # Playwright has every tab think it has the focus. Off alone doesn't
+        # end that; on and off again, from this session of ours, does.
+        for on in (True, False):
+            self.browser_tab.send("Emulation.setFocusEmulationEnabled", {"enabled": on})
+        self.context.new_page().bring_to_front()
+        # Not `wait`: a frame it asked for just before may never be drawn.
+        self.tab.wait_for_function("!document.hasFocus()", polling=16, timeout=LIMIT * 1000)
+
+    def allow_notifications(self):
+        """Allows them, as in the browser's own settings, and keeps those the
+        page sends for `notifications` and `click_notification`."""
+        self.context.grant_permissions(["notifications"])
+        self.tab.evaluate("""() => {
+            globalThis.sent = [];
+            globalThis.Notification = class extends Notification {
+                constructor(title, options) {
+                    super(title, options);
+                    this.addEventListener("show", () => sent.push(this));
+                }
+            };
+        }""")
+
+    def notifications(self):
+        """The title and body of each the browser showed."""
+        return self.tab.evaluate("sent.map(shown => [shown.title, shown.body])")
+
+    def click_notification(self):
+        """Clicks the last, as far as the page can tell, whose tab the
+        browser then puts in front."""
+        self.tab.evaluate("sent.at(-1).dispatchEvent(new Event('click'))")
+        self.tab.bring_to_front()
+        self.wait("the page to have the focus", lambda: self.tab.evaluate("document.hasFocus()"))
 
     def type(self, text):
         self.tab.keyboard.type(text)
