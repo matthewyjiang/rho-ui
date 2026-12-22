@@ -2,7 +2,11 @@
 //! dismiss it, however long the work took and whatever they look at when it
 //! fails; a notice that something went well goes by itself, as Kit's do.
 
-use gpui_kit::component::{notification::Notification, v_flex, WindowExt as _};
+use gpui_kit::component::{
+    h_flex,
+    notification::{Notification, NotificationType},
+    v_flex, ActiveTheme as _, Icon, IconName, StyledExt as _, WindowExt as _,
+};
 use gpui_kit::{
     div, rems, AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -20,43 +24,76 @@ pub(crate) fn tell(
     cx: &mut App,
 ) {
     let (title, why) = (title.into(), why.into());
-    let notice = Notification::error(why.clone())
-        .id1::<Failure>(SharedString::from(format!("{title}\n{why}")))
-        .title(title)
+    let id = SharedString::from(format!("{title}\n{why}"));
+    let notice = closed_by_tap(NotificationType::Error, title, Some(why), |_, _| None)
+        .id1::<Failure>(id)
         .autohide(false);
-    window.push_notification(closed_by_tap(notice, |_, _| None), cx);
+    window.push_notification(notice, cx);
 }
 
-/// `notice`, one that stays, closed by a finger's tap on it, with `more`
-/// under its text. A button in `more` has to `occlude`, or a tap on it closes
-/// the notice too.
+/// A notice of `tone` that says `title`, then `text`, then `more`, closed by
+/// a finger's tap anywhere on it. A button in `more` has to `occlude`, or a
+/// tap on it closes the notice too.
 ///
-/// Kit shows a notice's Close only under a mouse (gpui-component 0.13.0 and
-/// 1.1.0, `Notification::render`), so without this a finger can't close one.
-/// Drop it once Kit shows Close on a touch screen. Kit's own `on_click` would
-/// close it on a mouse's click as well, which could lose an error unread.
+/// Kit shows a notice's Close only under a mouse (gpui-component 1.1.0,
+/// `Notification::render`), so without this a finger can't close one. Kit's
+/// own `on_click` would close it on a mouse's click as well, which could lose
+/// an error unread. And Kit keeps what a notice is given clear of its icon
+/// and padding, so this draws those itself, as Kit does. Go back to Kit's
+/// icon, title and message once it shows Close on a touch screen.
 pub(crate) fn closed_by_tap(
-    notice: Notification,
+    tone: NotificationType,
+    title: impl Into<SharedString>,
+    text: Option<SharedString>,
     more: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
 ) -> Notification {
+    let title = title.into();
+    let notice = Notification::new().p_0();
     notice.content(move |_, window, cx| {
-        // Kit draws this under the title and message, in a column that cuts
-        // off what leaves it: reach up and left over all of that.
         let tap = div()
             .id("close-on-tap")
             .absolute()
-            .top(-window.viewport_size().height)
-            .left(rems(-1.5))
-            .right_0()
-            .bottom_0()
+            .inset_0()
             .on_click(cx.listener(|notice, _, window, cx| {
                 if window.last_input_was_touch() {
                     notice.dismiss(window, cx);
                 }
             }));
-        v_flex()
+        let line = || div().text_sm().line_height(rems(LINE_REMS));
+        let icon = h_flex()
+            .flex_none()
+            .h(rems(LINE_REMS))
+            .child(icon(tone, cx));
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(line().font_semibold().child(title.clone()))
+            .children(text.clone().map(|text| line().child(text)))
+            .children(more(window, cx));
+        h_flex()
+            .relative()
+            .items_start()
+            .gap_3()
+            .px_4()
+            .py_3p5()
             .child(tap)
-            .children(more(window, cx))
+            .child(icon)
+            .child(words)
             .into_any_element()
     })
+}
+
+/// The height of a notice's lines, and of its icon beside the first.
+const LINE_REMS: f32 = 1.25;
+
+/// Kit's icon for `tone`, which it doesn't share.
+fn icon(tone: NotificationType, cx: &App) -> Icon {
+    let theme = cx.theme();
+    let (icon, color) = match tone {
+        NotificationType::Info => (IconName::Info, theme.info),
+        NotificationType::Success => (IconName::CircleCheck, theme.success),
+        NotificationType::Warning => (IconName::TriangleAlert, theme.warning),
+        NotificationType::Error => (IconName::CircleX, theme.danger),
+    };
+    Icon::new(icon).text_color(color)
 }
