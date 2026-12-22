@@ -10,6 +10,8 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+mod copy;
+mod paste;
 mod typing;
 
 use std::{borrow::Cow, rc::Rc};
@@ -60,6 +62,8 @@ const SVG_FONTS: [(&str, &str); 2] = [
         "JetBrainsMonoNerdFont-Regular.ttf",
     ),
 ];
+
+pub(crate) use paste::Pasted;
 
 thread_local! {
     /// The page's fonts, by file name, once loaded: before the window
@@ -112,7 +116,10 @@ pub(crate) fn main() {
     };
     run(&origin, async move |cx| {
         let (db, settings, custom) = shared_state(&server).await;
-        cx.update(|cx| open_app(launch, &db, settings, CustomThemes::Files(custom), cx));
+        cx.update(|cx| {
+            open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            paste::listen(cx);
+        });
     });
 }
 
@@ -120,6 +127,7 @@ fn run(origin: &str, open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     gpui_kit::platform::single_threaded_web()
         .with_assets(Assets::new(origin))
         .run(move |cx| {
+            copy::init(cx);
             typing::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;

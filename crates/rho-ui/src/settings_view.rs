@@ -61,6 +61,7 @@ use gpui_kit::{
 };
 
 use crate::design::space;
+use crate::keys::main_modifier;
 use crate::{
     auths::Auths,
     configured::Configured,
@@ -1039,7 +1040,7 @@ impl Render for SettingsView {
                 cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
                     if key.key == "f"
-                        && key.modifiers.secondary(cx)
+                        && main_modifier(key.modifiers, cx)
                         && !key.modifiers.alt
                         && !key.modifiers.shift
                     {
