@@ -62,15 +62,6 @@ class Machine:
         # start a real daemon, nor their Rho home, which the shells Rho
         # opens name in RHO_HOME.
         self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}
-        (self.folder / "tally.py").write_text("print(len(input().split()))\n")
-        for command in (
-            "init -q -b main",
-            "add .",
-            "-c user.name=t -c user.email=t@t commit -q -m tally",
-        ):
-            subprocess.run(["git", *command.split()], cwd=self.folder, env=self.env, check=True)
-        (self.folder / "tally.py").write_text("print(len(set(input().split())))\n")
-
         self.daemon = Daemon(built() / "examples/browser-test-daemon", self.folder, self.env, self.logs[0])
         # Where the server looks for a `rho` that isn't on PATH.
         rho = self.home / ".local/bin/rho"

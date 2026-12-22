@@ -9,20 +9,12 @@ use std::{
     path::Path,
 };
 
-use rho_ui_core::fake_daemon::{FakeDaemon, MeshMethods, Script};
+use rho_ui_core::fake_daemon::FakeDaemon;
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
     let folder = std::env::args_os().nth(1).expect("the session's folder");
-    let fake = FakeDaemon::start(Script {
-        // So it has an identity, which a reloaded page knows it again by.
-        mesh: MeshMethods::Served,
-        // "old" is long enough to scroll.
-        replay_turns: 20,
-        ..Script::default()
-    });
-    fake.enable_uploads();
-    fake.save_session("tally", Path::new(&folder), "Count the words");
+    let fake = FakeDaemon::start_with_tally(Path::new(&folder));
     let mut out = io::stdout().lock();
     writeln!(out, "{}", json!(fake.socket()))?;
     for question in io::stdin().lock().lines() {

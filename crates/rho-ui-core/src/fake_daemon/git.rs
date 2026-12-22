@@ -124,7 +124,7 @@ fn folder(asked: &Path, candidates: &[String]) -> GitFolder {
 }
 
 /// What `git` prints for `args` run in `folder`, failing in its words.
-fn git(folder: &Path, args: &[&str], ok: &[i32]) -> Result<Vec<u8>, String> {
+pub(super) fn git(folder: &Path, args: &[&str], ok: &[i32]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(folder)
