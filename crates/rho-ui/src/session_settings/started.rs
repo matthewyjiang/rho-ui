@@ -13,14 +13,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, Anchor, AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     Choices, ModelChoice, ModelRef, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults,
 };
 
+use super::install_notice::InstallRow;
 use super::model_list::{lane, ROW_INSET};
 use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
@@ -46,6 +48,8 @@ pub(super) struct Shown {
     /// Why their runtime can't run on the session's machine, in the
     /// daemon's words: each of them fails to start.
     pub(super) unavailable: Option<SharedString>,
+    /// What makes their runtime run, where the daemon can install it.
+    pub(super) install: Option<InstallRow>,
     /// The levels their model takes, which they can be chosen to reason
     /// at; `None` where no level can be chosen for them.
     pub(super) levels: Option<Vec<ReasoningLevel>>,
@@ -112,6 +116,17 @@ pub(super) fn render_band(
         .when_some(shown.unavailable.clone(), |this, why| {
             this.child(note("config-started-unavailable", why, theme.warning))
         })
+        .children(shown.install.as_ref().map(|row| {
+            let runtime = row.offer.runtime;
+            let settings = settings.clone();
+            let install = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = settings.update(cx, |settings, cx| settings.install(runtime, cx));
+            };
+            div()
+                .px(space::SIBLING)
+                .pb(space::SIBLING)
+                .child(row.render(Vec::new(), install, cx))
+        }))
         .when(applies == Applies::WhenTurnEnds, |this| {
             this.child(note(
                 "config-started-waiting",

@@ -40,7 +40,7 @@ use crate::{
 
 pub(crate) use dialog::{open, tasks};
 use update_rho::Remedy;
-pub(crate) use update_rho::{AppUpdates, UpdateRho};
+pub(crate) use update_rho::{control_name, AppUpdates, UpdateRho};
 
 /// How long rho-ui counts down before it restarts into its own update, so
 /// the restart never comes as a surprise: the length the user chose on the

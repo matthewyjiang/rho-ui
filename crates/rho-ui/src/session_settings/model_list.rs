@@ -1317,10 +1317,7 @@ impl ModelList {
             settings,
             dragged: None,
             providers: Vec::new(),
-            install_focus: InstallFocus {
-                row: cx.focus_handle(),
-                start: cx.focus_handle(),
-            },
+            install_focus: InstallFocus::new(cx),
             install_output: Output::Hidden,
         };
         list.show(window, cx);
@@ -1460,14 +1457,13 @@ impl ModelList {
     }
 
     /// Keeps the keyboard, which was on a button of the row that installs,
-    /// on one the row still has: only a failure shows more than the first.
+    /// on one the row still has.
     pub(super) fn keep_install_focus(&self, window: &mut Window, cx: &mut App) {
-        let failed = self.shown.iter().flatten().any(|row| {
-            matches!(row, Row::Install(offer) if matches!(offer.attempt, Some(Attempt::Failed(_))))
+        let attempt = self.shown.iter().flatten().find_map(|row| match row {
+            Row::Install(offer) => offer.attempt.as_ref(),
+            _ => None,
         });
-        if !failed {
-            self.install_focus.start.focus(window, cx);
-        }
+        self.install_focus.keep(attempt, window, cx);
     }
 
     /// Has the session's daemon install `runtime`'s program.

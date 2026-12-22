@@ -293,6 +293,7 @@ pub(super) fn start_prompt(
     let turn = state.next_turn();
     let holders = state.holders;
     let runtimes = state.runtimes;
+    let claude_lacks = state.claude_lacks();
     let turn_id = turn.id.clone();
     let session = state.session(&params.session)?;
     if session.turn.is_some() {
@@ -314,7 +315,7 @@ pub(super) fn start_prompt(
     if prompt == "agents" {
         return agents_turn(state, params, turn);
     }
-    if let Some(outcome) = runtimes::fails_at_once(&prompt, session.engine()) {
+    if let Some(outcome) = runtimes::fails_at_once(&prompt, session.engine(), claude_lacks) {
         session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse { turn: turn_id });
     }

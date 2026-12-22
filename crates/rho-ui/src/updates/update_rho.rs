@@ -28,7 +28,9 @@ pub(super) enum Remedy {
     Nothing,
 }
 
-fn control_name(action: &str, machine: &MachineId, cx: &App) -> SharedString {
+/// The accessible name of `action`, a control's visible label, on `machine`;
+/// see [`crate::machines::Machines::control_name`].
+pub(crate) fn control_name(action: &str, machine: &MachineId, cx: &App) -> SharedString {
     let updates = cx.global::<AppUpdates>().0.read(cx);
     updates.machines.read(cx).control_name(action, machine)
 }
