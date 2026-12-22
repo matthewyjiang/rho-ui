@@ -322,17 +322,31 @@ pub(crate) fn on_url_click(
     let links = links.clone();
     move |url, event, _, cx| {
         let url = url.to_string();
-        let event = match event {
-            ClickEvent::Mouse(click) if click.up.button == MouseButton::Right => {
-                LinksEvent::UrlMenu {
-                    url,
-                    at: click.up.position,
-                }
-            }
-            event if web_link::opens(event) => LinksEvent::Url(url),
-            _ => return,
+        let event = match Press::of(event) {
+            Some(Press::Open) => LinksEvent::Url(url),
+            Some(Press::Menu(at)) => LinksEvent::UrlMenu { url, at },
+            None => return,
         };
         links.update(cx, |_, cx| cx.emit(event));
+    }
+}
+
+/// What a click on a link asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Press {
+    Open,
+    /// Its menu, at the pointer.
+    Menu(Point<Pixels>),
+}
+
+impl Press {
+    pub(crate) fn of(event: &ClickEvent) -> Option<Self> {
+        match event {
+            ClickEvent::Mouse(click) if click.up.button == MouseButton::Right => {
+                Some(Self::Menu(click.up.position))
+            }
+            event => web_link::opens(event).then_some(Self::Open),
+        }
     }
 }
 

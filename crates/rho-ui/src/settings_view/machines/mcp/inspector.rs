@@ -27,7 +27,12 @@ use super::super::rows::{section, Row};
 use super::super::{list, Inspected, SettingsView, HIDE_ROOM};
 use super::{ago, client_name, client_of, reach, seen, status_dot, tag_line, McpFields};
 use crate::words::listed;
-use crate::{design::space, machines::MachineId, status_mark::StatusMark, time};
+use crate::{
+    design::space,
+    machines::{MachineId, THIS_MACHINE_TAG},
+    status_mark::StatusMark,
+    time,
+};
 
 /// A token's access as a tag: Write stands out, as it drives sessions.
 fn access_tag(access: GrantAccess, cx: &App) -> AnyElement {
@@ -249,7 +254,7 @@ impl SettingsView {
             .collect();
         if !linked.is_empty() {
             let words = format!(
-                "Clients with a token here also reach {} through this machine's links, where the token names them. There, the link's grant applies too.",
+                "Clients with a token here also reach {} through the links here, where the token names them. There, the link's grant applies too.",
                 listed(&linked)
             );
             rows.push(
@@ -730,12 +735,12 @@ fn name_line(label: SharedString, item: &Item, cx: &App) -> AnyElement {
         .gap_2()
         .text_sm()
         .child(div().min_w_0().truncate().child(label))
-        .children(this.then(|| {
+        .children(THIS_MACHINE_TAG.filter(|_| this).map(|tag| {
             div()
                 .flex_shrink_0()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("This machine")
+                .child(tag)
         }))
         .into_any_element()
 }

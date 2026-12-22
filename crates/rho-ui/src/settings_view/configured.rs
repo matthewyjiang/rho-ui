@@ -106,7 +106,7 @@ pub(super) struct Shown<'a> {
 impl Shown<'_> {
     /// The machine, as a sentence names it.
     pub(super) fn place(&self) -> String {
-        if self.machine.is_local() {
+        if crate::workspaces::reads_here(self.machine) {
             "this machine".to_owned()
         } else {
             self.label.to_owned()

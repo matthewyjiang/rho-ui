@@ -393,7 +393,7 @@ impl PullRequestSurface {
                 if on_screen && web_link::opens(event) {
                     web_link::open(url, event, window, cx);
                 } else {
-                    links.open(url, event, window, cx);
+                    links.open_untrusted(url, event, window, cx);
                 }
             },
         )

@@ -665,12 +665,12 @@ impl Auths {
         begin: impl AsyncFnOnce(Daemon) -> Result<Begun, String> + 'static,
     ) {
         let Some(entry) = self.entry_mut(machine) else {
-            let why = "Not connected to this machine.";
+            let why = "Not connected to the machine.";
             emit_ended(machine, of, Err(Ended::Failed(why.into())), cx);
             return;
         };
         if entry.login.is_some() {
-            let why = "Another sign-in is still under way on this machine. Try again once it ends.";
+            let why = "Another sign-in is still under way there. Try again once it ends.";
             emit_ended(machine, of, Err(Ended::Failed(why.into())), cx);
             return;
         }
