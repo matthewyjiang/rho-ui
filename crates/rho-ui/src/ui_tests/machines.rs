@@ -343,6 +343,35 @@ fn each_machines_fields_are_named_after_it() {
     });
 }
 
+/// In a page, the Name field shows what the server's Rho calls it. Typing
+/// over that and back saves no name: the settings are the desktop's too.
+#[test]
+fn a_page_saves_no_name_the_server_gave() {
+    let mut ui = Harness::start("machine-server-name", Script::default());
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, "local");
+    click_label(&mut ui, "Name on local");
+    ui.cx.update(|cx| {
+        let id = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
+        let server = rho_ui_core::DaemonIdentity::new(id, "devbox");
+        crate::machines::ServerName::set(Some(&server), cx);
+    });
+    ui.frame();
+    ui.act(|window, _| {
+        let field = window.find_by_label("Name on devbox");
+        assert_eq!(field.value(), Some("devbox"));
+    });
+    for (typed, saved) in [("studio", "studio"), ("devbox", "local")] {
+        ui.act(|window, cx| {
+            window.press("secondary-a", cx);
+            window.input(typed, cx);
+        });
+        ui.cx
+            .update(|cx| assert_eq!(cx.global::<Settings>().local_label, saved));
+    }
+}
+
 /// Names box as this machine is named, "local": each machine's controls
 /// then add its ID to their names.
 fn share_the_local_label(ui: &mut Harness) {

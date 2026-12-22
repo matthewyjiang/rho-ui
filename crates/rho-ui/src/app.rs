@@ -70,6 +70,8 @@ mod links;
 pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
+#[cfg(any(target_family = "wasm", test))]
+mod reload;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
 mod server_notice;
@@ -92,8 +94,8 @@ use crate::{
     forge::Forges,
     kinetic::Kinetic,
     machines::{
-        DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId, MachineStatus,
-        Machines, Place, Serves, SessionKey, Targets,
+        local_label, DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId,
+        MachineStatus, Machines, Place, ServerName, Serves, SessionKey, Targets,
     },
     motion::{self, Anchor, Pace},
     no_project::Root,
@@ -202,11 +204,12 @@ pub(crate) struct LaunchConfig {
 }
 
 impl LaunchConfig {
-    /// Every machine `settings` asks for, this one first.
-    fn machines(&self, settings: &Settings) -> Vec<Machine> {
+    /// Every machine the settings ask for, this one first.
+    fn machines(&self, cx: &App) -> Vec<Machine> {
+        let settings = cx.global::<Settings>();
         let local = Machine {
             id: MachineId::local(),
-            label: settings.local_label.clone(),
+            label: local_label(cx),
             icon: settings.icon(&MachineId::local()),
             target: self.local.daemon.clone(),
             rho: self.local.rho.clone(),
@@ -801,7 +804,11 @@ impl RhoApp {
     /// to ones whose address changed, and drops the sessions of ones that
     /// are gone.
     fn sync_machines(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let wanted = self.launch.machines(cx.global::<Settings>());
+        let in_page = matches!(self.launch.local.daemon, DaemonTarget::Server(_));
+        if in_page && !cx.has_global::<ServerName>() {
+            ServerName::set(None, cx);
+        }
+        let wanted = self.launch.machines(cx);
         let known = self.machines.read(cx);
         if known.iter().eq(wanted.iter()) {
             return;
@@ -1089,6 +1096,8 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let info = daemon.info();
+        // Before any request opens a session.
+        cx.global::<Settings>().give_hook_trust(machine, daemon);
         // Its open sessions follow first: reattach's tasks are spawned
         // first, and the foreground executor runs them, sending their
         // attaches, before the requests below. Asked after those, an
@@ -1108,6 +1117,10 @@ impl RhoApp {
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));
+        if machine.is_local() && self.machines.read(cx).in_page() {
+            ServerName::set(daemon.info().identity(), cx);
+            self.sync_machines(window, cx);
+        }
         let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
             workspaces.set_host(machine, &label, epoch, daemon, cx);
@@ -1394,10 +1407,7 @@ impl RhoApp {
         if shown {
             self.replace_pane(Pane::Empty, window, cx);
         }
-        #[cfg(not(target_family = "wasm"))]
         let moved = self.move_uploads(machine, window, cx);
-        #[cfg(target_family = "wasm")]
-        let moved: Vec<SessionKey> = Vec::new();
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
         // Once dropped: a save while a session is open keeps its message.
         for id in &moved {
@@ -1416,7 +1426,6 @@ impl RhoApp {
 
     /// Moves each message with files here, unsent in a session on
     /// `machine`, to a draft on this one. Returns the sessions it left.
-    #[cfg(not(target_family = "wasm"))]
     fn move_uploads(
         &mut self,
         machine: &MachineId,
@@ -1638,6 +1647,15 @@ impl RhoApp {
     /// Opens Settings over the window, with rho's own settings on each
     /// machine.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.open_settings_at(settings_view::Start::FirstPage, window, cx);
+    }
+
+    fn open_settings_at(
+        &mut self,
+        start: settings_view::Start,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.close_limits(window, cx);
         self.uncover(window, cx);
         let app = settings_view::AppState {
@@ -1667,7 +1685,7 @@ impl RhoApp {
                 })
             },
         };
-        settings_view::open(app, window, cx);
+        settings_view::open(app, start, window, cx);
     }
 
     /// The machine of the session or draft on screen, which Settings shows
@@ -2418,7 +2436,6 @@ impl RhoApp {
 
     /// A discarded first session or removed machine can't own the message
     /// any more. Don't create another session until the person sends again.
-    #[cfg(not(target_family = "wasm"))]
     fn recover_upload(
         &mut self,
         composer: Entity<ComposerState>,
@@ -2533,7 +2550,6 @@ impl RhoApp {
     ) {
         self.drop_discarded(machine, window, cx);
         let gone = self.drafts_on(machine, cx);
-        #[cfg(not(target_family = "wasm"))]
         for draft in &gone {
             if let Some(prompt) = draft.read(cx).recoverable(cx) {
                 self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
@@ -2747,6 +2763,9 @@ impl RhoApp {
         let opening = self.opening(draft.read(cx), /*first*/ None, cx);
         let restored = draft.read(cx).restored_settings();
         let draft = draft.downgrade();
+        // Read before the request goes: a change on its way reads as
+        // outdated, and the draft opens another.
+        let hook_trust = daemon.hook_trust();
         cx.spawn_in(window, async move |this, cx| {
             let opened = match opening.open(&daemon, &cwd.path).await {
                 Ok((setup, dir)) => {
@@ -2770,7 +2789,8 @@ impl RhoApp {
                         this.opened_in(&opening, &machine, &dir, cx);
                         let id = SessionKey::new(machine.clone(), session.id().clone());
                         let daemon = daemon.clone();
-                        draft.update(cx, |draft, cx| draft.open(daemon, session, dir, window, cx));
+                        let opened = (session, hook_trust);
+                        draft.update(cx, |draft, cx| draft.open(daemon, opened, dir, window, cx));
                         Some(id)
                     }
                     Err(error) => {
@@ -2809,7 +2829,6 @@ impl RhoApp {
         if !self.is_current(&id.machine, epoch) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         let missing = matches!(attached, Err(DaemonError::SessionMissing(_)));
         let followed = attached.is_ok();
         if let Some(draft) = self.draft_with(id, cx) {
@@ -2821,7 +2840,6 @@ impl RhoApp {
             if followed && matches!(&self.pane, Pane::Session(active) if *active == view) {
                 self.remember_session(cx);
             }
-            #[cfg(not(target_family = "wasm"))]
             if let Some(cwd) = view.read(cx).lost_first_session().filter(|_| missing) {
                 if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
                     let shown = matches!(&self.pane,Pane::Session(active) if *active==view);
@@ -3366,6 +3384,30 @@ impl RhoApp {
         cx.notify();
     }
 
+    /// Whether `view` is the session on screen, or a side chat beside it.
+    fn is_on_screen(&self, view: &Entity<SessionView>, cx: &App) -> bool {
+        let Pane::Session(shown) = &self.pane else {
+            return false;
+        };
+        let read = view.read(cx);
+        shown == view || (read.is_side() && read.parent().as_ref() == Some(shown))
+    }
+
+    /// Shows the tab `view` asks for. A file link waits for its machine, so
+    /// another session may be on screen by now, whose panel isn't its own.
+    fn show_panel_from(
+        &mut self,
+        view: &Entity<SessionView>,
+        request: &PanelRequest,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if matches!(request, PanelRequest::File(_)) && !self.is_on_screen(view, cx) {
+            return;
+        }
+        self.show_panel(request, window, cx);
+    }
+
     /// Shows the requested tab of the session on screen, opening it if closed.
     fn show_panel(&self, request: &PanelRequest, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.reveal_panel(window, cx);
@@ -3856,8 +3898,7 @@ impl RhoApp {
                     this.reattach(&id, window, cx);
                 }
                 SessionEvent::OpenAgain => this.open_again(view, window, cx),
-                // And so the panel shows this session's tabs.
-                SessionEvent::Panel(request) => this.show_panel(request, window, cx),
+                SessionEvent::Panel(request) => this.show_panel_from(view, request, window, cx),
                 SessionEvent::SideChat(prompt) => {
                     this.start_side_chat(view, prompt.clone(), window, cx);
                 }
@@ -3971,9 +4012,18 @@ impl RhoApp {
                     settings.apply(cx);
                 }
             }),
-            // Machines added, removed or changed in the settings.
+            // Machines added, removed or changed in the settings, and trust
+            // in projects' hooks, which another app may have changed.
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                // First, as it lets go of the daemon of a machine that moved.
                 this.sync_machines(window, cx);
+                for connection in &this.connections {
+                    if let Some(daemon) = &connection.daemon {
+                        cx.global::<Settings>()
+                            .give_hook_trust(&connection.machine, daemon);
+                    }
+                }
+                this.configured.update(cx, Configured::follow_hook_trust);
                 this.tell_unsaved(window, cx);
             }),
             // The UI scale sets the top row's height, which the traffic
@@ -4309,6 +4359,9 @@ impl RhoApp {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {
+                this.open_settings_at(settings_view::Start::HookTrust, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

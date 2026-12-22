@@ -8,7 +8,13 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, WeakEntity, Window};
 
 use super::RightPanel;
-use crate::{link_menu, machines::SessionKey, session_view::SessionView};
+use crate::{
+    link_menu::{self, Press},
+    machines::SessionKey,
+    path_links::{LinksEvent, PathLinks},
+    session_view::SessionView,
+    web_link,
+};
 
 /// A tab's way to the view of its `session`: opens links and files' menus
 /// as a message there does.
@@ -54,10 +60,61 @@ impl TabLinks {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(view) = self.view(cx) else {
+        if let Some(links) = self.links(cx) {
+            link_menu::on_url_click(&links)(url, event, window, cx);
+        }
+    }
+
+    /// Does so with `url`, a link in a file in `folder`, which relative
+    /// links start from.
+    pub(super) fn open_from(
+        &self,
+        folder: &str,
+        url: &SharedString,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if web_link::web_url(url).is_some() {
+            return self.open(url, event, window, cx);
+        }
+        let at = match Press::of(event) {
+            Some(Press::Open) => None,
+            Some(Press::Menu(at)) => Some(at),
+            None => return,
+        };
+        if let Some(links) = self.links(cx) {
+            links.update(cx, |links, cx| links.follow(Some(folder), url, at, cx));
+        }
+    }
+
+    /// Does so with `url` in text that anyone may have written, which opens
+    /// web pages alone, and no file.
+    pub(super) fn open_untrusted(
+        &self,
+        url: &SharedString,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if web_link::web_url(url).is_some() {
+            return self.open(url, event, window, cx);
+        }
+        let Some(Press::Menu(at)) = Press::of(event) else {
             return;
         };
-        let links = view.read(cx).links().clone();
-        link_menu::on_url_click(&links)(url, event, window, cx);
+        if let Some(links) = self.links(cx) {
+            let menu = LinksEvent::NoFile {
+                url: url.to_string(),
+                at: Some(at),
+                why: None,
+            };
+            links.update(cx, |_, cx| cx.emit(menu));
+        }
+    }
+
+    /// The links of the session's view.
+    fn links(&self, cx: &App) -> Option<Entity<PathLinks>> {
+        Some(self.view(cx)?.read(cx).links().clone())
     }
 }

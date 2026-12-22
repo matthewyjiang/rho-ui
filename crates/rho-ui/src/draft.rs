@@ -75,8 +75,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    Attached, Capability, Checkout, Daemon, DaemonError, Kind, ModelRef, OpenWith, PermissionMode,
-    Prompt, ReasoningLevel, Runtime, Session, SessionOptions, SessionUpdate,
+    Attached, Capability, Checkout, Daemon, DaemonError, HookTrust, Kind, ModelRef, OpenWith,
+    PermissionMode, Prompt, ReasoningLevel, Runtime, Session, SessionOptions, SessionUpdate,
     StartedSessionDefaults,
 };
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ use crate::{
     sign_in::SignInSlot,
     title_bar::TitleBar,
     unsent::Message,
-    workspaces::{WorkspaceRef, Workspaces},
+    workspaces::{reads_here, WorkspaceRef, Workspaces},
 };
 
 /// The question over a session's draft's composer, in rems: 26 px at a
@@ -160,6 +160,9 @@ enum SessionState {
     Open {
         daemon: Box<Daemon>,
         session: Box<Session>,
+        /// Whether the session trusts its project's hooks, fixed as it
+        /// opened.
+        hook_trust: HookTrust,
         settings: Entity<SessionSettings>,
         /// The sign-in its model's auth profile needs, while it is signed
         /// out.
@@ -231,8 +234,9 @@ pub(crate) struct DraftView {
     /// What the session the draft let go for a move was set to, for the
     /// one opened in its place ([`Self::open_with`]).
     kept: Kept,
-    /// The settings an earlier run left, for the draft's first session in
-    /// this one to take whole.
+    /// The settings an earlier run left, or a session whose trust in its
+    /// project's hooks was out of date ([`Self::send`]), for the draft's
+    /// next session to take whole.
     restored: Option<Kept>,
     /// The mode the machine's rho opens a session in when none is asked
     /// for, as the last session the draft opened so said; `None` until one
@@ -314,7 +318,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let kind = picker.read(cx).kind(cx);
-        let remote = machines.read(cx).remote_label(&cwd.machine);
+        let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = if let Some(composer) = recovered {
             composer.update(cx, |composer, cx| composer.restart(remote, cx));
             composer
@@ -335,7 +339,7 @@ impl DraftView {
             // Attachments added or removed.
             cx.observe(&composer, |_, _, cx| cx.notify()),
             cx.observe(machines, |this, machines, cx| {
-                let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                let remote = machines.read(cx).upload_label(&this.cwd.machine);
                 this.composer
                     .update(cx, |composer, cx| composer.set_remote(remote, cx));
                 cx.notify();
@@ -648,7 +652,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let remote = self.machines.read(cx).remote_label(&cwd.machine);
+        let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         if cwd.machine != self.cwd.machine {
@@ -763,7 +767,7 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
-        if !self.cwd.machine.is_local()
+        if !reads_here(&self.cwd.machine)
             && self
                 .queued
                 .as_ref()
@@ -863,9 +867,11 @@ impl DraftView {
 
     /// Has a draft no runtime was picked for open on what its machine
     /// starts sessions on now ([`onboarding::starts_on`]), as the app opens
-    /// its session.
+    /// its session. A message that waits with its session's settings goes to
+    /// the runtime they are for.
     pub(crate) fn settle_runtime(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.runtime_picked || self.needs_rho() {
+        let waits = self.restored.is_some() && self.queued.is_some();
+        if self.runtime_picked || self.needs_rho() || waits {
             return;
         }
         let runtime = self.starts_on(cx);
@@ -893,12 +899,12 @@ impl DraftView {
         cx.emit(DraftEvent::OpenSession);
     }
 
-    /// Takes the session the app opened in `dir`. A draft in no project
-    /// works in `dir`, its root, from then on.
+    /// Takes the session the app opened in `dir` with `hook_trust`. A draft
+    /// in no project works in `dir`, its root, from then on.
     pub(crate) fn open(
         &mut self,
         daemon: Daemon,
-        session: Session,
+        (session, hook_trust): (Session, HookTrust),
         dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -918,6 +924,9 @@ impl DraftView {
                 self.default_mode = Some(mode.current());
             }
         }
+        // The daemon may refuse a setting the message was to run with.
+        let differs = self.queued.is_some()
+            && (self.restored_settings()).is_some_and(|kept| !kept.fits(session.options()));
         // A lead runs as rho's lead agent, on rho's own loop.
         let scope = match self.kind {
             Kind::Session => Scope::Draft,
@@ -960,6 +969,7 @@ impl DraftView {
         self.state = SessionState::Open {
             daemon: Box::new(daemon),
             session: Box::new(session),
+            hook_trust,
             settings,
             sign_in,
             _subscription: subscription,
@@ -967,6 +977,12 @@ impl DraftView {
         self.fallback = None;
         self.restored = None;
         self.error = self.refused.take();
+        if differs {
+            self.queued = None;
+            self.in_checkout = false;
+            let why = "The new session opened with other settings. Check them, then send again.";
+            self.error = Some(why.to_owned().into());
+        }
         self.resume_send(cx);
         cx.notify();
     }
@@ -1206,7 +1222,6 @@ impl DraftView {
         self.move_to_runtime(needs.runtime(), model, bypass, window, cx);
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn recoverable(&self, cx: &App) -> Option<Entity<ComposerState>> {
         self.composer
             .read(cx)
@@ -1248,7 +1263,6 @@ impl DraftView {
         if !self.composer.read(cx).can_send(cx) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         if let SessionState::Open { daemon, .. } = &self.state {
             if !self
                 .composer
@@ -1262,6 +1276,12 @@ impl DraftView {
         let destination = self.destination(cx);
         let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
+        // The user changed the trust in projects' hooks since the draft's
+        // session opened.
+        let outdated = matches!(
+            &self.state,
+            SessionState::Open { daemon, hook_trust, .. } if daemon.hook_trust() != *hook_trust
+        );
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including
         // defaults for sessions it starts that arrive in the replay.
@@ -1269,7 +1289,7 @@ impl DraftView {
             SessionState::Open {
                 session, settings, ..
             } => {
-                let pending = if own {
+                let pending = if own && !outdated {
                     session.is_attaching()
                 } else {
                     session.is_replaying()
@@ -1287,6 +1307,14 @@ impl DraftView {
         ) {
             (state @ SessionState::Open { .. }, _) if waits => {
                 self.state = state;
+                self.queued = Some((prompt, destination));
+            }
+            // The message goes to a session with the trust chosen now, set as
+            // this one is.
+            (state @ SessionState::Open { .. }, true) if outdated => {
+                self.state = state;
+                self.replace_session(cx);
+                self.restored = Some(self.kept.clone());
                 self.queued = Some((prompt, destination));
             }
             (

@@ -16,7 +16,7 @@ use super::{Daemon, DaemonError, DaemonInfo};
 pub enum DeviceError {
     /// The daemon is from before paired devices (`MethodNotFound`): it
     /// serves none until its rho is updated.
-    #[error("this machine's rho is too old to manage paired devices")]
+    #[error("its rho is too old to manage paired devices")]
     Unserved,
     /// The daemon can't tell where a new device would reach its bridge, or
     /// which credential store the bridge reads its tokens from

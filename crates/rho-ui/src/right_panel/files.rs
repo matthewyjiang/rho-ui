@@ -384,8 +384,9 @@ impl FilesSurface {
                 Some(preview)
             }
             (Ok(Read::Markdown(text)), None) => {
-                let links = self.links.clone();
-                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), links, cx)))
+                let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+                let (folder, links) = (folder.to_owned(), self.links.clone());
+                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), folder, links, cx)))
             }
             _ => None,
         };
@@ -1044,7 +1045,8 @@ impl Read {
                 let (width, height) = preview.pixels();
                 let frame = u64::from(width) * u64::from(height) * 4;
                 let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
+                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1)
+                    .ok_or("Part of this image can’t be decoded.")?;
                 if frame * frames > budget {
                     return Err(format!(
                         "Image preview needs at least {} bytes decoded. The limit is {} MiB.",

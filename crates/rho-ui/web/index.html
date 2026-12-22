@@ -38,6 +38,14 @@
       <p id="stopped-why">Rho UI stopped working. <span>Reloading loses text you haven't sent.</span></p>
       <button onclick="location.reload()">Reload</button>
     </dialog>
+    <script>
+      // A file dropped anywhere, on a guest's page too, must not open in
+      // place of the page. The app takes those it has a use for (`src/web/files.rs`).
+      for (const type of ["dragover", "drop"]) addEventListener(type, (event) => {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+      }, true);
+    </script>
     <script type="module">
       // GPUI opens every link through here. `noopener` gives the page it
       // opens no hold on this one.

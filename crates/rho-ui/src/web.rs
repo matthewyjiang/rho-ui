@@ -11,6 +11,7 @@
 //! its changes back.
 
 mod copy;
+pub(crate) mod files;
 mod notifications;
 mod paste;
 mod reduce_motion;
@@ -136,6 +137,7 @@ pub(crate) fn main() {
         cx.update(|cx| {
             notifications::init(cx);
             open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            files::listen(cx);
             paste::listen(cx);
         });
         follow_settings(news, cx).await;
@@ -167,7 +169,7 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
 /// The desktop app's state database, settings and custom themes on the
 /// server's machine; the page writes the first two back, and hears of the
 /// settings from then on. If they can't be had, ones in memory, which the
-/// page forgets, and the console says why.
+/// page forgets, and it says why.
 async fn shared_state(
     server: &ServerTarget,
 ) -> (
@@ -183,7 +185,7 @@ async fn shared_state(
             let (_, no_news) = mpsc::unbounded();
             return (
                 StateDb::in_memory(),
-                Settings::default(),
+                Settings::unreadable(error.to_string()),
                 Vec::new(),
                 no_news,
             );
@@ -237,6 +239,7 @@ async fn follow_settings(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut
                 settings.unsaved = why.map(Into::into);
                 cx.set_global(settings);
             }),
+            Some(Some(SharedNews::HookTrust)) => cx.update(Settings::show_hook_trust),
             None => {}
         }
         cx.update(|cx| {

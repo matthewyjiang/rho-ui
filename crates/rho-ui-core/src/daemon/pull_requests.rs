@@ -30,7 +30,7 @@ const LISTED_PER_REQUEST: usize = 1_000;
 pub enum PullRequestError {
     /// The daemon is from before pull requests (`MethodNotFound`): it serves
     /// none until its rho is updated. Ask again only on the next connection.
-    #[error("this machine's rho is from before pull requests")]
+    #[error("its machine's rho is from before pull requests")]
     Unserved,
     /// The daemon refused what was asked (`InvalidParams`): text that names
     /// no pull request, a host it does not read, or a link the session lacks.

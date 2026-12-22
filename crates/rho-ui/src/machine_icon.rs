@@ -84,9 +84,9 @@ pub(crate) const GROUPS: [(&str, [MachineIcon; 8]); 4] = {
 
 impl MachineIcon {
     /// What a machine shows until one is chosen: this machine a laptop,
-    /// any other a server.
+    /// any other a server, as is the one a page's server runs on.
     pub(crate) fn default_for(machine: &MachineId) -> Self {
-        if machine.is_local() {
+        if crate::workspaces::reads_here(machine) {
             Self::Laptop
         } else {
             Self::Server

@@ -337,7 +337,7 @@ fn leading(icon: impl Into<Icon>, cx: &App) -> Div {
 }
 
 fn machine_icon(machine: &super::MachineId, cx: &App) -> Div {
-    let icon = if machine.is_local() {
+    let icon = if crate::workspaces::reads_here(machine) {
         Lucide::Laptop
     } else {
         Lucide::Server

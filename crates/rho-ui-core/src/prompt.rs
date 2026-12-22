@@ -30,6 +30,20 @@ pub const MAX_PROMPT_ATTACHMENT_BYTES: usize = rho_protocol::MAX_LINE_BYTES;
 /// A longer one goes as a link, which the agent reads a window at a time.
 pub const MAX_ATTACHED_TEXT_CHARS: usize = 200_000;
 
+/// Starts the URI of a file given to a page in a browser, which has only a
+/// name: not `file://`, as no machine has it there.
+pub(crate) const GIVEN_TO_PAGE: &str = "attachment:///";
+
+/// `name`, as a browser gives a file's, as the last part of a URI that a
+/// message holds on one line: without any path before it, and with `_` for
+/// each control character.
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) fn plain_name(name: &str) -> String {
+    let last = name.rsplit('/').find(|part| !part.is_empty());
+    let last = last.unwrap_or("file");
+    last.replace(char::is_control, "_")
+}
+
 /// Attachments that together pass [`MAX_PROMPT_ATTACHMENT_BYTES`], so no
 /// one prompt can carry them. Holds their encoded total, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -59,7 +73,9 @@ pub fn check_attachment_total<'a>(
 /// `bytes` in MiB, to one decimal place, such as `12.0 MiB`: how limits
 /// on what a message carries are worded.
 #[must_use]
-pub fn mebibytes(bytes: usize) -> String {
+pub fn mebibytes(bytes: impl TryInto<u64>) -> String {
+    // Not in `usize`, whose 32 bits in a browser end at 409.5 MiB of tenths.
+    let bytes: u64 = bytes.try_into().unwrap_or(u64::MAX);
     let tenths = bytes.saturating_mul(10) / (1024 * 1024);
     format!("{}.{} MiB", tenths / 10, tenths % 10)
 }
@@ -163,7 +179,8 @@ impl Image {
 /// or is too long to send, only where it is. Cheap to clone.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AttachedFile {
-    /// `file://` and the path, for a file on this machine.
+    /// `file://` and the path, for a file on this machine, or
+    /// [`GIVEN_TO_PAGE`] and the name.
     uri: String,
     body: FileBody,
 }
@@ -175,7 +192,6 @@ enum FileBody {
     /// Where the daemon's machine has it, as the daemon echoes a file sent
     /// before, in that OS's spelling.
     Remote(Arc<str>),
-    #[cfg(not(target_family = "wasm"))]
     Selected(Arc<crate::selection::Source>),
 }
 
@@ -188,7 +204,6 @@ impl std::fmt::Debug for AttachedFile {
 }
 
 impl AttachedFile {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn uploaded(file: rho_protocol::methods::UploadedAttachment) -> Self {
         Self {
             uri: file.uri,
@@ -196,15 +211,13 @@ impl AttachedFile {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn selected(source: Arc<crate::selection::Source>) -> Self {
         Self {
-            uri: platform::file_uri(&source.path),
+            uri: source.uri(),
             body: FileBody::Selected(source),
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn upload(&self) -> Option<crate::selection::Upload> {
         match &self.body {
             FileBody::Selected(source) => Some(crate::selection::Upload(Arc::clone(source))),
@@ -269,6 +282,18 @@ impl AttachedFile {
         }
     }
 
+    /// Where it is, for a person to read: its path, else its URI, else the
+    /// name of a file given to a page, all a browser says of it.
+    pub fn place(&self) -> String {
+        self.path().map_or_else(
+            || {
+                let uri = self.uri();
+                uri.strip_prefix(GIVEN_TO_PAGE).unwrap_or(uri).to_owned()
+            },
+            |path| path.display().to_string(),
+        )
+    }
+
     /// Its name: the last part of its path.
     pub fn name(&self) -> &str {
         self.uri
@@ -278,10 +303,15 @@ impl AttachedFile {
             .unwrap_or(&self.uri)
     }
 
-    /// Whether a daemon on another machine needs its bytes uploaded: it goes
-    /// as a link, and that machine doesn't have it from a send before.
+    /// Whether a daemon that can't read this path needs its bytes uploaded: it goes
+    /// as a link, and its machine doesn't have it from a send before.
     pub fn needs_upload(&self) -> bool {
-        self.text().is_none() && !matches!(self.body, FileBody::Remote(_))
+        match self.body {
+            FileBody::Selected(_) => true,
+            // A page links no file of its own: this one is the daemon's.
+            FileBody::Link => cfg!(not(target_family = "wasm")),
+            FileBody::Inline(_) | FileBody::Remote(_) => false,
+        }
     }
 
     /// Its text when it goes whole; `None` when it goes as a link.
@@ -630,6 +660,28 @@ mod tests {
             assert!(
                 matches!(&prompt.to_wire()[0], ContentBlock::ResourceLink { description: Some(body), .. } if body == &note)
             );
+        }
+    }
+
+    /// A browser names a file as it likes, and the name can end neither the
+    /// line nor the fence the daemon puts the text in.
+    #[test]
+    fn a_file_given_to_a_page_reads_back_under_its_plain_name() {
+        for (given, name) in [
+            ("notes.md", "notes.md"),
+            ("../../etc/passwd", "passwd"),
+            ("a\nb\r\u{85}```.txt", "a_b__```.txt"),
+            ("folder/", "folder"),
+            ("", "file"),
+        ] {
+            let uri = format!("{GIVEN_TO_PAGE}{}", plain_name(given));
+            let prompt = Prompt::from_wire(&[fenced(&uri, "text")]);
+            let [Attachment::File(file)] = prompt.attachments() else {
+                panic!("{given:?} is a file: {prompt:?}")
+            };
+            assert_eq!(file.name(), name);
+            assert_eq!(file.place(), name);
+            assert_eq!(file.text(), Some("text"));
         }
     }
 
