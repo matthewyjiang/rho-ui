@@ -854,7 +854,6 @@ impl SidebarView {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn watch_completion(&mut self, id: SessionKey) {
         self.replay = Some(Replay {
             id,

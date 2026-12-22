@@ -1,6 +1,6 @@
 //! Keeping what the user typed and hasn't sent across runs
 //! ([`crate::unsent`]): written [`SAVE_AFTER`] a change and as rho-ui
-//! quits, and put back as its draft or session opens again.
+//! quits, or as its page is hidden or goes, and put back as its draft or session opens again.
 
 use std::time::Duration;
 
@@ -41,7 +41,7 @@ impl RhoApp {
     /// Something that may hold an unsent message changed: writes what did,
     /// soon.
     pub(super) fn note_unsent(&mut self, cx: &mut Context<'_, Self>) {
-        if self.unsent.timer.is_some() || !self.unsent.kept.keeps() {
+        if self.unsent.timer.is_some() {
             return;
         }
         self.unsent.timer = Some(cx.spawn(async move |this, cx| {
@@ -114,11 +114,7 @@ impl RhoApp {
     /// written as rho-ui quits, before its window closes or as that ends
     /// it, and its update wait for what the restart would cut short.
     pub(super) fn keep_unsent(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        let db = Some(self.db.clone());
-        #[cfg(target_family = "wasm")]
-        let db = None;
-        self.unsent.kept = Unsent::load(db);
+        self.unsent.kept = Unsent::load(self.own.clone());
         self.restore_drafts(window, cx);
         let app = cx.weak_entity();
         self.updates.update(cx, |updates, _| {
@@ -130,6 +126,14 @@ impl RhoApp {
         })
         .detach();
         cx.on_release(|this, cx| this.save_unsent(cx)).detach();
+    }
+
+    /// Writes what changed last to a page's own database, and gives that,
+    /// for the tab to keep.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn saved_tab(&mut self, cx: &App) -> crate::store::StateDb {
+        self.save_unsent(cx);
+        self.own.clone()
     }
 
     /// Lists the drafts earlier runs left, each asleep until it is shown.

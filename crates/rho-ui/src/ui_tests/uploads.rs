@@ -62,8 +62,8 @@ fn attach(ui: &mut Harness, files: &[PathBuf]) {
 }
 
 /// Whether a page closed now would ask first, as its files would be lost.
-fn reload_loses_files(ui: &mut Harness) -> bool {
-    ui.cx.update(|cx| ui.app.read(cx).reload_loses_files(cx))
+fn closing_loses_files(ui: &mut Harness) -> bool {
+    ui.cx.update(|cx| ui.app.read(cx).closing_loses_files(cx))
 }
 
 fn returned(ui: &mut Harness, count: usize) -> Prompt {
@@ -110,10 +110,10 @@ fn remote_files_survive_selection_and_machine_changes() {
         if switch {
             shots(&mut ui, "ready");
         }
-        assert!(reload_loses_files(&mut ui), "attached to a draft");
+        assert!(closing_loses_files(&mut ui), "attached to a draft");
         ui.act(|w, cx| w.press("enter", cx));
         ui.wait_until("sent", |w, _, _| is_visible(w, "approval-allow-once"));
-        assert!(!reload_loses_files(&mut ui), "the session has them");
+        assert!(!closing_loses_files(&mut ui), "the session has them");
         let session = ui.session();
         let Entry::User(sent) = &session.entries()[0] else {
             panic!()
@@ -170,7 +170,7 @@ fn cancelling_and_losing_a_first_upload_keep_the_whole_message() {
         remote.waiting(Answers::Uploads) == 1 && is_visible(w, "take-back-waiting")
     });
     shots(&mut ui, "uploading");
-    assert!(reload_loses_files(&mut ui), "still uploading");
+    assert!(closing_loses_files(&mut ui), "still uploading");
     let id = ui.session().id().clone();
     ui.act(|w, cx| {
         w.input("More", cx);

@@ -9,8 +9,8 @@
 //! file's text. A file that goes by its path is kept as that path and read
 //! again when its message comes back, so one that is gone says so there.
 //!
-//! A browser keeps none of it: its copy of the database is shared with the
-//! desktop app's, which may be open on the same drafts.
+//! In a browser each tab keeps its own, in a database apart from the one it
+//! shares with the desktop app, which may be open on the same drafts.
 
 use std::{
     collections::HashMap,
@@ -99,6 +99,10 @@ impl DraftId {
             .unwrap_or_default();
         Self(format!("{:x}-{made}", now.as_nanos()))
     }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Whose message it is.
@@ -170,7 +174,7 @@ pub(crate) struct KeptDraft {
 /// The messages kept in the state database.
 #[derive(Default)]
 pub(crate) struct Unsent {
-    /// `None` in a browser, which keeps none.
+    /// `None` until [`Self::load`].
     db: Option<StateDb>,
     /// Every row this run read or wrote, to write only what changed.
     rows: HashMap<Owner, Row>,
@@ -179,39 +183,29 @@ pub(crate) struct Unsent {
 impl Unsent {
     /// Reads whose messages `db` holds; [`Self::drafts`] and
     /// [`Self::session`] read the messages.
-    pub(crate) fn load(db: Option<StateDb>) -> Self {
-        let mut rows = HashMap::new();
-        if let Some(db) = &db {
-            let sessions = db.query(
-                "SELECT machine, session, daemon FROM unsent WHERE session IS NOT NULL",
-                [],
-                |row| {
-                    let machine = MachineId::from(row.get::<_, String>(0)?.as_str());
-                    let session = row.get::<_, String>(1)?.as_str().into();
-                    let daemon = row.get::<_, Option<String>>(2)?.map(DaemonId::new);
-                    Ok((SessionKey::new(machine, session), daemon))
-                },
-            );
-            rows.extend(sessions.into_iter().map(|(key, daemon)| {
-                let owner = Owner::Session(key.clone());
-                let daemon = daemon.and_then(Result::ok);
-                let whose = Whose::Session { key, daemon };
-                (
-                    owner,
-                    Row {
-                        whose,
-                        message: None,
-                        asked: false,
-                    },
-                )
-            }));
-        }
-        Self { db, rows }
-    }
-
-    /// Whether anything is kept: not in a browser.
-    pub(crate) fn keeps(&self) -> bool {
-        self.db.is_some()
+    pub(crate) fn load(db: StateDb) -> Self {
+        let sessions = db.query(
+            "SELECT machine, session, daemon FROM unsent WHERE session IS NOT NULL",
+            [],
+            |row| {
+                let machine = MachineId::from(row.get::<_, String>(0)?.as_str());
+                let session = row.get::<_, String>(1)?.as_str().into();
+                let daemon = row.get::<_, Option<String>>(2)?.map(DaemonId::new);
+                Ok((SessionKey::new(machine, session), daemon))
+            },
+        );
+        let rows = sessions.into_iter().map(|(key, daemon)| {
+            let owner = Owner::Session(key.clone());
+            let daemon = daemon.and_then(Result::ok);
+            let row = Row {
+                whose: Whose::Session { key, daemon },
+                message: None,
+                asked: false,
+            };
+            (owner, row)
+        });
+        let rows = rows.collect();
+        Self { db: Some(db), rows }
     }
 
     /// The drafts earlier runs left on the machines `known` says are
@@ -527,7 +521,7 @@ mod tests {
             maybe_sent: true,
         };
         let keys = ["local", "box"].map(|machine| SessionKey::new(machine.into(), "s1".into()));
-        let mut unsent = Unsent::load(Some(db.clone()));
+        let mut unsent = Unsent::load(db.clone());
         for key in &keys {
             let whose = Whose::Session {
                 key: key.clone(),
@@ -536,10 +530,10 @@ mod tests {
             unsent.put(whose, message.clone());
         }
 
-        let mut unsent = Unsent::load(Some(db.clone()));
+        let mut unsent = Unsent::load(db.clone());
         assert_eq!(unsent.session(&keys[0]), Some(message.clone()));
         unsent.forget_machine(&keys[1].machine);
-        let mut unsent = Unsent::load(Some(db.clone()));
+        let mut unsent = Unsent::load(db.clone());
         let left = keys.each_ref().map(|key| unsent.session(key));
         assert_eq!(left, [Some(message), None]);
         let owners = db.query("SELECT DISTINCT owner FROM unsent_attachments", [], |row| {

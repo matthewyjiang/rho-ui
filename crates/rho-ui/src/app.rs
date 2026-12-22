@@ -74,7 +74,6 @@ mod over;
 mod relist;
 #[cfg(any(target_family = "wasm", test))]
 mod reload;
-#[cfg(not(target_family = "wasm"))]
 mod restore;
 mod server_notice;
 mod side_chat;
@@ -196,8 +195,10 @@ pub(crate) enum LaunchDir {
 /// What the command line asked for.
 pub(crate) struct LaunchConfig {
     /// No arguments, not even an explicit `--rho`.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) plain: bool,
+    /// A page's own state database, which the user finds again as it
+    /// reloads; `None` on the desktop. See [`RhoApp::own`].
+    pub(crate) tab: Option<crate::store::StateDb>,
     pub(crate) dir: LaunchDir,
     /// How to reach this machine's daemon and rho.
     pub(crate) local: Targets,
@@ -530,8 +531,10 @@ enum Standing {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
-    Explicit,
-    Restore,
+    /// Takes part in it, which loads it in the daemon.
+    Join,
+    /// Shows its history, and starts nothing.
+    Replay,
 }
 
 /// A session the user opened in this run, with the subscription that keeps
@@ -576,9 +579,10 @@ impl OpenSession {
 
 pub(crate) struct RhoApp {
     launch: LaunchConfig,
-    #[cfg(not(target_family = "wasm"))]
-    db: crate::store::StateDb,
-    #[cfg(not(target_family = "wasm"))]
+    /// What only this rho-ui takes up again: the messages not sent, and
+    /// what was on screen. The desktop's state database, or a page's own,
+    /// as the one it shares is the desktop's and other tabs' too.
+    own: crate::store::StateDb,
     restore: Option<restore::Pending>,
     /// The machines the settings ask for, shared with the views that label
     /// things with them.
@@ -692,7 +696,7 @@ impl RhoApp {
         launch: LaunchConfig,
         sidebar: SidebarState,
         projects: Projects,
-        #[cfg(not(target_family = "wasm"))] db: crate::store::StateDb,
+        db: crate::store::StateDb,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -742,11 +746,10 @@ impl RhoApp {
         let notifier = launch.notifier.clone();
         let panel =
             cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
+        let own = launch.tab.clone().unwrap_or(db);
         let mut app = Self {
             launch,
-            #[cfg(not(target_family = "wasm"))]
-            db,
-            #[cfg(not(target_family = "wasm"))]
+            own,
             restore: None,
             machines,
             connections: Vec::new(),
@@ -802,8 +805,7 @@ impl RhoApp {
     /// session last on screen.
     fn resume(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.keep_unsent(window, cx);
-        #[cfg(not(target_family = "wasm"))]
-        {
+        if !self.reopen_draft(window, cx) {
             self.restore = restore::Pending::load(self, window, cx);
         }
     }
@@ -1428,7 +1430,6 @@ impl RhoApp {
     ) {
         self.save_unsent(cx);
         let untaken = self.untaken_on(machine, cx);
-        #[cfg(not(target_family = "wasm"))]
         self.retire_restored(machine, None, window, cx);
         let shown = match &self.pane {
             Pane::Session(view) => view.read(cx).key().machine == *machine,
@@ -1940,7 +1941,6 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
         if let Some(daemon) = self.daemon(machine).cloned() {
             self.retire_restored(machine, Some(&daemon), window, cx);
         }
@@ -2160,7 +2160,6 @@ impl RhoApp {
                 result = daemon.list_sessions().await;
             }
             let took = cx.background_executor().now() - began;
-            #[cfg(not(target_family = "wasm"))]
             let pending = this.update(cx, |this, _| {
                 this.listed_for_restore(&id, result.as_ref().ok())
             });
@@ -2179,7 +2178,6 @@ impl RhoApp {
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
                 Some((read, relist_after(sessions, took)))
             });
-            #[cfg(not(target_family = "wasm"))]
             if let Ok(Some(pending)) = pending {
                 let _ = pending.window.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.reopen(pending, window, cx));
@@ -2988,7 +2986,6 @@ impl RhoApp {
         } else if let Some(open) = self.opened(id) {
             let view = open.view.clone();
             view.update(cx, |view, cx| view.attached(attached, window, cx));
-            #[cfg(not(target_family = "wasm"))]
             if followed && matches!(&self.pane, Pane::Session(active) if *active == view) {
                 self.remember_session(cx);
             }
@@ -3517,10 +3514,7 @@ impl RhoApp {
     /// shows its session in the right panel, leaving the keyboard where it
     /// is. A draft it replaces is left; see [`Self::leave_draft`].
     fn set_pane(&mut self, pane: Pane, cx: &mut Context<'_, Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.restore = None;
-        }
+        self.restore = None;
         let session = match &pane {
             Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
@@ -3534,8 +3528,8 @@ impl RhoApp {
             self.leave_session(cx);
         }
         let left = std::mem::replace(&mut self.pane, pane);
-        #[cfg(not(target_family = "wasm"))]
         self.remember_session(cx);
+        self.remember_draft();
         if let Pane::Draft(left) = left {
             if !matches!(&self.pane, Pane::Draft(view) if *view == left) {
                 self.leave_draft(&left, cx);
@@ -3718,7 +3712,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.select_saved(id, cwd, (title, kind), Selection::Explicit, window, cx);
+        self.select_saved(id, cwd, (title, kind), Selection::Join, window, cx);
     }
 
     /// Opens the saved session `view` shows again, after it failed to open.
@@ -3804,8 +3798,8 @@ impl RhoApp {
                 workspace,
                 &machines,
                 match selection {
-                    Selection::Explicit => Initial::Attach,
-                    Selection::Restore => Initial::Replay,
+                    Selection::Join => Initial::Attach,
+                    Selection::Replay => Initial::Replay,
                 },
                 window,
                 cx,
@@ -3817,7 +3811,7 @@ impl RhoApp {
             .with_session_list(sidebar, cx)
         });
         let fresh = carried.is_none();
-        let origin = if selection == Selection::Restore {
+        let origin = if selection == Selection::Replay {
             daemon.info().identity().map(|identity| identity.id.clone())
         } else {
             if let Some(typed) = carried {
@@ -3839,8 +3833,8 @@ impl RhoApp {
 
         cx.spawn_in(window, async move |this, cx| {
             let attached = match selection {
-                Selection::Explicit => daemon.attach(&id.id, None).await,
-                Selection::Restore => daemon.observe(&id.id, None).await,
+                Selection::Join => daemon.attach(&id.id, None).await,
+                Selection::Replay => daemon.observe(&id.id, None).await,
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.finish_follow(&attempt, &daemon, attached, window, cx);
@@ -4024,7 +4018,6 @@ impl RhoApp {
                 }
                 // A side chat's isn't listed.
                 SessionEvent::Saved => {
-                    #[cfg(not(target_family = "wasm"))]
                     if matches!(&this.pane, Pane::Session(active) if active == view) {
                         this.remember_session(cx);
                     }
@@ -4618,7 +4611,6 @@ impl Render for RhoApp {
             // First, so it sees scroll events before any scroll area.
             .child(Kinetic::hook(&self.kinetic));
 
-        #[cfg(not(target_family = "wasm"))]
         let root = self.cancel_restore_on_input(root, cx);
 
         if let Some(onboarding) = self.render_window_onboarding(window, cx) {

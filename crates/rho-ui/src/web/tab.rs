@@ -1,0 +1,157 @@
+//! What this tab takes up again when it reloads: the messages not sent and
+//! what was on screen, in a state database of its own, kept in the tab's
+//! `sessionStorage`. Other tabs and the desktop app have theirs.
+
+use std::{cell::Cell, time::Duration};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use gpui_kit::App;
+use web_sys::{Event, Storage, VisibilityState};
+
+use super::files::{document, listen_to, page_app};
+use crate::store::{Key, StateDb, WITHOUT_ATTACHMENTS};
+
+/// The key the tab keeps the database under, as base64.
+const KEY: &str = "rho-ui-tab";
+
+/// The key that is there from when the app opens until it has [`SETTLED`].
+const STARTING: &str = "rho-ui-tab-starting";
+
+/// After this the page works with what it opened again: well over the second
+/// or so that takes.
+const SETTLED: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// A write is about to be kept, with every other of the same change.
+    static WAITS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// This tab's own database, as it was when the page last went, or empty.
+/// Nothing opens by itself again if the last page stopped while it did, or
+/// if the address is a link, which may be to another server; the text is
+/// still in the sidebar.
+///
+/// Each write to it is kept: while the page shows, but for what is attached,
+/// so that typing stays smooth, and in a hidden page all of it.
+pub(super) fn open(window: &web_sys::Window) -> StateDb {
+    let storage = storage();
+    let kept = storage
+        .as_ref()
+        .and_then(|storage| storage.get_item(KEY).ok().flatten());
+    let db = kept.and_then(|kept| {
+        let image = STANDARD.decode(kept).ok()?;
+        StateDb::from_image(&image)
+            .inspect_err(|error| log::error!("rho-ui: what the tab kept didn't load: {error}"))
+            .ok()
+    });
+    let db = db.unwrap_or_else(StateDb::in_memory);
+    if let Some(storage) = &storage {
+        let stopped = storage.get_item(STARTING).ok().flatten().is_some();
+        if stopped || super::token_in_address(window).is_some() {
+            db.remove(Key::LastSession);
+            db.remove(Key::LastDraft);
+            // Also for a page that reloads before its window opens.
+            keep(&db);
+        }
+    }
+    let own = db.clone();
+    db.forwarding(move |_| {
+        if WAITS.replace(true) {
+            return;
+        }
+        let own = own.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            // Unless all of it was kept meanwhile.
+            if !WAITS.take() {
+                return;
+            }
+            if is_hidden() {
+                keep(&own);
+            } else {
+                put(&own, WITHOUT_ATTACHMENTS);
+            }
+        });
+    })
+}
+
+/// Marks that the app opens now, and has the tab keep all of its database as
+/// the page is hidden, or goes as it reloads, for as long as it is open. A phone may drop a hidden page
+/// without another word.
+pub(super) fn listen(cx: &App) {
+    let Some((window, document)) = web_sys::window().zip(document()) else {
+        return;
+    };
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(STARTING, "");
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(SETTLED).await;
+        cx.update(|_| settled());
+    })
+    .detach();
+    let app = cx.to_async();
+    listen_to(&window, "pagehide", {
+        let app = app.clone();
+        move |_: Event| {
+            app.update(keep_all);
+        }
+    });
+    listen_to(&document, "visibilitychange", move |_: Event| {
+        if is_hidden() {
+            app.update(keep_all);
+        }
+    });
+}
+
+/// Has the tab keep all of its database, with what changed last.
+fn keep_all(cx: &mut App) {
+    let own = page_app(cx).map(|app| app.update(cx, |app, cx| app.saved_tab(cx)));
+    WAITS.set(false);
+    settled();
+    if let Some(own) = own {
+        keep(&own);
+    }
+}
+
+/// Keeps all of `own`, or what isn't attached where that takes too much
+/// room.
+fn keep(own: &StateDb) {
+    if !put(own, "") {
+        put(own, WITHOUT_ATTACHMENTS);
+    }
+}
+
+/// Puts `own` in the tab's storage but for what `leave_out` deletes, in
+/// place of what was there. Says whether there was room.
+fn put(own: &StateDb, leave_out: &str) -> bool {
+    let Some(storage) = storage() else {
+        return false;
+    };
+    match own.image(leave_out) {
+        Ok(image) => storage.set_item(KEY, &STANDARD.encode(image)).is_ok(),
+        Err(error) => {
+            log::error!("rho-ui: couldn't keep what isn't sent: {error}");
+            false
+        }
+    }
+}
+
+/// Takes the mark away, unless the page stopped: what is left of it may
+/// still run.
+fn settled() {
+    let stopped = js_sys::Reflect::has(&js_sys::global(), &"rhoUiStopped".into());
+    if stopped.unwrap_or(false) {
+        return;
+    }
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item(STARTING);
+    }
+}
+
+fn is_hidden() -> bool {
+    document().is_some_and(|page| page.visibility_state() == VisibilityState::Hidden)
+}
+
+fn storage() -> Option<Storage> {
+    web_sys::window()?.session_storage().ok().flatten()
+}

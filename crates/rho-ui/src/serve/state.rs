@@ -189,7 +189,10 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         return;
     }
     if !joined.came_back() {
-        let image = store::image(&mut shared.db.lock().expect("the state's lock"));
+        let image = store::image(
+            &mut shared.db.lock().expect("the state's lock"),
+            store::WITHOUT_UNSENT,
+        );
         let image = match image {
             Ok(image) => image,
             Err(error) => {

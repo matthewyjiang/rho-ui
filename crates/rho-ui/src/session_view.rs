@@ -1127,13 +1127,11 @@ impl SessionView {
         Some(self.root_id(cx))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn retire(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.set_link(Link::Lost, window, cx);
         self.give_back_opening(window, cx);
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn recover_composer(
         &mut self,
         window: &mut Window,
@@ -1226,7 +1224,6 @@ impl SessionView {
         self.is_listed() && !self.holds()
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn can_remember(&self) -> bool {
         self.is_listed()
             && self.prompted

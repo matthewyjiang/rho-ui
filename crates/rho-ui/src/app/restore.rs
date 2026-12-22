@@ -1,5 +1,5 @@
-//! A plain desktop launch may select one session, on the first listing of
-//! its original connection. Never resolve it through a sidebar alias.
+//! A plain launch, as a page's always is, may select one session, on the
+//! first listing of its original connection. Never resolve it through a sidebar alias.
 
 use gpui_kit::{AnyWindowHandle, App, Context, InteractiveElement, Window};
 use rho_ui_core::{DaemonId, SessionListing};
@@ -28,7 +28,7 @@ impl Pending {
         if !app.launch.plain {
             return None;
         }
-        let saved: Saved = serde_json::from_str(&app.db.get(Key::LastSession)?).ok()?;
+        let saved: Saved = serde_json::from_str(&app.own.get(Key::LastSession)?).ok()?;
         let machine = MachineId::from(saved.machine.as_str());
         let epoch = app.connection(&machine)?.epoch;
         let key = SessionKey::new(machine, SessionId::from(saved.session.as_str()));
@@ -123,7 +123,7 @@ impl RhoApp {
             return;
         }
         let Some(identity) = view.daemon().info().identity() else {
-            self.db.remove(Key::LastSession);
+            self.own.remove(Key::LastSession);
             return;
         };
         let id = view.key();
@@ -133,8 +133,43 @@ impl RhoApp {
             session: id.id.to_string(),
         };
         if let Ok(json) = serde_json::to_string(&saved) {
-            self.db.set(Key::LastSession, &json);
+            self.own.set(Key::LastSession, &json);
         }
+    }
+
+    /// Has the draft on screen come back there when the page reloads. The
+    /// desktop app only lists it in the sidebar.
+    pub(super) fn remember_draft(&self) {
+        if self.launch.tab.is_none() {
+            return;
+        }
+        let shown = match &self.pane {
+            Pane::Draft(view) => self.drafts.iter().find(|open| open.view == *view),
+            Pane::Empty | Pane::Session(_) => None,
+        };
+        match shown {
+            Some(open) => self.own.set(Key::LastDraft, open.id.as_str()),
+            None => self.own.remove(Key::LastDraft),
+        }
+    }
+
+    /// Shows the draft that was on screen when the page reloaded, if it had
+    /// a message. Says whether it does.
+    pub(super) fn reopen_draft(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        if self.launch.tab.is_none() {
+            return false;
+        }
+        let last = self.own.get(Key::LastDraft);
+        let shown = (self.drafts.iter())
+            .find(|open| last.as_deref() == Some(open.id.as_str()))
+            .map(|open| open.view.entity_id());
+        if let Some(id) = shown {
+            // Once the window has the app in it, for the dialogs and notices.
+            cx.defer_in(window, move |this, window, cx| {
+                this.open_draft(id, window, cx);
+            });
+        }
+        shown.is_some()
     }
 
     pub(super) fn listed_for_restore(
@@ -179,7 +214,13 @@ impl RhoApp {
             id,
             row.cwd.clone(),
             (row.title.as_ref().map(super::SharedString::from), row.kind),
-            super::Selection::Restore,
+            // A tab goes on in it, as after a lost connection, even one the
+            // browser dropped and opened again. The desktop app starts
+            // nothing by itself.
+            match self.launch.tab {
+                Some(_) => super::Selection::Join,
+                None => super::Selection::Replay,
+            },
             window,
             cx,
         );

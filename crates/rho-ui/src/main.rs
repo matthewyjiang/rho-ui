@@ -593,6 +593,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
     let daemon = DaemonTarget::rho(&rho).ok_or("can't find the rho home: set RHO_HOME or HOME")?;
     Ok(LaunchConfig {
         plain,
+        tab: None,
         dir,
         local: Targets {
             rho: Some(RhoInstall::Here {
@@ -700,15 +701,7 @@ fn open_app(
             let projects = Projects::load(&db);
             #[cfg(not(target_family = "wasm"))]
             geometry.observe(db.clone(), window, cx);
-            RhoApp::new(
-                launch,
-                sidebar,
-                projects,
-                #[cfg(not(target_family = "wasm"))]
-                db,
-                window,
-                cx,
-            )
+            RhoApp::new(launch, sidebar, projects, db, window, cx)
         })
     });
     cx.spawn(async move |cx| {
