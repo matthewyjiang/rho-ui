@@ -5,21 +5,33 @@
 //! shows a login's, until it ends. It closes once it ends: signed in, it
 //! runs what the caller asked, as to read the servers again; failed, it
 //! says why in a notification. Closing it cancels the sign-in.
+//!
+//! In a page, which can't listen for the browser's return, the dialog hears
+//! it from the tab the browser came back in, or takes its address pasted
+//! (`mcp_return.rs`), for its own sign-in and only while it is open.
 
-use gpui_kit::component::{dialog::DialogEntrance, Size, WindowExt as _};
 use std::cell::Cell;
 
+use futures::StreamExt as _;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    dialog::DialogEntrance,
+    input::{Input, InputEvent, InputState},
+    v_flex, ActiveTheme as _, Size, WindowExt as _,
+};
 use gpui_kit::{
     div, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::LoginPrompt;
+use rho_ui_core::{LoginPrompt, McpReturn};
 
-use crate::failure;
 use crate::{
     auths::{Auths, AuthsEvent, Ended, LoginOf},
+    design::space,
+    failure,
     machines::MachineId,
-    sign_in::{daemon_elsewhere, login_progress},
+    mcp_return::{Device, Lands, ReturnPage},
+    sign_in::{key_box, login_progress},
 };
 
 /// The dialog's width, in rems so it follows the UI scale: room for the
@@ -28,6 +40,12 @@ const WIDTH_REMS: f32 = 28.;
 
 /// What the dialog's elements' IDs start with.
 const IDS: &str = "mcp-login";
+
+/// Why a phone's sign-in ended with its connection: the daemon ends one
+/// whose connection closes, and a phone may close it while the person
+/// approves in another tab.
+const LOST_ON_PHONE: &str =
+    "Your phone closed the connection while you were signing in. Finish this on a computer.";
 
 /// What a signed-in server's caller does next.
 type After = Box<dyn Fn(&mut Window, &mut App)>;
@@ -41,7 +59,98 @@ struct McpSignIn {
     ended: bool,
     /// Taken as it opens, so Escape closes it.
     focus: FocusHandle,
+    /// In a page, how the browser's return gets here; until it ended.
+    page: Option<PageReturn>,
     _subscriptions: [Subscription; 2],
+}
+
+/// How a page's sign-in gets the address its browser came back to.
+struct PageReturn {
+    page: ReturnPage,
+    /// Takes the address pasted, and is emptied at once: it holds a code.
+    pasted: Entity<InputState>,
+    /// Whether the last address pasted wasn't this sign-in's.
+    refused: bool,
+    /// Hears the tabs the browser came back in.
+    _listening: Task<()>,
+    _taking: Subscription,
+}
+
+impl PageReturn {
+    fn new(page: ReturnPage, window: &mut Window, cx: &mut Context<'_, McpSignIn>) -> Self {
+        let pasted = key_box("Paste the address", window, cx);
+        let taking = cx.subscribe_in(&pasted, window, |this, pasted, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let address = pasted.read(cx).value();
+                if !address.is_empty() {
+                    pasted.update(cx, |pasted, cx| pasted.set_value("", window, cx));
+                    this.paste(&address, cx);
+                }
+            }
+        });
+        let mut returns = (page.listen)();
+        let listening = cx.spawn(async move |this, cx| {
+            while let Some(returned) = returns.next().await {
+                let handed = this.update(cx, |this, cx| this.hand_over(&returned.address, cx));
+                let Ok(handed) = handed else {
+                    return;
+                };
+                // On its own, as the sign-in may end, and this with it,
+                // before the daemon's answer is here. Another tab's address
+                // gets no answer: that tab may have one.
+                if let Some(handed) = handed {
+                    cx.spawn(async move |_| {
+                        if handed.await {
+                            (returned.taken)();
+                        }
+                    })
+                    .detach();
+                }
+            }
+        });
+        Self {
+            page,
+            pasted,
+            refused: false,
+            _listening: listening,
+            _taking: taking,
+        }
+    }
+
+    /// What to do once approved, before the person goes to do it.
+    fn hint(&self) -> &'static str {
+        match (self.page.lands, self.page.device) {
+            (Lands::Here, _) => {
+                "If this doesn't close by itself after you approve, copy the address of the tab \
+                 you land on, and paste it here."
+            }
+            (Lands::Elsewhere, Device::Computer) => {
+                "After you approve, copy the address of the tab you land on, whatever it shows, \
+                 and paste it here."
+            }
+            (Lands::Elsewhere, Device::Phone) => {
+                "After you approve, copy the address of the tab you land on, whatever it shows, \
+                 and paste it here. If your phone closes the connection meanwhile, finish on a \
+                 computer."
+            }
+        }
+    }
+
+    fn render(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .gap(space::SIBLING)
+            .text_sm()
+            .child(div().text_color(theme.muted_foreground).child(self.hint()))
+            .child(Input::new(&self.pasted).id("mcp-login-return"))
+            .children(self.refused.then(|| {
+                div()
+                    .id("mcp-login-refused")
+                    .test_support()
+                    .text_color(theme.danger)
+                    .child("That isn't the address of this sign-in. Copy the whole address.")
+            }))
+    }
 }
 
 /// Starts server `identity`'s sign-in on `machine` and opens its dialog;
@@ -74,7 +183,16 @@ pub(crate) fn open(
             .content(move |body, _, _| body.child(content.clone()))
     });
     // Subscribed first, so a sign-in refused at once still closes it.
-    auths.update(cx, |auths, cx| auths.sign_in_mcp(machine, identity, cx));
+    let back = match cx.try_global::<ReturnPage>() {
+        Some(page) => McpReturn::Address(page.address.clone()),
+        #[cfg(not(target_family = "wasm"))]
+        None => McpReturn::Listener,
+        #[cfg(target_family = "wasm")]
+        None => unreachable!("a page sets its `ReturnPage` before its window opens"),
+    };
+    auths.update(cx, |auths, cx| {
+        auths.sign_in_mcp(machine, identity, back, cx);
+    });
 }
 
 impl McpSignIn {
@@ -99,22 +217,31 @@ impl McpSignIn {
                 return;
             }
             this.ended = true;
+            let page = this.page.take();
             window.close_dialog(cx);
             match ended {
                 Ok(()) => after(window, cx),
                 Err(Ended::Cancelled) => {}
-                Err(Ended::Failed(why)) => {
+                Err(ended @ (Ended::Failed(_) | Ended::Lost)) => {
+                    let on_phone = page.is_some_and(|it| it.page.device == Device::Phone);
+                    let why = match ended {
+                        Ended::Lost if on_phone => LOST_ON_PHONE.into(),
+                        ended => ended.message(),
+                    };
                     let title = format!("Couldn't sign in to {identity}");
-                    failure::tell(title, why.clone(), window, cx);
+                    failure::tell(title, why, window, cx);
                 }
             }
         });
+        let page = cx.try_global::<ReturnPage>().cloned();
+        let page = page.map(|page| PageReturn::new(page, window, cx));
         Self {
             auths: auths.clone(),
             machine: machine.clone(),
             identity: identity.to_owned(),
             ended: false,
             focus: cx.focus_handle(),
+            page,
             _subscriptions: [cx.observe(auths, |_, _, cx| cx.notify()), ends],
         }
     }
@@ -122,11 +249,45 @@ impl McpSignIn {
     /// The dialog closed: stops the sign-in, unless it ended, and heeds
     /// its end no more, as there is no dialog left to close.
     fn cancel(&mut self, cx: &mut Context<'_, Self>) {
+        self.page = None;
         if !std::mem::replace(&mut self.ended, true) {
             let machine = self.machine.clone();
             self.auths
                 .update(cx, |auths, cx| auths.cancel_login(&machine, cx));
         }
+    }
+
+    /// Hands the daemon `address`, if it is this sign-in's.
+    fn hand_over(&self, address: &str, cx: &App) -> Option<Task<bool>> {
+        let auths = self.auths.read(cx);
+        if self.ended {
+            return None;
+        }
+        auths.complete_mcp(&self.machine, &self.identity, address, cx)
+    }
+
+    /// The person pasted `address`. Taken, the sign-in's end closes this.
+    fn paste(&mut self, address: &str, cx: &mut Context<'_, Self>) {
+        let handed = self.hand_over(address, cx);
+        if let Some(page) = &mut self.page {
+            page.refused = handed.is_none();
+            cx.notify();
+        }
+        let Some(handed) = handed else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if handed.await {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.page {
+                    page.refused = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -137,31 +298,28 @@ impl Render for McpSignIn {
             .login(&self.machine)
             .filter(|login| login.mcp_server() == Some(self.identity.as_str()));
         let Some(login) = login else {
-            return div().track_focus(&self.focus);
+            return v_flex().track_focus(&self.focus);
         };
         // The title names the server, which the daemon's words repeat.
         let prompt = login.prompt().map(|prompt| LoginPrompt {
             instruction: "Finish signing in in your browser.".to_owned(),
             ..prompt.clone()
         });
-        // On the desktop the browser comes back to rho-ui, wherever the
-        // daemon is; in a browser, where rho-ui can't listen, to the
-        // daemon's machine.
-        let elsewhere = if cfg!(target_family = "wasm") {
-            daemon_elsewhere(&self.machine)
-                .map(|on| format!("Only a browser on {on} can finish this sign-in."))
-        } else {
-            None
-        };
         let progress = login_progress(
             IDS,
             &self.auths,
             &self.machine,
             prompt.as_ref(),
-            elsewhere,
+            None,
             Size::Medium,
             cx,
         );
-        div().track_focus(&self.focus).w_full().child(progress)
+        let page = self.page.as_ref().filter(|_| prompt.is_some());
+        v_flex()
+            .track_focus(&self.focus)
+            .w_full()
+            .gap(space::PART)
+            .child(progress)
+            .children(page.map(|page| page.render(cx)))
     }
 }

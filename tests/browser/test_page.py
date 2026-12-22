@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from page import Page, middle
+
 on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
 on_a_phone = pytest.mark.parametrize("computer", ["phone"], indirect=True)
 
@@ -229,3 +231,66 @@ def test_a_conversation_is_exported(page, machine, daemon):
     assert saved.value.suggested_filename == "Conversation.html"
     assert Path(saved.value.path()).read_bytes() == export
     page.wait("the dialog to close", lambda: not page.find("export-save"))
+
+
+def start_mcp_sign_in(page, daemon):
+    """Starts signing in to the MCP server "github", and returns the address
+    its provider sends the browser back to."""
+    page.click("open-settings")
+    listed = lambda: next((e for e in page.seen()["elements"]
+                           if e["label"] == "MCP & hooks" and "sidebar-item" in e["path"]), None)
+    page.tab.mouse.click(*middle(page.wait_still("the page listed", listed)["box"]))
+    page.click("mcp-sign-in-github")
+    page.wait("the sign-in", lambda: page.find("mcp-login-prompt"))
+    return daemon.mcp_return()
+
+
+def test_a_sign_in_comes_back_to_the_tab_that_started_it(page, second_page, daemon):
+    address = start_mcp_sign_in(page, daemon)
+    back = page.context.new_page()
+    # No tab waits for this one, so it is offered to copy.
+    back.goto(address.replace("state=", "state=not-"))
+    back.get_by_role("button", name="Copy address").wait_for()
+    assert not daemon.mcp_signed_in()
+    back.goto(address)
+    back.get_by_text("You can close this tab").wait_for()
+    assert "?" not in back.url, "the code left the address"
+    page.wait("the dialog to go", lambda: not page.find("mcp-login-prompt"))
+    assert daemon.mcp_signed_in()
+    assert not second_page.find("dialog") and not second_page.find("notification")
+
+
+def test_a_sign_in_elsewhere_is_pasted(page, daemon, machine):
+    # Another origin than the one the browser comes back to.
+    page.open(machine.url.replace("127.0.0.1", "localhost"))
+    address = start_mcp_sign_in(page, daemon)
+    back = page.context.new_page()
+    back.goto(address)
+    back.get_by_role("button", name="Copy address").click()
+    back.get_by_role("button", name="Copied").wait_for()
+    page.tab.bring_to_front()
+    page.click("mcp-login-return")
+    page.press("Mod+v")
+    page.wait("the dialog to go", lambda: not page.find("mcp-login-prompt"))
+    assert daemon.mcp_signed_in()
+
+
+def test_a_guest_neither_starts_nor_finishes_a_sign_in(page, daemon, machine):
+    # The owner's tab doesn't hear the return here, so only the guest could.
+    page.open(machine.url.replace("127.0.0.1", "localhost"))
+    address = start_mcp_sign_in(page, daemon)
+    server = machine.url.split("#")[0]
+    guest = Page(page.context, "linux")
+    connections = []
+    guest.tab.on("websocket", lambda made: connections.append(made.url))
+    # Rho serves a guest's page, and feeds it the session.
+    guest.tab.route("**/guest", lambda asked: asked.fulfill(response=asked.fetch(url=server)))
+    feed = {"messages": [{"role": "Assistant", "text": "Hello"}], "writable": True, "truncated": False}
+    guest.tab.route("**/guest/feed", lambda asked: asked.fulfill(json=feed))
+    guest.tab.goto(f"{server}guest#key")
+    guest.wait("the session", lambda: guest.find("guest-send"))
+    back = page.context.new_page()
+    back.goto(address)
+    back.get_by_role("button", name="Copy address").wait_for()
+    assert not daemon.mcp_signed_in()
+    assert connections == [], "a guest's page has no way to Rho"

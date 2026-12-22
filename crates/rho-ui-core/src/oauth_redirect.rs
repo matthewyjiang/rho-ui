@@ -22,8 +22,7 @@ use std::{
 
 use futures::{channel::mpsc, StreamExt as _};
 
-/// The path the browser comes back to, the one rho's daemon takes too.
-pub(crate) const CALLBACK_PATH: &str = "/oauth/callback";
+use crate::MCP_CALLBACK_PATH as CALLBACK_PATH;
 
 /// How often the listener looks for a connection, and so how long its
 /// thread can outlive the listener: a person doesn't notice 50 ms, and

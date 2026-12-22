@@ -3,8 +3,10 @@
 //! needs one, and from a session's MCP list. The browser comes back to a
 //! listener rho-ui runs on this machine, whatever machine the daemon is
 //! on, and the fake's authorization page sends it there
-//! (`fake_daemon/mcp_login.rs`).
+//! (`fake_daemon/mcp_login.rs`). A page can't listen: there the test is the
+//! tab the browser came back in, or pastes its address.
 
+use futures::StreamExt as _;
 use rho_ui_core::fake_daemon::{
     Answers, McpConfigSeed, McpStartup, MCP_AUTHORIZE_URL, MCP_GITHUB, MCP_SIGN_IN_URL,
 };
@@ -13,6 +15,7 @@ use rho_ui_core::{LoginId, LoginPrompt};
 use super::configured::{reveal, wait_gone};
 use super::*;
 use crate::machines::MachineId;
+use crate::mcp_return::{Device, Lands, ReturnPage, Returned};
 
 /// Whether `daemon`'s sign-in under way comes back to a loopback listener
 /// on this machine, rho-ui's, rather than to the daemon's own.
@@ -239,4 +242,129 @@ fn a_sessions_mcp_list_signs_a_server_in() {
     open_settings_page(&mut ui, "MCP & hooks");
     ui.wait_for_label("mcp-config-github", "github: Connected · 1 tool");
     shots(&mut ui, "done");
+}
+
+/// Makes rho-ui a page whose browser comes back to an address of its own,
+/// and gives what each open dialog hears, the last one's last.
+fn in_a_page(ui: &mut Harness, lands: Lands, device: Device) -> Listeners {
+    let listeners = Listeners::default();
+    let opened = Rc::clone(&listeners);
+    ui.cx.update(|cx| {
+        cx.set_global(ReturnPage {
+            address: "http://127.0.0.1:8765/oauth/callback".to_owned(),
+            lands,
+            device,
+            listen: Rc::new(move || {
+                let (sender, arrived) = futures::channel::mpsc::unbounded();
+                opened.borrow_mut().push(sender);
+                arrived.boxed_local()
+            }),
+        });
+    });
+    listeners
+}
+
+type Listeners = Rc<RefCell<Vec<futures::channel::mpsc::UnboundedSender<Returned>>>>;
+
+/// A tab comes back with `address`; the count says how often it was told
+/// that the daemon has it.
+fn come_back(listeners: &Listeners, address: &str) -> Rc<Cell<usize>> {
+    let told = Rc::new(Cell::new(0));
+    let telling = Rc::clone(&told);
+    let returned = Returned {
+        address: address.to_owned(),
+        taken: Box::new(move || telling.set(telling.get() + 1)),
+    };
+    let listeners = listeners.borrow();
+    let last = listeners.last().expect("a dialog opened");
+    let _ = last.unbounded_send(returned);
+    told
+}
+
+/// A harness on MCP & hooks, whose github needs a sign-in.
+fn needs_sign_in(name: &'static str) -> Harness {
+    let script = Script {
+        mcp_config: McpConfigSeed::SignIn,
+        ..Script::default()
+    };
+    let mut ui = Harness::start(name, script);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "MCP & hooks");
+    ui.wait_for_label("mcp-config-github", "github: Needs sign-in");
+    reveal(&mut ui, "mcp-sign-in-github");
+    ui
+}
+
+/// In a page, a tab that comes back finishes only the sign-in whose dialog
+/// is open: with it closed the page hears nothing, and another sign-in's
+/// address never reaches the daemon, nor gets an answer.
+#[test]
+fn a_page_hands_on_only_its_open_sign_ins_return() {
+    let mut ui = needs_sign_in("mcp-sign-in-page");
+    let listeners = in_a_page(&mut ui, Lands::Here, Device::Computer);
+    ui.click("mcp-sign-in-github");
+    wait_for_page(&mut ui);
+    let first = ui.fake().mcp_login_return().expect("the page's address");
+    ui.act(|window, cx| window.press("escape", cx));
+    assert!(
+        listeners.borrow()[0].is_closed(),
+        "closed, it hears nothing"
+    );
+    ui.wait_for_daemon("the sign-in cancelled", |fake| {
+        fake.mcp_login_redirect().is_none()
+    });
+    wait_gone(&mut ui, "mcp-login-prompt");
+
+    ui.click("mcp-sign-in-github");
+    wait_for_page(&mut ui);
+    shots(&mut ui, "waiting");
+    let anothers = come_back(&listeners, &first);
+    let own = ui.fake().mcp_login_return().expect("the page's address");
+    let told = come_back(&listeners, &own);
+    wait_gone(&mut ui, "mcp-login-prompt");
+    ui.wait_until("the tab told", |_, _, _| told.get() == 1);
+    assert_eq!(anothers.get(), 0);
+    assert_eq!(ui.fake().refused_mcp_redirects(), 0, "it never got there");
+    assert!(ui.fake().mcp_signed_in(MCP_GITHUB));
+}
+
+/// A page on another computer takes its return pasted. The field is emptied
+/// at once, whatever was pasted, as it may hold a code; what isn't this
+/// sign-in's address leaves it waiting.
+#[test]
+fn a_page_takes_its_return_pasted() {
+    let mut ui = needs_sign_in("mcp-sign-in-pasted");
+    let _listeners = in_a_page(&mut ui, Lands::Elsewhere, Device::Computer);
+    ui.click("mcp-sign-in-github");
+    wait_for_page(&mut ui);
+    let own = ui.fake().mcp_login_return().expect("the page's address");
+    ui.click("mcp-login-return");
+    ui.act(|window, cx| window.input(&own.replace("state=", "state=not-"), cx));
+    ui.wait_until("the address refused", |window, _, _| {
+        is_visible(window, "mcp-login-refused")
+    });
+    shots(&mut ui, "refused");
+    // Added to what was there, it would be refused too.
+    ui.act(|window, cx| window.input(&own, cx));
+    wait_gone(&mut ui, "mcp-login-prompt");
+    assert!(ui.fake().mcp_signed_in(MCP_GITHUB));
+}
+
+/// A sign-in ends with the connection it started on, as when a phone closes
+/// a page's in the background: its dialog goes, and a notice says why.
+#[test]
+fn a_page_that_loses_its_connection_leaves_no_dead_dialog() {
+    let mut ui = needs_sign_in("mcp-sign-in-lost");
+    let listeners = in_a_page(&mut ui, Lands::Elsewhere, Device::Phone);
+    ui.click("mcp-sign-in-github");
+    wait_for_page(&mut ui);
+    scale_window(&mut ui, 100, (360., 740.));
+    shots(&mut ui, "phone");
+    ui.fake().stop();
+    wait_gone(&mut ui, "mcp-login-prompt");
+    assert!(listeners.borrow()[0].is_closed());
+    let mut notices = 0;
+    ui.act(|window, cx| notices = window.notifications(cx).len());
+    assert_eq!(notices, 1);
+    shots(&mut ui, "phone-lost");
 }

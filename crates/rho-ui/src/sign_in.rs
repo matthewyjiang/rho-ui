@@ -159,7 +159,7 @@ pub(crate) fn browser_elsewhere(machine: &MachineId, prompt: &LoginPrompt) -> Op
 /// The machine `machine`'s daemon runs on, as a sentence names it, when
 /// rho-ui reaches it from elsewhere: through a link, on a remote machine,
 /// or in a browser.
-pub(crate) fn daemon_elsewhere(machine: &MachineId) -> Option<String> {
+fn daemon_elsewhere(machine: &MachineId) -> Option<String> {
     if workspaces::reads_here(machine) {
         return None;
     }
@@ -224,17 +224,20 @@ pub(crate) fn login_progress(
             .custom(ghost_on_secondary(cx))
             .with_size(size)
             .label("Cancel")
+            .flex_none()
             .on_click(move |_, _, cx| {
                 auths.update(cx, |auths, cx| auths.cancel_login(&machine, cx));
             })
     };
     let waiting = |text: &'static str| {
+        // Wraps in a narrow window, which leaves Cancel its room.
         h_flex()
+            .min_w_0()
             .gap(space::SIBLING)
             .text_sm()
             .text_color(muted)
             .child(Spinner::new().small())
-            .child(text)
+            .child(div().min_w_0().child(text))
     };
     let Some(prompt) = prompt else {
         return h_flex()
