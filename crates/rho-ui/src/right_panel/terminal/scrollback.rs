@@ -68,18 +68,21 @@ impl Scrollback {
 
     /// The scrollbar, inside the gutter.
     pub(super) fn bar(&self, window: &Window) -> Scrollbar {
-        let rem = window.rem_size();
-        Scrollbar::vertical(self)
-            .id("terminal-scrollbar")
-            .mode(ScrollbarMode::Always)
-            .styles(|styles| {
-                styles
-                    .track(|track| track.width(rem * GUTTER.0))
-                    .thumb(|thumb| thumb.width(rem * 0.25).inset(rem * 0.125))
-                    .thumb_hover(|thumb| thumb.width(rem * 0.375).inset(rem * 0.0625))
-                    .thumb_active(|thumb| thumb.width(rem * 0.375).inset(rem * 0.0625))
-            })
+        in_gutter(Scrollbar::vertical(self).id("terminal-scrollbar"), window)
     }
+}
+
+/// `scrollbar`, always shown while there is more to scroll to, and fitted
+/// to a padding of [`GUTTER`].
+pub(super) fn in_gutter(scrollbar: Scrollbar, window: &Window) -> Scrollbar {
+    let rem = window.rem_size();
+    scrollbar.mode(ScrollbarMode::Always).styles(|styles| {
+        styles
+            .track(|track| track.width(rem * GUTTER.0))
+            .thumb(|thumb| thumb.width(rem * 0.25).inset(rem * 0.125))
+            .thumb_hover(|thumb| thumb.width(rem * 0.375).inset(rem * 0.0625))
+            .thumb_active(|thumb| thumb.width(rem * 0.375).inset(rem * 0.0625))
+    })
 }
 
 /// `rows` of `line` in pixels.

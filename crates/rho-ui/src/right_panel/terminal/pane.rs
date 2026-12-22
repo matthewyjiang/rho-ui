@@ -7,17 +7,20 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader},
-    h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _,
+    h_flex,
+    scroll::Scrollbar,
+    v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, Context, Entity, EntityId, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Window,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::ShellError;
 
 use super::{
     program::{self, TERM},
+    scrollback::{in_gutter, GUTTER},
     OpenLink, TerminalView,
 };
 use crate::{
@@ -56,12 +59,45 @@ enum PaneShell {
         view: Entity<TerminalView>,
         /// The stopped terminal it was started again from, until it prints:
         /// that one shows again if this one never does.
-        before: Option<Entity<TerminalView>>,
+        before: Option<LastScreen>,
     },
-    /// It ran, then stopped other than by exiting: its last screen, and why.
-    Stopped(Entity<TerminalView>, SharedString),
+    /// It ran, then stopped other than by exiting.
+    Stopped(LastScreen),
     /// Why it couldn't start.
     Refused(SharedString),
+}
+
+/// What a shell that stopped leaves.
+struct LastScreen {
+    view: Entity<TerminalView>,
+    /// Why it stopped. The line over the screen keeps the height this takes,
+    /// so the screen stays where it is whatever `why` says next.
+    stopped: SharedString,
+    /// What the line says: `stopped`, or why the last Restart failed.
+    why: SharedString,
+    /// Where a `why` that takes more than that height is scrolled to.
+    scroll: ScrollHandle,
+}
+
+impl LastScreen {
+    /// `view`'s, as its shell stopped for the reason `why`.
+    fn new(view: Entity<TerminalView>, why: SharedString) -> Self {
+        Self {
+            view,
+            stopped: why.clone(),
+            why,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// The same screen, once Restart failed for the reason `why`.
+    fn restart_failed(self, why: SharedString) -> Self {
+        Self {
+            why,
+            scroll: ScrollHandle::new(),
+            ..self
+        }
+    }
 }
 
 impl EventEmitter<ShellExited> for TerminalPane {}
@@ -102,7 +138,9 @@ impl TerminalPane {
     /// The terminal, if it started: it stays once its shell stopped.
     pub(super) fn terminal(&self) -> Option<&Entity<TerminalView>> {
         match &self.shell {
-            PaneShell::Running { view, .. } | PaneShell::Stopped(view, _) => Some(view),
+            PaneShell::Running { view, .. } | PaneShell::Stopped(LastScreen { view, .. }) => {
+                Some(view)
+            }
             PaneShell::New | PaneShell::Refused(_) => None,
         }
     }
@@ -152,12 +190,12 @@ impl TerminalPane {
                     pane.follow_program(cx);
                 }));
                 let before = match last {
-                    PaneShell::Stopped(before, _) => Some(before),
+                    PaneShell::Stopped(before) => Some(before),
                     _ => None,
                 };
                 PaneShell::Running { view, before }
             }
-            (Err(why), PaneShell::Stopped(view, _)) => PaneShell::Stopped(view, why),
+            (Err(why), PaneShell::Stopped(last)) => PaneShell::Stopped(last.restart_failed(why)),
             (Err(why), _) => PaneShell::Refused(why),
         };
         self.follow_program(cx);
@@ -198,16 +236,13 @@ impl TerminalPane {
             return;
         }
         let why = program::why(&error);
-        let last = before.take().or_else(|| match error {
-            ShellError::NotStarted(_) => None,
-            ShellError::Stopped(_) => {
+        self.shell = match (before.take(), error) {
+            (Some(before), _) => PaneShell::Stopped(before.restart_failed(why)),
+            (None, ShellError::NotStarted(_)) => PaneShell::Refused(why),
+            (None, ShellError::Stopped(_)) => {
                 running.update(cx, TerminalView::stop);
-                Some(running.clone())
+                PaneShell::Stopped(LastScreen::new(running.clone(), why))
             }
-        });
-        self.shell = match last {
-            Some(last) => PaneShell::Stopped(last, why),
-            None => PaneShell::Refused(why),
         };
         self.follow_program(cx);
         cx.notify();
@@ -235,13 +270,13 @@ fn restart(cx: &Context<'_, TerminalPane>) -> Button {
         .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx)))
 }
 
-/// Why the shell stopped, with a button to start another, over the last
-/// screen of the one it had, `terminal`. Tab goes from the screen to the
+/// Why the shell stopped, or couldn't start again, with a button to start
+/// another, over the `last` screen it left. Tab goes from the screen to the
 /// button, as no shell takes it.
 fn stopped(
-    terminal: &Entity<TerminalView>,
-    why: SharedString,
+    last: &LastScreen,
     focus: &FocusHandle,
+    window: &Window,
     cx: &Context<'_, TerminalPane>,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -258,7 +293,6 @@ fn stopped(
                 .id("terminal-stopped")
                 .test_support()
                 .flex_shrink_0()
-                .justify_between()
                 .gap(space::GROUP)
                 .px_2()
                 .py_1()
@@ -266,10 +300,29 @@ fn stopped(
                 .border_color(theme.border)
                 .child(
                     div()
+                        .relative()
+                        .flex_1()
                         .min_w_0()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(why),
+                        .child(div().pr(GUTTER).invisible().child(last.stopped.clone()))
+                        .child(
+                            div()
+                                .id("terminal-stopped-why")
+                                .absolute()
+                                .inset_0()
+                                .pr(GUTTER)
+                                .overflow_y_scroll()
+                                .track_scroll(&last.scroll)
+                                .child(last.why.clone()),
+                        )
+                        .child(
+                            in_gutter(Scrollbar::vertical(&last.scroll), window)
+                                // Kit's least, 48 px, would fill a line or two.
+                                .styles(|styles| {
+                                    styles.thumb(|thumb| thumb.min_length(window.rem_size() * 0.75))
+                                }),
+                        ),
                 )
                 .child(div().flex_shrink_0().child(restart(cx).track_focus(focus))),
         )
@@ -278,7 +331,7 @@ fn stopped(
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .child(terminal.clone()),
+                .child(last.view.clone()),
         )
         .into_any_element()
 }
@@ -299,11 +352,11 @@ fn refused(text: SharedString, cx: &Context<'_, TerminalPane>) -> AnyElement {
 }
 
 impl Render for TerminalPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.start_if_new(cx);
         match &self.shell {
             PaneShell::Running { view: terminal, .. } => terminal.clone().into_any_element(),
-            PaneShell::Stopped(terminal, why) => stopped(terminal, why.clone(), &self.restart, cx),
+            PaneShell::Stopped(last) => stopped(last, &self.restart, window, cx),
             PaneShell::Refused(why) => refused(why.clone(), cx),
             PaneShell::New => div().into_any_element(),
         }
