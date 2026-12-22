@@ -32,10 +32,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncApp};
 use js_sys::Uint8Array;
 use rho_ui_core::{
-    server::{
-        wire::{StateWrite, ThemeFile},
-        SharedNews,
-    },
+    server::{wire::StateWrite, SharedNews},
     DaemonTarget, RhoInstall, ServerTarget,
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
@@ -138,14 +135,11 @@ pub(crate) fn main() {
         notifier,
     };
     run(async move |cx| {
-        let (db, settings, custom, folder, news) = shared_state(&server).await;
+        let (db, settings, custom, news) = shared_state(&server).await;
         cx.update(|cx| {
-            if let Some(folder) = folder {
-                cx.set_global(folder);
-            }
             notifications::init(cx);
             tab::listen(cx);
-            open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            open_app(launch, &db, settings, custom, cx);
             files::listen(cx);
             paste::listen(cx);
         });
@@ -178,14 +172,13 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
 /// The desktop app's state database, settings and custom themes on the
 /// server's machine; the page writes the first two back, adds themes to the
 /// folder, and hears of the settings and themes from then on. If they can't
-/// be had, ones in memory, which the page forgets, no folder, and it says why.
+/// be had, ones in memory, which the page forgets, and it says why.
 async fn shared_state(
     server: &ServerTarget,
 ) -> (
     StateDb,
     Settings,
-    Vec<ThemeFile>,
-    Option<ServerFolder>,
+    CustomThemes,
     mpsc::UnboundedReceiver<SharedNews>,
 ) {
     let shared = match server.open_state().await {
@@ -196,8 +189,7 @@ async fn shared_state(
             return (
                 StateDb::in_memory(),
                 Settings::unreadable(error.to_string()),
-                Vec::new(),
-                None,
+                CustomThemes::Files(Vec::new()),
                 no_news,
             );
         }
@@ -216,9 +208,13 @@ async fn shared_state(
         }
     };
     let writer = shared.writer.clone();
-    let folder = ServerFolder {
-        path: shared.themes_folder.map(Into::into),
+    let folder = shared.themes_folder.map(|path| ServerFolder {
+        path: path.into(),
         add: Rc::new(move |text| writer.add_theme(text).boxed_local()),
+    });
+    let custom = CustomThemes::Server {
+        files: shared.themes,
+        folder,
     };
     let settings = Settings::shared(shared.settings, shared.writer);
     // The page holds its writer while open, so this ends only if the server
@@ -230,7 +226,7 @@ async fn shared_state(
             "rho-ui: rho-ui serve refused a new connection; changes from now on aren't saved"
         );
     });
-    (db, settings, shared.themes, Some(folder), shared.news)
+    (db, settings, custom, shared.news)
 }
 
 /// How long to wait before looking again whether the dialog has closed.

@@ -16,11 +16,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, ParentElement as _, Subscription, Task, Window,
 };
 
-use crate::themes::{
-    self,
-    custom::{Parsed, Problem},
-    CustomText, ServerFolder, Themes,
-};
+use crate::themes::{self, custom::Problem, CustomText};
 
 /// The paste field's height in lines while it grows.
 const ROWS: (usize, usize) = (8, 16);
@@ -103,7 +99,7 @@ impl Import {
         self.trouble = None;
         self.check = match self.text(cx) {
             None => Check::Empty,
-            Some(text) => match Self::read(text.as_deref().map_err(Clone::clone), cx) {
+            Some(text) => match themes::check_to_add(text.as_deref().map_err(Clone::clone), cx) {
                 Ok(parsed) => {
                     let mut themes = parsed.themes.into_iter();
                     let first = themes
@@ -120,24 +116,17 @@ impl Import {
         cx.notify();
     }
 
-    /// Reads `text` as the folder would, and first, in a page, whether the
-    /// server would take one so long.
-    fn read(text: Result<&str, String>, cx: &App) -> Result<Parsed, Problem> {
-        if let (Ok(text), true) = (&text, cx.has_global::<ServerFolder>()) {
-            if let Some(problem) = themes::too_long(text) {
-                return Err(problem);
-            }
-        }
-        cx.global::<Themes>().check(text)
-    }
-
-    /// Reads the file called `name` with `read`, as the one to add.
+    /// Reads the file called `name` with `read`, as the one to add, unless
+    /// one is being added: the dialog closes with that.
     fn pick(
         &mut self,
         name: String,
         read: impl Future<Output = Result<String, String>> + 'static,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.adding.is_some() {
+            return;
+        }
         self.reading = Some(cx.spawn(async move |this, cx| {
             let text = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -224,8 +213,10 @@ impl Import {
 
     /// Lets go of the file, for another or the paste field.
     fn clear(&mut self, cx: &mut Context<'_, Self>) {
-        self.file = None;
-        self.recheck(cx);
+        if self.adding.is_none() {
+            self.file = None;
+            self.recheck(cx);
+        }
     }
 
     fn toggle_paste(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -246,6 +237,7 @@ impl Import {
             return;
         };
         self.trouble = None;
+        self.reading = None;
         let added = themes::add(&first.name, text, cx);
         self.adding = Some(cx.spawn_in(window, async move |this, cx| {
             let added = added.await;

@@ -298,21 +298,36 @@ pub(crate) fn watched(cx: &App) -> Option<&std::path::Path> {
     }
 }
 
-/// The custom themes folder of the machine `rho-ui serve` runs on, which a
-/// page adds themes to through it.
+/// What a page has of the custom themes folder on the machine `rho-ui serve`
+/// runs on; `None` if that is too old to take a theme.
+pub(crate) struct ServerThemes(pub(crate) Option<ServerFolder>);
+
+impl Global for ServerThemes {}
+
+/// That folder, which a page adds themes to through the server.
 pub(crate) struct ServerFolder {
-    /// The folder, to show a person; `None` if the server is too old to
-    /// take a theme.
-    pub(crate) path: Option<SharedString>,
+    /// To show a person.
+    pub(crate) path: SharedString,
     /// Sends the server a theme file, and says why it wasn't added.
     pub(crate) add: Rc<dyn Fn(String) -> LocalBoxFuture<'static, Result<(), String>>>,
 }
 
-impl Global for ServerFolder {}
-
 /// Why a page can't add the theme file `text`, if it is too long.
-pub(crate) fn too_long(text: &str) -> Option<custom::Problem> {
+fn too_long(text: &str) -> Option<custom::Problem> {
     (text.len() > MAX_THEME_BYTES).then_some(custom::Problem::TooLong(text.len()))
+}
+
+/// Reads the theme file `text`, or why it couldn't be read, as [`add`] would
+/// add it: a page's may only be so long.
+pub(crate) fn check_to_add(
+    text: Result<&str, String>,
+    cx: &App,
+) -> Result<custom::Parsed, custom::Problem> {
+    let long = text.as_ref().ok().and_then(|text| too_long(text));
+    match long.filter(|_| cx.has_global::<ServerThemes>()) {
+        Some(problem) => Err(problem),
+        None => cx.global::<Themes>().check(text),
+    }
 }
 
 /// Adds the theme file `text`, whose first theme is `name`, to the custom
@@ -326,8 +341,9 @@ pub(crate) fn add(
     text: String,
     cx: &mut App,
 ) -> LocalBoxFuture<'static, Result<(), String>> {
-    if let Some(server) = cx.try_global::<ServerFolder>() {
-        return (server.add)(text);
+    let server = cx.try_global::<ServerThemes>();
+    if let Some(folder) = server.and_then(|server| server.0.as_ref()) {
+        return (folder.add)(text);
     }
     #[cfg(not(target_family = "wasm"))]
     let added = folder::add(name, &text, cx)
@@ -354,8 +370,13 @@ pub(crate) enum CustomThemes {
     /// The custom themes folder on this machine, watched.
     #[cfg(not(target_family = "wasm"))]
     Folder(std::path::PathBuf),
-    /// These files: in the browser, what the server read from its folder;
-    /// none where there's no config folder.
+    /// What the server read from its folder, and that to add to.
+    #[cfg(target_family = "wasm")]
+    Server {
+        files: Vec<ThemeFile>,
+        folder: Option<ServerFolder>,
+    },
+    /// These files; none where there's no config folder.
     Files(Vec<ThemeFile>),
 }
 
@@ -372,6 +393,11 @@ impl CustomThemes {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Self::Folder(path) => folder::watch(path, cx),
+            #[cfg(target_family = "wasm")]
+            Self::Server { files, folder } => {
+                cx.set_global(ServerThemes(folder));
+                Self::Files(files).load(cx);
+            }
             Self::Files(files) => {
                 let files = files.into_iter().map(CustomText::from).collect();
                 cx.update_global(|themes: &mut Themes, _| themes.load_custom(files));

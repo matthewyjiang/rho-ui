@@ -23,7 +23,7 @@ use super::appearance::{swatches, SWATCHES_PX};
 use crate::{
     design::space,
     settings::Settings,
-    themes::{self, custom::Problem, CustomFile, Offered, ServerFolder, Themes},
+    themes::{self, custom::Problem, CustomFile, Offered, ServerThemes, Themes},
 };
 
 pub(super) mod import;
@@ -65,8 +65,8 @@ fn section(size: Size, cx: &App) -> GroupBox {
 /// open the server's.
 fn buttons(size: Size, cx: &App) -> Option<impl IntoElement> {
     let folder = themes::watched(cx).map(std::path::Path::to_owned);
-    let server = cx.try_global::<ServerFolder>();
-    if folder.is_none() && server.is_none_or(|server| server.path.is_none()) {
+    let server = cx.try_global::<ServerThemes>();
+    if folder.is_none() && server.is_none_or(|server| server.0.is_none()) {
         return None;
     }
     let open_folder = folder.map(|folder| {
@@ -94,11 +94,12 @@ fn buttons(size: Size, cx: &App) -> Option<impl IntoElement> {
 
 /// In a page, how to do what it can't.
 fn on_server(cx: &App) -> Option<impl IntoElement> {
-    let server = cx.try_global::<ServerFolder>()?;
-    let how = match &server.path {
-        Some(path) => {
-            format!("To edit a theme, open {path} on the computer running rho-ui serve.")
-        }
+    let server = cx.try_global::<ServerThemes>()?;
+    let how = match &server.0 {
+        Some(folder) => format!(
+            "To edit a theme, open {} on the computer running rho-ui serve.",
+            folder.path
+        ),
         None => "Update Rho UI on the computer running rho-ui serve to add themes here.".to_owned(),
     };
     // A row's inset, as Kit's ListItem pads the theme rows.

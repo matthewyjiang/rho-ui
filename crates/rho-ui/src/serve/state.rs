@@ -27,7 +27,7 @@ use serde::Deserialize;
 use crate::{
     settings::{self, Settings, NO_FOLDER},
     store::{self, StateDb},
-    themes,
+    themes::{self, folder::served::Stamp},
 };
 
 /// How long a write waits for the desktop app's to the same database to
@@ -201,19 +201,15 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         SettingsFile::Unreadable { why } => Some(why.clone()),
         SettingsFile::Missing | SettingsFile::Text { .. } => None,
     };
-    // The text the page has. One that came back may have missed a change.
-    let mut known = match &settings {
-        SettingsFile::Text { text } if !joined.came_back() => Some(text.clone()),
-        _ => None,
-    };
-    // What the page has of the themes. One that came back may have missed a
-    // change.
-    let mut seen = None;
-    let themes = if joined.came_back() {
-        Vec::new()
-    } else {
-        changed_themes(&mut seen).unwrap_or_default()
-    };
+    // One that came back may have missed a change.
+    let mut heard = Heard::default();
+    let mut themes = Vec::new();
+    if !joined.came_back() {
+        if let SettingsFile::Text { text } = &settings {
+            heard.settings = Some(text.clone());
+        }
+        themes = heard.changed_themes().unwrap_or_default();
+    }
     let snapshot = serde_json::to_string(&StateSnapshot {
         settings,
         themes,
@@ -235,7 +231,6 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
     }
     let mut look = tokio::time::interval(LOOK);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut told = None;
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
@@ -243,8 +238,7 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
                 let Some(trust) = trust_now(shared, joined) else {
                     return;
                 };
-                let known = (&mut known, &mut seen);
-                if tell_changes(shared, trust, known, &mut told, socket).await.is_err() {
+                if heard.tell_changes(shared, trust, socket).await.is_err() {
                     break;
                 }
                 continue;
@@ -263,7 +257,7 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
                 adds_theme = matches!(write, StateWrite::Theme { .. });
                 if wrote_settings {
                     // It ignores what it was sent while this was on its way.
-                    known = None;
+                    heard.settings = None;
                 }
                 // Held while it is applied, so the page's next connection
                 // comes wholly before it or after, and so do the writes of
@@ -281,7 +275,7 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
             eprintln!("rho-ui serve: {why}");
         }
         // Before the answer, so the page has the theme once it hears that.
-        if adds_theme && tell_themes(&mut seen, socket).await.is_err() {
+        if adds_theme && heard.tell_themes(socket).await.is_err() {
             break;
         }
         // Applied, or never will be: either way the page is done with it.
@@ -290,11 +284,11 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         }
         if wrote_settings {
             // Whatever it is: the page waits for what its change made of it.
-            told = None;
+            heard.trust_offs = None;
             let Some(trust) = trust_now(shared, joined) else {
                 return;
             };
-            if confirm_trust(trust, &mut told, socket).await.is_err() {
+            if heard.confirm_trust(trust, socket).await.is_err() {
                 break;
             }
         }
@@ -326,45 +320,75 @@ fn database(shared: &Shared) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// Says what the settings file and the themes folder have now, but for what
-/// the page has (`known`), and what of trust ([`confirm_trust`]).
-async fn tell_changes(
-    shared: &Shared,
-    trust: (String, u64),
-    (known, seen): (&mut Option<String>, &mut Option<Vec<themes::folder::Stamp>>),
-    told: &mut Option<u64>,
-    socket: &mut WebSocket,
-) -> Result<(), axum::Error> {
-    confirm_trust(trust, told, socket).await?;
-    if let Some(text) = changed_settings(shared, known.as_deref()) {
-        *known = Some(text.clone());
-        say(socket, &StateNews::Settings { text }).await?;
-    }
-    tell_themes(seen, socket).await
+/// What a page has, as far as it was told; `None` is told again.
+#[derive(Default)]
+struct Heard {
+    /// The settings file's text.
+    settings: Option<String>,
+    /// The theme files.
+    themes: Option<Vec<Stamp>>,
+    /// How often others turned trust off ([`trust_now`]).
+    trust_offs: Option<u64>,
 }
 
-/// Says what the themes folder has now, unless the page has `seen` it.
-async fn tell_themes(
-    seen: &mut Option<Vec<themes::folder::Stamp>>,
-    socket: &mut WebSocket,
-) -> Result<(), axum::Error> {
-    if let Some(themes) = changed_themes(seen) {
-        say(socket, &StateNews::Themes { themes }).await?;
+impl Heard {
+    /// Says what changed in the settings file and the themes folder, and
+    /// what of trust ([`Self::confirm_trust`]).
+    async fn tell_changes(
+        &mut self,
+        shared: &Shared,
+        trust: (String, u64),
+        socket: &mut WebSocket,
+    ) -> Result<(), axum::Error> {
+        self.confirm_trust(trust, socket).await?;
+        if let Some(text) = changed_settings(shared, self.settings.as_deref()) {
+            self.settings = Some(text.clone());
+            say(socket, &StateNews::Settings { text }).await?;
+        }
+        self.tell_themes(socket).await
     }
-    Ok(())
-}
 
-/// Says what [`trust_now`] found, if any machine's Rho trusts, or someone
-/// else turned some off since that was `told`.
-async fn confirm_trust(
-    (lines, trust_offs): (String, u64),
-    told: &mut Option<u64>,
-    socket: &mut WebSocket,
-) -> Result<(), axum::Error> {
-    if told.replace(trust_offs) != Some(trust_offs) || !lines.is_empty() {
-        say(socket, &StateNews::HookTrust { lines, trust_offs }).await?;
+    /// Says what the themes folder has now, if it changed.
+    async fn tell_themes(&mut self, socket: &mut WebSocket) -> Result<(), axum::Error> {
+        match self.changed_themes() {
+            Some(themes) => say(socket, &StateNews::Themes { themes }).await,
+            None => Ok(()),
+        }
     }
-    Ok(())
+
+    /// Says what [`trust_now`] found, if any machine's Rho trusts, or
+    /// someone else turned some off since.
+    async fn confirm_trust(
+        &mut self,
+        (lines, trust_offs): (String, u64),
+        socket: &mut WebSocket,
+    ) -> Result<(), axum::Error> {
+        if self.trust_offs.replace(trust_offs) != Some(trust_offs) || !lines.is_empty() {
+            say(socket, &StateNews::HookTrust { lines, trust_offs }).await?;
+        }
+        Ok(())
+    }
+
+    /// The custom theme files, if they changed; the page has them from here
+    /// on. One that can't be read is left out: a page has no last version of
+    /// it to keep.
+    fn changed_themes(&mut self) -> Option<Vec<ThemeFile>> {
+        let folder = themes::folder::path()?;
+        // Before the files are read, so a change meanwhile shows next time.
+        let now = themes::folder::served::stamps(&folder);
+        if self.themes.as_ref() == Some(&now) {
+            return None;
+        }
+        self.themes = Some(now);
+        let files = themes::folder::read(&folder).into_iter();
+        let files = files.filter_map(|file| {
+            Some(ThemeFile {
+                name: file.name,
+                text: file.text.ok()?,
+            })
+        });
+        Some(files.collect())
+    }
 }
 
 /// Looks at the settings file: which machines' Rho trusts projects' hooks
@@ -398,27 +422,6 @@ fn changed_settings(shared: &Shared, known: Option<&str>) -> Option<String> {
     }
 }
 
-/// The custom theme files, if they changed since `seen`, which this brings up
-/// to date. One that can't be read is left out: a page has no last version of
-/// it to keep.
-fn changed_themes(seen: &mut Option<Vec<themes::folder::Stamp>>) -> Option<Vec<ThemeFile>> {
-    let folder = themes::folder::path()?;
-    // Before the files are read, so a change meanwhile shows next time.
-    let now = themes::folder::stamps(&folder);
-    if seen.as_ref() == Some(&now) {
-        return None;
-    }
-    *seen = Some(now);
-    let files = themes::folder::read(&folder).into_iter();
-    let files = files.filter_map(|file| {
-        Some(ThemeFile {
-            name: file.name,
-            text: file.text.ok()?,
-        })
-    });
-    Some(files.collect())
-}
-
 /// Applies `write` of `page`. The settings file was `unreadable` when that
 /// opened, if it says why.
 ///
@@ -440,8 +443,8 @@ fn apply(
             .execute_batch(&sql)
             .map_err(|error| format!("couldn't save what it remembers: {error}")),
         (StateWrite::Theme { text }, _) => {
-            let folder = themes::folder::path().ok_or("there is no config folder")?;
-            themes::folder::add_checked(&folder, &text)
+            let folder = themes::folder::path().ok_or(NO_FOLDER)?;
+            themes::folder::served::add_checked(&folder, &text)
         }
         (StateWrite::Settings { .. }, None) => Err(NO_FOLDER.to_owned()),
         (

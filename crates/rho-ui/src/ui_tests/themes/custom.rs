@@ -11,7 +11,7 @@ use rho_ui_core::fake_daemon::Script;
 
 use super::{open_palette, press, saved, showing};
 use crate::{
-    themes::{self, custom::Problem, ServerFolder, Themes},
+    themes::{self, custom::Problem, ServerFolder, ServerThemes, Themes},
     ui_tests::{
         configured::{scroll_page, End},
         is_visible, open_settings, Harness, WAIT,
@@ -335,16 +335,8 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
 fn a_page_adds_a_pasted_theme_through_its_server() {
     let mut ui = Harness::start("page-theme", Script::default());
     tall(&mut ui);
-    let server = |path: Option<&str>, add: Rc<dyn Fn(String) -> Result<(), String>>| ServerFolder {
-        path: path.map(|path| path.to_owned().into()),
-        add: Rc::new(move |text| futures::future::ready(add(text)).boxed_local()),
-    };
     let sent: Rc<RefCell<Vec<String>>> = Rc::default();
-    let old = server(
-        None,
-        Rc::new(|_| panic!("nothing is sent to an old server")),
-    );
-    ui.cx.update(|cx| cx.set_global(old));
+    ui.cx.update(|cx| cx.set_global(ServerThemes(None)));
     open_settings(&mut ui);
     scroll_page(&mut ui, End::Bottom);
     ui.act(|window, _| assert!(!is_visible(window, "import-theme")));
@@ -353,13 +345,17 @@ fn a_page_adds_a_pasted_theme_through_its_server() {
     let log = Rc::clone(&sent);
     let new = move |text| {
         log.borrow_mut().push(text);
-        match log.borrow().len() {
+        let added = match log.borrow().len() {
             1 => Err("the disk is full".to_owned()),
             _ => Ok(()),
-        }
+        };
+        futures::future::ready(added).boxed_local()
     };
-    let new = server(Some("/home/me/.config/rho-ui/themes"), Rc::new(new));
-    ui.cx.update(|cx| cx.set_global(new));
+    let new = ServerFolder {
+        path: "/home/me/.config/rho-ui/themes".into(),
+        add: Rc::new(new),
+    };
+    ui.cx.update(|cx| cx.set_global(ServerThemes(Some(new))));
     ui.frame();
     ui.act(|window, _| assert!(!is_visible(window, "open-themes-folder")));
     ui.shot("server-folder");
