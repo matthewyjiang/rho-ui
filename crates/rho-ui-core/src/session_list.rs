@@ -1,14 +1,14 @@
 //! The sidebar's data: every listed session of every machine as a flat row,
 //! newest first, which shelf each is on, and the items the sidebar's one
 //! scrolling list shows: drafts of new sessions the user left unsent,
-//! active sessions, the leads ([`Kind::Lead`]) first under a header of
-//! their own that folds them, each part ranked as an inbox by what they
-//! want of the user (`Attention`), a gap, then each shelf's header and, when it's open,
-//! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
-//! again. A session represents the sessions it started (`family`) until a
-//! search or filter lists each match separately. A [`Filter`] hides
-//! machines and keeps to chosen projects:
-//! a session shows for any project it works in (see rho-ui's
+//! active sessions, the leads ([`Kind::Lead`]) first, then the others, each
+//! part under a header that folds it ([`Section`]) when there are leads,
+//! and ranked as an inbox by what they want of the user (`Attention`), a
+//! gap, then each shelf's header and, when it's open, its newest
+//! [`SHELF_PAGE`] sessions, then a Show more that adds as many again. A
+//! session represents the sessions it started (`family`) until a search or
+//! filter lists each match separately. A [`Filter`] hides machines and
+//! keeps to chosen projects: a session shows for any project it works in (see rho-ui's
 //! `project_stack`), and a lead given none shows always. Plain data with
 //! no GUI code; rho-ui's sidebar draws it.
 //!
@@ -612,9 +612,9 @@ pub enum Item {
     Shelved(usize),
     /// A shelf's header, with its count; it opens and folds the shelf.
     Header(Shelf),
-    /// The header over the active leads, which come first on the active
-    /// shelf; it folds and opens them.
-    Leads(LeadsLine),
+    /// The header over a section of the active shelf; it folds and opens
+    /// the section.
+    Section(SectionLine),
     /// Under an open shelf that holds back sessions: shows
     /// [`SHELF_PAGE`] more.
     More(Shelf),
@@ -623,26 +623,51 @@ pub enum Item {
     /// only rise as opened shelves fill it. Search results have none: they
     /// read from the top.
     Gap,
-    /// The header over the active sessions that follow the active leads.
-    Sessions,
     /// An active lead representing its tree. An index into the rows.
     Lead(usize),
 }
 
-/// The header over the active leads: how many there are, how many of
-/// those want the user, and whether their rows show under it. The user's
-/// fold lasts across runs; rho-ui keeps it.
+/// A part of the active shelf with a header of its own while there are
+/// active leads. Without any, the sessions have no header, and always show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
+    /// The active leads, which come first.
+    Leads,
+    /// The other active sessions.
+    Sessions,
+}
+
+impl Section {
+    /// Both, in the list's order.
+    pub const ALL: [Self; 2] = [Self::Leads, Self::Sessions];
+
+    /// What its header calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Leads => "Leads",
+            Section::Sessions => "Sessions",
+        }
+    }
+}
+
+/// The header over a [`Section`]: how many rows it has, how many of those
+/// want the user, and whether they show under it. The user's fold lasts
+/// across runs; rho-ui keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LeadsLine {
-    /// The leads the search and the filter show.
+pub struct SectionLine {
+    /// Which section it heads.
+    pub section: Section,
+    /// The rows the search and the filter show, folded or not.
     pub count: usize,
     /// Those whose family waits for the user.
     pub waiting: usize,
-    /// The others whose own turn failed since a person last saw it.
+    /// The others that failed since a person last saw them: a lead by its
+    /// own turn, a session by its family's.
     pub failed: usize,
-    /// The others whose own turn ended since a person last saw it.
+    /// The others that ended since a person last saw them, as `failed`
+    /// counts them.
     pub done: usize,
-    /// Whether their rows show: as the user left it, or held open
+    /// Whether its rows show: as the user left it, or held open
     /// ([`Fold::Showing`]) while a search runs, when a click can't close
     /// it.
     pub fold: Fold,
@@ -673,8 +698,8 @@ pub struct SessionList {
     counts: [usize; 3],
     /// Which shelves show their sessions; both start folded.
     open: [bool; 3],
-    /// Whether the user folded the active leads under their header.
-    leads_folded: bool,
+    /// The sections the user folded under their headers.
+    folded: HashSet<Section>,
     /// The active leads under their header, by row, drawn or folded, as of
     /// the last rebuild.
     leads: Vec<usize>,
@@ -1210,14 +1235,16 @@ impl SessionList {
         self.more[slot(which)] = 0;
     }
 
-    /// Folds the active leads under their header, or opens them.
-    pub fn toggle_leads(&mut self) {
-        self.leads_folded ^= true;
+    /// Folds `section` under its header, or opens it.
+    pub fn toggle_section(&mut self, section: Section) {
+        if !self.folded.remove(&section) {
+            self.folded.insert(section);
+        }
     }
 
-    /// Whether the user folded the active leads under their header.
-    pub fn leads_folded(&self) -> bool {
-        self.leads_folded
+    /// Whether the user folded `section` under its header.
+    pub fn is_folded(&self, section: Section) -> bool {
+        self.folded.contains(&section)
     }
 
     /// The active leads under their header as of the last rebuild, folded
@@ -1244,9 +1271,25 @@ impl SessionList {
         self.count(which).saturating_sub(self.limit(which))
     }
 
-    /// Whether `shelf` shows its sessions. A search opens every shelf.
-    pub fn is_open(&self, which: Shelf) -> bool {
-        which == Shelf::Active || self.open[slot(which)] || !self.query.is_empty()
+    /// Whether `which` shows its sessions under its header. The active
+    /// shelf has none, and always shows; its sections fold instead
+    /// ([`SectionLine::fold`]).
+    pub fn shelf_fold(&self, which: Shelf) -> Fold {
+        match which {
+            Shelf::Active => Fold::Showing,
+            Shelf::Snoozed | Shelf::Settled if self.open[slot(which)] => self.fold_from(Fold::Open),
+            Shelf::Snoozed | Shelf::Settled => self.fold_from(Fold::Closed),
+        }
+    }
+
+    /// How a header the user left at `left` has its rows: a search holds
+    /// every one open.
+    fn fold_from(&self, left: Fold) -> Fold {
+        if self.query.is_empty() {
+            left
+        } else {
+            Fold::Showing
+        }
     }
 
     /// Puts every row on its shelf and rebuilds the items and counts.
@@ -1321,7 +1364,8 @@ impl SessionList {
                 }
             }
             if shelf == Shelf::Active {
-                shown = self.push_leads(&mut items, &families, shown);
+                counts[slot(shelf)] = self.push_active(&mut items, &families, shown);
+                continue;
             }
             let count = shown.len();
             counts[slot(shelf)] = count;
@@ -1330,19 +1374,14 @@ impl SessionList {
                 self.open[slot(shelf)] = false;
                 self.more[slot(shelf)] = 0;
             }
-            if shelf != Shelf::Active && count > 0 {
+            if count > 0 {
                 items.push(Item::Header(shelf));
             }
-            if !self.is_open(shelf) {
+            if self.shelf_fold(shelf) == Fold::Closed {
                 continue;
             }
             let limit = self.limit(shelf);
-            for &(ix, _) in shown.iter().take(limit) {
-                items.push(match shelf {
-                    Shelf::Active => Item::Session(ix),
-                    Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
-                });
-            }
+            items.extend(shown.iter().take(limit).map(|&(ix, _)| Item::Shelved(ix)));
             if count > limit {
                 items.push(Item::More(shelf));
             }
@@ -1358,59 +1397,71 @@ impl SessionList {
         self.summarize(&families);
     }
 
-    /// Pushes matching leads in rank order. When folded, the lead whose
-    /// family is on screen keeps its row.
-    /// Then the header of the other active families when any follow.
-    /// Returns those others: the active shelf counts only them.
-    fn push_leads(
+    /// Pushes the active rows in rank order, the leads and then the others,
+    /// each section under its header when there are leads. A folded section
+    /// keeps the row whose family is on screen. Returns how many the others
+    /// are, folded or not: the active shelf counts only them.
+    fn push_active(
         &mut self,
         items: &mut Vec<Item>,
         families: &Families,
         shown: Vec<(usize, Rank)>,
-    ) -> Vec<(usize, Rank)> {
-        let (leads, rest): (Vec<_>, Vec<_>) = shown.into_iter().partition(|&(ix, _)| {
+    ) -> usize {
+        let (leads, sessions): (Vec<_>, Vec<_>) = shown.into_iter().partition(|&(ix, _)| {
             self.rows[ix].kind == Kind::Lead && matches!(self.rows[ix].family, Family::Top(_))
         });
         self.lead_trees.clear();
         self.leads = leads.iter().map(|&(ix, _)| ix).collect();
-        if leads.is_empty() {
-            return rest;
+        let headed = !leads.is_empty();
+        for (section, rows) in [(Section::Leads, &leads), (Section::Sessions, &sessions)] {
+            let line = self.section_line(section, rows);
+            if headed && !rows.is_empty() {
+                items.push(Item::Section(line));
+            }
+            let folded = headed && line.fold == Fold::Closed;
+            for &(ix, _) in rows {
+                if folded && !self.has_on_screen(families, ix) {
+                    continue;
+                }
+                match section {
+                    Section::Leads => {
+                        items.push(Item::Lead(ix));
+                        let tree = self.tree_of(families, ix);
+                        self.lead_trees.insert(ix, tree);
+                    }
+                    Section::Sessions => items.push(Item::Session(ix)),
+                }
+            }
         }
-        let fold = if !self.query.is_empty() {
-            Fold::Showing
-        } else if self.leads_folded {
-            Fold::Closed
-        } else {
-            Fold::Open
-        };
+        sessions.len()
+    }
+
+    /// The header of `section`, whose rows are `rows`.
+    fn section_line(&self, section: Section, rows: &[(usize, Rank)]) -> SectionLine {
         let pressing = |attention: Attention| {
-            leads
-                .iter()
-                .filter(|(_, marks)| marks.attention == attention)
+            rows.iter()
+                .filter(|(_, rank)| rank.attention == attention)
                 .count()
         };
-        items.push(Item::Leads(LeadsLine {
-            count: leads.len(),
+        SectionLine {
+            section,
+            count: rows.len(),
             waiting: pressing(Attention::Asks),
             failed: pressing(Attention::Failed),
             done: pressing(Attention::Done),
-            fold,
-        }));
-        for (ix, _) in leads {
-            if fold == Fold::Closed
-                && !self.is_on_screen(ix)
-                && !families.members(ix).iter().any(|&ix| self.is_on_screen(ix))
-            {
-                continue;
-            }
-            items.push(Item::Lead(ix));
-            let tree = self.tree_of(families, ix);
-            self.lead_trees.insert(ix, tree);
+            fold: self.fold_from(if self.is_folded(section) {
+                Fold::Closed
+            } else {
+                Fold::Open
+            }),
         }
-        if !rest.is_empty() {
-            items.push(Item::Sessions);
-        }
-        rest
+    }
+
+    /// Whether row `ix` or one of the family it heads is on screen.
+    fn has_on_screen(&self, families: &Families, ix: usize) -> bool {
+        iter::once(&ix)
+            .chain(families.members(ix))
+            .any(|&ix| self.is_on_screen(ix))
     }
 
     /// Puts every row on its shelf as of `now`, with its pin, its Done or
@@ -1876,24 +1927,27 @@ mod tests {
                     list.row_at(ix).title().to_string()
                 }
                 Item::Header(shelf) => format!("[{} {}]", shelf.label(), list.count(shelf)),
-                Item::Leads(line) if line.fold == Fold::Open => "[Leads]".to_owned(),
-                Item::Leads(line) => {
+                Item::Section(line) if line.fold == Fold::Open => {
+                    format!("[{}]", line.section.label())
+                }
+                Item::Section(line) => {
                     let chevron = if line.fold == Fold::Closed {
                         "›"
                     } else {
                         "•"
                     };
-                    let LeadsLine {
+                    let SectionLine {
+                        section,
                         count,
                         waiting,
                         done,
                         ..
                     } = line;
-                    format!("[Leads {chevron} {count}, {waiting} waiting, {done} done]")
+                    let label = section.label();
+                    format!("[{label} {chevron} {count}, {waiting} waiting, {done} done]")
                 }
                 Item::More(shelf) => format!("[{} more {}]", shelf.label(), list.held_back(shelf)),
                 Item::Gap => "~".to_owned(),
-                Item::Sessions => "[Sessions]".to_owned(),
             })
             .collect()
     }
@@ -2361,6 +2415,7 @@ mod tests {
         list.set_query("work");
         rebuild(&mut list, 5);
         assert_eq!(shown(&list), ["[Snoozed 1]", "Old work"]);
+        assert_eq!(list.shelf_fold(Shelf::Snoozed), Fold::Showing);
         list.set_query("DESIGN");
         rebuild(&mut list, 5);
         assert_eq!(shown(&list), ["[Settled 1]", "Design the UI"]);
@@ -2449,6 +2504,67 @@ mod tests {
             Vec::<String>::new(),
             "a lead's folder is no project"
         );
+    }
+
+    /// Folded, the Sessions header counts the families under it that the
+    /// filter shows and want the person, and keeps only the one on screen,
+    /// apart from the leads and their fold. With no lead listed there is no
+    /// header to open it from, so every session shows.
+    #[test]
+    fn folded_sessions_never_hide_the_open_one_or_lack_a_header() {
+        let there = MachineId::remote("workstation");
+        let away = SavedSession {
+            id: SessionKey::new(there.clone(), crate::SessionId::from("away")),
+            ..saved("away", Some("away"), 1)
+        };
+        let lead = SavedSession {
+            kind: Kind::Lead,
+            ..saved("lead", Some("lead"), 5)
+        };
+        let child = SavedSession {
+            parent: Some(id("quiet")),
+            ..saved("child", Some("child"), 2)
+        };
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![
+                lead,
+                saved("asks", Some("asks"), 4),
+                saved("ended", Some("ended"), 3),
+                saved("quiet", Some("quiet"), 2),
+                child,
+            ],
+        );
+        list.set_saved(&there, vec![away]);
+        list.set_last_turns(&here(), ended(&["ended"]));
+        let asking = job("asks", JobActivity::Waiting, None);
+        list.set_jobs(&here(), vec![asking], Instant::now(), 10);
+        list.toggle_section(Section::Sessions);
+        rebuild(&mut list, 10);
+        let above = ["[Leads]", "lead"];
+        let folded = "[Sessions › 4, 1 waiting, 1 done]";
+        assert_eq!(shown(&list), [&above[..], &[folded]].concat());
+
+        list.set_on_screen(Some(&id("child")));
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), [&above[..], &[folded, "quiet"]].concat());
+        list.set_on_screen(None);
+
+        let mut filter = Filter::default();
+        filter.toggle_machine(&there);
+        list.set_filter(filter);
+        list.set_last_turns(&here(), ended(&[]));
+        rebuild(&mut list, 10);
+        // A filter lists a family's sessions apart, the child too.
+        let folded = "[Sessions › 4, 1 waiting, 0 done]";
+        assert_eq!(shown(&list), [&above[..], &[folded]].concat());
+
+        let mut filter = Filter::default();
+        filter.toggle_machine(&here());
+        list.set_filter(filter);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["away"]);
     }
 
     /// Two machines' sessions list together, newest first, whatever order

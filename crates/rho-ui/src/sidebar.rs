@@ -1,9 +1,9 @@
 //! The session list, drawn: one scrolling list of every machine's active
-//! sessions, the leads first under a header of their own that folds them
-//! (remembered across runs; folded, it counts those that want the user and
-//! keeps the lead on screen), pinned sessions first in each
-//! part and the rest ranked as an inbox (see [`crate::session_list`]),
-//! then the Snoozed and Settled shelves, held at
+//! sessions, the leads first and then the others, each part under a header
+//! that folds it when there are leads (remembered across runs; folded, it
+//! counts those that want the user and keeps the row on screen), pinned
+//! sessions first in each part and the rest ranked as an inbox (see
+//! [`crate::session_list`]), then the Snoozed and Settled shelves, held at
 //! the bottom until opened shelves fill the list. Drafts of new sessions
 //! the user left with a message come before them all, saying Draft;
 //! hovering one offers Discard. An active row shows the workspace, the
@@ -94,8 +94,8 @@ use crate::{
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
     session_list::{
-        DraftRow, Family, Fold, Item, JobSession, LeadsLine, LiveSession, Named, RemoteSession,
-        Row, SavedSession, SessionList, StartedBy, Status, SHELF_PAGE,
+        DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, RemoteSession, Row,
+        SavedSession, Section, SectionLine, SessionList, StartedBy, Status, SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
@@ -173,7 +173,7 @@ impl SidebarView {
             Item::Draft(_) => ROW_REMS,
             Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
             Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
-            Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
+            Item::Header(_) | Item::Section(_) => HEADER_REMS,
             Item::Lead(ix) => self.lead_height(ix, cx).0,
             Item::Gap => 0.,
         }
@@ -387,13 +387,13 @@ struct Renaming {
 }
 
 /// What the sidebar remembers between runs, each part loaded from the
-/// state database: whether it is collapsed, its filter, and whether the
-/// leads are folded. Pinned, settled and snoozed sessions are their
+/// state database: whether it is collapsed, its filter, and which
+/// sections are folded. Pinned, settled and snoozed sessions are their
 /// daemons' to keep (see [`crate::shelf`]), as is which are Done.
 pub(crate) struct SidebarState {
     pub(crate) layout: SidebarLayout,
     pub(crate) filter: SavedFilter,
-    pub(crate) leads: LeadsFold,
+    pub(crate) folds: SectionFolds,
 }
 
 impl SidebarState {
@@ -401,35 +401,42 @@ impl SidebarState {
         Self {
             layout: SidebarLayout::load(db),
             filter: SavedFilter::load(db),
-            leads: LeadsFold::load(db),
+            folds: SectionFolds::load(db),
         }
     }
 }
 
-/// Whether the Leads header folds the active leads, remembered across runs
-/// under [`Key::LeadsFold`] as `open` or `folded`: open until the user
-/// folds it. The list holds it while the app runs.
-pub(crate) struct LeadsFold {
+/// Which sections of the active sessions their headers fold, remembered
+/// across runs, each under a key of its own as `open` or `folded`: open
+/// until the user folds it. The list holds them while the app runs.
+pub(crate) struct SectionFolds {
     db: StateDb,
 }
 
-impl LeadsFold {
+impl SectionFolds {
     fn load(db: &StateDb) -> Self {
         Self { db: db.clone() }
     }
 
-    fn folded(&self) -> bool {
-        self.db.get(Key::LeadsFold).as_deref() == Some("folded")
+    fn key(section: Section) -> Key {
+        match section {
+            Section::Leads => Key::LeadsFold,
+            Section::Sessions => Key::SessionsFold,
+        }
     }
 
-    /// Saves how `list` has the leads.
-    fn save(&self, list: &SessionList) {
-        let value = if list.leads_folded() {
+    fn is_folded(&self, section: Section) -> bool {
+        self.db.get(Self::key(section)).as_deref() == Some("folded")
+    }
+
+    /// Saves how `list` has `section`.
+    fn save(&self, section: Section, list: &SessionList) {
+        let value = if list.is_folded(section) {
             "folded"
         } else {
             "open"
         };
-        self.db.set(Key::LeadsFold, value);
+        self.db.set(Self::key(section), value);
     }
 }
 
@@ -448,7 +455,7 @@ pub(crate) struct SidebarView {
     prs: Entity<PullRequests>,
     layout: SidebarLayout,
     saved_filter: SavedFilter,
-    leads_fold: LeadsFold,
+    folds: SectionFolds,
     /// Whether the window has the focus, as its last change said: the
     /// session on screen counts as seen only while it does.
     focus: Focus,
@@ -576,8 +583,10 @@ impl SidebarView {
         for (machine, daemon) in KnownDaemons::all(cx) {
             list.set_daemon(&machine, Some(&daemon));
         }
-        if state.leads.folded() {
-            list.toggle_leads();
+        for section in Section::ALL {
+            if state.folds.is_folded(section) {
+                list.toggle_section(section);
+            }
         }
         Self {
             list,
@@ -590,7 +599,7 @@ impl SidebarView {
             prs,
             layout: state.layout,
             saved_filter: state.filter,
-            leads_fold: state.leads,
+            folds: state.folds,
             focus: Focus::Focused,
             replay: None,
             active_draft: None,
@@ -1121,9 +1130,9 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    fn toggle_leads(&mut self, cx: &mut Context<'_, Self>) {
-        self.list.toggle_leads();
-        self.leads_fold.save(&self.list);
+    fn toggle_section(&mut self, section: Section, cx: &mut Context<'_, Self>) {
+        self.list.toggle_section(section);
+        self.folds.save(section, &self.list);
         self.rebuild(cx);
     }
 
@@ -1504,8 +1513,7 @@ impl SidebarView {
                     self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
-                Item::Leads(line) => self.render_leads_header(line, cx),
-                Item::Sessions => Self::render_sessions_header(cx),
+                Item::Section(line) => self.render_section_header(line, cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(ix) => {
                     let row = self.list.row_at(ix);
@@ -1821,17 +1829,13 @@ impl SidebarView {
 
     /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
     /// session and those it started counting once; a click opens or folds
-    /// it.
+    /// it, unless a search holds it open.
     fn render_shelf_header(&self, which: Shelf, cx: &Context<'_, Self>) -> AnyElement {
         let id = match which {
             Shelf::Snoozed => "toggle-snoozed",
             Shelf::Settled | Shelf::Active => "toggle-settled",
         };
-        let fold = if self.list.is_open(which) {
-            Fold::Open
-        } else {
-            Fold::Closed
-        };
+        let fold = self.list.shelf_fold(which);
         let count = self.list.count(which);
         let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
         let label = which.label();
@@ -1839,12 +1843,18 @@ impl SidebarView {
         header_slot(self.cursor.mark(header, &RowId::Shelf(which), cx))
     }
 
-    /// "Leads · 3 ⌄": how many leads there are; a click folds their cards or
-    /// opens them, unless a search holds them open, which leaves out the
-    /// chevron. Folded, it says how many want the user, in their rows'
-    /// colors, as a fold line does: "Leads · 3 · 2 need you · 1 done ›".
-    fn render_leads_header(&self, line: LeadsLine, cx: &Context<'_, Self>) -> AnyElement {
+    /// "Leads · 3 ⌄" or "Sessions · 5 ⌄": how many rows the section has; a
+    /// click folds them or opens them, unless a search holds them open,
+    /// which leaves out the chevron. Folded, it says how many want the user,
+    /// in their rows' colors, as a fold line does:
+    /// "Leads · 3 · 2 need you · 1 done ›".
+    fn render_section_header(&self, line: SectionLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
+        let section = line.section;
+        let id = match section {
+            Section::Leads => "leads-header",
+            Section::Sessions => "sessions-header",
+        };
         let parts = [
             (line.waiting, theme.warning, "needs you", "need you"),
             (line.failed, theme.danger, "failed", "failed"),
@@ -1854,34 +1864,21 @@ impl SidebarView {
             Fold::Closed => &parts,
             Fold::Open | Fold::Showing => &[],
         };
-        let (label, mut words) = children::tally("Leads".to_owned(), parts);
+        let (label, mut words) = children::tally(section.label().to_owned(), parts);
         let parts = words.split_off(1);
+        let toggle =
+            move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle_section(section, cx);
         let header = fold_header(
-            "leads-header",
+            id,
             h_flex().children(words),
             line.count,
             parts,
             line.fold,
-            Self::toggle_leads,
+            toggle,
             cx,
         )
         .aria_label(label);
-        header_slot(self.cursor.mark(header, &RowId::Leads, cx))
-    }
-
-    /// The header over the active sessions that follow the leads, laid out
-    /// as a shelf header is, but it neither folds nor counts.
-    fn render_sessions_header(cx: &App) -> AnyElement {
-        header_slot(
-            h_flex()
-                .id("sessions-header")
-                .test_support()
-                .size_full()
-                .px_2()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Sessions"),
-        )
+        header_slot(self.cursor.mark(header, &RowId::Section(section), cx))
     }
 
     /// "Show 25 more" under a shelf that holds back sessions, or as many as
@@ -2546,9 +2543,9 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 /// A header that folds the part of the list under it: `label`, `count`,
 /// any `parts` of that count, and a chevron that says which way `fold` has
 /// it; a click calls `toggle`. A search holding it open ([`Fold::Showing`])
-/// leaves out the chevron and the click. Kit's `Accordion` owns its items,
-/// which here are separate rows of the virtual list, so the header is laid
-/// out by hand.
+/// leaves out the chevron and the click, and tells a screen reader nothing
+/// folds. Kit's `Accordion` owns its items, which here are separate rows of
+/// the virtual list, so the header is laid out by hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,
@@ -2569,20 +2566,31 @@ fn fold_header(
     h_flex()
         .id(id)
         .test_support()
-        .aria_expanded(fold != Fold::Closed)
         .size_full()
         .px_2()
         .gap_1()
         .rounded(theme.radius)
         .text_sm()
         .text_color(muted)
-        .child(label)
-        .child(format!("· {count}"))
-        .children(parts)
+        .child(
+            // One line high, so in a narrow sidebar the last parts wrap out
+            // of sight whole, and the chevron stays.
+            h_flex()
+                .flex_wrap()
+                .min_w_0()
+                .h(rems(TITLE_REMS))
+                .line_height(rems(TITLE_REMS))
+                .overflow_hidden()
+                .gap_x_1()
+                .child(label)
+                .child(format!("· {count}"))
+                .children(parts),
+        )
         .when_some(chevron, |this, chevron| {
-            this.cursor_pointer()
+            this.aria_expanded(fold == Fold::Open)
+                .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .child(Icon::new(chevron).xsmall())
+                .child(Icon::new(chevron).xsmall().flex_shrink_0())
                 .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
         })
 }
