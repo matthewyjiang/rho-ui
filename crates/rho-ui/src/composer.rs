@@ -889,7 +889,11 @@ impl ComposerState {
     /// person clicks: a browser opens none otherwise.
     #[cfg(target_family = "wasm")]
     fn choose_files(cx: &mut Context<'_, Self>) {
-        crate::web::files::choose(cx.weak_entity(), cx);
+        let composer = cx.weak_entity();
+        let attach = move |files, cx: &mut App| {
+            let _ = composer.update(cx, |composer, cx| composer.attach_files(files, cx));
+        };
+        crate::web::files::choose(attach, cx);
     }
 
     /// Asks the desktop's file chooser for files to attach.

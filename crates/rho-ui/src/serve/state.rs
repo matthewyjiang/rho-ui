@@ -3,7 +3,7 @@
 //! each change back. An open desktop app and an open page are then as two
 //! desktop apps: each loads at start and writes row by row, or setting by
 //! setting, and the last write to one wins. A page also hears of the
-//! settings that others change.
+//! settings and the custom themes that others change, and adds themes.
 
 use std::{
     collections::HashMap,
@@ -36,7 +36,7 @@ use crate::{
 const BUSY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How often a page's connection looks whether another page, the desktop
-/// app or an editor changed the settings file.
+/// app or an editor changed the settings file or the custom themes.
 const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The state this machine's rho-ui keeps, as the server shares it.
@@ -196,12 +196,7 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
     let Some((_, trust_offs)) = trust_now(shared, joined) else {
         return;
     };
-    let settings = match &shared.settings {
-        Some(path) => settings::read(path),
-        None => SettingsFile::Unreadable {
-            why: NO_FOLDER.to_owned(),
-        },
-    };
+    let settings = settings_file(shared);
     let unreadable = match &settings {
         SettingsFile::Unreadable { why } => Some(why.clone()),
         SettingsFile::Missing | SettingsFile::Text { .. } => None,
@@ -211,16 +206,20 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         SettingsFile::Text { text } if !joined.came_back() => Some(text.clone()),
         _ => None,
     };
+    // What the page has of the themes. One that came back may have missed a
+    // change.
+    let mut seen = None;
     let themes = if joined.came_back() {
         Vec::new()
     } else {
-        theme_files()
+        changed_themes(&mut seen).unwrap_or_default()
     };
     let snapshot = serde_json::to_string(&StateSnapshot {
         settings,
         themes,
         page: Some(joined.page),
         trust_offs,
+        themes_folder: themes::folder::path().map(|folder| folder.display().to_string()),
     })
     .expect("a StateSnapshot is plain JSON");
     if socket.send(Message::Text(snapshot.into())).await.is_err() {
@@ -244,7 +243,8 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
                 let Some(trust) = trust_now(shared, joined) else {
                     return;
                 };
-                if tell_changes(shared, trust, &mut known, &mut told, socket).await.is_err() {
+                let known = (&mut known, &mut seen);
+                if tell_changes(shared, trust, known, &mut told, socket).await.is_err() {
                     break;
                 }
                 continue;
@@ -256,10 +256,11 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         let Message::Text(text) = message else {
             continue;
         };
-        let mut wrote_settings = false;
+        let (mut wrote_settings, mut adds_theme) = (false, false);
         let applied = match serde_json::from_str(&text) {
             Ok(write) => {
                 wrote_settings = matches!(write, StateWrite::Settings { .. });
+                adds_theme = matches!(write, StateWrite::Theme { .. });
                 if wrote_settings {
                     // It ignores what it was sent while this was on its way.
                     known = None;
@@ -278,6 +279,10 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
         let unsaved = applied.err();
         if let Some(why) = &unsaved {
             eprintln!("rho-ui serve: {why}");
+        }
+        // Before the answer, so the page has the theme once it hears that.
+        if adds_theme && tell_themes(&mut seen, socket).await.is_err() {
+            break;
         }
         // Applied, or never will be: either way the page is done with it.
         if say(socket, &StateNews::Answer { unsaved }).await.is_err() {
@@ -298,6 +303,15 @@ async fn serve(shared: &Shared, joined: Joined, socket: &mut WebSocket) {
     let _ = socket.close().await;
 }
 
+fn settings_file(shared: &Shared) -> SettingsFile {
+    match &shared.settings {
+        Some(path) => settings::read(path),
+        None => SettingsFile::Unreadable {
+            why: NO_FOLDER.to_owned(),
+        },
+    }
+}
+
 /// The state database's image, unless it can't be read.
 #[expect(
     clippy::print_stderr,
@@ -312,27 +326,12 @@ fn database(shared: &Shared) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// The user's theme files. One that can't be read is left out: the page has
-/// no last version of it to keep.
-fn theme_files() -> Vec<ThemeFile> {
-    themes::folder::path()
-        .map_or_default(|folder| themes::folder::read(&folder))
-        .into_iter()
-        .filter_map(|file| {
-            Some(ThemeFile {
-                name: file.name,
-                text: file.text.ok()?,
-            })
-        })
-        .collect()
-}
-
-/// Says what the settings file has now, but for what the page has
-/// (`known`), and what of trust ([`confirm_trust`]).
+/// Says what the settings file and the themes folder have now, but for what
+/// the page has (`known`), and what of trust ([`confirm_trust`]).
 async fn tell_changes(
     shared: &Shared,
     trust: (String, u64),
-    known: &mut Option<String>,
+    (known, seen): (&mut Option<String>, &mut Option<Vec<themes::folder::Stamp>>),
     told: &mut Option<u64>,
     socket: &mut WebSocket,
 ) -> Result<(), axum::Error> {
@@ -340,6 +339,17 @@ async fn tell_changes(
     if let Some(text) = changed_settings(shared, known.as_deref()) {
         *known = Some(text.clone());
         say(socket, &StateNews::Settings { text }).await?;
+    }
+    tell_themes(seen, socket).await
+}
+
+/// Says what the themes folder has now, unless the page has `seen` it.
+async fn tell_themes(
+    seen: &mut Option<Vec<themes::folder::Stamp>>,
+    socket: &mut WebSocket,
+) -> Result<(), axum::Error> {
+    if let Some(themes) = changed_themes(seen) {
+        say(socket, &StateNews::Themes { themes }).await?;
     }
     Ok(())
 }
@@ -388,6 +398,27 @@ fn changed_settings(shared: &Shared, known: Option<&str>) -> Option<String> {
     }
 }
 
+/// The custom theme files, if they changed since `seen`, which this brings up
+/// to date. One that can't be read is left out: a page has no last version of
+/// it to keep.
+fn changed_themes(seen: &mut Option<Vec<themes::folder::Stamp>>) -> Option<Vec<ThemeFile>> {
+    let folder = themes::folder::path()?;
+    // Before the files are read, so a change meanwhile shows next time.
+    let now = themes::folder::stamps(&folder);
+    if seen.as_ref() == Some(&now) {
+        return None;
+    }
+    *seen = Some(now);
+    let files = themes::folder::read(&folder).into_iter();
+    let files = files.filter_map(|file| {
+        Some(ThemeFile {
+            name: file.name,
+            text: file.text.ok()?,
+        })
+    });
+    Some(files.collect())
+}
+
 /// Applies `write` of `page`. The settings file was `unreadable` when that
 /// opened, if it says why.
 ///
@@ -408,6 +439,10 @@ fn apply(
             .expect("the state's lock")
             .execute_batch(&sql)
             .map_err(|error| format!("couldn't save what it remembers: {error}")),
+        (StateWrite::Theme { text }, _) => {
+            let folder = themes::folder::path().ok_or("there is no config folder")?;
+            themes::folder::add_checked(&folder, &text)
+        }
         (StateWrite::Settings { .. }, None) => Err(NO_FOLDER.to_owned()),
         (
             StateWrite::Settings {

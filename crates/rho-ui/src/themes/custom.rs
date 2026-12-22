@@ -10,6 +10,7 @@
 use std::{collections::HashMap, fmt, rc::Rc};
 
 use gpui_kit::component::{try_parse_color, ThemeConfig, ThemeConfigColors, ThemeSet};
+use rho_ui_core::server::wire::MAX_THEME_BYTES;
 use serde_json::{Map, Value};
 
 use super::default_name;
@@ -34,7 +35,18 @@ pub(crate) enum Problem {
     Extends { theme: String, base: String },
     /// These themes extend each other, round to the first.
     Loop(Vec<String>),
+    /// This theme is the last of a longer chain of `extends` than
+    /// [`LONGEST_CHAIN`].
+    Chain(String),
+    /// It is this many bytes, more than a page may add
+    /// ([`super::too_long`]).
+    TooLong(usize),
 }
+
+/// How many themes may extend one another in a row. `rho-ui serve` reads a
+/// page's theme on a stack of 2 MB, which 48 overflowed in a debug build, some
+/// 45 kB each: this takes a third of it.
+const LONGEST_CHAIN: usize = 16;
 
 impl fmt::Display for Problem {
     /// A sentence in plain words, with the line and column for JSON.
@@ -66,6 +78,16 @@ impl fmt::Display for Problem {
                 )
             }
             Self::Loop(names) => write!(f, "{} extend each other.", names.join(" → ")),
+            Self::Chain(name) => write!(
+                f,
+                "\"{name}\" is at the end of more than {LONGEST_CHAIN} themes that extend one another."
+            ),
+            Self::TooLong(bytes) => write!(
+                f,
+                "It's {} KB; a theme added from a browser can be {} KB at most.",
+                bytes.div_ceil(1024),
+                MAX_THEME_BYTES / 1024
+            ),
         }
     }
 }
@@ -236,6 +258,9 @@ impl Resolver<'_> {
             let mut names = path.split_off(start);
             names.push(name.to_owned());
             return Err(Problem::Loop(names));
+        }
+        if path.len() >= LONGEST_CHAIN {
+            return Err(Problem::Chain(name.to_owned()));
         }
         let mut warnings = Vec::new();
         let mut merged = match raw.value.get("extends") {

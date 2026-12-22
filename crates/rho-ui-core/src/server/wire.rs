@@ -82,8 +82,8 @@ pub enum Ending {
 /// messages from the client are [`StateWrite`]s, which the server applies
 /// in order; it closes once the client has closed and it applied them all.
 /// The server's later messages are [`StateNews`] as JSON text: an answer to
-/// each write, the settings file when it changes, and which machines'
-/// projects' hooks it trusts.
+/// each write, the settings file and the custom themes when they change, and
+/// which machines' projects' hooks it trusts.
 ///
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
@@ -104,7 +104,16 @@ pub struct StateSnapshot {
     /// As in [`StateNews::HookTrust`].
     #[serde(default)]
     pub trust_offs: u64,
+    /// The folder the custom themes are in, to show a person. A server from
+    /// before [`StateWrite::Theme`] gives none, and takes no theme.
+    #[serde(default)]
+    pub themes_folder: Option<String>,
 }
+
+/// The longest theme file a page may add, in bytes: over five times the
+/// largest bundled one, `catppuccin.json`, which holds four themes in
+/// 23,359.
+pub const MAX_THEME_BYTES: usize = 128 * 1024;
 
 /// A custom theme file: a `.json` file in the `themes` folder beside the
 /// settings file.
@@ -163,6 +172,12 @@ pub enum StateWrite {
         #[serde(default)]
         trust_offs: u64,
     },
+    /// Adds a custom theme file. The server checks it and names it; the
+    /// answer says why it wasn't added.
+    Theme {
+        /// The file's text, [`MAX_THEME_BYTES`] at most.
+        text: String,
+    },
 }
 
 /// What the server says after the state.
@@ -192,4 +207,12 @@ pub enum StateNews {
         #[serde(default)]
         trust_offs: u64,
     },
+    /// The custom themes changed.
+    Themes {
+        /// The files now.
+        themes: Vec<ThemeFile>,
+    },
+    /// Something a newer server says, which this version passes over.
+    #[serde(other)]
+    Unknown,
 }

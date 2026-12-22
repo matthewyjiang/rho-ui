@@ -13,6 +13,8 @@ use gpui_kit::{App, AsyncApp, BorrowAppContext as _, Global, Task};
 use notify::{event::ModifyKind, EventKind, RecursiveMode, Watcher as _};
 use rho_ui_core::platform::{self, AppDir};
 
+#[cfg(unix)]
+use super::{custom::Problem, too_long};
 use super::{CustomText, Themes};
 use crate::settings::Settings;
 
@@ -51,8 +53,36 @@ pub(crate) fn read(folder: &Path) -> Vec<CustomText> {
         .collect()
 }
 
+/// A theme file as a look at the folder finds it: its name, length and when
+/// it changed.
+#[cfg(unix)]
+pub(crate) type Stamp = (std::ffi::OsString, u64, Option<std::time::SystemTime>);
+
+/// The `.json` files in `folder` as they are now, in order: they differ once
+/// one is added, saved or removed.
+#[cfg(unix)]
+pub(crate) fn stamps(folder: &Path) -> Vec<Stamp> {
+    let mut stamps: Vec<Stamp> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| {
+            let file = std::fs::metadata(&path).ok();
+            Some((
+                path.file_name()?.to_owned(),
+                file.as_ref().map_or(0, std::fs::Metadata::len),
+                file.and_then(|file| file.modified().ok()),
+            ))
+        })
+        .collect();
+    stamps.sort();
+    stamps
+}
+
 /// The folder being watched, while it is: what the Appearance page opens
-/// and adds themes to. The browser has none.
+/// and adds themes to. The browser has a [`super::ServerFolder`].
 pub(crate) struct Folder {
     pub(crate) path: PathBuf,
     /// Watches the folder until dropped; `None` where its parent can't be
@@ -239,24 +269,63 @@ pub(crate) fn add(name: &str, text: &str, cx: &mut App) -> io::Result<PathBuf> {
         .try_global::<Folder>()
         .map(|folder| folder.path.clone())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no themes folder"))?;
+    let path = write_new(&folder, name, text)?;
+    reload(cx);
+    Ok(path)
+}
+
+/// Adds a page's theme file, `text`, to `folder`, unless a file there has
+/// that text: the page may not have heard that it was added.
+///
+/// # Errors
+///
+/// Says why, in words for people, if `text` is too long, doesn't read beside
+/// the themes there, or can't be written.
+#[cfg(unix)]
+pub(crate) fn add_checked(folder: &Path, text: &str) -> Result<(), String> {
+    // As the end of the page's sentence.
+    let said = |problem: Problem| problem.to_string().trim_end_matches('.').to_owned();
+    if let Some(problem) = too_long(text) {
+        return Err(said(problem));
+    }
+    let files = read(folder);
+    let bare = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if files.iter().any(|file| file.text.as_deref() == Ok(bare)) {
+        return Ok(());
+    }
+    let mut themes = Themes::bundled();
+    themes.load_custom(files);
+    let parsed = themes.check(Ok(text)).map_err(said)?;
+    let first = parsed.themes.first().ok_or_else(|| said(Problem::Empty))?;
+    std::fs::create_dir_all(folder)
+        .and_then(|()| write_new(folder, &first.name, text))
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// Writes `text` to a new file in `folder` named after `name`, whole or not
+/// at all, and never over another or through a link by that name. Returns
+/// its path.
+fn write_new(folder: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
+    // Not a `.json` file until it is whole, so nothing reads it.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".theme-").suffix(".tmp");
+    // What any new file gets, less the umask: a temporary one is private.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut file = builder.tempfile_in(folder)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    file.as_file().sync_all()?;
     let stem = slug(name);
     for n in 1.. {
         let path = match n {
             1 => folder.join(format!("{stem}.json")),
             n => folder.join(format!("{stem}-{n}.json")),
         };
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        match file {
-            Ok(mut file) => {
-                io::Write::write_all(&mut file, text.as_bytes())?;
-                reload(cx);
-                return Ok(path);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(taken) if taken.error.kind() == io::ErrorKind::AlreadyExists => file = taken.file,
+            Err(failed) => return Err(failed.error),
         }
     }
     unreachable!("some number is free")
@@ -362,5 +431,66 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    /// The server alone decides where a page's theme goes: a file of its own
+    /// in the folder, whatever its name says, never over or through what is
+    /// there. One that doesn't read, or is too long, leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_s_theme_becomes_a_new_file_or_nothing() {
+        use super::add_checked;
+        use rho_ui_core::server::wire::MAX_THEME_BYTES;
+
+        let dir = tempfile::tempdir().expect("a config folder");
+        // Made by the first theme.
+        let folder = dir.path().join("themes");
+        let theme = |name: &str| format!(r#"{{"themes": [{{"name": "{name}"}}]}}"#);
+        let names = || {
+            let entries = std::fs::read_dir(&folder).expect("the folder");
+            let name = |entry: std::io::Result<std::fs::DirEntry>| {
+                entry.expect("an entry").file_name().into_string()
+            };
+            let mut names: Vec<String> =
+                entries.map(name).map(|name| name.expect("UTF-8")).collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(add_checked(&folder, &theme("../../Up/x.json")), Ok(()));
+        assert_eq!(
+            add_checked(&folder, &theme("../../Up/x.json")),
+            Ok(()),
+            "again"
+        );
+        assert_eq!(names(), ["up-x-json.json"]);
+
+        // One's file name is taken, the next one's by a link out of there.
+        let outside = dir.path().join("settings");
+        std::os::unix::fs::symlink(&outside, folder.join("ink.json")).expect("a link");
+        assert_eq!(add_checked(&folder, &theme("Up x JSON")), Ok(()));
+        assert_eq!(add_checked(&folder, &theme("Ink")), Ok(()));
+        assert!(!outside.exists(), "nothing is written through the link");
+        let all = [
+            "ink-2.json",
+            "ink.json",
+            "up-x-json-2.json",
+            "up-x-json.json",
+        ];
+        assert_eq!(names(), all);
+
+        let long = format!("{}{}", theme("Long"), " ".repeat(MAX_THEME_BYTES));
+        let chain: Vec<String> = (0..2000)
+            .map(|n| format!(r#"{{"name": "{n}", "extends": "{}"}}"#, n + 1))
+            .chain([r#"{"name": "2000"}"#.to_owned()])
+            .collect();
+        let chain = format!(r#"{{"themes": [{}]}}"#, chain.join(","));
+        assert!(chain.len() < MAX_THEME_BYTES, "{} bytes", chain.len());
+        let taken = format!("{} ", theme("Ink"));
+        for refused in ["{", &taken, &theme("rho Dark"), &long, &chain] {
+            let added = add_checked(&folder, refused);
+            assert!(added.is_err(), "{refused:.60}");
+        }
+        assert_eq!(names(), all, "and no part of a file is left");
     }
 }

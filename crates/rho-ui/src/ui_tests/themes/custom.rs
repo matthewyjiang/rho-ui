@@ -1,8 +1,9 @@
 //! Custom themes: the folder's files on the Appearance page and in the
 //! palette, reloaded as they change, and Import.
 
-use std::{path::Path, time::Duration};
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
+use futures::FutureExt as _;
 use gpui_kit::component::{try_parse_color, Theme};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{px, size, ExternalPaths, FileDropEvent, Hsla, PlatformInput};
@@ -10,7 +11,7 @@ use rho_ui_core::fake_daemon::Script;
 
 use super::{open_palette, press, saved, showing};
 use crate::{
-    themes::{self, custom::Problem, Themes},
+    themes::{self, custom::Problem, ServerFolder, Themes},
     ui_tests::{
         configured::{scroll_page, End},
         is_visible, open_settings, Harness, WAIT,
@@ -325,4 +326,61 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
     ui.wait_until("Ink on offer", |_, cx, _| {
         cx.global::<Themes>().get("Ink").is_some()
     });
+}
+
+/// A page's Import: a pasted theme goes to the server as it is, and one the
+/// server refuses stays in the dialog, with why, to change and add again.
+/// The page can open no folder, and with a server too old it adds nothing.
+#[test]
+fn a_page_adds_a_pasted_theme_through_its_server() {
+    let mut ui = Harness::start("page-theme", Script::default());
+    tall(&mut ui);
+    let server = |path: Option<&str>, add: Rc<dyn Fn(String) -> Result<(), String>>| ServerFolder {
+        path: path.map(|path| path.to_owned().into()),
+        add: Rc::new(move |text| futures::future::ready(add(text)).boxed_local()),
+    };
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let old = server(
+        None,
+        Rc::new(|_| panic!("nothing is sent to an old server")),
+    );
+    ui.cx.update(|cx| cx.set_global(old));
+    open_settings(&mut ui);
+    scroll_page(&mut ui, End::Bottom);
+    ui.act(|window, _| assert!(!is_visible(window, "import-theme")));
+    ui.shot("old-server");
+
+    let log = Rc::clone(&sent);
+    let new = move |text| {
+        log.borrow_mut().push(text);
+        match log.borrow().len() {
+            1 => Err("the disk is full".to_owned()),
+            _ => Ok(()),
+        }
+    };
+    let new = server(Some("/home/me/.config/rho-ui/themes"), Rc::new(new));
+    ui.cx.update(|cx| cx.set_global(new));
+    ui.frame();
+    ui.act(|window, _| assert!(!is_visible(window, "open-themes-folder")));
+    ui.shot("server-folder");
+    ui.click("import-theme");
+    ui.wait_until("the import dialog", |window, _, _| {
+        is_visible(window, "paste-theme")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.click("paste-theme");
+    ui.act(|window, cx| window.input(MOSS, cx));
+    ui.shot("paste");
+    ui.click("add-theme");
+    ui.wait_until("why not", |window, _, _| {
+        is_visible(window, "import-trouble-notice")
+    });
+    ui.shot("refused");
+    ui.click("add-theme");
+    ui.settle();
+    // Past the dialog's exit.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+    ui.act(|window, _| assert!(!is_visible(window, "add-theme")));
+    assert_eq!(*sent.borrow(), [MOSS, MOSS]);
 }

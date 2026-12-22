@@ -35,9 +35,7 @@ impl Render for Import {
         };
         let paste = self.file.is_none().then(|| self.paste_field(cx));
         let on_drop = cx.listener(|this, paths: &ExternalPaths, _, cx| {
-            if let Some(path) = paths.paths().first() {
-                this.pick(path.clone(), cx);
-            }
+            this.dropped(paths.paths(), cx);
         });
         let add = cx.listener(|this, _, window, cx| this.add(window, cx));
         let theme = cx.theme();
@@ -74,6 +72,7 @@ impl Render for Import {
                             .primary()
                             .label("Add theme")
                             .disabled(!reads)
+                            .loading(self.adding.is_some())
                             .on_click(add),
                     ),
             )
@@ -193,7 +192,11 @@ impl Import {
                 v_flex()
                     .w_full()
                     .gap_2()
-                    .child(Textarea::new(&self.paste).font_family(theme.mono_font_family.clone()))
+                    .child(
+                        Textarea::new(&self.paste)
+                            .font_family(theme.mono_font_family.clone())
+                            .disabled(self.adding.is_some()),
+                    )
                     .children(status.map(|status| {
                         div()
                             .text_sm()
