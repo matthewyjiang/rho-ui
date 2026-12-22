@@ -54,6 +54,7 @@ use gpui_kit::component::{
     attachment::Attachment,
     bubble::{Bubble, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
@@ -64,8 +65,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, relative, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
     surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
@@ -289,6 +290,43 @@ fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl In
         .child(copy)
 }
 
+/// Copies reply `ix` whole, beside its time: shown while the pointer is on
+/// the reply or the keyboard on the button, and in its place either way.
+#[derive(IntoElement)]
+struct CopyReply {
+    ix: usize,
+    text: ReplyText,
+}
+
+impl RenderOnce for CopyReply {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { ix, text } = self;
+        let id = SharedString::from(format!("reply-{ix}-copy"));
+        // Around the button, to tell when it has the keyboard.
+        let focus = window
+            .use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        let focused = focus.contains_focused(window, cx);
+        let copy = Clipboard::new("copy-reply")
+            .tooltip("Copy reply")
+            .accessibility_label("Copy reply")
+            .value_fn(move |_, cx| text(ix, cx));
+        div()
+            .id(id)
+            .test_support()
+            .flex_none()
+            .track_focus(&focus)
+            // A click leaves the keyboard where it is, as in the composer.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .opacity(if focused { 1. } else { 0. })
+            .group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
+            .child(copy)
+    }
+}
+
 /// What a click in the transcript asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -306,6 +344,9 @@ pub(crate) enum Action {
 /// Carries out an [`Action`]; the session view owns the transcript.
 pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
+/// The Markdown of the reply at an entry, for its Copy.
+pub(crate) type ReplyText = Rc<dyn Fn(usize, &App) -> SharedString>;
+
 /// What a click in the transcript calls: `act` for what changes the
 /// transcript, `open` for what a card on the rail is about, which the
 /// session view opens, and `moves` for a message's moves along the
@@ -313,6 +354,7 @@ pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 pub(crate) struct Handlers {
     pub(crate) act: ActionHandler,
     pub(crate) open: rail::OpenHandler,
+    pub(crate) reply_text: ReplyText,
     pub(crate) moves: MoveHandler,
     /// The older-history row's Retry.
     pub(crate) retry_older: RetryHandler,
@@ -1643,7 +1685,8 @@ impl Transcript {
                         phase,
                     };
                     let offer = self.offer(*entry, entries, &handlers.moves);
-                    let row = render_message(message, *entry, &shown, offer.as_ref(), cx);
+                    let text = &handlers.reply_text;
+                    let row = render_message(message, *entry, &shown, offer.as_ref(), text, cx);
                     self.with_entrance(message, row, cx)
                 }
             },
@@ -2052,16 +2095,17 @@ fn first_line(cx: &App) -> Pixels {
     cx.theme().font_size * 1.618
 }
 
-/// The least width of a reply's time lane: the time and the gap before
-/// it. The widest of the 1,440 times, "00:00", measured 30px (1.9 rem) at
-/// `text_xs` in the UI tests' Ubuntu, and the clock's gap is 0.5 rem;
+/// The least width of a reply's time lane: Copy, the time and the gaps
+/// before them. The widest of the 1,440 times, "00:00", measured 30px (1.9 rem) at
+/// `text_xs` in the UI tests' Ubuntu, and the clock's gap is 0.5 rem; Copy
+/// takes 1.25 rem and a gap of 0.25;
 /// other fonts are unmeasured, so this leaves about 6px spare, and a font
 /// with wider digits widens the lane rather than letting the time cover
 /// the text. Sized from the time's text, so no spacing token fits it.
-const TIME_LANE_REMS: f32 = 2.75;
+const TIME_LANE_REMS: f32 = 4.25;
 
 /// Part `shown.part` of reply `ix`, which arrived at `arrived`: its text,
-/// and a lane at its end holding the time on the first part, centered on
+/// and a lane at its end holding Copy and the time on the first part, centered on
 /// the first line and ending on the rail's column of times. Every part
 /// keeps the lane, time or not, so a reply's text and code blocks end on
 /// one edge while the time fits it, and the time never covers them.
@@ -2070,6 +2114,7 @@ fn reply_part(
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     shown: &Shown<'_>,
     offer: Option<&Offer<'_>>,
+    reply_text: &ReplyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2095,6 +2140,10 @@ fn reply_part(
     let time = arrived
         .filter(|_| part == 0)
         .map(|at| hover_time("reply", ix, at, cx));
+    let copy = (part == 0).then(|| CopyReply {
+        ix,
+        text: Rc::clone(reply_text),
+    });
     // On the first part, under where the time shows.
     let continues = offer
         .filter(|_| part == 0)
@@ -2118,8 +2167,8 @@ fn reply_part(
             })
     });
     let text_id = SharedString::from(format!("{id}-text"));
-    // Only the time's lane takes a line's height, so a blank part stays
-    // as short as its text.
+    // Only the first part's lane takes a line's height, so a blank part
+    // stays as short as its text.
     let lane = v_flex()
         .flex_none()
         .min_w(rems(TIME_LANE_REMS))
@@ -2127,7 +2176,9 @@ fn reply_part(
         .child(
             h_flex()
                 .w_full()
-                .when(time.is_some(), |lane| lane.h(first_line(cx)))
+                .pl_1()
+                .when(part == 0, |lane| lane.h(first_line(cx)))
+                .children(copy)
                 .children(time),
         )
         .children(continues);
@@ -2193,12 +2244,14 @@ fn wake_line(ix: usize, returned: usize, titles: &[SharedString], cx: &App) -> A
 
 /// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
-/// session's tree. Tool calls and thoughts are drawn by [`crate::work`].
+/// session's tree; `reply_text` is what a reply's Copy takes. Tool calls and thoughts are drawn
+/// by [`crate::work`].
 fn render_message(
     entry: &Entry,
     ix: usize,
     shown: &Shown<'_>,
     offer: Option<&Offer<'_>>,
+    reply_text: &ReplyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -2283,7 +2336,7 @@ fn render_message(
                 .content(content)
                 .into_any_element()
         }
-        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, cx),
+        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, reply_text, cx),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
         // The timeline puts thoughts and tools in work rows, never message
         // rows, and the transcript draws notices, handoffs, surfaces,

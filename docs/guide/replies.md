@@ -9,4 +9,4 @@ Rho UI draws these in a reply:
 - **`$$ ... $$` and `$ ... $` draw as formulas.**
 - **Forms from Rho's `ui` tool.** The tool can put a form or a small panel in the transcript. A button sends what you entered to the agent, which reads it at its next step. A form draws images only from `data:` URLs, and its other links open in your browser.
 
-A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in, not the whole reply.
+A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in. The reply's Copy button takes all of it, as Markdown.

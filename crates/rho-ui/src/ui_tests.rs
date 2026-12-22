@@ -1113,6 +1113,15 @@ impl Harness {
         })
     }
 
+    /// Why the active session's composer refused a file or a send.
+    fn composer_refusal(&mut self) -> Option<String> {
+        let app = self.app.clone();
+        self.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).composer_refusal(cx)
+        })
+    }
+
     /// Pastes `image` in the composer with Ctrl+V (Cmd+V on macOS), as from a screenshot
     /// tool.
     fn paste(&mut self, image: gpui_kit::Image) {
@@ -5656,6 +5665,9 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     });
     assert_eq!(back.text(), "wait");
     assert_eq!(image_bytes(back.attachments()), [blue.as_slice()]);
+    // The keyboard came with it, the cursor after its text.
+    ui.act(|window, cx| window.input("!", cx));
+    assert_eq!(ui.composer_text(), "wait!");
 
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
@@ -9626,6 +9638,30 @@ fn a_message_the_turn_cannot_take_waits_for_it_to_end() {
         (view.composer_text(cx), view.session().held().cloned())
     });
     assert_eq!((typed.as_str(), held), ("deleting", None));
+}
+
+/// A message on its way as the user stops the turn starts none, though the
+/// daemon refuses it for a turn that then ends: it goes back in the composer.
+#[test]
+fn a_message_refused_after_stop_goes_back_in_the_composer() {
+    let mut ui = Harness::start("stopped-in-flight", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+    ui.fake().hold(Answers::Prompts);
+    // The daemon begins a turn of its own as it refuses this one.
+    ui.send("busy");
+    ui.wait_for_daemon("the prompt", |fake| fake.waiting(Answers::Prompts) == 1);
+    ui.click("composer-stop");
+    ui.fake().release(Answers::Prompts);
+    ui.wait_until("the message back", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).composer_text(cx) == "busy")
+    });
+    assert_eq!(ui.session().held(), None);
+    assert_eq!(ui.fake().prompts("s1"), 0);
 }
 
 const RED: [u8; 4] = [220, 60, 60, 255];

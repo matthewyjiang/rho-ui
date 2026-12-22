@@ -85,7 +85,7 @@ fn uploaded_links_replace_only_selections_and_never_authorize_a_second_read() {
             daemon
                 .prepare_remote(&id, &replay, UploadAction::Prompt, pending(), |_| panic!())
                 .await,
-            Err(RemoteSendError::Source)
+            Err(RemoteSendError::Source { .. })
         ));
         // With a new file beside them, that one alone is uploaded.
         let mut attachments = user.attachments().to_vec();
@@ -160,6 +160,34 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
     });
 }
 
+/// The first file that can't be read stops the batch, but one after it is
+/// named too, and one that can be read is not.
+#[test]
+fn a_failed_upload_names_every_file_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["gone", "kept", "changed"].map(|name| dir.path().join(name));
+    for path in &paths {
+        fs::write(path, b"one").unwrap();
+    }
+    let original = Prompt::new(
+        String::new(),
+        paths.iter().map(|path| picked(path)).collect(),
+    );
+    fs::remove_file(&paths[0]).unwrap();
+    fs::write(&paths[2], b"another").unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    fake.enable_uploads();
+    block_on(async {
+        let (d, _events) = connect(&fake).await;
+        let s = new_session(&d).await;
+        assert!(matches!(
+            d.prepare_remote(s.id(), &original, UploadAction::Prompt, pending(), |_| {})
+                .await,
+            Err(RemoteSendError::Source { files }) if files == [0, 2]
+        ));
+    });
+}
+
 /// A replacement, growth after the last acknowledgement or cancellation
 /// must fail the whole batch, including a sibling that already arrived.
 #[test]
@@ -191,7 +219,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             d.prepare_remote(id, &original, UploadAction::Prompt, pending(), |p| first =
                 p.acknowledged)
                 .await,
-            Err(RemoteSendError::Source)
+            Err(RemoteSendError::Source { files }) if files == [1]
         ));
         assert_eq!(first, 3);
         let (cancelled, cancel) = futures::channel::oneshot::channel::<()>();
@@ -229,7 +257,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
                 })
                 .await;
             assert!(first_ack.is_some());
-            assert!(matches!(result, Err(RemoteSendError::Source)));
+            assert!(matches!(result, Err(RemoteSendError::Source { .. })));
             for replacement in [false, true] {
                 let changed = Prompt::new(String::new(), vec![picked(&path)]);
                 let result = d
@@ -247,7 +275,7 @@ fn upload_fails_closed_after_selection_and_through_eof() {
                         }
                     })
                     .await;
-                assert!(matches!(result, Err(RemoteSendError::Source)));
+                assert!(matches!(result, Err(RemoteSendError::Source { .. })));
             }
         }
         let large = Prompt::new("x".repeat(MAX_PROMPT_ATTACHMENT_BYTES), vec![picked(&path)]);
