@@ -2717,6 +2717,9 @@ struct FakeSession {
     /// its job says: stamped as rho's are ([`Self::publish_as`],
     /// `rho/session/seen`).
     seen: rho_protocol::SessionSeen,
+    /// Who is behind its turn, as its job says; `None` until
+    /// [`FakeDaemon::set_prompted_by`] says, as a daemon before rho 3.28.
+    prompted_by: Option<rho_protocol::PromptedBy>,
     /// Where its turn waits for a slot while queued, as the job list says.
     queue: Option<QueuePlace>,
     /// The worktree of its own the job list says it works in.
@@ -2847,6 +2850,7 @@ impl FakeSession {
             held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
+            prompted_by: None,
             queue: None,
             worktree: None,
             turn: None,

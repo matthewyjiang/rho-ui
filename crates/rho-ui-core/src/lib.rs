@@ -175,6 +175,9 @@ pub use rho_protocol::methods::{
 };
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
+/// Who is behind a session's turn, which [`LastTurn::prompted_by`] holds, as
+/// rho-protocol has it.
+pub use rho_protocol::PromptedBy;
 /// When a session's last turn ended and a person last saw it since, which
 /// [`Jobs::seen`] holds, as rho-protocol has it: its `ended_unseen` is the
 /// one rule for Done.

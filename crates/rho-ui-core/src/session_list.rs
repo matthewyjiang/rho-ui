@@ -31,7 +31,7 @@ use web_time::Instant;
 
 use crate::{
     Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place,
-    QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark,
+    PromptedBy, QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark,
 };
 
 mod family;
@@ -41,7 +41,7 @@ mod seen;
 pub mod shelf;
 
 use family::{Agents, Families, Rank};
-pub use family::{Counts, Family, FamilyMarks, Fold};
+pub use family::{Audience, Counts, Family, FamilyMarks, Fold};
 pub use lead_tree::{
     AskLine, LeadSummary, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
 };
@@ -317,8 +317,12 @@ pub struct Row {
     /// What its last turn's end leaves to say once no work runs, as its
     /// daemon says. As of the last rebuild.
     pub ended: Ended,
-    /// Its agent watches a pull request, which the row says instead of
-    /// Done or its age while no work runs. An active row's only: nothing
+    /// Its last turn, or the one under way, as its daemon says. As of the
+    /// last rebuild.
+    pub last_turn: LastTurn,
+    /// Its agent watches a pull request, which the row says instead of its
+    /// age while no work runs, and instead of Done, unless a person waits on
+    /// the turn that ended. An active row's only: nothing
     /// keeps what a shelved session watches current. As of the last
     /// rebuild.
     pub watching: bool,
@@ -417,6 +421,7 @@ impl Row {
             saved: false,
             pinned: None,
             ended: Ended::Nothing,
+            last_turn: LastTurn::default(),
             watching: false,
             parent,
             family: Family::Top(FamilyMarks::default()),
@@ -488,6 +493,9 @@ impl Row {
             Activity::Ended(end) => Some(Status::Ended(end)),
             Activity::Idle => match self.ended {
                 Ended::Failed { .. } => Some(Status::Failed),
+                Ended::Done if self.last_turn.prompted_by == Some(PromptedBy::Person) => {
+                    Some(Status::Done)
+                }
                 _ if self.watching => Some(Status::Watching),
                 Ended::Done => Some(Status::Done),
                 Ended::Nothing => None,
@@ -531,7 +539,8 @@ pub enum Status {
     Asking,
     /// No turn runs, but background work a turn started does.
     Background,
-    /// Its agent watches a pull request, which wakes it.
+    /// Its agent watches a pull request, which wakes it, and no person
+    /// waits on the turn that ended.
     Watching,
     /// Its turn ended since a person last saw it.
     Done,
@@ -825,6 +834,7 @@ impl SessionList {
                 placeholder: live.map_or(UNTITLED, |live| live.placeholder),
                 activity: self.activity(&session.id),
                 ended: Ended::Nothing,
+                last_turn: LastTurn::default(),
                 watching: false,
                 parent,
                 family: Family::Top(FamilyMarks::default()),
@@ -918,6 +928,7 @@ impl SessionList {
                     saved: false,
                     pinned: None,
                     ended: Ended::Nothing,
+                    last_turn: LastTurn::default(),
                     watching: false,
                 },
             );
@@ -1493,7 +1504,8 @@ impl SessionList {
                 Some(_) => !row.finished(),
                 None => unseen,
             };
-            row.ended = if stands && self.seen.failed(&row.id) {
+            row.last_turn = self.seen.last_turn(&row.id);
+            row.ended = if stands && row.last_turn.failed {
                 Ended::Failed { unseen }
             } else if unseen {
                 Ended::Done
@@ -1971,7 +1983,7 @@ mod tests {
     }
 
     /// [`rebuild`], with the agents of `watching` watching a pull request.
-    fn rebuild_watching(list: &mut SessionList, now: i64, watching: &[&str]) {
+    pub(super) fn rebuild_watching(list: &mut SessionList, now: i64, watching: &[&str]) {
         let watching = watching.iter().map(|text| id(text)).collect();
         list.rebuild(now, &watching, named(|_| ("atlas", Path::new("/w"))));
     }
@@ -1985,7 +1997,7 @@ mod tests {
     pub(super) fn ended(texts: &[&str]) -> HashMap<SessionKey, LastTurn> {
         let turn = LastTurn {
             seen: SessionSeen::new(Some(5), None),
-            failed: false,
+            ..LastTurn::default()
         };
         texts.iter().map(|text| (id(text), turn)).collect()
     }
@@ -2277,6 +2289,17 @@ mod tests {
             shown(&list),
             ["pinned", "asking", "done", "idle", "working", "background"]
         );
+        // Unless a person waits on the turn that ended.
+        let mut turns = ended(&["done", "working"]);
+        for turn in turns.values_mut() {
+            turn.prompted_by = Some(PromptedBy::Person);
+        }
+        list.set_last_turns(&here(), turns);
+        rebuild_watching(&mut list, 21, &["working"]);
+        assert_eq!(
+            shown(&list),
+            ["pinned", "asking", "working", "done", "idle", "background"]
+        );
         // Settled, nothing keeps its watch current: the row doesn't say.
         mark(&mut list, "working", SessionMark::Done { at: 21 });
         rebuild_watching(&mut list, 21, &["working"]);
@@ -2353,7 +2376,7 @@ mod tests {
         let says_with = |list: &mut SessionList, ended, seen, b_ended| {
             let turn = |ended, seen| LastTurn {
                 seen: SessionSeen::new(Some(ended), seen),
-                failed: false,
+                ..LastTurn::default()
             };
             let a = (id("a"), turn(ended, seen));
             let b = (id("b"), turn(b_ended, None));

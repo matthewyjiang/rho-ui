@@ -6,10 +6,10 @@
 //! window forward, where the platform lets an app do that, and opens the
 //! session.
 //!
-//! Only main sessions, the ones directly in the sidebar, call: what a
-//! session they started finishes is theirs to read. A request under one
-//! that waits on the user calls as the main session's, and a click opens
-//! the session that asks.
+//! A turn's end calls when the user waits on it ([`Row::audience`]), as its
+//! own session's. A request that waits on the user calls as its main
+//! session's, the one directly in the sidebar, and a click opens the session
+//! that asks.
 
 use std::{collections::HashSet, mem, time::Duration};
 
@@ -18,10 +18,10 @@ use rho_ui_core::JobFeed;
 
 use super::RhoApp;
 use crate::{
-    attention::{self, Call, Called, Notifier, Watch},
+    attention::{self, Call, Called, Look, News, Notifier, Watch},
     machines::{MachineId, SessionKey},
     pull_requests::Focus,
-    session_list::{Family, Row},
+    session_list::Row,
     settings::Settings,
     shelf::Shelf,
     sidebar::SidebarView,
@@ -43,7 +43,7 @@ pub(super) struct Attention {
     focus: Focus,
     /// The sessions that started to want the user since the first of them,
     /// waiting out [`COALESCE`].
-    batch: Vec<(SessionKey, Call)>,
+    batch: Vec<(SessionKey, News)>,
     /// Posts `batch` once [`COALESCE`] has passed; `None` while it is
     /// empty.
     post: Option<Task<()>>,
@@ -65,12 +65,26 @@ impl Attention {
     }
 }
 
-/// The main session that session `id`'s `call` reaches the user as, if it
-/// does: a request under a main session calls as that one's, while a turn
-/// that ends there is its starter's to read.
+/// The session that session `id`'s `call` reaches the user as: its main
+/// session for a request, and itself for its turn's end.
 fn calls_as<'a>(sidebar: &'a SidebarView, id: &SessionKey, call: Call) -> Option<&'a Row> {
-    let main = sidebar.list().main_session(id)?;
-    (call == Call::NeedsYou || main.id == *id).then_some(main)
+    match call {
+        Call::NeedsYou => sidebar.list().main_session(id),
+        Call::Failed | Call::Done => sidebar.row(id),
+    }
+}
+
+/// How many main sessions want the user, for themselves or for one under
+/// them.
+fn count(sidebar: &SidebarView) -> usize {
+    let main_sessions: HashSet<&SessionKey> = sidebar
+        .rows()
+        .filter(|row| row.shelf == Shelf::Active && !row.away())
+        .filter(|row| Look::at(row).wants().is_some())
+        .filter_map(|row| sidebar.list().main_session(&row.id))
+        .map(|main| &main.id)
+        .collect();
+    main_sessions.len()
 }
 
 impl RhoApp {
@@ -88,25 +102,15 @@ impl RhoApp {
     }
 
     /// The sidebar's list changed: counts the main sessions that want the
-    /// user, for themselves or for one under them, in the title and on the
-    /// Dock, and queues a notification for each main session that started
-    /// to, and each under one that started to need them, unless the window
-    /// has the focus.
+    /// user in the title and on the Dock, and queues a notification for each
+    /// session that started to, unless the window has the focus.
     pub(super) fn attention_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let sidebar = self.sidebar.read(cx);
-        let count = sidebar
-            .rows()
-            .filter(|row| match row.family {
-                Family::Top(marks) => {
-                    row.shelf == Shelf::Active && (marks.asks() || Call::of(row.status()).is_some())
-                }
-                Family::Started { .. } | Family::Hidden => false,
-            })
-            .count();
+        let count = count(sidebar);
         let mut calls = self
             .attention
             .watch
-            .update(sidebar.rows().map(|row| (&row.id, Call::of(row.status()))));
+            .update(sidebar.rows().map(|row| (&row.id, Look::at(row))));
         if count != self.attention.count {
             self.attention.count = count;
             window.set_window_title(&attention::window_title(count));
@@ -116,9 +120,7 @@ impl RhoApp {
             return;
         }
         let sends = cx.global::<Settings>().notifications;
-        // Dropped here and not from what the watch takes: a child whose
-        // starter goes, and which is then a main session, isn't news.
-        calls.retain(|(id, call)| sends.sends(*call) && calls_as(sidebar, id, *call).is_some());
+        calls.retain(|(_, news)| sends.sends(news.call));
         if calls.is_empty() {
             return;
         }
@@ -133,27 +135,29 @@ impl RhoApp {
 
     /// Posts the batch as one notification, of the sessions that still want
     /// what they started to and the setting still sends: a question
-    /// answered elsewhere meanwhile is left out. A main session is in it
-    /// once, needing the user over its turn's end.
+    /// answered elsewhere meanwhile is left out, and so is a lead a
+    /// report woke again. A session is in it once, needing the user over its
+    /// turn's end.
     fn post_attention(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.attention.post = None;
         let mut batch = mem::take(&mut self.attention.batch);
-        batch.sort_by_key(|&(_, call)| call);
+        batch.sort_by_key(|&(_, news)| news);
         // The setting may have changed meanwhile.
         let sends = cx.global::<Settings>().notifications;
         let sidebar = self.sidebar.read(cx);
         let mut called: Vec<Called> = Vec::new();
         let mut listed = HashSet::new();
-        for (id, call) in batch {
-            let Some((row, main)) = sidebar.row(&id).zip(calls_as(sidebar, &id, call)) else {
+        for (id, news) in batch {
+            let Some((row, called_as)) = sidebar.row(&id).zip(calls_as(sidebar, &id, news.call))
+            else {
                 continue;
             };
-            let stands = Call::of(row.status()) == Some(call) && sends.sends(call);
-            if stands && listed.insert(&main.id) {
+            let stands = news.stands(Look::at(row)) && sends.sends(news.call);
+            if stands && listed.insert(&called_as.id) {
                 called.push(Called {
                     row: row.element_id.as_ref().into(),
-                    title: main.title().into(),
-                    call,
+                    title: called_as.title().into(),
+                    call: news.call,
                 });
             }
         }
@@ -205,7 +209,7 @@ impl RhoApp {
         let rows = self.sidebar.read(cx).rows();
         self.attention
             .watch
-            .prime(machine, rows.map(|row| (&row.id, Call::of(row.status()))));
+            .prime(machine, rows.map(|row| (&row.id, Look::at(row))));
     }
 
     /// How many sessions the window's title counts, for UI tests: headless

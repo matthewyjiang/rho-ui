@@ -14,7 +14,7 @@ use std::{
 
 use rho_protocol::{
     BackgroundItem, Budget, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
-    MachineStarter, SessionAddress, SessionId as WireSessionId, SessionSeen,
+    MachineStarter, PromptedBy, SessionAddress, SessionId as WireSessionId, SessionSeen,
 };
 
 use crate::{
@@ -63,8 +63,8 @@ impl Jobs {
     }
 }
 
-/// How a session's last turn stands, once it ended; a turn that starts
-/// clears all of it.
+/// How a session's last turn stands. A turn that starts clears all of it
+/// but [`Self::prompted_by`], which is then its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LastTurn {
     /// When it ended and when a person last saw the session since, which
@@ -73,6 +73,11 @@ pub struct LastTurn {
     pub seen: SessionSeen,
     /// Whether it failed. One someone stopped didn't.
     pub failed: bool,
+    /// Who is behind it, or the turn under way, and so waits on what it
+    /// answers. It may become [`PromptedBy::Person`] until the turn ends,
+    /// and never changes back. `None` from a daemon before rho 3.28, and
+    /// for a turn one ran.
+    pub prompted_by: Option<PromptedBy>,
 }
 
 impl LastTurn {
@@ -94,6 +99,7 @@ impl LastTurn {
         Self {
             seen: job.seen,
             failed,
+            prompted_by: job.prompted_by,
         }
     }
 }
