@@ -286,6 +286,8 @@ fn a_rename_undone_unheard_goes_with_the_next_list() {
     let mut ui = at_rest("rename-undone");
     ui.click("session-local-oldest");
     ui.wait_for_daemon("the session open", |fake| fake.followers("oldest") == 1);
+    // Else the hold may catch a read's last page, which no other follows.
+    ui.wait_until("no list being read", |_, _, app| !app.reads_sessions());
     ui.fake().hold(Answers::SessionLists);
     advance_until(&mut ui, RELIST, "a list asked for", |ui| {
         ui.fake().waiting(Answers::SessionLists) > 0
