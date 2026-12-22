@@ -3,7 +3,7 @@
 //! reverting it (`settings_sync.rs`).
 
 use rho_ui_core::fake_daemon::{
-    Answers, MeshMethods, OtherWriter, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+    Answers, MeshMethods, OtherWriter, StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
 };
 use rho_ui_core::{agent_settings::SettingValue, ConfigTable, McpSecretKind, PluginInstallSource};
 use serde_json::json;
@@ -511,4 +511,31 @@ fn a_server_synced_without_a_stored_secret_warns() {
     assert_eq!(key("docs").as_deref(), Some("laptop-key"));
     assert_eq!(key("search").as_deref(), Some("search-key"));
     assert_eq!(remote.asked_secret("docs", "TOKEN"), None);
+}
+
+/// A server synced without its stored secret because one machine's Rho is
+/// too old to copy it offers to update Rho on that machine alone.
+#[test]
+fn a_secret_left_by_an_older_rho_offers_its_update() {
+    let local = FakeDaemon::start(Script {
+        stored_secret_copies: StoredSecretCopies::Refused,
+        ..Script::default()
+    });
+    let docs = json!({"transport": "stdio", "command": "docs-mcp", "env_from_secret": ["KEY"]});
+    local.edit_mcp_server("docs", Some((docs, &[])));
+    local.store_secret("docs", "KEY", Some("laptop-key"));
+    let (mut ui, _remote) = open_with_remote(local);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    open_sync(&mut ui);
+    assert_eq!(checked(&mut ui, "sync-row-mcp-docs"), Some(true));
+    click_revealed(&mut ui, "sync-submit");
+    reveal(&mut ui, "sync-left-docs-local-update");
+    ui.shot("secret-too-old");
+    ui.act(|window, _| {
+        assert!(
+            window.try_find("sync-left-docs-box-update").is_none(),
+            "box's Rho copies them"
+        );
+    });
 }

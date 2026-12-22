@@ -36,6 +36,7 @@ use crate::{
     rho_settings::RhoSettings,
     settings_sync::{clock, Busy, Compare, Outcome, Ran, Revert, RunKind, SettingsSync, Stop},
     sign_in,
+    updates::UpdateRho,
 };
 
 /// Sync's own state: the app's sync, which outlives the dialog, and the
@@ -296,7 +297,8 @@ fn banners(
                 .into_any_element(),
         );
     }
-    rows.extend(left.iter().map(|left| left_row(left, target, cx)));
+    let ends = [sync.from(), &outcome.target].map(|id| (id, machine_list.read(cx).label(id)));
+    rows.extend(left.iter().map(|left| left_row(left, target, &ends, cx)));
     if !restart.is_empty() {
         rows.push(restart_row(restart, &outcome.target, target, machine_list));
     }
@@ -304,13 +306,30 @@ fn banners(
 }
 
 /// A server that synced to `target` without the stored secrets it reads,
-/// with what to do about it.
-fn left_row(left: &LeftSecrets, target: &str, cx: &App) -> AnyElement {
+/// with what to do about it. `ends` are the two machines synced, with
+/// their labels: each one too old to copy the secrets gets an update.
+fn left_row(
+    left: &LeftSecrets,
+    target: &str,
+    ends: &[(&MachineId, SharedString)],
+    cx: &App,
+) -> AnyElement {
     let title = format!("{} synced without {}", left.server, secret_names(left));
     let id = SharedString::from(format!("sync-left-{}", left.server));
     let mark = status_mark(id, title.clone(), Mark::Warn, "Missing", cx);
-    Row::new(title, mark)
-        .description(Some(left_words(left, target)))
+    let too_old: &[String] = match &left.because {
+        LeftBecause::TooOld(machines) => machines,
+        LeftBecause::NoValue(_) => &[],
+    };
+    // Core names the machines by label, not ID.
+    let updates = ends
+        .iter()
+        .filter(|(_, label)| too_old.iter().any(|old| *old == **label))
+        .map(|(id, _)| UpdateRho::new(&format!("sync-left-{}-{id}", left.server), id));
+    v_flex()
+        .gap_2()
+        .child(Row::new(title, mark).description(Some(left_words(left, target))))
+        .children(updates)
         .into_any_element()
 }
 

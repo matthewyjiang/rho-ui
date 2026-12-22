@@ -206,7 +206,7 @@ impl Pairing {
                 let id = SharedString::from(format!("pairing-problem-{machine}"));
                 return v_flex()
                     .gap_2()
-                    .child(problem_line(id, machine, problem, words, cx))
+                    .child(problem_line(id, machine, problem, &words, cx))
                     .child(h_flex().gap_2().child(again("Retry")).child(close()))
                     .into_any_element();
             }
@@ -293,11 +293,13 @@ impl Code {
                             .id(SharedString::from(format!("pairing-expiry-{machine}")))
                             .test_support()
                             .aria_label(SharedString::from(expiry.clone()))
+                            .items_start()
                             .gap_1()
                             .text_sm()
                             .text_color(muted)
-                            .child(Icon::new(Lucide::Timer).small().text_color(muted))
-                            .child(expiry),
+                            .child(Icon::new(Lucide::Timer).small().mt_0p5().text_color(muted))
+                            // Wraps beside the QR code in the narrow inspector.
+                            .child(div().flex_1().min_w_0().child(expiry)),
                     )
                     .child(h_flex().child(close)),
             )
@@ -339,7 +341,7 @@ fn bridge_off(
     let id = SharedString::from(format!("pairing-problem-{machine}"));
     v_flex()
         .gap_2()
-        .child(problem_line(id, machine, &off.problem, words, cx))
+        .child(problem_line(id, machine, &off.problem, &words, cx))
         .child(h_flex().gap_2().child(turn_on).child(close))
         .into_any_element()
 }

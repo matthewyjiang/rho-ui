@@ -26,6 +26,7 @@ mod background;
 mod badge;
 mod brand;
 mod cloning;
+mod code_spans;
 mod composer;
 mod configured;
 mod confirm;
