@@ -159,6 +159,14 @@ fn bind_app_keys(cx: &mut App) {
             ["ctrl-k", "ctrl-p", "ctrl-l"].map(|key| KeyBinding::new(key, NoAction, Some(context))),
         );
     }
+    // A terminal whose shell is gone takes only Tab, to go to Restart, and copy.
+    cx.bind_keys([
+        KeyBinding::new("tab", NoAction, Some("StoppedTerminal")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-c", Copy, Some("StoppedTerminal")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-c", Copy, Some("StoppedTerminal")),
+    ]);
     // Each platform's Back. Kit's text fields bind Cmd+[ on macOS to
     // outdent, which the composer passes up; off macOS, Alt+Left is free in
     // them, and the shell's and the page's own.

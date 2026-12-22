@@ -41,7 +41,7 @@ pub(super) fn is_shell(program: &str) -> bool {
 
 /// Why the shell ended, for its pane: one that couldn't start, or stopped
 /// for another reason than its own.
-pub(super) fn why(error: ShellError) -> SharedString {
+pub(super) fn why(error: &ShellError) -> SharedString {
     match error {
         ShellError::NotStarted(why) => format!("Couldn't start: {why}"),
         ShellError::Stopped(why) => format!("The shell stopped: {why}"),

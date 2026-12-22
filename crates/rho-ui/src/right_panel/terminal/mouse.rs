@@ -74,7 +74,7 @@ impl Grid {
 
     /// The viewport cell under `position`, held to the grid: the one
     /// [`Self::surface`] puts it in.
-    fn coordinate(&self, position: Point<Pixels>) -> Coordinate {
+    pub(super) fn coordinate(&self, position: Point<Pixels>) -> Coordinate {
         let (x, y) = self.surface(position);
         let (width, height) = self.unit();
         Coordinate {
@@ -217,6 +217,11 @@ impl Mouse {
         self.held = Some(Held::Reporting(event.button));
         let (press, at) = (mouse::Action::Press, (event.position, event.modifiers));
         Pressed::Report(self.report(terminal, grid, Some(button), press, at))
+    }
+
+    /// Starts a new click sequence, so the next press selects no word.
+    pub(super) fn end_clicks(&mut self, terminal: &Terminal<'_, '_>) {
+        self.gesture.reset(terminal);
     }
 
     /// Whether a selection drag is past the top or bottom, so the terminal
@@ -431,7 +436,7 @@ impl Mouse {
 }
 
 /// Whether the program asked for the mouse.
-fn tracking(terminal: &Terminal<'_, '_>) -> bool {
+pub(super) fn tracking(terminal: &Terminal<'_, '_>) -> bool {
     terminal.is_mouse_tracking().unwrap_or(false)
 }
 
