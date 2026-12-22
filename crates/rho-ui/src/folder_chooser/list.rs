@@ -138,7 +138,18 @@ impl FolderList {
     }
 
     fn refilter(&mut self) {
-        self.rows = match &self.contents {
+        self.rows = self.matching();
+        // A pasted path's line break comes as a space, which only a folder's
+        // name can say is part of it.
+        if self.rows.is_empty() && matches!(self.contents, Contents::Listed(_)) {
+            self.filter.truncate(self.filter.trim_end().len());
+            self.rows = self.matching();
+        }
+    }
+
+    /// The listing's subfolders whose names start with what is typed.
+    fn matching(&self) -> Vec<usize> {
+        match &self.contents {
             Contents::Away { .. } | Contents::Reading { .. } | Contents::Unread { .. } => {
                 Vec::new()
             }
@@ -149,7 +160,7 @@ impl FolderList {
                 .filter(|(_, subfolder)| folders::matches_prefix(&subfolder.name, &self.filter))
                 .map(|(ix, _)| ix)
                 .collect(),
-        };
+        }
     }
 
     /// The subfolders that match what is typed.

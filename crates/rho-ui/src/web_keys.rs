@@ -1,12 +1,12 @@
 //! GPUI Kit's keys and their labels, for a Mac's or an iPad's browser. Kit
-//! 0.13 picks its text fields' keys, its Copy, and how it writes a shortcut
-//! when it is compiled, so its web build has Linux's wherever it runs.
+//! 1.1 picks its text fields' keys and its Copy when it is compiled, so its
+//! web build has Linux's wherever it runs.
 //!
 //! Delete this module, and its calls, once Kit picks them by
-//! `App::platform_info`.
+//! `App::platform_info`. Kit 1.1 writes a shortcut by it already.
 
 use gpui_kit::base::input::{
-    AddCursorAbove, AddCursorBelow, Backspace, Copy, Cut, DeleteToBeginningOfLine,
+    AddCursorAbove, AddCursorBelow, Backspace, Copy, Cut, Delete, DeleteToBeginningOfLine,
     DeleteToEndOfLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, Enter, Indent, MoveEnd,
     MoveHome, MoveLeft, MoveRight, MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart,
     Outdent, Paste, Redo, Replace, Search, SelectAll, SelectToEnd, SelectToEndOfLine,
@@ -29,7 +29,8 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// Text fields differ by more than Cmd for Ctrl, but only in the keys held
-/// with more than Shift: [`input_keys`] takes their place. Elsewhere, what
+/// with more than Shift, Shift+Delete and Shift+Insert: [`input_keys`]
+/// takes their place. Elsewhere, what
 /// Kit binds to Ctrl off a Mac, it binds to Cmd on one.
 fn take_mac_keys(cx: &mut App) {
     let input = KeyBindingContextPredicate::Identifier("Input".into());
@@ -41,7 +42,9 @@ fn take_mac_keys(cx: &mut App) {
         };
         let held = *key.modifiers();
         if binding.predicate().as_deref() == Some(&input) {
-            if held.is_subset_of(&Modifiers::shift()) {
+            let cuts_or_pastes =
+                held == Modifiers::shift() && matches!(key.key(), "delete" | "insert");
+            if held.is_subset_of(&Modifiers::shift()) && !cuts_or_pastes {
                 bindings.push(binding);
             }
         } else if held == Modifiers::control() {
@@ -55,8 +58,8 @@ fn take_mac_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// Has Kit write each shortcut as on a Mac, such as `⇧⌘F` for what it would
-/// write `Shift+Win+F`: Kit shows an action's last binding, and writes a key
+/// Has Kit write each shortcut as on a Mac, such as `⇧⌘F` for what Kit 0.13
+/// wrote as `Shift+Win+F`: Kit shows an action's last binding, and writes a key
 /// it doesn't know as it is, so each binding gets a second one, whose key is
 /// the shortcut's name. No keyboard has such a key. Every binding gets one,
 /// `NoAction` too, so a shortcut hidden or overridden somewhere stays so.
@@ -72,8 +75,11 @@ pub(crate) fn write_as_mac(cx: &mut App) {
             _ => None,
         };
         // `->` names the text a key types, which is no more typed; without
-        // it, GPUI makes the key lowercase.
-        let named = name.map(|name| rebound(&binding, &format!("{name}->{name}"), cx));
+        // it, GPUI makes the key lowercase. A space would end the key, so
+        // Page Up and Page Down keep what Kit writes.
+        let named = name
+            .filter(|name| !name.contains(' '))
+            .map(|name| rebound(&binding, &format!("{name}->{name}"), cx));
         bindings.push(binding);
         bindings.extend(named);
     }
@@ -113,6 +119,8 @@ fn mac_name(key: &KeybindingKeystroke) -> String {
         "right" => name.push('→'),
         "up" => name.push('↑'),
         "down" => name.push('↓'),
+        "pageup" => name.push_str("Page Up"),
+        "pagedown" => name.push_str("Page Down"),
         key => {
             let mut chars = key.chars();
             name.extend(chars.next().into_iter().flat_map(char::to_uppercase));
@@ -123,9 +131,10 @@ fn mac_name(key: &KeybindingKeystroke) -> String {
 }
 
 /// What Kit binds in its text fields on macOS to keys held with more than
-/// Shift (`input/base/state.rs`).
+/// Shift, and to Shift+Delete (`input/base/state.rs`).
 fn input_keys() -> Vec<KeyBinding> {
     vec![
+        KeyBinding::new("shift-delete", Delete, INPUT),
         KeyBinding::new("ctrl-h", Backspace, INPUT),
         KeyBinding::new("ctrl-backspace", Backspace, INPUT),
         KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, INPUT),

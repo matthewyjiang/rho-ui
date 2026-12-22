@@ -8,7 +8,10 @@ use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ListOffset, Pixels, Render, Subscription, Window,
 };
 
-use super::super::follow::{follow_offset, Followed};
+use super::super::{
+    follow::{follow_offset, Followed},
+    links::TabLinks,
+};
 
 /// A Markdown file's text, and where its blocks start.
 #[derive(Debug)]
@@ -98,6 +101,7 @@ struct Spot {
 /// The preview of one Markdown file.
 pub(super) struct MarkdownPreview {
     view: Entity<TextViewState>,
+    links: TabLinks,
     /// The text the view shows.
     shown: Arc<Markdown>,
     /// Text given to the view, which it parses in its own time.
@@ -112,11 +116,12 @@ pub(super) struct MarkdownPreview {
 }
 
 impl MarkdownPreview {
-    pub(super) fn new(text: Arc<Markdown>, cx: &mut Context<'_, Self>) -> Self {
+    pub(super) fn new(text: Arc<Markdown>, links: TabLinks, cx: &mut Context<'_, Self>) -> Self {
         let view = cx.new(|cx| TextViewState::markdown(&text.source, cx).hit_testable(true));
         let parsed = cx.observe(&view, |this, _, cx| this.parsed(cx));
         Self {
             view,
+            links,
             shown: text,
             pending: None,
             top: None,
@@ -262,9 +267,12 @@ impl Render for MarkdownPreview {
         cx.defer(move |cx| {
             let _ = this.update(cx, Self::painted);
         });
+        let links = self.links.clone();
         TextView::new(&self.view)
             .scrollable(true)
-            .on_link_click(crate::web_link::open)
+            .on_link_click(move |url, event, window, cx| {
+                links.open(url, event, window, cx);
+            })
             .selectable(true)
     }
 }

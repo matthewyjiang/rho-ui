@@ -43,6 +43,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -118,6 +119,7 @@ fn message_extensions(
         .plugin(pictures::Plugin {
             pictures: pictures.clone(),
             entry,
+            on_link: Arc::new(crate::link_menu::on_url_click(links)),
         })
         .plugin(path_links::Plugin {
             links: links.clone(),

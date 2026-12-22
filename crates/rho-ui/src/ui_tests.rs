@@ -62,7 +62,7 @@ use crate::{
     pull_requests::{Serving, Shown, Which},
     rho_install::Offer,
     right_panel::{PanelLayout, Surface, TerminalView, SYMBOLS_FONT},
-    settings::{Appearance, Settings, SmoothScroll, UiScale},
+    settings::{Appearance, SendKey, Settings, SmoothScroll, UiScale},
     sidebar::{SavedFilter, SidebarState},
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
@@ -86,6 +86,7 @@ mod cross_machine;
 mod devices;
 mod devin;
 mod dialog_enter;
+mod dialog_layers;
 mod draft_settings;
 mod ended_background;
 mod endings;
@@ -169,6 +170,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod turn_endings;
+mod unsent;
 mod updates;
 mod uploads;
 mod waiting;
@@ -3753,6 +3755,9 @@ fn finished_work_folds_and_opens_in_levels() {
         let up = ScrollDelta::Pixels(point(px(0.), px(400.)));
         window.within("step-5").scroll("step-line", up, cx);
     });
+    // On macOS the transcript keeps a swipe's momentum for a moment, so the
+    // next scroll is one of its own only after that.
+    ui.settle();
     let top = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
@@ -7572,6 +7577,11 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
         window.scroll("pull-request-body", down, cx);
     });
     ui.shot("missing");
+
+    // Its address opens as a link in the text does.
+    ui.act(|window, cx| window.within(missing.clone()).click("picture-link", cx));
+    let page = crate::desktop::Handed::Page(format!("{}/gone.png", pictures.address));
+    assert_eq!(ui.handed.borrow().last(), Some(&page));
 }
 
 /// A row marks its session's PR, failing checks and all, for a session
@@ -8734,7 +8744,7 @@ fn a_machine_runs_ten_terminals_at_most() {
     ui.wait_until("the new session's surfaces", |window, _, _| {
         is_visible(window, "open-surface-terminal")
     });
-    ui.click("open-surface-terminal");
+    ui.act(|window, cx| window.click("open-surface-terminal", cx));
     ui.act(|window, _| assert!(!is_visible(window, "panel-tab-terminal")));
     ui.act(|window, cx| window.hover("open-surface-terminal", cx));
     // Past the tooltip's delay, so the shot shows why.
@@ -9761,9 +9771,11 @@ fn ctrl_shift_v_pastes_text() {
 }
 
 /// Shift+Enter and Alt+Enter start a line in the composer, and send
-/// nothing.
+/// nothing. With Send with set to Ctrl+Enter (Cmd+Enter on a Mac), the
+/// open composer takes Enter for a line too, the completion menu still
+/// takes Enter, and the send key sends.
 #[test]
-fn shift_and_alt_enter_start_a_line() {
+fn enter_starts_a_line_as_send_with_says() {
     let mut ui = Harness::start("newline", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -9780,6 +9792,50 @@ fn shift_and_alt_enter_start_a_line() {
     });
     assert_eq!(ui.composer_text(), "one\ntwo\nthree");
     assert_eq!(ui.session().entries().len(), sent, "nothing is sent");
+
+    open_settings(&mut ui);
+    ui.act(|window, cx| window.input("newline", cx));
+    ui.wait_until("the send key setting", |window, _, _| {
+        is_visible(window, "send-mod_enter")
+    });
+    ui.click("send-mod_enter");
+    ui.shot("send-key");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("settings closed", |window, _, _| {
+        !is_visible(window, "settings-view")
+    });
+    ui.cx.update(|cx| {
+        assert_eq!(cx.global::<Settings>().send_key, SendKey::ModEnter);
+    });
+
+    ui.type_in("");
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.input("four", cx);
+        window.press("shift-enter", cx);
+        window.input("keep $p", cx);
+    });
+    ui.wait_until("the skills menu", |window, _, _| {
+        is_visible(window, "completion-menu")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    assert_eq!(
+        ui.composer_text(),
+        "one\ntwo\nthree\nfour\nkeep $pstack ",
+        "the menu takes Enter"
+    );
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "completion-menu"), "the menu closes");
+    });
+    assert_eq!(ui.fake().prompts("s1"), 0, "Enter sends nothing");
+    ui.act(|window, cx| window.hover("composer-send", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("mod-enter-composer");
+
+    ui.act(|window, cx| window.press("secondary-enter", cx));
+    ui.wait_for_daemon("the message sent", |fake| fake.prompts("s1") == 1);
+    assert_eq!(ui.composer_text(), "", "the send key sent the message");
 }
 
 /// Pasted images show as tiles above the composer's text. Each comes off
@@ -10396,8 +10452,8 @@ fn a_typed_git_url_clones_into_the_clone_folder() {
     });
     ui.shot("offered");
     // Settings, opened while it clones, stay open as the clone lands.
+    ui.act(|window, cx| window.press("enter", cx));
     ui.act(|window, cx| {
-        window.press("enter", cx);
         window.press("escape", cx);
         window.press("secondary-,", cx);
     });

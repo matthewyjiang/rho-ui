@@ -50,19 +50,19 @@ use rho_protocol::{
     SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
     SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
     SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
-    SessionNewResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams,
-    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
-    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
-    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse, SessionSecretAsk,
-    SessionSeenParams, SessionSeenResponse, SessionSteerQuery, SessionSteerResponse,
-    SessionSurfaceActionParams, SessionSurfaceActionResponse, SessionWorktree, SettingsService,
-    SignIn, StreamEvent, Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams,
-    SyncDiscardResponse, SyncExportParams, SyncExportResponse, SyncImportKeysParams,
-    SyncImportKeysResponse, SyncRecipientParams, SyncRecipientResponse, SyncRevertParams,
-    SyncRevertResponse, SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus,
-    TurnOutcome, UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict,
-    PROTOCOL_VERSION,
+    SessionNewResponse, SessionOwnedParams, SessionOwnedResponse, SessionProcessesParams,
+    SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
+    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
+    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
+    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
+    SessionSearchResponse, SessionSecretAsk, SessionSeenParams, SessionSeenResponse,
+    SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
+    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, StreamEvent,
+    Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
+    SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
+    SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
+    SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
+    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{
@@ -190,12 +190,14 @@ struct SavedPage<'state> {
 
 impl State {
     /// The saved sessions that `rho/session/list` and `rho/session/search`
-    /// cover, newest first and leaving forks out.
+    /// cover, newest first, leaving out forks and those whose folder is
+    /// missing.
     pub(super) fn saved(&self) -> Vec<(&str, &FakeSession)> {
         let mut saved: Vec<(&str, &FakeSession)> = self
             .sessions
             .iter()
             .filter(|(_, session)| session.saved && session.fork_of.is_none())
+            .filter(|(id, _)| !self.unlisted.contains(*id))
             .map(|(id, session)| (id.as_str(), session))
             .collect();
         saved.sort_by_key(|(_, session)| std::cmp::Reverse(session.updated_at));
@@ -2134,6 +2136,16 @@ impl Service for Fake {
             title: title.to_owned(),
         });
         Ok(SessionRenameResponse {})
+    }
+
+    /// None of its sessions own another: a client asks only whether
+    /// `session` is there.
+    async fn list_owned_sessions(
+        &self,
+        params: SessionOwnedParams,
+    ) -> Result<SessionOwnedResponse, RpcError> {
+        self.lock().session(&params.session)?;
+        Ok(SessionOwnedResponse::new(Vec::new(), None))
     }
 
     async fn delete_session(
