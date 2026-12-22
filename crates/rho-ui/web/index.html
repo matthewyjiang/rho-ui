@@ -12,6 +12,8 @@
     <link rel="icon" type="image/svg+xml" href="../../../assets/icon-small.svg">
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1e22; }
+      /* GPUI holds the canvas at its full height under an on-screen keyboard. */
+      canvas { position: relative; top: var(--shown-top, 0); height: var(--shown, 100%) !important; }
       #loading { color: #9a9aa4; font: 14px system-ui, sans-serif; position: absolute; inset: 0;
                  display: flex; align-items: center; justify-content: center; }
       /* Over the canvas, whose last picture stays, with any text not sent. */
@@ -95,6 +97,20 @@
         });
         return device;
       };
+      // While an on-screen keyboard covers part of the page, the canvas is
+      // what still shows, so the app lays itself out above the keyboard. Not
+      // while zoomed in, when what shows is a part of the page as well.
+      const shown = globalThis.visualViewport;
+      const fit = () => {
+        const { style, clientHeight } = document.documentElement;
+        const covered = Math.abs(shown.scale - 1) < 0.001 && shown.height < clientHeight - 1;
+        style.setProperty("--shown", covered ? `${shown.height}px` : "100%");
+        style.setProperty("--shown-top", covered ? `${shown.pageTop}px` : "0");
+      };
+      if (shown) for (const changed of ["resize", "scroll"]) {
+        shown.addEventListener(changed, fit);
+        addEventListener(changed, fit);
+      }
       const loading = document.getElementById("loading");
       try {
         const { default: init } = await import("./rho-ui.js");
