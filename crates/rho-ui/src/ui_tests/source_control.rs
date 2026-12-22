@@ -164,6 +164,8 @@ fn an_older_rho_reads_prs_and_does_nothing_to_them() {
         assert!(!is_visible(window, "source-control-refresh"));
     });
     shots(&mut ui, "settings");
+    scale_window(&mut ui, 100, (360., 740.));
+    shots(&mut ui, "settings-narrow");
     assert_eq!(ui.fake().forge_lists(), 0);
 }
 
@@ -264,7 +266,16 @@ fn source_control_lists_every_forge() {
             .is_none());
     });
     shots(&mut ui, "forges");
-    scale_window(&mut ui, 100, (720., 640.));
+    // A phone's width, where Settings shows the page alone.
+    scale_window(&mut ui, 100, (360., 1500.));
+    ui.act(|window, _| {
+        for id in [account, "source-control-refresh", "settings-back"] {
+            assert!(
+                narrow_window::is_in_settings(window, id),
+                "{id} leaves the dialog"
+            );
+        }
+    });
     shots(&mut ui, "forges-narrow");
     scale_window(&mut ui, 100, (1024., 1500.));
 
