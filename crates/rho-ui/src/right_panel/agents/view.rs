@@ -497,8 +497,7 @@ impl AgentsSurface {
         let rows = self.rows(cx);
         let lead = self.kind == Kind::Lead;
         let filtered = lead && self.filters.active();
-        let folds = !filtered && !(lead && self.board);
-        self.follow_rows(&rows, folds);
+        self.follow_rows(&rows);
         if rows.needs_you.is_empty()
             && rows.workstreams.is_empty()
             && rows.in_progress.is_empty()

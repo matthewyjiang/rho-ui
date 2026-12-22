@@ -56,6 +56,18 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 
 In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom, and <kbd>Escape</kbd> closes it.
 
+## Lists
+
+<kbd>Tab</kbd> goes to the sidebar's sessions, the Agents tab and the tree in Files as one stop each.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Up</kbd>, <kbd>Down</kbd> | Move through the rows |
+| <kbd>Enter</kbd> or <kbd>Space</kbd> | Open the row, or fold what is under it |
+| <kbd>Left</kbd>, <kbd>Right</kbd> | Close or open a folder in Files |
+| <kbd>Tab</kbd> | Go on past the list. In Agents, the row's pull request comes first |
+| <kbd>Escape</kbd> | Go to the composer |
+
 ## Terminal
 
 The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>, for the shell rather than the app. Off macOS, the terminal and embedded browser also keep <kbd>Alt</kbd>+<kbd>Left</kbd> and the three palette and focus shortcuts above.

@@ -3,7 +3,9 @@
 
 use gpui_kit::{Context, SharedString, Window};
 
-use super::{AgentsSurface, Rows};
+use rho_ui_core::Kind;
+
+use super::{AgentsSurface, Item, Rows};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
 
@@ -42,9 +44,10 @@ impl AgentsSurface {
         }
     }
 
-    /// The keyboard walks `rows` now, past a header that `folds` the
-    /// finished ones.
-    pub(super) fn follow_rows(&mut self, rows: &Rows, folds: bool) {
+    /// The keyboard walks `rows` now. A filter and the board show the
+    /// finished ones without the header that folds them.
+    pub(super) fn follow_rows(&mut self, rows: &Rows) {
+        let folds = self.kind != Kind::Lead || !(self.filters.active() || self.board);
         let open = [
             &rows.needs_you,
             &rows.workstreams,
@@ -53,7 +56,7 @@ impl AgentsSurface {
         ];
         let header = (folds && rows.finished_count > 0).then_some(RowId::Finished);
         let finished = (!folds || self.finished.is_open()).then_some(&rows.finished);
-        let ids = |items: &Vec<super::Item>| -> Vec<RowId> {
+        let ids = |items: &Vec<Item>| -> Vec<RowId> {
             let rows = items.iter().filter_map(|item| item.row.as_ref());
             rows.map(|(id, _)| id.clone()).collect()
         };
