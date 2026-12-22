@@ -360,9 +360,8 @@ impl SessionView {
         match result {
             Ok(UploadReceipt::Prompt(turn)) => {
                 // A historical receipt proves delivery, not which turn is live.
-                if matches!(upload.phase,Phase::Sending{previous} if previous.as_ref()==self.session.ended_turn())
-                {
-                    self.session.turn_began(&turn);
+                if let Phase::Sending { previous } = &upload.phase {
+                    self.session.turn_began(&turn, previous.as_ref());
                 }
                 self.mark_saved(cx);
             }

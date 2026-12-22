@@ -291,6 +291,8 @@ struct Unsent {
     key: PromptKey,
     /// When the user sent it.
     since: Instant,
+    /// Whether it was tried before, so its turn may be long over.
+    tried: bool,
     /// Whether a try's answer was lost with its connection, so its turn
     /// may have begun.
     unanswered: bool,
@@ -303,6 +305,7 @@ impl Unsent {
             prompt,
             key: PromptKey::generate(),
             since: cx.background_executor().now(),
+            tried: false,
             unanswered: false,
         }
     }
@@ -2326,6 +2329,7 @@ impl SessionView {
             prompt,
             key,
             since,
+            tried,
             unanswered,
         } = message;
         let prompt = Rc::new(prompt);
@@ -2367,7 +2371,12 @@ impl SessionView {
                 }
                 match result {
                     Ok(turn) => {
-                        this.prompt_accepted(&turn, cx);
+                        // Of one tried before, the attach since and the
+                        // events say whether its turn runs.
+                        if !tried {
+                            this.session.turn_began(&turn, sent.after.as_ref());
+                        }
+                        this.mark_saved(cx);
                         if let Some(next) = this.session.take_held() {
                             this.send_next(next, window, cx);
                         }
@@ -2388,6 +2397,7 @@ impl SessionView {
                             prompt,
                             key,
                             since,
+                            tried: true,
                             unanswered: unanswered || matches!(error, DaemonError::Closed),
                         };
                         if waits {
@@ -2420,11 +2430,6 @@ impl SessionView {
             });
         })
         .detach();
-    }
-
-    fn prompt_accepted(&mut self, turn: &TurnId, cx: &mut Context<'_, Self>) {
-        self.session.turn_began(turn);
-        self.mark_saved(cx);
     }
 
     fn mark_saved(&mut self, cx: &mut Context<'_, Self>) {
