@@ -143,7 +143,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 38]);
+pub(super) struct Holds([Hold; 40]);
 
 // Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
@@ -188,7 +188,7 @@ impl Holds {
             Answers::Statuses => 33,
             Answers::RuntimeLists => 34,
             Answers::RuntimeInstalls => 35,
-            Answers::SessionChanges => 37,
+            Answers::SessionChanges => 39,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,

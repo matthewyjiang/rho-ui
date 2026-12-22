@@ -238,20 +238,26 @@ fn a_rename_being_typed_outlasts_a_list_read_again() {
 #[test]
 fn a_rename_undone_unheard_goes_with_the_next_list() {
     let mut ui = at_rest("rename-undone");
-    ui.click("session-local-older");
-    ui.wait_for_daemon("the session open", |fake| fake.followers("older") == 1);
+    ui.click("session-local-oldest");
+    ui.wait_for_daemon("the session open", |fake| fake.followers("oldest") == 1);
     ui.fake().hold(Answers::SessionLists);
     advance_until(&mut ui, RELIST, "a list asked for", |ui| {
         ui.fake().waiting(Answers::SessionLists) > 0
     });
-    ui.fake().retitle("older", "Renamed elsewhere");
-    ui.wait_for_label("session-local-older", "Renamed elsewhere");
+    // On to the second page, which has the session: the first is read twice.
+    let asked = ui.fake().detailed_lists();
+    ui.fake().release(Answers::SessionLists);
+    ui.fake().hold(Answers::SessionLists);
+    ui.wait_for_daemon("its page asked for", |fake| fake.detailed_lists() > asked);
+    ui.fake().retitle("oldest", "Renamed elsewhere");
+    ui.wait_for_label("session-local-oldest", "Renamed elsewhere");
     ui.fake().release(Answers::SessionLists);
     ui.wait_until("that list read", |_, _, app| !app.reads_sessions());
-    ui.click("session-local-newest");
-    ui.wait_for_daemon("it let go", |fake| fake.followers("older") == 0);
-    ui.fake().retitle("older", "older");
+
+    ui.click("new-session");
+    ui.wait_for_daemon("it let go", |fake| fake.followers("oldest") == 0);
+    ui.fake().retitle("oldest", "oldest");
     advance_until(&mut ui, RELIST, "the title it had", |ui| {
-        ui.label("session-local-older").as_deref() == Some("older")
+        ui.label("session-local-oldest").as_deref() == Some("oldest")
     });
 }
