@@ -82,8 +82,8 @@ impl DaemonError {
             Self::Ssh(SshFailure::Offline(_)) => Redial::Again,
             #[cfg(feature = "ssh")]
             Self::Ssh(_) => Redial::Stop,
-            // The server restarted, so a stalled connection to it is gone.
-            Self::Unreachable(why) if server::refused_token(why) => Redial::Cut,
+            // The server takes this page no more, so its connections are gone.
+            Self::Unreachable(why) if server::refused_page(why) => Redial::Cut,
             Self::Bridge(BridgeRefusal::Certificate { .. })
             | Self::Unreachable(_)
             | Self::SessionMissing(_)

@@ -14,6 +14,9 @@
 //! another machine over Tailscale, through a tunnel, such as `ssh -L`, or
 //! through a proxy that serves it over https.
 //!
+//! A release updates itself when a page asks (`update.rs`), and goes on as
+//! the new version in the same process, on the same address (`restart.rs`).
+//!
 //! The page itself is the web build `cargo xtask web` makes: embedded in
 //! a release that `cargo xtask dist` builds, else read from `target/web`
 //! or `--web DIR` (`files.rs`). Unix only: it relays a Unix socket and
@@ -24,23 +27,35 @@ mod files;
 mod oauth_return;
 mod pulse;
 mod qr;
+mod restart;
 mod script;
 mod socket;
 mod state;
+mod trial;
+mod update;
 
 use std::{
-    io::IsTerminal as _,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    io::{IsTerminal as _, Write as _},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     path::PathBuf,
     process::ExitCode,
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{extract::Query, routing::get, Router};
-use rho_ui_core::{server::wire, DaemonError, Network, SshLink, SshTarget, MCP_CALLBACK_PATH};
+use rho_ui_core::{
+    platform, server::wire, AppOffer, DaemonError, Network, SshLink, SshTarget, MCP_CALLBACK_PATH,
+};
 use serde::Deserialize;
 
-use self::{auth::Token, files::Web};
+use self::{
+    auth::{Entry, Token},
+    files::Web,
+    trial::Program,
+    update::{Leaving, Updates},
+};
+use crate::app_update;
 
 const USAGE: &str = "usage: rho-ui serve [--port PORT] [--bind ADDRESS] [--web DIR]
 
@@ -58,12 +73,15 @@ target/web, in place of the one built in.";
 struct Options {
     address: SocketAddr,
     web: Web,
+    /// Whether another server only tries this one ([`trial::TRIAL`]).
+    trial: bool,
 }
 
 /// Parses the arguments after `serve`. Returns the usage text on bad input.
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), wire::DEFAULT_PORT);
     let mut dir = None;
+    let mut trial = false;
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -85,6 +103,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                 address.set_ip(ip);
             }
             "--web" => dir = Some(Web::dir(PathBuf::from(value()?))?),
+            trial::TRIAL => trial = true,
             "-h" | "--help" => return Err(USAGE.to_owned()),
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
@@ -93,7 +112,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         Some(web) => web,
         None => Web::built_in()?,
     };
-    Ok(Options { address, web })
+    Ok(Options {
+        address,
+        web,
+        trial,
+    })
 }
 
 /// The machine an endpoint works on, from its query: `machine=HOST` for
@@ -110,13 +133,74 @@ async fn ssh(host: &str) -> Result<SshLink, DaemonError> {
     SshTarget::new(host).link().await
 }
 
+/// How long the server's work may take to stop once it stops itself: a
+/// write to the state database takes about 10 ms.
+const STOP_LIMIT: Duration = Duration::from_secs(1);
+
+/// In a debug build, the variable that has it act as the release of the
+/// version it names, for the tests in `tests/serve.rs`.
+const PRETEND_RELEASE: &str = "RHO_UI_PRETEND_RELEASE";
+
+/// The version of the release a debug build pretends to be, if it does.
+fn pretended() -> Option<String> {
+    if cfg!(debug_assertions) {
+        std::env::var(PRETEND_RELEASE).ok()
+    } else {
+        None
+    }
+}
+
+/// What an update of this server replaces, if it updates itself. The server
+/// is `version` and serves `web`.
+fn updated_program(web: &Web, version: &str) -> Option<Program> {
+    if pretended().is_none() {
+        if !app_update::UPDATES {
+            return None;
+        }
+        // An update would leave this page as it is.
+        if matches!(web, Web::Dir(_)) {
+            say("not updating itself: --web names the page to serve");
+            return None;
+        }
+    }
+    let installation = app_update::installation()?;
+    Some(Program {
+        file: installation.program_file(),
+        installation,
+        args: std::env::args_os().skip(1).collect(),
+        version: semver::Version::parse(version).expect("a release's version"),
+    })
+}
+
+/// Says `what` on the server's terminal, if that is still there.
+fn say(what: impl std::fmt::Display) {
+    platform::say(format_args!("rho-ui serve: {what}"));
+}
+
+/// The runtime a server runs on.
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the OS lets this process start threads and an I/O driver")
+}
+
 /// The routes: the page's files and the one a sign-in's browser comes back
-/// to, open to anyone, and the endpoints the page uses, behind the token,
-/// `shared` among them.
-fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) -> Router {
+/// to, open to anyone, and the endpoints the page uses, behind `entry`,
+/// `shared` and `updates` among them.
+fn router(
+    entry: Entry,
+    web: Web,
+    shared: Result<state::Shared, String>,
+    updates: Updates,
+) -> Router {
     let shared = shared.map(Arc::new);
+    let scripts = updates.scripts.clone();
     Router::new()
-        .route(wire::SCRIPT, get(script::open))
+        .route(
+            wire::SCRIPT,
+            get(async move |Query(at), upgrade| script::open(at, upgrade, scripts)),
+        )
         .route(wire::SOCKET, get(socket::open))
         .route(wire::PULSE, get(pulse::open))
         .route(
@@ -126,72 +210,139 @@ fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) ->
                 async move { opened }
             }),
         )
+        .route(
+            wire::UPDATE,
+            get(async move |upgrade| update::open(updates, upgrade)),
+        )
         .route(MCP_CALLBACK_PATH, get(oauth_return::page))
         .route(oauth_return::SCRIPT_PATH, get(oauth_return::script))
         .fallback_service(files::serve(web))
-        .layer(axum::middleware::from_fn_with_state(token, auth::check))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(entry),
+            auth::check,
+        ))
 }
 
 /// Runs `rho-ui serve` with `args`, those after `serve`, until Ctrl-C.
-#[expect(
-    clippy::print_stderr,
-    reason = "a command-line program says what it does, and why it stops, on stderr"
-)]
 pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
+    let fail = |why: &dyn std::fmt::Display| {
+        say(why);
+        ExitCode::FAILURE
+    };
+    // First, while nothing here could start a program that inherits it.
+    let handed_over = match restart::handed_over() {
+        Ok(handed_over) => handed_over,
+        Err(why) => return fail(&why),
+    };
     let options = match parse_args(args) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("{message}");
+            platform::say(message);
             return ExitCode::from(2);
         }
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("the OS lets this process start threads and an I/O driver");
-    runtime.block_on(async {
-        let token = Arc::new(Token::new());
-        let listener = match tokio::net::TcpListener::bind(options.address).await {
+    let version = pretended().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    if options.trial {
+        return trial::serve_trial(options.web, version);
+    }
+    let (listener, token) = if let Some(old) = handed_over {
+        say(format_args!(
+            "updated to {version}; the same address goes on working"
+        ));
+        (old.listener, old.token)
+    } else {
+        let listener = match TcpListener::bind(options.address) {
             Ok(listener) => listener,
-            Err(error) => {
-                eprintln!("rho-ui serve: can't listen on {}: {error}", options.address);
-                return ExitCode::FAILURE;
-            }
+            Err(error) => return fail(&format!("can't listen on {}: {error}", options.address)),
         };
+        let token = Token::new();
         // The port the OS picked, for `--port 0`.
-        let address = listener.local_addr().unwrap_or(options.address);
-        let url = format!("http://{address}/#token={}", token.as_str());
-        eprintln!("rho-ui serve: open {url}");
-        // For a phone to open it. Only for an address another device can
-        // reach: not loopback, and not 0.0.0.0 or ::, which only name
-        // every address the server listens on.
-        let ip = address.ip();
-        // A WireGuard network encrypts too, but its addresses are any
-        // private network's.
-        if !matches!(Network::of(ip), Network::Loopback | Network::Tailscale) {
-            eprintln!(
-                "rho-ui serve: not encrypted: others on the network could read the token and run \
-                 commands as you. Use Tailscale, `ssh -L` or an https proxy instead"
-            );
+        announce(listener.local_addr().unwrap_or(options.address), &token);
+        (listener, token)
+    };
+    let server = Server {
+        listener,
+        token: Arc::new(token),
+        program: updated_program(&options.web, &version),
+        web: options.web,
+        version,
+        pages: Arc::default(),
+    };
+    let mut offer = None;
+    loop {
+        let runtime = runtime();
+        let ended = runtime.block_on(server.serve(offer));
+        // Stops the scripts and connections that still run.
+        runtime.shutdown_timeout(STOP_LIMIT);
+        match ended {
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(error) => return fail(&error),
+            Ok(Some(leaving)) => {
+                offer = Some(leaving.hand_over(&server.listener, &server.token));
+            }
         }
-        if std::io::stderr().is_terminal() && !ip.is_loopback() && !ip.is_unspecified() {
-            eprint!("{}", qr::render(&url));
-        }
-        let shared = state::Shared::open();
+    }
+}
+
+/// Says where the page is, at `address` with `token`.
+fn announce(address: SocketAddr, token: &Token) {
+    let url = format!("http://{address}/#token={}", token.as_str());
+    say(format_args!("open {url}"));
+    // For a phone to open it. Only for an address another device can
+    // reach: not loopback, and not 0.0.0.0 or ::, which only name
+    // every address the server listens on.
+    let ip = address.ip();
+    // A WireGuard network encrypts too, but its addresses are any
+    // private network's.
+    if !matches!(Network::of(ip), Network::Loopback | Network::Tailscale) {
+        say(
+            "not encrypted: others on the network could read the token and run commands as you. \
+             Use Tailscale, `ssh -L` or an https proxy instead",
+        );
+    }
+    if std::io::stderr().is_terminal() && !ip.is_loopback() && !ip.is_unspecified() {
+        let _ = std::io::stderr().write_all(qr::render(&url).as_bytes());
+    }
+}
+
+/// What stays the same while the server runs, also across a restart into an
+/// update that failed.
+struct Server {
+    listener: TcpListener,
+    token: Arc<Token>,
+    web: Web,
+    version: String,
+    /// What its updates replace, if it updates itself.
+    program: Option<Program>,
+    pages: Arc<Mutex<state::Pages>>,
+}
+
+impl Server {
+    /// Serves until Ctrl-C, which answers `None`, or until the program an
+    /// update installed may take over. `offer` is one that it failed to
+    /// restart into before.
+    async fn serve(&self, offer: Option<AppOffer>) -> std::io::Result<Option<Leaving>> {
+        let listener = self.listener.try_clone()?;
+        listener.set_nonblocking(true)?;
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let shared = state::Shared::open(Arc::clone(&self.pages));
         if let Err(why) = &shared {
-            eprintln!("rho-ui serve: {why}; the page won't share the desktop app's state");
+            say(format_args!(
+                "{why}; the page won't share the desktop app's state"
+            ));
         }
-        let served = axum::serve(listener, router(token, options.web, shared))
+        let (updates, left) = Updates::start(self.program.clone(), offer);
+        let entry = Entry {
+            token: Arc::clone(&self.token),
+            version: self.version.clone(),
+        };
+        let served = axum::serve(listener, router(entry, self.web.clone(), shared, updates))
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;
-            })
-            .await;
-        match served {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("rho-ui serve: {error}");
-                ExitCode::FAILURE
-            }
+            });
+        tokio::select! {
+            served = served => served.map(|()| None),
+            Ok(leaving) = left => Ok(Some(leaving)),
         }
-    })
+    }
 }
