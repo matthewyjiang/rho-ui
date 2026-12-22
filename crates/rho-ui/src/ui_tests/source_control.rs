@@ -12,7 +12,9 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
     let pictures = serve_pictures();
     let (mut ui, _) = open_pr_surface_with("source-control-actions", None, |fake, session| {
         fake.open_pull_request(session, &pictures);
-        fake.set_pull_request_actions(&[PullRequestActionKind::Draft]);
+        fake.edit_pull_request_details(|detail| {
+            detail.actions = vec![PullRequestActionKind::Draft];
+        });
         fake.hold(Answers::ForgeLists);
     });
     ui.wait_until("Convert to draft", |window, _, _| {
@@ -31,6 +33,28 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
     );
     assert_eq!(ui.fake().waiting(Answers::ForgeLists), 1, "still listing");
     ui.fake().release(Answers::ForgeLists);
+}
+
+/// A forge that leaves out a PR's size shows none of it, rather than
+/// zeros.
+#[test]
+fn a_pr_whose_forge_left_out_its_size_shows_none() {
+    let pictures = serve_pictures();
+    let (mut ui, _) = open_pr_surface_with("source-control-size", None, |fake, session| {
+        fake.open_pull_request(session, &pictures);
+        fake.edit_pull_request_details(|detail| detail.counts_incomplete = true);
+    });
+    ui.wait_until("the PR", |window, _, _| {
+        is_usable(window, "pull-request-refresh") && is_visible(window, "pull-request-merge")
+    });
+    ui.act(|window, _| assert!(window.try_find("pull-request-size").is_none()));
+    ui.shot("no-size");
+    ui.fake()
+        .edit_pull_request_details(|detail| detail.counts_incomplete = false);
+    ui.click("pull-request-refresh");
+    ui.wait_until("its size", |window, _, _| {
+        is_visible(window, "pull-request-size")
+    });
 }
 
 /// While the machine's forges are being listed, a PR's images load without

@@ -415,10 +415,10 @@ impl FakeDaemon {
             .edit_pull_requests(session.as_str(), edit);
     }
 
-    /// Has the forge of every pull request opened so far do only `actions`.
-    pub fn set_pull_request_actions(&self, actions: &[PullRequestActionKind]) {
+    /// Edits what the forge says of every pull request opened so far.
+    pub fn edit_pull_request_details(&self, edit: impl Fn(&mut PullRequestDetail)) {
         for detail in self.service.lock().pull_requests.details.values_mut() {
-            detail.actions = actions.to_vec();
+            edit(detail);
         }
     }
 

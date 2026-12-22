@@ -232,7 +232,8 @@ pub(super) fn identity(
         })
 }
 
-/// "+10 −2 · 3 files · Approved".
+/// "+10 −2 3 files · Approved", without the counts where the forge left
+/// any out: those read 0.
 pub(super) fn size_and_review(
     detail: &PullRequestDetail,
     cx: &Context<'_, PullRequestSurface>,
@@ -258,6 +259,24 @@ pub(super) fn size_and_review(
         1 => "1 file".to_owned(),
         count => format!("{count} files"),
     };
+    let counts = (!detail.counts_incomplete).then(|| {
+        h_flex()
+            .id("pull-request-size")
+            .test_support()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(theme.green)
+                    .child(format!("+{}", detail.additions)),
+            )
+            .child(
+                div()
+                    .text_color(theme.red)
+                    .child(format!("−{}", detail.deletions)),
+            )
+            .child(files)
+    });
+    let both = counts.is_some() && review.is_some();
     h_flex()
         .flex_wrap()
         .items_center()
@@ -265,19 +284,10 @@ pub(super) fn size_and_review(
         .gap_y_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .child(
-            div()
-                .text_color(theme.green)
-                .child(format!("+{}", detail.additions)),
-        )
-        .child(
-            div()
-                .text_color(theme.red)
-                .child(format!("−{}", detail.deletions)),
-        )
-        .child(files)
+        .children(counts)
+        .when(both, |this| this.child("·"))
         .when_some(review, |this, (review, icon, color)| {
-            this.child("·").child(
+            this.child(
                 h_flex()
                     .gap(space::PART)
                     .text_color(color)
