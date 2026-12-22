@@ -586,8 +586,9 @@ enum Change {
         /// Absent from a snapshot of a rho-ui that didn't copy them.
         #[serde(default)]
         stored: Vec<String>,
+        /// Boxed: few changes have any, and a [`Change`] is kept by value.
         #[serde(default)]
-        left: Option<LeftSecrets>,
+        left: Option<Box<LeftSecrets>>,
     },
     /// What the target's journal of the sync keeps of `item`, put back;
     /// `overwrite` even though it changed since.
@@ -635,7 +636,7 @@ impl Change {
     /// The stored secrets it leaves behind.
     fn left_secrets(&self) -> Option<&LeftSecrets> {
         match self {
-            Self::Mcp { left, .. } => left.as_ref(),
+            Self::Mcp { left, .. } => left.as_deref(),
             _ => None,
         }
     }

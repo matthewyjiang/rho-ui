@@ -138,13 +138,13 @@ pub(super) fn mcp_row(
     match (now, changed(journal, &journaled)) {
         (Ok(now), Ok(state)) => {
             let mut shown = show(now.as_ref());
-            let state = if now.as_ref() != after {
-                RevertState::Changed
-            } else {
+            let state = if now.as_ref() == after {
                 if state == RevertState::Changed {
                     shown.push_str(" · other secret values");
                 }
                 state
+            } else {
+                RevertState::Changed
             };
             let values = [show(before), show(after), shown];
             row(item, journaled, values, state)

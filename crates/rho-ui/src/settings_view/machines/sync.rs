@@ -336,7 +336,7 @@ fn left_words(left: &LeftSecrets, target: &str) -> String {
     let store = format!("set {it} on {target} in Settings → MCP & hooks");
     let mut words = match &left.because {
         LeftBecause::TooOld(machine) => {
-            format!("Rho on {machine} is too old to copy {it}. Update it, or {store}.")
+            format!("Rho on {machine} is too old to copy {it}. Update Rho there, or {store}.")
         }
         LeftBecause::NoValue(machine) => {
             let store = crate::words::leading(&store);

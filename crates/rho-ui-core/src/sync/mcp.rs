@@ -142,16 +142,18 @@ fn copy(
     if same {
         return None;
     }
-    let left = (!left.is_empty()).then(|| LeftSecrets {
-        server: identity.clone(),
-        names: left,
-        because: match secrets.too_old() {
-            Some(label) => LeftBecause::TooOld(label.to_owned()),
-            None => LeftBecause::NoValue(source.to_owned()),
-        },
-        goes_to: there
-            .is_none_or(|there| !runs_the_same(ours, there, &keep))
-            .then(|| address(ours)),
+    let left = (!left.is_empty()).then(|| {
+        Box::new(LeftSecrets {
+            server: identity.clone(),
+            names: left,
+            because: match secrets.too_old() {
+                Some(label) => LeftBecause::TooOld(label.to_owned()),
+                None => LeftBecause::NoValue(source.to_owned()),
+            },
+            goes_to: there
+                .is_none_or(|there| !runs_the_same(ours, there, &keep))
+                .then(|| address(ours)),
+        })
     });
     Some(Copy::Write(Change::Mcp {
         identity: identity.clone(),
