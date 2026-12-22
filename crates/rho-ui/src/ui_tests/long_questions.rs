@@ -51,6 +51,13 @@ fn a_long_questionnaire_scrolls_between_its_title_and_its_buttons() {
     // GPUI tells of focus moving only in the active window, as the user's is.
     ui.act(|window, _| window.activate_window());
     walk_down(&mut ui, "scope");
+    // A window that loses height, as a page does to a phone's keyboard,
+    // keeps the box being typed in in view.
+    scale_window(&mut ui, 150, (1200., 560.));
+    ui.wait_until("the box, still in view", |window, _, _| {
+        shown_whole(window, "question-scope-other")
+    });
+    scale_window(&mut ui, 150, (1200., 800.));
     ui.click("questions-next");
     ui.wait_until("the second question, from its top", |window, _, _| {
         shown_whole(window, "question-checks-checks-1")
