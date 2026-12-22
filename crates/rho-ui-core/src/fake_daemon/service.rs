@@ -2783,7 +2783,12 @@ impl SettingsService for Fake {
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
-        Ok(ModelWatch::new(self.lock().models.subscribe()))
+        let mut state = self.lock();
+        refuse(
+            &mut state.model_refresh.failed_lists,
+            "models.json: permission denied",
+        )?;
+        Ok(ModelWatch::new(state.models.subscribe()))
     }
 
     async fn refresh_models(
