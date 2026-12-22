@@ -2625,7 +2625,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         worktree_stale: false,
         child: child(session),
         seen: session.seen,
-        prompted_by: None,
+        prompted_by: session.prompted_by.filter(|_| !session.subagent),
         // rho follows a subagent's run only while it is under way.
         live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),
@@ -2795,7 +2795,12 @@ impl SettingsService for Fake {
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
-        Ok(ModelWatch::new(self.lock().models.subscribe()))
+        let mut state = self.lock();
+        refuse(
+            &mut state.model_refresh.failed_lists,
+            "models.json: permission denied",
+        )?;
+        Ok(ModelWatch::new(state.models.subscribe()))
     }
 
     async fn refresh_models(

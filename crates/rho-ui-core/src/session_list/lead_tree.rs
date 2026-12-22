@@ -830,6 +830,7 @@ mod tests {
         let turn = crate::LastTurn {
             seen: crate::SessionSeen::new(Some(5), seen),
             failed: true,
+            ..crate::LastTurn::default()
         };
         texts.iter().map(|text| (id(text), turn)).collect()
     }

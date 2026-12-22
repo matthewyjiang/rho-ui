@@ -9,8 +9,8 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    div, rems, App, AppContext as _, Autocapitalize, Context, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
@@ -51,6 +51,8 @@ impl Guest {
             TextareaState::new(window, cx)
                 .auto_grow(1, 4)
                 .placeholder("Message Rho")
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
         });
         cx.new(|_| Self {
             snapshot: None,

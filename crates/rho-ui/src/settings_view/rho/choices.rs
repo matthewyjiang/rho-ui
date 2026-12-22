@@ -12,7 +12,10 @@ use gpui_kit::{
     Styled as _, Subscription, Window,
 };
 
-use super::super::CONTROL_REMS;
+use super::super::{
+    narrow::{menu_width, row_width},
+    CONTROL_REMS,
+};
 use crate::segmented;
 
 #[derive(Clone, PartialEq)]
@@ -61,7 +64,9 @@ pub(in crate::settings_view) fn layout(items: &[Choice], window: &Window, cx: &A
         return Layout::Search;
     }
     let width = segmented::required_width(items.iter().map(|item| item.label.clone()), window, cx);
-    if width <= rems(CONTROL_REMS).to_pixels(window.rem_size()) {
+    if row_width(window, cx).is_some_and(|row| width > row) {
+        Layout::Search
+    } else if width <= rems(CONTROL_REMS).to_pixels(window.rem_size()) {
         Layout::Inline
     } else if width <= room {
         Layout::Stacked
@@ -168,7 +173,8 @@ pub(super) fn control(
             })
             .with_size(options.size())
             .w(width)
-            .menu_width(rems(PICKER_REMS))
+            .max_w_full()
+            .menu_width(menu_width(PICKER_REMS, window))
             .into_any_element()
     }
 }

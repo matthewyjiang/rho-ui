@@ -5,7 +5,7 @@ use rho_ui_core::{
 };
 
 use super::{is_visible, open_from_menu, Harness};
-use crate::session_view::AsPage;
+use crate::keys::AsPage;
 
 const ORIGIN: &str = "https://guests.example.com";
 

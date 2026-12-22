@@ -50,7 +50,7 @@ pub(super) fn next(ui: &mut Harness) {
 }
 
 /// Waits for the provider's models, the first picked.
-fn wait_for_models(ui: &mut Harness) {
+pub(super) fn wait_for_models(ui: &mut Harness) {
     ui.wait_until("the provider's models", |window, _, _| {
         window
             .try_find("onboarding-model-0-radio")
@@ -133,6 +133,53 @@ fn this_machine_sets_up_with_a_login() {
         !onboarding(cx, app, &MachineId::local()) && is_visible(window, "empty-new-session")
     });
     ui.shot("done");
+}
+
+/// Picks the first provider and saves `key` as its API key.
+pub(super) fn sign_in_with_key(ui: &mut Harness, key: &str) {
+    ui.click("onboarding-provider-0");
+    next(ui);
+    // The provider's first way in is its account; its key is the other.
+    click_label(ui, "API key");
+    enter_key(ui, key);
+}
+
+/// Enters `key` in the key box, and goes on.
+pub(super) fn enter_key(ui: &mut Harness, key: &str) {
+    ui.click("onboarding-key");
+    ui.act(|window, cx| window.input(key, cx));
+    next(ui);
+}
+
+/// A model list that fails is read again on Try again, and the setup goes
+/// on: rho tells a client it refused of no change by itself.
+#[test]
+fn a_failed_model_list_is_read_again() {
+    let daemon = FakeDaemon::start(unset());
+    daemon.fail_model_lists(usize::MAX);
+    let mut ui = Harness::open(
+        "onboarding-models",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    next(&mut ui);
+    sign_in_with_key(&mut ui, "sk-fake");
+    ui.wait_until("the list failed", |window, _, _| {
+        is_visible(window, "onboarding-problem")
+    });
+    shots(&mut ui, "failed");
+    ui.fake().fail_model_lists(0);
+    ui.click("onboarding-retry");
+    wait_for_models(&mut ui);
+    next(&mut ui);
+    ui.wait_for_daemon("the model saved", |fake| {
+        fake.agent_setting("model") == Some(fake_model("small"))
+    });
+    next(&mut ui);
+    ui.wait_until("the app", |window, cx, app| {
+        !onboarding(cx, app, &MachineId::local()) && is_visible(window, "empty-new-session")
+    });
 }
 
 /// This machine sets up on a local Ollama server: its address, rho's own

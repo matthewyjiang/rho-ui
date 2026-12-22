@@ -29,6 +29,7 @@ mod cloning;
 mod composer;
 mod configured;
 mod confirm;
+mod decoded;
 mod design;
 mod desktop;
 mod draft;
@@ -40,6 +41,7 @@ mod folders;
 mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
+mod in_view;
 mod input_card;
 mod keys;
 mod kinetic;
@@ -731,6 +733,7 @@ fn init(cx: &mut App, db: &StateDb) {
     project_picker::init(cx);
     row_keys::init(cx);
     right_panel::bind_pull_request_keys(cx);
+    right_panel::bind_files_keys(cx);
     themes::install(cx);
     window_chrome::install(cx);
     // Linux UI tests share one font database across all their windows.
@@ -763,9 +766,6 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
     cx.bind_keys([
-        // Kit's Enter confirms a dialog whatever has the keyboard, a field
-        // or Cancel too: here it is the focused control's alone.
-        KeyBinding::new("enter", NoAction, Some("Dialog")),
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
         // Alt+Enter starts a line, as Kit's Shift+Enter does.
         KeyBinding::new(

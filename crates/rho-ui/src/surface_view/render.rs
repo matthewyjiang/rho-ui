@@ -33,7 +33,7 @@ use super::{
     controls::{number_value, FieldControl, MomentPicker, TextInput},
     emit,
     icons::lucide,
-    Handle, Part, SurfaceEvent, SurfacePanel,
+    Carries, Handle, Part, SurfaceEvent, SurfacePanel,
 };
 use crate::{design::space, web_link};
 
@@ -231,6 +231,11 @@ impl SurfacePanel {
             .as_ref()
             .filter(|_| !(button.sends_input && self.has_problem()));
         let pressed = action.map(|action| (button.target.clone(), action.clone()));
+        let carries = if button.sends_input {
+            Carries::Input
+        } else {
+            Carries::Nothing
+        };
         let panel = panel.clone();
         kit.disabled(pressed.is_none() || self.stale.is_some() || self.sending)
             .when_some(pressed, |kit, (target, action)| {
@@ -238,6 +243,7 @@ impl SurfacePanel {
                     let event = SurfaceEvent::Act {
                         target: target.clone(),
                         action: action.clone(),
+                        carries,
                     };
                     emit(&panel, event, cx);
                 })

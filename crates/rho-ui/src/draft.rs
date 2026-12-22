@@ -86,6 +86,7 @@ use crate::{
     auths::Auths,
     composer::{self, Composer, ComposerMode, ComposerState},
     folders::ReadError,
+    keys,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
     onboarding,
@@ -98,7 +99,7 @@ use crate::{
     sign_in::SignInSlot,
     title_bar::TitleBar,
     unsent::Message,
-    workspaces::{WorkspaceRef, Workspaces},
+    workspaces::{reads_here, WorkspaceRef, Workspaces},
 };
 
 /// The question over a session's draft's composer, in rems: 26 px at a
@@ -313,7 +314,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let kind = picker.read(cx).kind(cx);
-        let remote = machines.read(cx).remote_label(&cwd.machine);
+        let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = if let Some(composer) = recovered {
             composer.update(cx, |composer, cx| composer.restart(remote, cx));
             composer
@@ -334,7 +335,7 @@ impl DraftView {
             // Attachments added or removed.
             cx.observe(&composer, |_, _, cx| cx.notify()),
             cx.observe(machines, |this, machines, cx| {
-                let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                let remote = machines.read(cx).upload_label(&this.cwd.machine);
                 this.composer
                     .update(cx, |composer, cx| composer.set_remote(remote, cx));
                 cx.notify();
@@ -434,7 +435,7 @@ impl DraftView {
         match event {
             PickerEvent::Picked(start) => self.move_to(start.clone(), window, cx),
             PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
-            PickerEvent::Dismissed => window.focus(&self.composer.focus_handle(cx), cx),
+            PickerEvent::Dismissed => window.focus(&self.focus_target(window, cx), cx),
         }
     }
 
@@ -502,6 +503,17 @@ impl DraftView {
         self.focus_handle.clone()
     }
 
+    /// Where the keyboard goes when the draft is shown or changed: its
+    /// composer, unless that is no place for it ([`keys::field_or_view`]).
+    pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
+        keys::field_or_view(
+            self.composer.focus_handle(cx),
+            &self.focus_handle,
+            window,
+            cx,
+        )
+    }
+
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
     }
@@ -553,12 +565,12 @@ impl DraftView {
     }
 
     /// Opens the project window over the draft, as New session, New lead
-    /// and the title bar's project do. Closing it gives the keyboard to the
-    /// composer, for the message.
+    /// and the title bar's project do. Closing it gives the keyboard to
+    /// [`Self::focus_target`], for the message.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let composer = self.composer.focus_handle(cx);
+        let back = self.focus_target(window, cx);
         self.picker
-            .update(cx, |picker, cx| picker.open_window(&composer, window, cx));
+            .update(cx, |picker, cx| picker.open_window(&back, window, cx));
     }
 
     /// Moves a session's draft to the project at `root`, as the sidebar's
@@ -587,7 +599,7 @@ impl DraftView {
     fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
         if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
             return;
         }
         let cwd = start.pick.cwd();
@@ -610,7 +622,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.sent() {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
             return;
         }
         self.picker.update(cx, |picker, cx| {
@@ -636,7 +648,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let remote = self.machines.read(cx).remote_label(&cwd.machine);
+        let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         if cwd.machine != self.cwd.machine {
@@ -654,7 +666,7 @@ impl DraftView {
         self.workspace = workspace;
         self.fallback = None;
         self.replace_session(cx);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// Lets the open session go, unfollowed and unsaved, and asks the app
@@ -751,7 +763,7 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
-        if !self.cwd.machine.is_local()
+        if !reads_here(&self.cwd.machine)
             && self
                 .queued
                 .as_ref()
@@ -1163,7 +1175,7 @@ impl DraftView {
         self.pick_runtime(runtime, window, cx);
         self.picked = Picked { model, mode };
         self.replace_session(cx);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// The button on the refusal of a runtime that runs in Bypass alone: it
@@ -1194,7 +1206,6 @@ impl DraftView {
         self.move_to_runtime(needs.runtime(), model, bypass, window, cx);
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn recoverable(&self, cx: &App) -> Option<Entity<ComposerState>> {
         self.composer
             .read(cx)
@@ -1236,7 +1247,6 @@ impl DraftView {
         if !self.composer.read(cx).can_send(cx) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         if let SessionState::Open { daemon, .. } = &self.state {
             if !self
                 .composer

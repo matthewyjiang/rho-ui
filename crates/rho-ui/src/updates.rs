@@ -60,10 +60,6 @@ const TICK: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Hold {
     /// A message's files are uploading.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a browser uploads nothing")
-    )]
     Upload,
     /// A message waits to go, and would come back unsent.
     Message,

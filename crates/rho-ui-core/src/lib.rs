@@ -43,10 +43,9 @@ mod prompt;
 pub mod release;
 mod rho_install;
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
+#[cfg_attr(target_family = "wasm", path = "page_file.rs")]
 mod selection;
 pub mod server;
-#[cfg(not(target_family = "wasm"))]
 pub use selection::{SelectedFile, SelectionError};
 mod session;
 pub mod session_list;
@@ -83,9 +82,8 @@ pub use connection::{
     Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
-#[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
-    PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+    LimitUnit, PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
@@ -173,8 +171,13 @@ pub use rho_protocol::methods::{
     ContextToolSchemaPart, HookActivityRecord, HookOutcome, PromptSourceKind,
     SessionCompactionReport, SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
 };
+/// What turning a machine's bridge on answers ([`Daemon::listen`]).
+pub use rho_protocol::MeshListenResponse;
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
+/// Who is behind a session's turn, which [`LastTurn::prompted_by`] holds, as
+/// rho-protocol has it.
+pub use rho_protocol::PromptedBy;
 /// When a session's last turn ended and a person last saw it since, which
 /// [`Jobs::seen`] holds, as rho-protocol has it: its `ended_unseen` is the
 /// one rule for Done.

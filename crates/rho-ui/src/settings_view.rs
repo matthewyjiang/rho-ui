@@ -22,8 +22,10 @@ mod configured;
 mod custom_themes;
 mod detailed;
 mod file_dialog;
+mod in_browser;
 mod machines;
 mod model_picker;
+mod narrow;
 mod navigation;
 use navigation::{Destination, Section};
 mod plugins;
@@ -47,17 +49,16 @@ use gpui_kit::component::{
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{
-        RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
-        Settings as SettingsPanel, SettingsState,
+        RenderOptions, SettingField, SettingItem, SettingPage, SettingSection, SettingsState,
     },
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    Subscription, WeakEntity, Window,
+    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 
 use crate::design::space;
@@ -77,6 +78,7 @@ use crate::{
     },
     sidebar::SidebarView,
     updates::{UpdateRho, Updates},
+    window_fit::Room,
     workspaces::Workspaces,
     worktrees::Worktrees,
 };
@@ -86,6 +88,7 @@ use configured::ConfiguredFields;
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
 pub(crate) use machines::{MachinesView, Places};
+use narrow::{Front, Narrow};
 #[cfg(test)]
 pub(crate) use providers::wizard;
 use providers::ProvidersFields;
@@ -124,7 +127,8 @@ pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
     }
     app.installs.update(cx, Installs::check_bridges);
     let view = cx.new(|cx| SettingsView::new(app, window, cx));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let shown = view.clone();
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let view = view.clone();
         dialog
             .entrance(DialogEntrance::Fade)
@@ -133,22 +137,29 @@ pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
             .p_0()
             .content(move |content, _, _| content.min_h_0().child(view.clone()))
     });
+    if Room::of(window) == Room::Page {
+        // Kit would open it in the search box, which raises a phone's keyboard.
+        shown.update(cx, |view, cx| view.focus_view(window, cx));
+    }
 }
 
 /// The dialog's size in `window`: [`VIEWPORT_SHARE`] of it, within the rem
 /// bounds above, and no wider than Kit's dialog lets it be, the window's
 /// frame less the dialog's margin on each side. Kit rebuilds the dialog
-/// every frame, so it follows a resize.
+/// every frame, so it follows a resize. In a narrow window it takes that
+/// much of the height too.
 pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
     let frame = gpui_kit::component::window_paddings(window);
-    let room = viewport.width - frame.left - frame.right - cx.theme().spacing_tokens().lg * 2.;
+    let margins = cx.theme().spacing_tokens().lg * 2.;
+    let room = viewport.width - frame.left - frame.right - margins;
     let width = (viewport.width * VIEWPORT_SHARE).clamp(rem * MIN_WIDTH_REMS, rem * MAX_WIDTH_REMS);
-    size(
-        width.min(room.max(Pixels::ZERO)),
-        (viewport.height * VIEWPORT_SHARE).max(rem * MIN_HEIGHT_REMS),
-    )
+    let height = match Room::of(window) {
+        Room::Sides => (viewport.height * VIEWPORT_SHARE).max(rem * MIN_HEIGHT_REMS),
+        Room::Page => (viewport.height - frame.top - frame.bottom - margins).max(Pixels::ZERO),
+    };
+    size(width.min(room.max(Pixels::ZERO)), height)
 }
 
 /// What Settings reads of each machine, from the app.
@@ -254,6 +265,7 @@ impl FontRole {
 /// The settings panel inside the dialog [`open`] shows.
 struct SettingsView {
     panel: Entity<SettingsState>,
+    narrow: Narrow,
     ui_font: FontSelect,
     code_font: FontSelect,
     /// Every machine, which the machine-scoped pages pick from.
@@ -272,7 +284,7 @@ struct SettingsView {
     installs: Entity<Installs>,
     /// rho-ui's and every Rho's updates, for About.
     updates: Entity<Updates>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl SettingsView {
@@ -309,8 +321,12 @@ impl SettingsView {
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
         let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
         let panel = cx.new(|cx| SettingsState::new(window, cx));
+        let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
+            this.panel_changed(window, cx);
+        });
         let mut view = Self {
             panel: panel.clone(),
+            narrow: Narrow::new(window, cx),
             ui_font,
             code_font,
             agents,
@@ -345,6 +361,7 @@ impl SettingsView {
                 code_subscription,
                 installs_subscription,
                 updates_subscription,
+                panel_subscription,
             ],
         };
         view.sync_machine_fields(window, cx);
@@ -389,7 +406,7 @@ impl SettingsView {
         let reset_select = select.clone();
         SettingItem::new(
             title,
-            SettingField::render(move |options, _, cx| {
+            SettingField::render(move |options, window, cx| {
                 Select::new(&select)
                     .id(role.element_id())
                     .placeholder(format!(
@@ -400,7 +417,8 @@ impl SettingsView {
                     .with_size(options.size())
                     .accessibility_label(title)
                     .w(rems(CONTROL_REMS))
-                    .menu_width(rems(20.))
+                    .max_w_full()
+                    .menu_width(narrow::menu_width(20., window))
             })
             .on_reset(
                 move |cx| role.current(cx.global::<Settings>()) != role.default_family(),
@@ -489,13 +507,15 @@ fn machine_picker(
     let dropdown = MachineDropdown::new("Machine", machines, shown, move |machine, window, cx| {
         let _ = view.update(cx, |this, cx| {
             this.pick_machine(machine, cx);
-            window.focus(&this.panel.focus_handle(cx), cx);
+            this.focus_view(window, cx);
         });
     });
     move |_, cx| {
         let row = h_flex().min_w_0().gap(space::SIBLING);
         let row = if dropdown.choices.len() > 1 {
-            row.child(dropdown.render_button(&RenderOptions::new(), None))
+            // Beside other tools in a narrow window, its label gives way.
+            let button = dropdown.render_button(&RenderOptions::new(), None);
+            row.child(div().min_w_0().child(button))
         } else {
             row.text_sm()
                 .text_color(cx.theme().foreground)
@@ -784,7 +804,7 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 impl SettingsView {
     /// The Appearance page: the mode and themes, the scale, the fonts, whether
     /// scrolling glides, and which Enter sends.
-    fn appearance_page(&self, cx: &App) -> SettingPage {
+    fn appearance_page(&self, front: Front, cx: &App) -> SettingPage {
         let scales: Vec<(SharedString, SharedString)> = UiScale::CHOICES
             .into_iter()
             .map(|scale| {
@@ -797,9 +817,9 @@ impl SettingsView {
             .default_open(true)
             .resettable(true)
             .header_style(&page_header())
-            .group(SettingGroup::new().item(appearance::theme_item(cx)))
+            .group(front.group().item(appearance::theme_item(cx)))
             .group(
-                SettingGroup::new().items([
+                front.group().items([
                     SettingItem::render(|_, _, _| {
                         div()
                             .text_sm()
@@ -827,6 +847,7 @@ impl SettingsView {
                         )
                         .default_value(UiScale::default().percent().to_string())
                         .w(rems(CONTROL_REMS))
+                        .max_w_full()
                         .justify_between(),
                     )
                     .keywords(["appearance", "zoom", "size", "magnification"]),
@@ -845,7 +866,7 @@ impl SettingsView {
                 ]),
             )
             .group({
-                let group = SettingGroup::new().item(streaming_item(cx));
+                let group = front.group().item(streaming_item(cx));
                 let group = if SmoothScroll::applies(cx) {
                     group.item(scrolling_item())
                 } else {
@@ -855,7 +876,8 @@ impl SettingsView {
             })
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
-                SettingGroup::new()
+                front
+                    .group()
                     .variant(GroupBoxVariant::Normal)
                     .item(custom_themes::item(cx)),
             )
@@ -892,6 +914,7 @@ fn streaming_item(cx: &App) -> SettingItem {
                 }),
             )
             .w(rems(CONTROL_REMS))
+            .max_w_full()
         })
         .on_reset(
             |cx| {
@@ -949,6 +972,7 @@ fn scrolling_item() -> SettingItem {
                 }),
             )
             .w(rems(CONTROL_REMS))
+            .max_w_full()
         })
         .on_reset(
             |cx| cx.global::<Settings>().smooth_scroll != SmoothScroll::default(),
@@ -994,6 +1018,7 @@ fn send_key_item() -> SettingItem {
                 }),
             )
             .w(rems(CONTROL_REMS))
+            .max_w_full()
         })
         .on_reset(
             |cx| cx.global::<Settings>().send_key != SendKey::default(),
@@ -1007,7 +1032,7 @@ fn send_key_item() -> SettingItem {
     ])
 }
 
-fn notifications_page() -> SettingPage {
+fn notifications_page(front: Front, cx: &App) -> SettingPage {
     let choices = Notifications::CHOICES;
     let field = SettingField::render(move |options, _, cx| {
         let current = cx.global::<Settings>().notifications;
@@ -1023,6 +1048,7 @@ fn notifications_page() -> SettingPage {
                 update(cx, |settings| settings.notifications = choices[*index]);
             })
             .w(rems(CONTROL_REMS))
+            .max_w_full()
     })
     .on_reset(
         |cx| cx.global::<Settings>().notifications != Notifications::default(),
@@ -1032,28 +1058,26 @@ fn notifications_page() -> SettingPage {
             });
         },
     );
+    let choice = SettingItem::new("Desktop notifications", field)
+        .description("When Rho UI is in the background")
+        .keywords(
+            choices
+                .map(Notifications::label)
+                .into_iter()
+                .chain(["alerts", "mute"]),
+        );
     SettingPage::new("Notifications")
         .icon(Lucide::Bell)
         .header_style(&page_header())
-        .group(
-            SettingGroup::new().item(
-                SettingItem::new("Desktop notifications", field)
-                    .description("When Rho UI is in the background")
-                    .keywords(
-                        choices
-                            .map(Notifications::label)
-                            .into_iter()
-                            .chain(["alerts", "mute"]),
-                    ),
-            ),
-        )
+        .group(in_browser::items(front, choice, cx))
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let appearance = self.appearance_page(cx);
-        let notifications = notifications_page();
-        let machines = Self::machines_page(cx);
+        let front = self.front(window);
+        let appearance = front.page(self.appearance_page(front, cx));
+        let notifications = front.page(notifications_page(front, cx));
+        let machines = front.page(Self::machines_page(front, cx));
         let source_control = self.source_control_page(window, cx);
         let providers = self.providers_page(window, cx);
         let worktrees = self.worktrees_page(cx);
@@ -1062,18 +1086,18 @@ impl Render for SettingsView {
         let plugins = self.plugins_page(cx);
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
-        let finish = |page: Destination| page.finish(&self.panel);
+        let finish = |page: Destination| page.finish(front, &self.panel);
         let theme = cx.theme();
-        // The page list is tinted and rounded where it meets the dialog's
+        // The page list is tinted, and rounded where it meets the dialog's
         // corners, since the dialog has no padding to keep it inside.
         let pages = StyleRefinement::default()
             .bg(theme.tokens.sidebar)
-            .rounded_l(theme.radius_lg)
             // Kit makes the selected page's name medium, with no style for the
             // others alone, so the whole list is; the search box is set back
             // to normal below.
             .font_weight(FontWeight::MEDIUM);
-        div()
+        let search = StyleRefinement::default().font_weight(FontWeight::NORMAL);
+        let view = div()
             .id("settings-view")
             // Kit exposes focus on SettingsState but has no Find action for Settings.
             .on_key_down(
@@ -1084,7 +1108,7 @@ impl Render for SettingsView {
                         && !key.modifiers.alt
                         && !key.modifiers.shift
                     {
-                        window.focus(&this.panel.focus_handle(cx), cx);
+                        this.find(window, cx);
                         cx.stop_propagation();
                     }
                 }),
@@ -1093,11 +1117,9 @@ impl Render for SettingsView {
             .h(dialog_size(window, cx).height)
             .min_h_0()
             .child(
-                SettingsPanel::new("settings")
+                front
+                    .panel(pages, search, window, cx)
                     .state(&self.panel)
-                    .sidebar_width(window.rem_size() * PAGES_REMS)
-                    .sidebar_style(&pages)
-                    .header_style(&StyleRefinement::default().font_weight(FontWeight::NORMAL))
                     .with_group_variant(GroupBoxVariant::Fill)
                     .section(SettingSection::new("App").pages([
                         appearance,
@@ -1116,6 +1138,7 @@ impl Render for SettingsView {
                         finish(plugins),
                         finish(agents),
                     ])),
-            )
+            );
+        self.narrowed(view, front, cx)
     }
 }

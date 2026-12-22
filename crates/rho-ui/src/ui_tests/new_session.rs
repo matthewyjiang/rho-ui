@@ -56,6 +56,26 @@ fn the_way_out_leaves_the_project_and_the_window_brings_one_back() {
     shots(&mut ui, "narrow-window");
 }
 
+/// On a phone, New session leaves the keyboard down, over the projects and
+/// once one is picked.
+#[test]
+fn new_session_leaves_a_phones_keyboard_down() {
+    let daemon = FakeDaemon::start(Script::default());
+    let projects = Projects::of(["/w/a", "/w/b"]);
+    let mut ui = Harness::open("ns-phone", daemon.target(), Some(daemon), projects);
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    history::tap(&mut ui, &"new-session".into());
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-local:/w/b")
+    });
+    ui.settle();
+    ui.act(|window, cx| assert!(!window.has_focused_input(cx), "over the projects"));
+    history::tap(&mut ui, &"project-local:/w/b".into());
+    ui.settle();
+    ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
+    ui.act(|window, cx| assert!(!window.has_focused_input(cx), "on the draft"));
+}
+
 /// However many projects the window lists, No project stays in sight
 /// under them, and picks no project.
 #[test]
@@ -272,7 +292,7 @@ fn a_project_on_a_machine_rho_ui_cant_reach_cant_be_picked() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "window");
-    ui.click("project-gone:/srv/far");
+    ui.act(|window, cx| window.click("project-gone:/srv/far", cx));
     ui.settle();
     ui.act(|window, cx| window.input("far", cx));
     ui.wait_until("far, selected", |_, cx, app| {
@@ -474,7 +494,7 @@ fn a_project_on_a_machine_asleep_cant_be_picked() {
     });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "window");
-    ui.click("project-mac:/m/far");
+    ui.act(|window, cx| window.click("project-mac:/m/far", cx));
     ui.settle();
     ui.act(|window, _| {
         assert!(is_visible(window, "project-picker"), "it picked nothing");
@@ -514,10 +534,8 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     // Enter clones; before it lands, the draft leaves for No project.
     ui.fake().hold(Answers::Clones);
-    ui.act(|window, cx| {
-        window.press("enter", cx);
-        window.press("escape", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.act(|window, cx| window.click("draft-no-project", cx));
     ui.wait_until("the draft in no project", |_, cx, app| {
@@ -566,10 +584,8 @@ fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
     ui.act(|window, cx| window.input(&url, cx));
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     ui.fake().hold(Answers::Clones);
-    ui.act(|window, cx| {
-        window.press("enter", cx);
-        window.press("escape", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.click("session-local-s1");
     ui.wait_for_session("s1", |session| session.id().as_str() == "s1");
@@ -661,7 +677,7 @@ fn space_checks_several_projects_for_one_session() {
     });
     ui.click(b_check);
     // The workstation's project can't join a session on this machine.
-    ui.click("project-workstation:/srv/app");
+    ui.act(|window, cx| window.click("project-workstation:/srv/app", cx));
     ui.settle();
     ui.act(|window, _| {
         assert_eq!(checked(window, b_row), Some(true));

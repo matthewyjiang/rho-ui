@@ -14,8 +14,8 @@ use std::{
 
 use rho_protocol::{
     Ask, BackgroundItem, Budget, InputAsker, JobId, JobKind, JobState, JobSummary,
-    ListedSessionBackground, MachineStarter, SessionAddress, SessionId as WireSessionId,
-    SessionSeen,
+    ListedSessionBackground, MachineStarter, PromptedBy, SessionAddress,
+    SessionId as WireSessionId, SessionSeen,
 };
 
 use crate::{
@@ -64,8 +64,8 @@ impl Jobs {
     }
 }
 
-/// How a session's last turn stands, once it ended; a turn that starts
-/// clears all of it.
+/// How a session's last turn stands. A turn that starts clears all of it
+/// but [`Self::prompted_by`], which is then its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LastTurn {
     /// When it ended and when a person last saw the session since, which
@@ -74,9 +74,26 @@ pub struct LastTurn {
     pub seen: SessionSeen,
     /// Whether it failed. One someone stopped didn't.
     pub failed: bool,
+    /// Who is behind it, or the turn under way, and so waits on what it
+    /// answers. It may become [`PromptedBy::Person`] until the turn ends,
+    /// and never changes back. `None` from a daemon before rho 3.28, and
+    /// for a turn one ran.
+    pub prompted_by: Option<PromptedBy>,
 }
 
 impl LastTurn {
+    /// Whether a person is behind it, and waits on what it answers.
+    pub fn is_persons(&self) -> bool {
+        self.prompted_by == Some(PromptedBy::Person)
+    }
+
+    /// Whether its daemon says that no person is behind it, in a kind this
+    /// core knows or not. A person's turn stays theirs, so after one this
+    /// is another turn.
+    pub fn is_anothers(&self) -> bool {
+        self.prompted_by.is_some_and(|by| by != PromptedBy::Person)
+    }
+
     fn of(job: &JobSummary) -> Self {
         let failed = match job.state {
             JobState::Failed | JobState::TimedOut => true,
@@ -95,6 +112,7 @@ impl LastTurn {
         Self {
             seen: job.seen,
             failed,
+            prompted_by: job.prompted_by,
         }
     }
 }

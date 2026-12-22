@@ -11,16 +11,29 @@
 //! its changes back.
 
 mod copy;
+pub(crate) mod files;
+mod notifications;
 mod paste;
 mod reduce_motion;
+#[cfg(feature = "browser-test")]
+mod seen;
 mod typing;
 
-use std::{borrow::Cow, rc::Rc};
+use std::{borrow::Cow, rc::Rc, time::Duration};
 
-use gpui_kit::AsyncApp;
+use futures::{
+    channel::mpsc,
+    future::{select, Either},
+    StreamExt as _,
+};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{App, AsyncApp};
 use js_sys::Uint8Array;
 use rho_ui_core::{
-    server::wire::{StateWrite, ThemeFile},
+    server::{
+        wire::{StateWrite, ThemeFile},
+        SharedNews,
+    },
     DaemonTarget, RhoInstall, ServerTarget,
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
@@ -36,6 +49,8 @@ use crate::{
     themes::CustomThemes,
     Assets,
 };
+
+pub(crate) use notifications::PageNotifier;
 
 /// The fonts the page loads, from the server's `/fonts/`: its default UI
 /// and code fonts (`settings.rs`), in the styles rho-ui draws.
@@ -101,7 +116,9 @@ pub(crate) fn main() {
         });
         return;
     }
-    let server = ServerTarget::new(origin, token(&window));
+    let token = token(&window);
+    let notifier = Notifier::Page(PageNotifier::new(&token));
+    let server = ServerTarget::new(origin, token);
     reload_on_new_token(&window);
     let launch = LaunchConfig {
         dir: LaunchDir::Default(None),
@@ -113,14 +130,17 @@ pub(crate) fn main() {
             let server = server.clone();
             Rc::new(move |remote: &RemoteMachine| remote.server_targets(&server))
         },
-        notifier: Notifier::System,
+        notifier,
     };
     run(async move |cx| {
-        let (db, settings, custom) = shared_state(&server).await;
+        let (db, settings, custom, news) = shared_state(&server).await;
         cx.update(|cx| {
+            notifications::init(cx);
             open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            files::listen(cx);
             paste::listen(cx);
         });
+        follow_settings(news, cx).await;
     });
 }
 
@@ -131,6 +151,8 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
             copy::init(cx);
             reduce_motion::init(cx);
             typing::init(cx);
+            #[cfg(feature = "browser-test")]
+            seen::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
                 cx.update(|cx| {
@@ -145,18 +167,34 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
 }
 
 /// The desktop app's state database, settings and custom themes on the
-/// server's machine; the page writes the first two back. If they can't be
-/// had, ones in memory, which the page forgets, and the console says why.
-async fn shared_state(server: &ServerTarget) -> (StateDb, Settings, Vec<ThemeFile>) {
+/// server's machine; the page writes the first two back, and hears of the
+/// settings from then on. If they can't be had, ones in memory, which the
+/// page forgets, and the console says why.
+async fn shared_state(
+    server: &ServerTarget,
+) -> (
+    StateDb,
+    Settings,
+    Vec<ThemeFile>,
+    mpsc::UnboundedReceiver<SharedNews>,
+) {
     let shared = match server.open_state().await {
         Ok(shared) => shared,
         Err(error) => {
             log::error!("rho-ui: {error}; nothing will be remembered");
-            return (StateDb::in_memory(), Settings::default(), Vec::new());
+            let (_, no_news) = mpsc::unbounded();
+            return (
+                StateDb::in_memory(),
+                Settings::default(),
+                Vec::new(),
+                no_news,
+            );
         }
     };
     let writer = shared.writer.clone();
-    let forward = move |sql| writer.write(StateWrite::Sql { sql });
+    let forward = move |sql| {
+        writer.write(StateWrite::Sql { sql });
+    };
     let db = StateDb::from_image(&shared.database, forward).unwrap_or_else(|error| {
         log::error!("rho-ui: the state database didn't load: {error}; nothing will be remembered");
         StateDb::in_memory()
@@ -171,7 +209,57 @@ async fn shared_state(server: &ServerTarget) -> (StateDb, Settings, Vec<ThemeFil
             "rho-ui: rho-ui serve refused a new connection; changes from now on aren't saved"
         );
     });
-    (db, settings, shared.themes)
+    (db, settings, shared.themes, shared.news)
+}
+
+/// How long to wait before looking again whether the dialog has closed.
+const DIALOG_LOOK: Duration = Duration::from_millis(500);
+
+/// Shows the settings as other apps change them, and says when the
+/// server can't save the page's, for as long as the page is open. An open
+/// dialog is left alone until it closes: its boxes hold what is typed, and
+/// the theme picker shows a theme that isn't saved.
+async fn follow_settings(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut AsyncApp) {
+    let mut held: Option<(String, u64)> = None;
+    loop {
+        let next = if held.is_some() {
+            let look = cx.background_executor().timer(DIALOG_LOOK);
+            match select(news.next(), std::pin::pin!(look)).await {
+                Either::Left((next, _)) => Some(next),
+                Either::Right(_) => None,
+            }
+        } else {
+            Some(news.next().await)
+        };
+        match next {
+            Some(None) => return,
+            Some(Some(SharedNews::Settings { text, writes })) => held = Some((text, writes)),
+            Some(Some(SharedNews::Unsaved(why))) => cx.update(|cx| {
+                let mut settings = cx.global::<Settings>().clone();
+                settings.unsaved = why.map(Into::into);
+                cx.set_global(settings);
+            }),
+            None => {}
+        }
+        cx.update(|cx| {
+            if held.is_none() || dialog_is_open(cx) {
+                return;
+            }
+            // Else newer news follows, with what the page wrote.
+            held.take()
+                .filter(|(_, writes)| !cx.global::<Settings>().wrote_since(*writes))
+                .into_iter()
+                .for_each(|(text, _)| Settings::take_over(text, cx));
+        });
+    }
+}
+
+fn dialog_is_open(cx: &mut App) -> bool {
+    cx.windows().into_iter().any(|window| {
+        window
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap_or(false)
+    })
 }
 
 /// The key the tab keeps the server's token under.

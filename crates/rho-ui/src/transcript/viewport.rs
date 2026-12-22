@@ -99,6 +99,44 @@ impl Transcript {
         })
     }
 
+    /// [`Self::viewport`], for a transcript built anew: a wake, a handoff,
+    /// a child and a notice without an ID may replay other than they came
+    /// live, or not at all, so for one at the top stands the next entry
+    /// with an ID that has a row.
+    pub(crate) fn lasting_viewport(&self, entries: &[Entry], cx: &App) -> Viewport {
+        let viewport = self.viewport(entries, cx);
+        let Viewport::Reading(anchor) = &viewport else {
+            return viewport;
+        };
+        let EntryAnchor::Other(top) = &anchor.entry else {
+            return viewport;
+        };
+        if !matches!(
+            **top,
+            Entry::Wake(_) | Entry::Handoff(_) | Entry::Child(_) | Entry::Notice(_)
+        ) {
+            return viewport;
+        }
+        let next = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| anchor.entry.matches(entry))
+            .nth(anchor.occurrence)
+            .and_then(|(top, _)| {
+                entries.iter().enumerate().skip(top).find(|&(ix, entry)| {
+                    entry_id(entry).is_some() && self.timeline.row_of(ix).is_some()
+                })
+            });
+        next.map_or(Viewport::Tail, |(_, entry)| {
+            Viewport::Reading(Anchor {
+                entry: EntryAnchor::new(entry),
+                occurrence: 0,
+                part: 0,
+                offset: Pixels::ZERO,
+            })
+        })
+    }
+
     /// Scrolls back to `viewport` over `entries`, or to the end when its
     /// entry is gone.
     pub(crate) fn restore_viewport(&self, viewport: Viewport, entries: &[Entry], cx: &mut App) {

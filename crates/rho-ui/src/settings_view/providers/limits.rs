@@ -133,6 +133,7 @@ impl Quota {
                     .outline()
                     .with_size(options.size())
                     .w(rems(CONTROL_REMS))
+                    .max_w_full()
                     .icon(Lucide::RotateCw)
                     .label(if busy {
                         "Refreshing…"

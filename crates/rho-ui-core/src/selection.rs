@@ -19,7 +19,7 @@ use rho_protocol::{methods::UploadFile, UploadSource};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, ReadBuf};
 
-use crate::{AttachedFile, MAX_PROMPT_ATTACHMENT_BYTES};
+use crate::{daemon::uploads::upload_extension, AttachedFile, MAX_PROMPT_ATTACHMENT_BYTES};
 
 /// A file the user picked, pasted or dropped here. Keep only the link
 /// (not the classification bytes) when the file can't go inline.
@@ -203,6 +203,10 @@ fn change_time(file: &File) -> io::Result<i64> {
 }
 
 impl Source {
+    pub(crate) fn uri(&self) -> String {
+        crate::platform::file_uri(&self.path)
+    }
+
     fn read_sample(&self, file: &File) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         file.take(self.stamp.bytes + 1).read_to_end(&mut bytes)?;
@@ -223,17 +227,18 @@ impl Source {
 
 pub(crate) struct Upload(pub(crate) Arc<Source>);
 
+impl Upload {
+    /// Whether it still reads as the file that was selected.
+    pub(crate) async fn readable(self) -> bool {
+        self.open().await.is_ok()
+    }
+}
+
 impl UploadSource for Upload {
     type Reader = Reader;
 
     fn descriptor(&self) -> UploadFile {
-        let extension = self
-            .0
-            .path
-            .extension()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .map(str::to_owned);
+        let extension = upload_extension(&self.0.path);
         UploadFile {
             bytes: self.0.stamp.bytes,
             extension,

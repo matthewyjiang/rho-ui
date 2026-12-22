@@ -195,6 +195,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
             (machine.clone(), configured.clone(), file_title.clone());
         h_flex()
             .w(rems(CONTROL_REMS))
+            .max_w_full()
             .justify_between()
             .child(status_mark(
                 "hooks-file-user".into(),

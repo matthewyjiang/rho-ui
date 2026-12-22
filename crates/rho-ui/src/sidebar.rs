@@ -1112,7 +1112,7 @@ impl SidebarView {
         self.follow_rows();
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
-        let active = self.list.on_active_shelf(named);
+        let active = self.list.on_active_shelf();
         let shown = self
             .list
             .on_screen()
