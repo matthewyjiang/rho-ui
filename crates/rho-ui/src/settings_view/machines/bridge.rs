@@ -603,10 +603,10 @@ pub(super) fn token_row(
             );
             let name = list::control_name("Token", id, cx);
             token_box(id, &fields.token, name, save)
-                .children(cancel.map(|cancel| h_flex().justify_end().child(cancel)))
                 .children(moves.map(|moves| line("moves", moves, muted)))
                 .children(note.map(|note| line("note", note.text, danger)))
                 .children(trust)
+                .children(cancel.map(|cancel| h_flex().justify_end().child(cancel)))
                 .into_any_element()
         }
     };
