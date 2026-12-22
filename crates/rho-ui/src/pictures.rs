@@ -163,13 +163,13 @@ pub(crate) enum Signing {
 enum Load {
     Reading,
     Read(ImagePreview),
-    /// It can't be shown, and why: it isn't an image rho-ui shows, its
+    /// It can't be shown, and why: the file isn't an image rho-ui shows, its
     /// address is of another kind, rho refuses it, or the machine's rho is
     /// too old to read it.
     Failed(SharedString),
-    /// It couldn't be read, and why: it isn't there yet, or the machine
-    /// or the web didn't answer. Read again when a turn ends, or when
-    /// clicked.
+    /// It couldn't be read, and why: it isn't there yet, the machine or
+    /// the web didn't answer, or the web answered with no image rho-ui
+    /// shows. Read again when a turn ends, or when clicked.
     Unread(SharedString),
     /// It didn't load without a sign-in, and why, while the machine may
     /// have one. It still shows as loading, as a private repository's loads
@@ -510,9 +510,9 @@ async fn fetch(
             ),
             Some(0),
         ),
-        // Signed out, a forge may answer with a page to sign in on.
-        Err(why) if gh.is_none() => (Load::Unread(why.into()), Some(0)),
-        Err(why) => (Load::Failed(why.into()), Some(0)),
+        // A forge may answer with a page to sign in on, even with a `gh`
+        // here, as that may have no token for it.
+        Err(why) => (Load::Unread(why.into()), Some(0)),
     }
 }
 
