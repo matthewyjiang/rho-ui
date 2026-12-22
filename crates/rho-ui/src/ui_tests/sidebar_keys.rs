@@ -147,7 +147,8 @@ fn the_highlight_follows_its_session() {
 
 /// Tab goes from the search to the list, then past every row and button
 /// in it. The shelves' headers fold from there, and Show more goes on to
-/// the first session it shows.
+/// the first session it shows. Collapsing the sidebar takes the keyboard
+/// out of it.
 #[test]
 fn the_list_is_one_tab_stop() {
     let script = Script {
@@ -185,4 +186,12 @@ fn the_list_is_one_tab_stop() {
     );
     press(&mut ui, "shift-tab");
     assert!(searching(&mut ui));
+    press(&mut ui, "tab");
+    press(&mut ui, "secondary-b");
+    ui.settle();
+    let app = ui.app.clone();
+    let kept = ui.cx.update_window(ui.window, |_, window, cx| {
+        app.read(cx).sidebar_has_keyboard(window, cx)
+    });
+    assert!(!kept.expect("window is open"), "collapsing hides the list");
 }

@@ -1068,6 +1068,13 @@ impl SidebarView {
         self.search.read(cx).focus_handle(cx)
     }
 
+    /// Whether the search or the list, which the collapsed sidebar doesn't
+    /// show, has the keyboard.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.search_focus_handle(cx).is_focused(window)
+            || self.cursor.focus_handle().is_focused(window)
+    }
+
     /// Collapses the sidebar to its rail, or opens it again, and remembers
     /// which for the next run. Returns whether it is collapsed now. The
     /// search and scroll stay as they were.
@@ -2594,11 +2601,10 @@ impl SidebarView {
     /// footer.
     fn render_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let muted = cx.theme().muted_foreground;
-        let in_list = self.cursor.focus_handle().is_focused(window);
-        if in_list {
+        if self.cursor.focus_handle().is_focused(window) {
             self.enter_list();
         }
-        self.walking = in_list || self.search_focus_handle(cx).is_focused(window);
+        self.walking = self.has_keyboard(window, cx);
         let search = Input::new(&self.search)
             .with_size(FIELD)
             .prefix(Icon::new(IconName::Search).text_color(muted))

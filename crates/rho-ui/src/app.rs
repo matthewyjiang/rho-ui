@@ -2372,16 +2372,12 @@ impl RhoApp {
     }
 
     /// Collapses the sidebar to its rail, or opens it again. The keyboard
-    /// stays where it is, unless it was in the sidebar's search, which
-    /// collapsing hides: then it goes to the main pane.
+    /// stays where it is, unless it was in the sidebar's search or list,
+    /// which collapsing hides: then it goes to the main pane.
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let searching = self
-            .sidebar
-            .read(cx)
-            .search_focus_handle(cx)
-            .is_focused(window);
+        let had_keyboard = self.sidebar.read(cx).has_keyboard(window, cx);
         let collapsed = self.sidebar.update(cx, SidebarView::toggle_collapsed);
-        if collapsed && searching {
+        if collapsed && had_keyboard {
             self.focus_pane(window, cx);
         }
         // The sidebar's width is laid out here.
@@ -2414,13 +2410,13 @@ impl RhoApp {
         }
         let sidebar = self.sidebar.read(cx);
         let pushes = window_fit::push(row, sidebar.side(cx), PanelLayout::side(cx));
-        let search_goes = pushes.sidebar == Push::Pushed
+        let sidebar_goes = pushes.sidebar == Push::Pushed
             && !sidebar.is_collapsed()
-            && sidebar.search_focus_handle(cx).is_focused(window);
+            && sidebar.has_keyboard(window, cx);
         let panel_goes = pushes.panel == Push::Pushed
             && PanelLayout::get(cx)
             && self.panel.read(cx).has_keyboard(window, cx);
-        if search_goes || panel_goes {
+        if sidebar_goes || panel_goes {
             self.focus_pane(window, cx);
         }
         self.sidebar
@@ -4014,6 +4010,10 @@ impl RhoApp {
     /// The panes of the right panel's terminal tab on screen, for UI tests.
     pub(crate) fn terminal_panes(&self, cx: &App) -> usize {
         self.panel.read(cx).terminal_panes(cx)
+    }
+    /// Whether the sidebar's search or list has the keyboard, for UI tests.
+    pub(crate) fn sidebar_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.sidebar.read(cx).has_keyboard(window, cx)
     }
     /// The sidebar's search, for UI tests.
     pub(crate) fn sidebar_search(&self, cx: &App) -> FocusHandle {
