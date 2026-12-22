@@ -319,7 +319,10 @@ fn agent_order(agent: &[AgentIdentity], configured: &[PublicKey], which: AgentKe
 /// # Errors
 ///
 /// Fails, saying what was tried, when the host accepts none of the keys,
-/// or the connection closes.
+/// or the connection closes: as [`DaemonError::Offline`] if it closed
+/// before the host refused any. A host that closes it after that is taken
+/// to have refused the user, as sshd does at its `MaxAuthTries`; trying
+/// again would spend all of those tries each time.
 pub(super) async fn sign_in(
     handle: &mut Handle<Verifier>,
     host: &str,
@@ -335,6 +338,14 @@ pub(super) async fn sign_in(
         files: Vec::new(),
     };
     let mut rsa_hash = RsaHash::Unasked;
+    let mut refused = false;
+    let failure = |handle: &Handle<Verifier>, refused: bool, why: String| {
+        if handle.is_closed() && !refused {
+            DaemonError::Offline(why)
+        } else {
+            DaemonError::Unreachable(why)
+        }
+    };
     for offer in offers(&held, identities, resolved.agent_keys) {
         let accepted = try_offer(
             handle,
@@ -346,15 +357,21 @@ pub(super) async fn sign_in(
         )
         .await
         .map_err(|error| {
-            DaemonError::Unreachable(format!(
-                "the connection to {host} closed while signing in: {error}"
-            ))
+            failure(
+                handle,
+                refused,
+                format!("the connection to {host} closed while signing in: {error}"),
+            )
         })?;
         if accepted {
             return Ok(());
         }
+        // russh also reports a connection that closed as a refusal.
+        refused |= !handle.is_closed();
     }
-    Err(DaemonError::Unreachable(
+    Err(failure(
+        handle,
+        refused,
         tried.failure(host, user, identities),
     ))
 }

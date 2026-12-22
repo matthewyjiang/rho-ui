@@ -142,12 +142,15 @@ fn an_ssh_machines_host_changes_under_the_same_id() {
     type_host(&mut ui, "me@devbox");
     ui.act(|window, _| assert!(!is_visible(window, "machine-host-problem")));
     assert_eq!(host(&mut ui).as_deref(), Some("me@devbox"));
-    ui.wait_until("box, reached at its new host", |_, cx, app| {
-        matches!(
-            app.machine_status(&MachineId::remote("box"), cx),
-            Some(MachineStatus::Ready { .. })
-        )
-    });
+    ui.poll(
+        WAIT,
+        "box, reached at its new host",
+        |ui| {
+            ui.frame();
+            ready(ui, "box")
+        },
+        Harness::labels_seen,
+    );
     ui.shot("moved");
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("its sessions", |window, _, _| {

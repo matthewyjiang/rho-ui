@@ -131,6 +131,16 @@ impl FakeSshd {
     /// If the OS refuses a thread, a port, or a temporary directory, or a
     /// key can't be made or written: a test can't go on without them.
     pub fn start(home: &Path) -> Self {
+        Self::start_allowing(home, server::Config::default().max_auth_attempts)
+    }
+
+    /// As [`Self::start`], but hangs up on a client that tries another key
+    /// after `refusals` were refused, as sshd does at its `MaxAuthTries`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::start`].
+    pub fn start_allowing(home: &Path, refusals: usize) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory for the fake sshd");
         let host_key = random_key();
         let accepted = random_key();
@@ -182,6 +192,7 @@ impl FakeSshd {
         let config = Arc::new(server::Config {
             keys: vec![host_key],
             methods: MethodSet::from(&[MethodKind::PublicKey][..]),
+            max_auth_attempts: refusals,
             auth_rejection_time: Duration::ZERO,
             auth_rejection_time_initial: Some(Duration::ZERO),
             ..server::Config::default()

@@ -310,13 +310,7 @@ impl Connection {
                     CONNECT_TIMEOUT.as_secs()
                 ))
             })??;
-        auth::sign_in(&mut handle, host, resolved, &identities)
-            .await
-            .map_err(|error| match error {
-                // The link failed under the sign-in.
-                DaemonError::Unreachable(why) if handle.is_closed() => DaemonError::Offline(why),
-                other => other,
-            })?;
+        auth::sign_in(&mut handle, host, resolved, &identities).await?;
         Ok(Self {
             host: host.to_owned(),
             handle,

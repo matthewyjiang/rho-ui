@@ -53,7 +53,9 @@ use crate::failure;
 use crate::{
     design::{self, pill, space, Pill as _},
     folders::{self, PathStyle, Subfolder},
-    machines::{self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place},
+    machines::{
+        self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place, Unreached,
+    },
     repo,
     workspaces::{self, Workspaces},
 };
@@ -1037,13 +1039,10 @@ impl FolderChooser {
         let label = self.machines.read(cx).label(&self.machine);
         // The note leads with what its title says; a failure's detail is
         // its reason alone.
-        let (title, detail) = match status {
-            _ if connecting => (why.clone(), None),
-            Some(MachineStatus::Offline(reason) | MachineStatus::Failed(reason)) => (
-                format!("Can't reach {label}"),
-                Some(sentence(reason.as_ref())),
-            ),
-            _ => (format!("Can't connect to {label}"), Some(why.clone())),
+        let (title, detail) = match self.machines.read(cx).unreached(&self.machine) {
+            Some(Unreached { title, why }) => (title, Some(sentence(&why))),
+            None if connecting => (why.clone(), None),
+            None => (format!("Can't connect to {label}"), Some(why.clone())),
         };
         message(
             if connecting {
