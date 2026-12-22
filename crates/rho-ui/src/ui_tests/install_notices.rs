@@ -121,11 +121,11 @@ fn an_install_leaves_a_draft_on_the_session_it_went_back_to() {
         ui.cx.update(|cx| {
             let draft = app.read(cx).draft().expect("the draft").read(cx);
             let session = draft.session().expect("its session");
-            (session.id().clone(), session.engine().runtime())
+            (session.id().clone(), draft.runtime())
         })
     };
     let before = on(&mut ui);
-    assert_eq!(before.1, Some(Runtime::Rho));
+    assert_eq!(before.1, Runtime::Rho);
     ui.click("draft-install");
     ui.wait_until("the refusal gone", |window, _, _| {
         !is_visible(window, "draft-error-notice")
