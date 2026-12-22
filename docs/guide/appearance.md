@@ -12,6 +12,10 @@ The desktop app remembers the window's size, whether it was maximized and, where
 
 Changing modes reveals what has arrived so far, then applies to new text across sessions. It doesn't change generation, saved conversations or Rho's terminal settings. In the Linux and Windows desktop app, **Alt+S** in a session cycles Live → Paragraph → Off without saving. Choosing a mode in Settings replaces the temporary choice.
 
+## Sending
+
+With **Send with** set to <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Enter</kbd> starts a new line, except in an open completion menu. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, or steers a running turn, either way. On a Mac, and in a browser on one, it's <kbd>Cmd</kbd>+<kbd>Enter</kbd>.
+
 ## Themes and scrolling
 
 - **A theme for each mode.** Light and Dark each keep their own theme, and **System** shows the one that matches your desktop, switching when it does.

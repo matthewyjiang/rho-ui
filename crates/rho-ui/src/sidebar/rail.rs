@@ -257,9 +257,7 @@ impl SidebarView {
                     .flex_shrink_0()
                     .py_2()
                     .child(self.limits_button(cx))
-                    .when(!cfg!(target_family = "wasm"), |rail| {
-                        rail.child(super::commands_button())
-                    })
+                    .child(super::commands_button())
                     .child(settings_button(cx)),
             )
     }

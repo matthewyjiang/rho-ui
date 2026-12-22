@@ -10,7 +10,7 @@ What the model gets depends on the file:
 | Text file up to 200,000 characters | Its whole text |
 | Anything else, including PDFs and longer text | A path for the agent’s tools |
 
-Local paths point to the original, including later changes. Files over 12 MiB always go by path. The message, including inline data and links, must fit in 16 MiB.
+Local paths point to the original, including later changes. Files over 12 MiB always go by path. A draft kept after Rho UI quits holds only the path, so a file moved since has to be attached again. The message, including inline data and links, must fit in 16 MiB.
 
 ## Files on another machine
 
@@ -18,7 +18,7 @@ Rho UI uploads files that would go by path. The session must allow attachments a
 
 Uploads start when the message is due to go, even for queued messages. Selecting files or switching machines doesn’t upload anything. Choose original files, not symbolic links, and leave them unchanged until transfer finishes. The agent gets generated paths on the session’s machine. Its usual permissions apply. A separate sandbox may not see those paths.
 
-- Keep the app open to keep your draft. Cancel stops the message, not a running turn. If any file fails, nothing goes. Reattach files that changed.
+- Keep the app open until the upload ends: quitting stops it, and the message comes back unsent. Cancel stops the message, not a running turn. If any file fails, nothing goes. Reattach files that changed.
 - If delivery is uncertain, check the conversation before resending. A steer may still be waiting for the model. Resending can leave another copy.
 - Rho keeps completed batches, even after failed or cancelled delivery, until it discards or deletes the session. Forks still refer to the original files.
 

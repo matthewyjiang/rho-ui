@@ -74,8 +74,8 @@ use gpui_kit::{
     StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd, Runtime,
-    SessionId, SessionListing, SessionMark,
+    server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
+    Runtime, SessionId, SessionListing, SessionMark,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -2216,6 +2216,11 @@ impl SidebarView {
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
             }
+            // Only a new link helps, not another try.
+            MachineStatus::Failed(why) if server::refused_token(why) => {
+                let id = SharedString::from(format!("machine-error-{machine}"));
+                alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
+            }
             MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
                 let Unreached { title, why } = self.machines.read(cx).unreached(machine)?;
                 error("unreachable", title, why.into(), vec![reconnect()])
@@ -2245,28 +2250,6 @@ impl SidebarView {
                 .into_any_element(),
         };
         Some(shown)
-    }
-
-    /// That this machine's daemon can't be reached or is stopped, as the
-    /// footer says it, for the page where the footer isn't on screen.
-    pub(crate) fn render_trouble_here(&self, cx: &App) -> Option<AnyElement> {
-        let machine = MachineId::local();
-        let machines = self.machines.read(cx);
-        let status = machines.status(&machine)?;
-        let lost = matches!(
-            status,
-            MachineStatus::Offline(_)
-                | MachineStatus::Failed(_)
-                | MachineStatus::Refused(_)
-                | MachineStatus::Stopped
-        );
-        if !lost && machines.outage(&machine).is_none() {
-            return None;
-        }
-        let label = machines.label(&machine);
-        let muted = cx.theme().muted_foreground;
-        let on = (machines.tag(&machine)).map_or_default(|_| format!(" on {label}"));
-        self.render_connection(&machine, (label.as_ref(), &on), status, muted, cx)
     }
 
     /// The button asking for `action` on `machine`'s daemon, with element
@@ -2444,9 +2427,7 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
-                    .when(!cfg!(target_family = "wasm"), |row| {
-                        row.child(commands_button())
-                    })
+                    .child(commands_button())
                     .child(self.limits_button(cx)),
             )
     }

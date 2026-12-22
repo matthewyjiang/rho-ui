@@ -406,6 +406,16 @@ impl ProjectPicker {
         }
     }
 
+    /// The projects the user checked besides a session's own, by index into
+    /// the workspaces: a session's added ones, or a lead's picks as they
+    /// were picked, wherever they land.
+    pub(crate) fn checked_projects(&self, cx: &App) -> Vec<usize> {
+        match &self.list.read(cx).delegate().mode {
+            Mode::Start(start) => start.added.clone(),
+            Mode::Lead(picks) => picks.picked().to_vec(),
+        }
+    }
+
     /// The machine menu's choices, of the machines `keep` keeps: in a
     /// lead's draft, each says how many of the picks it holds.
     fn machine_choices(&self, keep: impl Fn(&MachineId) -> bool, cx: &App) -> Vec<MachineChoice> {
@@ -1267,7 +1277,9 @@ impl ProjectList {
         self.found
             .retain(|row| !matches!(row, Row::Project(ix) if !known.contains(ix)));
         if let Mode::Lead(picks) = &mut self.mode {
-            picks.keep_known(known);
+            // One in a clone folder not read yet may still be a project.
+            let (projects, workspaces) = (self.projects.read(cx), self.workspaces.read(cx));
+            picks.keep(|ix| known.contains(&ix) || projects.may_list(workspaces.get(ix).place()));
         }
         // One that another draft cloned is a project now.
         self.found = std::mem::take(&mut self.found)

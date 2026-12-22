@@ -158,9 +158,19 @@ impl LeadPicks {
         self.picked.clear();
     }
 
-    /// Drops the picks of projects no longer among `known`, the user's.
-    pub(super) fn keep_known(&mut self, known: &[usize]) {
-        self.picked.retain(|pick| known.contains(pick));
+    /// Drops the picks `keep` turns down, as projects no longer the user's.
+    pub(super) fn keep(&mut self, keep: impl Fn(usize) -> bool) {
+        self.picked.retain(|&pick| keep(pick));
+    }
+
+    /// Each pick as it was picked, in that order.
+    pub(super) fn picked(&self) -> &[usize] {
+        &self.picked
+    }
+
+    /// Picks `picked` in place of what was.
+    pub(super) fn set(&mut self, picked: Vec<usize>) {
+        self.picked = picked;
     }
 }
 
@@ -229,6 +239,17 @@ impl Landing {
 
 /// A lead's draft's count and warning.
 impl ProjectPicker {
+    /// Picks `picked`, by index into the workspaces, for a lead's draft, in
+    /// place of what was: those an earlier run left.
+    pub(crate) fn set_picks(
+        &mut self,
+        picked: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_picks(window, cx, |picks, _, _| picks.set(picked));
+    }
+
     /// Unpicks every project of a lead's draft.
     pub(crate) fn clear_picks(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.change_picks(window, cx, |picks, _, _| picks.clear());
