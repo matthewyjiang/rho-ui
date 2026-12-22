@@ -2,7 +2,7 @@
 title: Notifications
 ---
 
-While Rho UI's window doesn't have the focus, a session sends a desktop notification when it starts to need you, for a question or an approval, and when a turn you wait on ends. Nothing is sent while the window has the focus.
+Only while Rho UI's window doesn't have the focus, a session sends a desktop notification when it starts to need you, for a question or an approval, and when a turn you wait on ends.
 
 - You wait on a turn you prompted, steered or answered a request of, in any session, a [child session](./child-sessions) too. A turn that ends with a process or subagent still running notifies once that work is done.
 - A child session's turn that only agents prompted doesn't notify. Its starter reads the result.
