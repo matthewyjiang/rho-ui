@@ -22,7 +22,6 @@ use gpui_kit::{
 };
 
 use super::appearance::swatches;
-use crate::failure;
 use crate::{
     design::Pill as _,
     settings::{update, Appearance, Settings},
@@ -117,6 +116,8 @@ impl ThemePicker {
     /// uses the new theme, and opens the file to edit. Says so if it can't.
     #[cfg(not(target_family = "wasm"))]
     fn customize(&self, window: &mut Window, cx: &mut App) {
+        use crate::failure;
+
         let base = &self.shown;
         let themes = cx.global::<Themes>();
         let mut name = format!("{} Custom", base.name());
