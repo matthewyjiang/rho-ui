@@ -1,11 +1,10 @@
 //! Settings → Machines → Sync settings: copying rho's settings, provider profiles,
 //! model aliases and favorites, the user's hooks file, global instructions,
 //! prompt templates and plugins from one machine to another, once, with
-//! Revert. The diff, the plan and what
-//! Revert puts back are [`rho_ui_core::sync`]'s; this holds
-//! which two machines are compared, which rows the user checked, and the
-//! last sync's outcome, and runs the reads and writes on the machines'
-//! daemons. It lives with the app ([`SettingsSync::shared`]), not the
+//! Revert. The diff, the plan and what Revert puts back are
+//! [`rho_ui_core::sync`]'s; this holds which two machines are compared,
+//! which rows the user checked, and the last sync's outcome, and runs the
+//! reads and writes on the machines' daemons. It lives with the app ([`SettingsSync::shared`]), not the
 //! Settings dialog, so closing the dialog never cuts a sync short.
 //!
 //! Before a sync writes, the target's old values of what it changes are
@@ -638,8 +637,8 @@ impl SettingsSync {
     }
 
     /// Writes `job` to `target` as `pass`, then reads the two again. Before
-    /// it writes, every row it may write is saved, in case rho-ui stops as
-    /// it writes; once it is done, the snapshot keeps only what landed.
+    /// it writes, what it may write is saved ([`Snapshot::before`]), in case
+    /// rho-ui stops as it writes; once it is done, the snapshot keeps only what landed.
     fn run(&mut self, pass: Pass, target: MachineId, job: Job, cx: &mut Context<'_, Self>) {
         let retried = match &job {
             Job::Retry(failure) => Some(failure.item.key().clone()),

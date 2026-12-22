@@ -8,8 +8,9 @@ const SHOWN: usize = 60;
 /// from its start.
 const LEAD: usize = 30;
 
-/// What to show of each version of a text, so the versions read apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What to show of each version of a text, so the versions read apart; the
+/// greater, the further on they first differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Excerpt {
     /// The first line that isn't blank: there is nothing to tell apart.
     Start,
@@ -24,13 +25,26 @@ impl Excerpt {
     /// What tells apart the first of `pairs` that has two versions which
     /// differ.
     pub(super) fn of<'a>(pairs: impl IntoIterator<Item = [Option<&'a str>; 2]>) -> Self {
-        pairs
-            .into_iter()
-            .find_map(|pair| match pair {
-                [Some(a), Some(b)] if a != b => Some(Self::between(a, b)),
-                _ => None,
-            })
-            .unwrap_or(Self::Start)
+        Self::each(pairs).next().unwrap_or(Self::Start)
+    }
+
+    /// What tells apart the one of `pairs` whose versions first differ
+    /// furthest on. Of three versions, two pairs part at the same place, so
+    /// a version shown by the further of its two pairs reads apart from
+    /// both others, shown by theirs.
+    pub(super) fn furthest<'a>(pairs: impl IntoIterator<Item = [Option<&'a str>; 2]>) -> Self {
+        Self::each(pairs).max().unwrap_or(Self::Start)
+    }
+
+    /// What tells apart each of `pairs` that has two versions which differ.
+    fn each<'a, P>(pairs: P) -> impl Iterator<Item = Self> + use<'a, P>
+    where
+        P: IntoIterator<Item = [Option<&'a str>; 2]>,
+    {
+        pairs.into_iter().filter_map(|pair| match pair {
+            [Some(a), Some(b)] if a != b => Some(Self::between(a, b)),
+            _ => None,
+        })
     }
 
     /// What tells `a` from `b`, which differ.

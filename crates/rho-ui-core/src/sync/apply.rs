@@ -15,8 +15,8 @@ use crate::{Daemon, DaemonError};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
     /// The rows that landed, in order, with those that landed only in part,
-    /// or may have, as the connection went before the daemon said; but for
-    /// the unsettled ones.
+    /// and the prompts that may have, as the connection went before the
+    /// daemon said; but for the unsettled ones.
     pub landed: Vec<Planned>,
     /// The rows that didn't, or only in part, or may not have, in order,
     /// each with why.

@@ -281,8 +281,9 @@ fn row(id: String, label: String, [source, target]: [Option<&str>; 2], copy: Cop
     }
 }
 
-/// Writes `after` over `file`, or deletes it, on the machine `label`. A write the daemon got but didn't answer may have landed,
-/// so it counts as landed too, which keeps what it overwrote for Revert.
+/// Writes `after` over `file`, or deletes it, on the machine `label`. A
+/// write the daemon got but didn't answer may have landed, so it counts as
+/// landed too, which keeps what it overwrote for Revert.
 pub(super) async fn write(
     target: &Daemon,
     label: &str,
@@ -396,14 +397,23 @@ pub(super) fn revert_row(
     let (found, now) = match held(target, file) {
         Ok(held) => held,
         Err(why) => {
-            let show = show_apart([[before, after]; 2], missing);
+            let show = shown_by(Excerpt::of([texts([before, after])]), missing);
             let values = [show(before), show(after)];
             return RevertRow::blocked(item, values, "Unknown".to_owned(), why);
         }
     };
-    // What the target changed since, then what reverting would change.
-    let since = show_apart([[after, now.as_ref()], [after, before]], missing);
-    let reverted = show_apart([[before, now.as_ref()], [before, after]], missing);
+    let [synced_then_now, synced_then_before, before_then_now] = [
+        [after, now.as_ref()],
+        [after, before],
+        [before, now.as_ref()],
+    ]
+    .map(texts);
+    // What the target changed since, or else what the sync did.
+    let since = shown_by(Excerpt::of([synced_then_now, synced_then_before]), missing);
+    let reverted = shown_by(
+        Excerpt::furthest([before_then_now, synced_then_before]),
+        missing,
+    );
     // The same text in another file isn't what the sync left.
     let elsewhere = now.is_some() && found.written() != file.written();
     let unchanged = now.as_ref() == before || (now.as_ref() == after && !elsewhere);
@@ -429,12 +439,12 @@ pub(super) fn revert_row(
     }
 }
 
-/// How a revert's row shows a version of a file, or `missing` for none: by
-/// what tells apart the first of `pairs` that differs.
-fn show_apart(
-    pairs: [[Option<&String>; 2]; 2],
-    missing: &'static str,
-) -> impl Fn(Option<&String>) -> String {
-    let excerpt = Excerpt::of(pairs.map(|pair| pair.map(|text| text.map(String::as_str))));
+/// A pair of a file's versions, for an [`Excerpt`].
+fn texts(pair: [Option<&String>; 2]) -> [Option<&str>; 2] {
+    pair.map(|text| text.map(String::as_str))
+}
+
+/// How a revert's row shows a version of a file, or `missing` for none.
+fn shown_by(excerpt: Excerpt, missing: &'static str) -> impl Fn(Option<&String>) -> String {
     move |text| text.map_or_else(|| missing.to_owned(), |text| excerpt.show(text))
 }

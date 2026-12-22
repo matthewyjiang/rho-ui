@@ -967,19 +967,52 @@ fn a_sync_over_a_dead_connection_keeps_the_last_one() {
     });
 }
 
-/// A file edited by hand between two passes of one sync, as after the app
-/// quit during the first, is what Revert puts back, not the older text the
+/// A row of a revert tells what the sync wrote, what the target has now and
+/// what it had before apart, wherever each differs from the others.
+#[test]
+fn a_revert_row_tells_three_versions_apart() {
+    let before = "Be brief.\nUse tabs.\nTest.\n";
+    let after = "Be brief.\nUse spaces.\nTest.\n";
+    for since in [
+        "Be nice.\nUse spaces.\nTest.\n",
+        "Be brief.\nUse both.\nTest.\n",
+        "Be brief.\nUse spaces.\nTest it.\n",
+        "Be brief.\nUse tabs.\nTest it.\n",
+        "Be brief.\n",
+    ] {
+        let laptop = with_prompts(&[("AGENTS.md", after.as_bytes())]);
+        let target = with_prompts(&[("AGENTS.md", before.as_bytes())]);
+        block_on(async {
+            let (from, _from_events) = connect(&laptop).await;
+            let (to, _to_events) = connect(&target).await;
+            let written = sync_all(&from, &to, &sync_id()).await;
+            edit(&target, "AGENTS.md", Some(since.as_bytes()));
+            let found = review(&written, &to).await;
+            let row = found.changed().next().expect("it changed since");
+            let shown = BTreeSet::from([&row.synced, &row.now, &row.before]);
+            assert_eq!(shown.len(), 3, "{since:?}: {shown:?}");
+        });
+    }
+}
+
+/// A file or value edited by hand after the app quit during a sync, which
+/// the next one continues, is what Revert puts back, not the older text the
 /// first pass saved.
 #[test]
 fn a_revert_keeps_a_hand_edit_made_between_two_passes() {
-    for file in ["AGENTS.md", "review.md", "hooks.toml"] {
+    const ALIASES: ConfigTable = ConfigTable::ModelAliases;
+    for file in ["AGENTS.md", "review.md", "hooks.toml", "alias"] {
         let write = |fake: &FakeDaemon, text: &str| match file {
+            "alias" => fake.edit_config_table(ALIASES, "fast", Some(json!(text))),
             "hooks.toml" => fake.edit_hooks_file(Some(text)),
             _ => edit(fake, file, Some(text.as_bytes())),
         };
         let text = |fake: &FakeDaemon| match file {
             "AGENTS.md" => fake.instructions_file(),
             "hooks.toml" => fake.hooks_file().map(String::into_bytes),
+            "alias" => fake
+                .config_table_entry(ALIASES, "fast")
+                .and_then(|alias| Some(alias.as_str()?.as_bytes().to_vec())),
             _ => fake.prompt_files().remove(file),
         };
         let (laptop, target) = (with_prompts(&[]), with_prompts(&[]));
@@ -993,6 +1026,7 @@ fn a_revert_keeps_a_hand_edit_made_between_two_passes() {
             let plan = diff.plan(&every);
             // The app quit before it wrote.
             let kept = Snapshot::before(None, Pass::Sync, plan.items(), &sync_id(), 0);
+            assert!(kept.as_ref().is_some_and(Snapshot::is_unfinished));
 
             write(&target, "version = 1\n# by hand\n");
             write(&laptop, "version = 1\n# second\n");

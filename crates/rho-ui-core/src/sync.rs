@@ -771,24 +771,41 @@ impl Change {
         }
     }
 
+    /// Whether a retry writes it as it stands. Any other is written over
+    /// what the target holds by then, which only the retry reads.
+    fn retries_as_is(&self) -> bool {
+        matches!(
+            self,
+            Self::Plugin { .. } | Self::Prompt { .. } | Self::Key { .. }
+        )
+    }
+
     /// This change, then `later` to the same thing: what this one
-    /// overwrote, and what `later` left. A file `later` found holding
-    /// neither what this one overwrote nor what it wrote was edited by hand
-    /// in between: then that edit is what was overwritten.
+    /// overwrote, and what `later` left. A value or file `later` found
+    /// holding neither what this one overwrote nor what it wrote was edited
+    /// by hand in between: then that edit is what was overwritten.
     fn then(&self, later: &Self) -> Self {
+        fn follows<T: PartialEq>(found: &T, before: &T, after: &T) -> bool {
+            found == before || found == after
+        }
         let mut combined = later.clone();
         match (self, &mut combined) {
-            (Self::Setting { before, .. }, Self::Setting { before: first, .. }) => {
+            (Self::Setting { before, after, .. }, Self::Setting { before: first, .. })
+                if follows(first, before, after) =>
+            {
                 first.clone_from(before);
             }
+            // An install that landed in part leaves neither.
             (Self::Plugin { before, .. }, Self::Plugin { before: first, .. }) => {
                 first.clone_from(before);
             }
-            (Self::Entry { before, .. }, Self::Entry { before: first, .. }) => {
+            (Self::Entry { before, after, .. }, Self::Entry { before: first, .. })
+                if follows(first, before, after) =>
+            {
                 first.clone_from(before);
             }
             (Self::Hooks { before, after }, Self::Hooks { before: first, .. })
-                if first == before || first == after =>
+                if follows(first, before, after) =>
             {
                 first.clone_from(before);
             }
@@ -803,7 +820,7 @@ impl Change {
                     before: first,
                     ..
                 },
-            ) if first == before || first == after => {
+            ) if follows(first, before, after) => {
                 first_file.clone_from(file);
                 first.clone_from(before);
             }
@@ -816,8 +833,8 @@ impl Change {
                     replaced: first, ..
                 },
             ) => *first = *replaced,
-            // Rows of the same key are of the same kind, so this is a file
-            // edited in between.
+            // Rows of the same key are of the same kind, so this was edited
+            // in between.
             _ => {}
         }
         combined
@@ -865,8 +882,7 @@ enum Order {
 
 /// The rows to write to the target: first each place's rows, place by
 /// place, a store's all at once against the revision they were read at;
-/// then, unless a store was stale, the unguarded ones, which no store
-/// guards, each on its own: a prompt against its own file's revision. A
+/// then, unless a store was stale, the ones in no store, each on its own. A
 /// row the target already holds as it would write needs no write at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -969,8 +985,8 @@ impl Plan {
 pub struct Snapshot {
     /// When the sync ran, in Unix seconds.
     pub at: i64,
-    /// The sync stopped part way, as the target changed under it: the next
-    /// sync to the target is more of it ([`Pass::More`]).
+    /// The sync stopped part way, as the target changed under it or rho-ui
+    /// quit: the next sync to the target is more of it ([`Pass::More`]).
     pub stopped: bool,
     /// The MCP servers it may have left half written
     /// ([`Written::unsettled`]), until each lands or is reverted.
@@ -1020,7 +1036,9 @@ impl Snapshot {
     /// What to keep while `pass` writes `items` at `now`, given `kept`, the
     /// snapshot from before: every row it may write, so Revert finds them
     /// if rho-ui stops as it writes, and those with stored secrets as
-    /// unsettled.
+    /// unsettled. It is [`Self::stopped`] until [`Self::after`] says how the
+    /// pass went. A retry saves only a row whose old value is known before
+    /// it reads the target.
     pub fn before<'a>(
         kept: Option<Self>,
         pass: Pass,
@@ -1028,12 +1046,18 @@ impl Snapshot {
         sync: &SyncId,
         now: i64,
     ) -> Option<Self> {
+        let items: Vec<&Planned> = items
+            .into_iter()
+            .filter(|item| pass != Pass::Retry || item.change.retries_as_is())
+            .collect();
         let mut next = match pass {
             Pass::Sync => None,
+            Pass::Retry if items.is_empty() => return kept,
             Pass::More | Pass::Retry => kept,
             Pass::Revert => return kept,
         }
         .unwrap_or_else(|| Self::empty(sync, now));
+        next.stopped = true;
         for item in items {
             next = next.with([item]);
             if item.change.writes_stored() {
