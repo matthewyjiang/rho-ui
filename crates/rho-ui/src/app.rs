@@ -47,7 +47,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, rems, AnyElement, App, AppContext as _, AsyncWindowContext,
     Context, Div, DragMoveEvent, Entity, EntityId, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StyleRefinement, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
@@ -634,8 +634,8 @@ pub(crate) struct RhoApp {
     /// The count in the title, and the notifications of sessions that
     /// want the user while the window is in the background.
     attention: Attention,
-    /// Whether the window can be seen ([`Self::set_visible`]).
-    visible: bool,
+    /// Whether the window can be seen ([`Self::set_visibility`]).
+    visibility: WindowVisibility,
     focus_handle: FocusHandle,
     /// The keyboard's place in the side over the page; see [`over`].
     over_focus: FocusHandle,
@@ -762,7 +762,7 @@ impl RhoApp {
             asking: false,
             kinetic: Rc::default(),
             attention: Attention::new(notifier),
-            visible: window.is_visible(),
+            visibility: window.visibility(),
             focus_handle,
             over_focus: cx.focus_handle(),
             _subscriptions: [
@@ -2140,7 +2140,7 @@ impl RhoApp {
             }
             cx.background_executor().timer(wait).await;
             let reads = this.update(cx, |this, _| {
-                let visible = this.visible;
+                let visible = this.visibility.is_visible();
                 if let Some(connection) = this.connection_mut(&id).filter(|_| visible) {
                     connection.sessions_read = SessionsRead::Reading;
                 }
@@ -4046,8 +4046,8 @@ impl RhoApp {
                     this.relist(cx);
                 }
             }),
-            cx.observe_window_visibility(window, |this, _, window, cx| {
-                this.set_visible(window.is_visible(), cx);
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.set_visibility(visibility, cx);
             }),
             cx.observe_global_in::<PanelLayout>(window, Self::panel_toggled),
             // Whatever had the keyboard left the screen: with nothing

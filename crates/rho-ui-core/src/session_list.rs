@@ -962,10 +962,12 @@ impl SessionList {
             // A question moves to the person once its holder's turn ends
             // without answering it. rho 3.12's stream says so
             // (`InputHolderChanged`); an earlier daemon's says it only in
-            // the jobs.
-            (Some(Activity::Asking), Some(waiting @ Activity::Waiting(_))) => waiting,
-            // Its view found it at this, and the jobs may know since when.
-            (Some(Activity::Waiting(None)), Some(waiting @ Activity::Waiting(_))) => waiting,
+            // the jobs. And of a wait its view found under way, the jobs may
+            // know since when.
+            (
+                Some(Activity::Asking | Activity::Waiting(None)),
+                Some(waiting @ Activity::Waiting(_)),
+            ) => waiting,
             (Some(activity), _) => activity,
             (None, job) => job.unwrap_or_default(),
         }
@@ -1062,13 +1064,17 @@ impl SessionList {
             match (date, job.waits_since) {
                 // Another question than the last listing's.
                 (Some(last), Some(date)) if last != date => dated().or(Some(now)),
-                // Only the turn's own question is left, or its date is new.
-                (None, Some(_)) => dated().or(known),
+                // Another's question went, which may have come first.
+                (None, Some(_)) => known.or_else(dated),
                 _ => known,
             }
         };
         let began = |job: &JobSession| {
-            let was = before.get(&job.id);
+            // What went on while nothing listened may have ended, and other
+            // work begun: only a wait of the same date is the same.
+            let was = before.get(&job.id).filter(|was| {
+                heard || (was.waits_since.is_some() && was.waits_since == job.waits_since)
+            });
             match (job.activity, was.map(|was| was.activity)) {
                 (JobActivity::Working, Some(was @ Activity::Working(Some(_)))) => was,
                 (JobActivity::Working, was) => {
@@ -2209,6 +2215,19 @@ mod tests {
             list.jobs_unheard(&here());
             list.set_jobs(&here(), vec![job.clone()], now, UNIX);
             assert_eq!(since(&list), found, "{case}, after a reconnect");
+
+            // Other work ended and this began while the link was down, which
+            // keeps the rows.
+            let ended = JobSession {
+                turn_elapsed: Some(Duration::from_secs(7200)),
+                waits_since: None,
+                ..job.clone()
+            };
+            list.set_jobs(&here(), Vec::new(), now, UNIX);
+            list.set_jobs(&here(), vec![ended], now, UNIX);
+            list.jobs_unheard(&here());
+            list.set_jobs(&here(), vec![job.clone()], now, UNIX);
+            assert_eq!(since(&list), found, "{case}, begun during an outage");
 
             // A subagent's question comes and goes, which leaves the wait
             // undated meanwhile.

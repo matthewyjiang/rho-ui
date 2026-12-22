@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::Context;
+use gpui_kit::{Context, WindowVisibility};
 
 use super::{RhoApp, SessionsRead};
 use crate::machines::MachineId;
@@ -38,9 +38,13 @@ impl RhoApp {
     /// The window can be seen now, or can't, as while it is minimized or
     /// its page's tab is in the background: until it can, the lists go
     /// unread.
-    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<'_, Self>) {
-        self.visible = visible;
-        if visible {
+    pub(crate) fn set_visibility(
+        &mut self,
+        visibility: WindowVisibility,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.visibility = visibility;
+        if visibility.is_visible() {
             self.relist(cx);
         }
     }

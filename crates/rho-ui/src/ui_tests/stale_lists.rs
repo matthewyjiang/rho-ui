@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{test::TestWindowExt as _, WindowVisibility};
 
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
@@ -144,17 +144,17 @@ fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
     let mut ui = at_rest("changed-elsewhere");
     let app = ui.app.clone();
     let reads = |ui: &mut Harness| ui.cx.update(|cx| app.read(cx).reads_sessions());
-    let see = |ui: &mut Harness, visible| {
-        ui.act(|_, cx| app.update(cx, |app, cx| app.set_visible(visible, cx)));
+    let see = |ui: &mut Harness, visibility| {
+        ui.act(|_, cx| app.update(cx, |app, cx| app.set_visibility(visibility, cx)));
     };
     ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
-    see(&mut ui, false);
+    see(&mut ui, WindowVisibility::Hidden);
     ui.fake().retitle("older", "Renamed meanwhile");
     for _ in 0..5 {
         ui.cx.advance_clock(RELIST);
         assert!(!reads(&mut ui), "out of sight");
     }
-    see(&mut ui, true);
+    see(&mut ui, WindowVisibility::Visible);
     ui.wait_for_label("session-local-older", "Renamed meanwhile");
 
     ui.fake().retitle("oldest", "Renamed elsewhere");
@@ -185,7 +185,11 @@ fn a_list_read_waits_for_the_mark_being_saved() {
         ui.label("session-local-oldest-busy").is_some()
     });
     let app = ui.app.clone();
-    ui.act(|_, cx| app.update(cx, |app, cx| app.set_visible(true, cx)));
+    ui.act(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_visibility(WindowVisibility::Visible, cx);
+        });
+    });
     ui.cx.advance_clock(RELIST);
     ui.frame();
     assert_eq!(ui.fake().detailed_lists(), asked, "no list read meanwhile");

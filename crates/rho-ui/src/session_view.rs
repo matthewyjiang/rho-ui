@@ -383,6 +383,28 @@ enum Pace {
     Behind,
 }
 
+/// What a view saw of the requests that wait on a person
+/// ([`Session::waits_on_person`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    /// Nothing yet: one that waits once the view has caught up with the
+    /// session began at a time it doesn't know.
+    Unseen,
+    /// None waited: the next begins as it comes.
+    Nothing,
+    /// The first came at this moment.
+    Since(TurnInstant),
+}
+
+impl Waits {
+    fn since(self) -> Option<TurnInstant> {
+        match self {
+            Self::Since(since) => Some(since),
+            Self::Unseen | Self::Nothing => None,
+        }
+    }
+}
+
 pub(crate) struct SessionView {
     daemon: Daemon,
     session: Session,
@@ -469,13 +491,8 @@ pub(crate) struct SessionView {
     prompted: bool,
     /// When the running turn started.
     busy_since: Option<TurnInstant>,
-    /// Since when an open request waits on a person
-    /// ([`Session::waits_on_person`]); `None` too for one that waited
-    /// already when the view caught up with the session.
-    waiting_since: Option<TurnInstant>,
-    /// Whether the view, caught up, last saw no request wait on a person:
-    /// one that does next begins then.
-    none_waited: bool,
+    /// What the view saw of the requests that wait on a person.
+    waits: Waits,
     /// What the sidebar was last told in [`SessionEvent::LiveChanged`];
     /// `None` once the view follows the session again, so the app hears of
     /// it when it has caught up, whatever changed.
@@ -646,8 +663,7 @@ impl SessionView {
             runs: Vec::new(),
             processes,
             busy_since: None,
-            waiting_since: None,
-            none_waited: false,
+            waits: Waits::Unseen,
             reported: None,
             kind: Kind::Session,
             hint: Kind::Session.placeholder().into(),
@@ -1456,7 +1472,7 @@ impl SessionView {
             return Activity::Lost;
         }
         match (self.session.waits_on_person(), self.busy_since) {
-            (true, _) => Activity::Waiting(self.waiting_since),
+            (true, _) => Activity::Waiting(self.waits.since()),
             (false, _) if !self.session.inputs().is_empty() => Activity::Asking,
             // The daemon's jobs say where it waits.
             (false, Some(_)) if self.session.delay() == Some(Delay::Queued) => {
@@ -1610,8 +1626,7 @@ impl SessionView {
         // says: it may have ended meanwhile, or another begun. So may a
         // question, which nothing dates.
         self.busy_since = None;
-        self.waiting_since = None;
-        self.none_waited = false;
+        self.waits = Waits::Unseen;
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.forget_turn(drawn, cx);
         self.settings
@@ -2017,10 +2032,9 @@ impl SessionView {
             }
         }
         if !self.session.waits_on_person() {
-            self.waiting_since = None;
-            self.none_waited = true;
-        } else if std::mem::take(&mut self.none_waited) {
-            self.waiting_since = Some(now);
+            self.waits = Waits::Nothing;
+        } else if self.waits == Waits::Nothing {
+            self.waits = Waits::Since(now);
         }
         // A stop that took leaves the work no longer running.
         let work = self.session.background();
