@@ -1,7 +1,11 @@
 //! The page's upload client against the fake daemon, which checks each
 //! part's place and each file's digest.
 
-use std::{cell::Cell, future::pending, time::Duration};
+use std::{
+    cell::Cell,
+    future::{pending, ready},
+    time::Duration,
+};
 
 use smol::block_on;
 
@@ -27,22 +31,24 @@ impl Picked {
 impl Slices for Picked {
     fn descriptor(&self) -> UploadFile {
         UploadFile {
-            bytes: u64::try_from(self.len).unwrap(),
+            bytes: u64::try_from(self.len).expect("a short file"),
             extension: None,
         }
     }
 
-    async fn slice(&self, offset: u64, len: u32) -> io::Result<Vec<u8>> {
-        let start = usize::try_from(offset).unwrap();
-        let end = start + usize::try_from(len).unwrap();
+    fn slice(&self, offset: u64, len: u32) -> impl Future<Output = io::Result<Vec<u8>>> + Send {
+        let start = usize::try_from(offset).expect("a short file");
+        let end = start + usize::try_from(len).expect("a short part");
         let part = self.bytes.get(start..end).map(<[u8]>::to_vec);
-        part.ok_or_else(|| io::ErrorKind::InvalidData.into())
+        ready(part.ok_or_else(|| io::ErrorKind::InvalidData.into()))
     }
 }
 
 async fn start(fake: &FakeDaemon) -> (Daemon, crate::DaemonEvents) {
     fake.enable_uploads();
-    Daemon::connect(fake.target()).await.unwrap()
+    Daemon::connect(fake.target())
+        .await
+        .expect("the fake daemon")
 }
 
 async fn upload_to(
