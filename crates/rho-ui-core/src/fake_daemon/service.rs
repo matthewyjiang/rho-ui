@@ -2505,7 +2505,14 @@ impl Service for Fake {
         &self,
         params: RuntimeListParams,
     ) -> Result<RuntimeListResponse, RpcError> {
-        self.lock().list_runtimes(&params.environment)
+        let (listed, wait) = {
+            let mut state = self.lock();
+            let listed = state.list_runtimes(&params.environment);
+            let wait = state.answer_holds.of(Answers::RuntimeLists).arrive();
+            (listed, wait)
+        };
+        hold::released(wait).await?;
+        listed
     }
 
     async fn list_jobs(&self) -> JobListResponse {

@@ -206,6 +206,9 @@ pub(crate) struct SessionSettings {
     listed_names: Rc<[ModelChoice]>,
     /// The latest `rho/runtime/list` request in flight, if any.
     runtimes_task: Option<Task<()>>,
+    /// Whether the panel opened during that request, whose answer may say
+    /// what was so before: they are listed again once it lands.
+    list_again: bool,
     /// Asking for the models of the runtimes that list none yet, since the
     /// panel last opened.
     asked_models: ModelAsk,
@@ -339,6 +342,7 @@ impl SessionSettings {
             runtimes: RuntimeList::Listing,
             listed_names: Rc::from([]),
             runtimes_task: None,
+            list_again: false,
             asked_models: ModelAsk::Unasked,
             picking: Picking::Own,
             config: None,
@@ -369,12 +373,17 @@ impl SessionSettings {
     /// starts alone.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let daemon = self.daemon.clone();
+        self.list_again = false;
         self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
             let fetched = Fetched::read(&daemon).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.runtimes_task = None;
                 this.show_runtimes(fetched, window, cx);
-                this.ask_models(window, cx);
+                if this.list_again {
+                    this.list_runtimes(window, cx);
+                } else {
+                    this.ask_models(window, cx);
+                }
             });
         }));
     }
@@ -1255,7 +1264,9 @@ impl SessionSettings {
             return;
         }
         self.open = true;
-        if self.runtimes != RuntimeList::Unsupported && self.runtimes_task.is_none() {
+        if self.runtimes_task.is_some() {
+            self.list_again = true;
+        } else if self.runtimes != RuntimeList::Unsupported {
             self.list_runtimes(window, cx);
         }
         if self.picking != Picking::Own {
