@@ -294,6 +294,8 @@ pub(super) fn start_prompt(
     let holders = state.holders;
     let runtimes = state.runtimes;
     let turn_id = turn.id.clone();
+    let engine = state.session(&params.session)?.engine();
+    let signed_out = state.agent_logins.fails_turn(engine);
     let session = state.session(&params.session)?;
     if session.turn.is_some() {
         return Err(busy());
@@ -314,7 +316,7 @@ pub(super) fn start_prompt(
     if prompt == "agents" {
         return agents_turn(state, params, turn);
     }
-    if let Some(outcome) = runtimes::fails_at_once(&prompt, session.engine()) {
+    if let Some(outcome) = runtimes::fails_at_once(&prompt, engine).or(signed_out) {
         session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
@@ -1335,6 +1337,9 @@ impl Service for Fake {
         if state.mcp_serve.is_some() {
             features.insert(DaemonFeature::McpStatus);
         }
+        if state.agent_logins.served() {
+            features.insert(DaemonFeature::RuntimeSignIn);
+        }
         if state.runtimes != RuntimeMethods::Absent {
             state.devin.add_features(&mut features);
         }
@@ -2282,7 +2287,7 @@ impl Service for Fake {
         params: AuthLoginCancelParams,
     ) -> Result<AuthLoginCancelResponse, RpcError> {
         let mut state = self.lock();
-        if state.cancel_mcp_login(&params.login) {
+        if state.cancel_mcp_login(&params.login) || state.agent_logins.cancel(&params.login) {
             return Ok(AuthLoginCancelResponse {});
         }
         state.auth.cancel_login(&params)

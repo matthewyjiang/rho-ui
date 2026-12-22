@@ -455,6 +455,7 @@ mod processes;
 mod pull_requests;
 mod recorded;
 mod reports;
+pub mod runtime_logins;
 mod runtime_options;
 pub mod runtimes;
 mod search;
@@ -4209,6 +4210,7 @@ struct State {
     asked_mode: Option<PermissionMode>,
     /// Where its machine has Claude Code's adapter.
     claude_adapter: ClaudeAdapter,
+    agent_logins: runtime_logins::FakeAgentLogins,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
     /// How many `rho/runtime/list` requests it got, each refusal one.
@@ -4466,6 +4468,7 @@ impl State {
             devin: script.devin,
             asked_mode: None,
             claude_adapter: script.claude_code.adapter(),
+            agent_logins: runtime_logins::FakeAgentLogins::default(),
             started_runtimes: script.started_runtimes,
             runtime_lists: 0,
             asked_runtime: None,

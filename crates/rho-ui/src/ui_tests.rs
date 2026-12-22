@@ -70,6 +70,7 @@ use crate::{
     window_chrome::Chrome,
 };
 
+mod agent_sign_in;
 mod agents;
 mod agents_settings;
 mod agents_tab;

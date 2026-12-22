@@ -15,6 +15,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod added_dirs;
+mod agent_sign_in;
 mod app;
 #[cfg(target_os = "macos")]
 mod app_menu;

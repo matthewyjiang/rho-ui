@@ -120,6 +120,7 @@ mod processes;
 mod pull_requests;
 mod push;
 mod reports;
+mod runtime_sign_in;
 mod search;
 mod seen;
 mod sync_secrets;

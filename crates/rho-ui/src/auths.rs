@@ -17,21 +17,23 @@
 //! What comes of a key or a login started here is also sent as an
 //! [`AuthsEvent`], for a flow that waits on it, as the onboarding does.
 //!
-//! A machine runs one login at a time from here: a provider's, or an MCP
-//! server's OAuth sign-in ([`Auths::sign_in_mcp`]), which only a person's
-//! request starts. The daemon opens no browser: rho-ui opens the login's
+//! A machine runs one login at a time from here: a provider's, an agent's
+//! own ([`Auths::sign_in_agent`]), or an MCP server's OAuth sign-in
+//! ([`Auths::sign_in_mcp`]), which only a person's request starts. The daemon opens no browser: rho-ui opens the login's
 //! page, if it is a web page, when its prompt arrives (or not, after a
 //! Cancel made before the login answered), and shows the page and any code
 //! until the login ends. An MCP sign-in's browser comes back to a listener
 //! rho-ui runs on this machine, whose redirect it hands the daemon, so a
 //! daemon on another machine signs a server in as one here does.
 
-use std::collections::BTreeMap;
+mod agents;
+
+use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::{Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, McpLogin, ProviderEntry, UncheckedKey,
+    LoginOutcome, LoginPrompt, McpLogin, ProviderEntry, Runtime, RuntimeSignInState, UncheckedKey,
 };
 
 use crate::machines::MachineId;
@@ -69,12 +71,25 @@ pub(crate) enum LoginOf {
     Provider(String),
     /// An MCP server, by its identity.
     McpServer(String),
+    /// The agent of another runtime than rho's.
+    Agent(Runtime),
+}
+
+/// What became of the last code handed to an agent's sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CodeTry {
+    /// The agent has it.
+    Checking,
+    /// It takes another, and why.
+    Again(SharedString),
 }
 
 /// A login under way on a machine.
 pub(crate) struct Login {
     pub(crate) of: LoginOf,
     phase: Phase,
+    /// An agent's, once it was handed a code.
+    code: Option<CodeTry>,
     /// An MCP sign-in's, once it started: hands the daemon what its
     /// listener here receives, until the login ends, which drops it and
     /// stops the listener.
@@ -84,8 +99,8 @@ pub(crate) struct Login {
 /// How far a login has come.
 enum Phase {
     /// `rho/auth/login` hasn't answered. Its prompt may still arrive
-    /// first, as the two reach the app by different paths; a login has
-    /// one prompt, so whichever arrives names it. `cancelled` holds a
+    /// first, as the two reach the app by different paths, so whichever
+    /// arrives names it. `cancelled` holds a
     /// Cancel made meanwhile, sent once the login has an ID.
     Starting {
         cancelled: bool,
@@ -100,6 +115,7 @@ impl Login {
         Self {
             of,
             phase: Phase::Starting { cancelled: false },
+            code: None,
             redirects: None,
         }
     }
@@ -108,7 +124,7 @@ impl Login {
     pub(crate) fn auth(&self) -> Option<&str> {
         match &self.of {
             LoginOf::Provider(auth) => Some(auth),
-            LoginOf::McpServer(_) => None,
+            LoginOf::McpServer(_) | LoginOf::Agent(_) => None,
         }
     }
 
@@ -116,8 +132,13 @@ impl Login {
     pub(crate) fn mcp_server(&self) -> Option<&str> {
         match &self.of {
             LoginOf::McpServer(identity) => Some(identity),
-            LoginOf::Provider(_) => None,
+            LoginOf::Provider(_) | LoginOf::Agent(_) => None,
         }
+    }
+
+    /// What became of the last code handed to an agent's sign-in.
+    pub(crate) fn code(&self) -> Option<&CodeTry> {
+        self.code.as_ref()
     }
 
     /// What the user must do, once the daemon says.
@@ -190,6 +211,12 @@ pub(crate) enum AuthsEvent {
         of: LoginOf,
         ended: Result<(), Ended>,
     },
+    /// A machine's daemon said whether `runtime`'s agent is signed in.
+    AgentChecked {
+        machine: MachineId,
+        runtime: Runtime,
+        state: RuntimeSignInState,
+    },
 }
 
 /// Why a login that didn't sign in ended.
@@ -230,8 +257,8 @@ const CONNECTION_LOST: &str = "The connection was lost. Try again.";
 
 /// What a daemon answered a login's start with.
 enum Begun {
-    /// A provider's, by its ID.
-    Provider(LoginId),
+    /// A provider's or an agent's, by its ID.
+    Login(LoginId),
     /// An MCP server's, with the listener its browser comes back to.
     Mcp(McpLogin),
 }
@@ -262,6 +289,8 @@ struct MachineAuths {
     /// read begun before either is known to be old.
     store_choices: u64,
     login: Option<Login>,
+    /// What is known of the agents' own sign-ins.
+    agents: HashMap<Runtime, agents::AgentAuth>,
     /// Profiles with a key save or a sign-out on its way to the daemon.
     busy: Vec<String>,
     notes: BTreeMap<String, Note>,
@@ -370,6 +399,7 @@ impl Auths {
             store: None,
             store_choices: 0,
             login: None,
+            agents: HashMap::new(),
             busy: Vec::new(),
             notes: BTreeMap::new(),
             store_problem: None,
@@ -624,7 +654,7 @@ impl Auths {
                 daemon
                     .login(&auth)
                     .await
-                    .map(Begun::Provider)
+                    .map(Begun::Login)
                     .map_err(|error| error.to_string())
             },
         );
@@ -689,7 +719,7 @@ impl Auths {
                     return;
                 };
                 let (login, redirects) = match answer {
-                    Ok(Begun::Provider(login)) => (login, None),
+                    Ok(Begun::Login(login)) => (login, None),
                     Ok(Begun::Mcp(started)) => {
                         let login = started.login.clone();
                         (login, Some(forward_redirects(&daemon, started, cx)))
@@ -737,7 +767,14 @@ impl Auths {
             // Sent once it has an ID.
             Phase::Starting { cancelled } => *cancelled = true,
             Phase::Started(id) | Phase::Prompted(id, _) => {
+                let id = id.clone();
                 stop(&entry.daemon, machine, id.clone(), cx);
+                // Its link is no longer good: one opened again waits for
+                // the next.
+                if let LoginOf::Agent(_) = login.of {
+                    login.phase = Phase::Started(id);
+                    login.code = None;
+                }
             }
         }
     }
@@ -752,6 +789,8 @@ impl Auths {
 
     /// The prompt of `machine`'s login `login` arrived: shows it, and
     /// opens its page, if it is a web page and the user hasn't cancelled.
+    /// An agent's opens from its own button: any browser will do. Its next
+    /// prompt asks for the code again.
     pub(crate) fn login_prompt(
         &mut self,
         machine: &MachineId,
@@ -782,8 +821,12 @@ impl Auths {
                 prompt: prompt.clone(),
             });
         }
+        if under_way.code.is_some() {
+            under_way.code = Some(CodeTry::Again(prompt.instruction.clone().into()));
+        }
+        let of_agent = matches!(under_way.of, LoginOf::Agent(_));
         under_way.phase = Phase::Prompted(login, prompt);
-        if opens_in_browser(&page) {
+        if opens_in_browser(&page) && !of_agent {
             cx.open_url(&page);
         }
         cx.notify();
@@ -807,7 +850,12 @@ impl Auths {
             return;
         };
         let result = match outcome {
-            LoginOutcome::Succeeded => Ok(()),
+            LoginOutcome::Succeeded => {
+                if let LoginOf::Agent(runtime) = ended.of {
+                    entry.agents.entry(runtime).or_default().signed_in();
+                }
+                Ok(())
+            }
             LoginOutcome::Failed { message } => {
                 let why = SharedString::from(message);
                 if let LoginOf::Provider(auth) = &ended.of {

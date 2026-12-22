@@ -118,6 +118,7 @@ fn found(runtime: Runtime, modes: &[PermissionMode]) -> Agent {
         preview: runtime == Runtime::Devin,
         modes: Some(modes.to_vec()),
         presence: Presence::Found,
+        sign_in: AgentAuth::Untold,
     }
 }
 
@@ -469,6 +470,92 @@ fn a_missing_agent_installs_before_it_ends_the_onboarding() {
     walk.go(&Event::Continue, Some(&done), None);
 }
 
+/// `runtime` picked, and continued with: its daemon is being asked whether
+/// it is signed in.
+fn asked(runtime: Runtime) -> Step {
+    Step::Provider {
+        more: false,
+        picked: Some(Picked::Agent(runtime)),
+        asked: true,
+    }
+}
+
+/// An agent said to be signed out, or whose sign-in may have expired, is
+/// signed in before it ends the onboarding, or continued with anyway; one
+/// whose daemon can't tell ends it as ever.
+#[test]
+fn a_signed_out_agent_signs_in_before_it_ends_the_onboarding() {
+    use RuntimeSignInState::{Expired, SignedIn, SignedOut, Unknown};
+    let claude = agent_picked(Runtime::ClaudeCode);
+    let done = Effect::UseAgent(Runtime::ClaudeCode);
+    let said = |state| {
+        Walk::start(Facts {
+            agents: Some(vec![Agent {
+                sign_in: AgentAuth::Said(state),
+                ..claude_code(Presence::Found)
+            }]),
+            ..fresh(Place::Remote)
+        })
+    };
+    for state in [SignedIn, Unknown] {
+        said(state).go(&Event::Continue, Some(&done), None);
+    }
+    for state in [SignedOut, Expired] {
+        let mut walk = said(state);
+        walk.clone().go(&Event::ContinueAnyway, Some(&done), None);
+        let signing_in = Step::AgentSignIn(Runtime::ClaudeCode);
+        walk.go(&Event::Continue, None, Some(&signing_in));
+        walk.go(&Event::Back, None, Some(&claude));
+        walk.go(&Event::Continue, None, Some(&signing_in));
+        walk.go(&Event::AgentSignedIn, Some(&done), None);
+    }
+}
+
+/// Antigravity is asked whether it is signed in once the user continues
+/// with it, and ends the onboarding unless it says it isn't: its row then
+/// says so, to go on from. Another pick meanwhile stops that.
+#[test]
+fn antigravity_is_asked_as_the_user_continues() {
+    use RuntimeSignInState::{SignedIn, SignedOut, Unknown};
+    let runtime = Runtime::Antigravity;
+    let becomes = |walk: &mut Walk, sign_in| {
+        walk.facts.agents = Some(vec![Agent {
+            sign_in,
+            ..found(runtime, &[PermissionMode::Bypass])
+        }]);
+    };
+    let mut facts = fresh(Place::Remote);
+    facts.agents = Some(vec![Agent {
+        sign_in: AgentAuth::Unasked,
+        ..found(runtime, &[PermissionMode::Bypass])
+    }]);
+    let mut walk = Walk::start(facts);
+    let (picked_agent, asked) = (agent_picked(runtime), asked(runtime));
+    walk.go(&Event::FactsChanged, None, Some(&picked_agent));
+    walk.go(
+        &Event::Continue,
+        Some(&Effect::CheckAgent(runtime)),
+        Some(&asked),
+    );
+    walk.go(&Event::FactsChanged, None, Some(&asked));
+    walk.go(&Event::Continue, None, Some(&asked));
+
+    let mut elsewhere = walk.clone();
+    elsewhere.go(&Event::PickProvider(openai()), None, Some(&picked()));
+    becomes(&mut elsewhere, AgentAuth::Said(SignedIn));
+    elsewhere.go(&Event::FactsChanged, None, Some(&picked()));
+
+    for state in [SignedIn, Unknown] {
+        let mut walk = walk.clone();
+        becomes(&mut walk, AgentAuth::Said(state));
+        let done = Effect::UseAgent(runtime);
+        walk.go(&Event::FactsChanged, Some(&done), None);
+    }
+    becomes(&mut walk, AgentAuth::Said(SignedOut));
+    walk.go(&Event::FactsChanged, None, Some(&picked_agent));
+    walk.go(&Event::Continue, None, Some(&Step::AgentSignIn(runtime)));
+}
+
 /// An agent to install that doesn't take the mode new sessions open in
 /// can't be picked: it couldn't run them once there.
 #[test]
@@ -549,7 +636,11 @@ fn dots_count_the_path_taken() {
 fn a_key_signs_in_and_a_model_is_saved() {
     let mut walk = Walk::start(fresh(Place::Local));
     walk.go(&Event::Continue, None, Some(&providers()));
-    let more = |picked| Step::Provider { more: true, picked };
+    let more = |picked| Step::Provider {
+        more: true,
+        picked,
+        asked: false,
+    };
     walk.go(&Event::ToggleMore, None, Some(&more(None)));
     walk.go(
         &Event::PickProvider(openai()),

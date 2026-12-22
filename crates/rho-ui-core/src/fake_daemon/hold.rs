@@ -144,6 +144,15 @@ pub enum Answers {
     /// The writes of the global instructions and prompt templates, made and
     /// answered once released, as over a slow link.
     GlobalFileWrites,
+    /// `rho/runtime/sign_in_status`, read as it is asked but answered once
+    /// released, as an agent's own check takes a while.
+    AgentSignIns,
+    /// `rho/runtime/login`, started and answered once released, as an agent
+    /// is slow to start.
+    AgentLogins,
+    /// `rho/runtime/login_code`, taken and answered once released, as an
+    /// agent is slow to check a code.
+    AgentLoginCodes,
     /// `rho/model/list`, read and answered once released, as when a
     /// provider is slow to answer.
     ModelLists,

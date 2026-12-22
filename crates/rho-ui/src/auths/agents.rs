@@ -1,0 +1,205 @@
+//! Each machine's agents' own sign-ins, Claude Code's and Antigravity's, as
+//! far as its daemon can tell, and signing them in. First-run setup, the
+//! model picker and a failed turn show what is known here
+//! ([`crate::agent_sign_in`]).
+//!
+//! Claude Code is asked as setup or a picker shows it. Antigravity's own
+//! check may renew its sign-in, so it is asked only once the user goes on
+//! with it. A turn that failed as its agent is signed out says so too.
+
+use gpui_kit::{Context, SharedString, Task};
+use rho_ui_core::{Runtime, RuntimeSignInState};
+
+use super::{Auths, AuthsEvent, Begun, CodeTry, LoginOf, Phase};
+use crate::machines::MachineId;
+
+/// What is known of one agent's sign-in.
+#[derive(Default)]
+pub(super) struct AgentAuth {
+    /// As last said; `None` before.
+    state: Option<RuntimeSignInState>,
+    /// What signs it in by hand, on its machine.
+    command: Option<SharedString>,
+    /// The check under way.
+    check: Option<Task<()>>,
+}
+
+impl AgentAuth {
+    /// It was just signed in: a check begun before says nothing of it.
+    pub(super) fn signed_in(&mut self) {
+        self.state = Some(RuntimeSignInState::SignedIn);
+        self.check = None;
+    }
+}
+
+impl Auths {
+    /// Whether `machine`'s daemon tells if `runtime`'s agent is signed in,
+    /// and signs it in.
+    pub(crate) fn signs_in(&self, machine: &MachineId, runtime: Runtime) -> bool {
+        self.entry(machine)
+            .is_some_and(|entry| entry.daemon.info().signs_in(runtime))
+    }
+
+    /// Whether `runtime`'s agent is signed in on `machine`, once known.
+    pub(crate) fn agent_state(
+        &self,
+        machine: &MachineId,
+        runtime: Runtime,
+    ) -> Option<RuntimeSignInState> {
+        self.entry(machine)?.agents.get(&runtime)?.state
+    }
+
+    /// The command that signs `runtime`'s agent in on `machine`, once known.
+    pub(crate) fn agent_command(
+        &self,
+        machine: &MachineId,
+        runtime: Runtime,
+    ) -> Option<SharedString> {
+        self.entry(machine)?.agents.get(&runtime)?.command.clone()
+    }
+
+    /// Asks `machine`'s daemon whether `runtime`'s agent is signed in,
+    /// unless it is being asked, or can't tell. What was known stays until
+    /// [`AuthsEvent::AgentChecked`].
+    pub(crate) fn check_agent(
+        &mut self,
+        machine: &MachineId,
+        runtime: Runtime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.signs_in(machine, runtime) {
+            return;
+        }
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        let daemon = entry.daemon.clone();
+        let agent = entry.agents.entry(runtime).or_default();
+        if agent.check.is_some() {
+            return;
+        }
+        let id = machine.clone();
+        agent.check = Some(cx.spawn(async move |this, cx| {
+            let status = daemon.sign_in_status(runtime).await.ok();
+            let _ = this.update(cx, |this, cx| {
+                let Some(entry) = this.entry_on(&id, &daemon) else {
+                    return;
+                };
+                let state = status
+                    .as_ref()
+                    .map_or(RuntimeSignInState::Unknown, |status| status.state);
+                let agent = entry.agents.entry(runtime).or_default();
+                agent.state = Some(state);
+                if let Some(command) = status.and_then(|status| status.command) {
+                    agent.command = Some(command.into());
+                }
+                agent.check = None;
+                cx.emit(AuthsEvent::AgentChecked {
+                    machine: id,
+                    runtime,
+                    state,
+                });
+                cx.notify();
+            });
+        }));
+    }
+
+    /// A turn on `machine` failed as `runtime`'s agent is signed out.
+    pub(crate) fn agent_signed_out(
+        &mut self,
+        machine: &MachineId,
+        runtime: Runtime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.signs_in(machine, runtime) {
+            return;
+        }
+        if let Some(entry) = self.entry_mut(machine) {
+            entry.agents.entry(runtime).or_default().state = Some(RuntimeSignInState::SignedOut);
+            cx.notify();
+        }
+    }
+
+    /// Starts signing `runtime`'s agent in on `machine`, unless that is
+    /// under way.
+    pub(crate) fn sign_in_agent(
+        &mut self,
+        machine: &MachineId,
+        runtime: Runtime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.agent_login(machine, runtime).is_some() {
+            return;
+        }
+        self.start_login(machine, LoginOf::Agent(runtime), cx, async move |daemon| {
+            daemon
+                .login_to_runtime(runtime)
+                .await
+                .map(Begun::Login)
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    /// The sign-in of `runtime`'s agent under way on `machine`, if one is.
+    pub(crate) fn agent_login(
+        &self,
+        machine: &MachineId,
+        runtime: Runtime,
+    ) -> Option<&super::Login> {
+        self.login(machine)
+            .filter(|login| login.of == LoginOf::Agent(runtime))
+    }
+
+    /// Stops the sign-in of `runtime`'s agent under way on `machine`, if
+    /// one is.
+    pub(crate) fn cancel_agent_login(
+        &mut self,
+        machine: &MachineId,
+        runtime: Runtime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.agent_login(machine, runtime).is_some() {
+            self.cancel_login(machine, cx);
+        }
+    }
+
+    /// Hands the agent's sign-in under way on `machine` the `code` its page
+    /// gave. An agent that wants it again says so ([`CodeTry::Again`]).
+    pub(crate) fn send_code(
+        &mut self,
+        machine: &MachineId,
+        code: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        let daemon = entry.daemon.clone();
+        let Some(login) = entry.login.as_mut() else {
+            return;
+        };
+        let Phase::Prompted(id, _) = &login.phase else {
+            return;
+        };
+        let id = id.clone();
+        login.code = Some(CodeTry::Checking);
+        cx.notify();
+        let machine = machine.clone();
+        cx.spawn(async move |this, cx| {
+            let Err(error) = daemon.send_login_code(&id, &code).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let login = this
+                    .entry_on(&machine, &daemon)
+                    .and_then(|entry| entry.login.as_mut())
+                    .filter(|login| login.is_exactly(&id));
+                if let Some(login) = login {
+                    login.code = Some(CodeTry::Again(error.to_string().into()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}

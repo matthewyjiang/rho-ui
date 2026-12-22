@@ -68,12 +68,17 @@ pub(crate) fn render(
     };
     let back = state.moves(machine, &Event::Back, cx);
     let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
-    let short = matches!(step, Step::Provider { .. })
+    let short = matches!(step, Step::Provider { .. } | Step::AgentSignIn(_))
         && window.viewport_size().height < SHORT.to_pixels(window.rem_size());
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
-        Step::Provider { more, picked } => ui.providers(*more, picked.as_ref(), cx),
+        Step::Provider {
+            more,
+            picked,
+            asked,
+        } => ui.providers(*more, picked.as_ref(), *asked, cx),
+        Step::AgentSignIn(runtime) => ui.agent_sign_in(*runtime, cx),
         Step::SignIn {
             provider,
             method,
@@ -318,9 +323,9 @@ impl Ui {
 
     #[expect(
         clippy::fn_params_excessive_bools,
-        reason = "`more` is the step's own field, drawn as it is"
+        reason = "`more` and `asked` are the step's own fields, drawn as they are"
     )]
-    fn providers(&self, more: bool, picked: Option<&Picked>, cx: &App) -> AnyElement {
+    fn providers(&self, more: bool, picked: Option<&Picked>, asked: bool, cx: &App) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
         let facts = onboarding.facts(&self.machine, cx);
         let agent = match picked {
@@ -413,7 +418,8 @@ impl Ui {
         .child(
             actions()
                 .children(retry.map(Button::outline))
-                .child(self.proceed(agent, cx)),
+                .children(agent.and_then(|agent| self.anyway(agent)))
+                .child(self.proceed(agent, cx).when(asked, busy_button)),
         )
         .into_any_element()
     }
@@ -431,10 +437,34 @@ impl Ui {
                 self.primary(Attempt::says(attempt.as_ref(), name), cx)
                     .when(running, busy_button)
             }
+            Presence::Found if agent.needs_sign_in().is_some() => {
+                self.primary(format!("Sign in to {name}"), cx)
+            }
             Presence::Found | Presence::Unusable(_) => {
                 self.primary(format!("Continue with {name}"), cx)
             }
         }
+    }
+
+    /// Goes on with `agent`, there but said not to be signed in, as that
+    /// can be wrong.
+    fn anyway(&self, agent: &Agent) -> Option<Button> {
+        (agent.presence == Presence::Found && agent.needs_sign_in().is_some()).then(|| {
+            Button::new("onboarding-anyway")
+                .ghost()
+                .label("Continue anyway")
+                .on_click(self.on(Event::ContinueAnyway))
+        })
+    }
+
+    /// Signing `runtime`'s agent in.
+    fn agent_sign_in(&self, runtime: Runtime, cx: &App) -> AnyElement {
+        let sign_in = self.onboarding.read(cx).agent_sign_in(&self.machine);
+        v_flex()
+            .gap(rems(1.25))
+            .child(heading(format!("Sign in to {}", runtime.name())))
+            .children(sign_in.cloned())
+            .into_any_element()
     }
 
     /// Reads the providers again, after a list that failed.
@@ -468,7 +498,12 @@ impl Ui {
                     .when(mark == Mark::Blocked, |this| this.opacity(0.5))
                     .child(logo_tile(runtime.mark(), runtime.name(), cx)),
                 runtime.name(),
-                agent_line(agent, mode),
+                div()
+                    .when(
+                        mark != Mark::Blocked && agent.needs_sign_in().is_some(),
+                        |this| this.text_color(cx.theme().warning),
+                    )
+                    .child(agent_line(agent, mode)),
                 cx,
             ),
             self.send(Event::PickAgent(runtime)),
@@ -842,8 +877,7 @@ fn methods_line(provider: &Provider) -> SharedString {
 }
 
 /// What a person should know of `agent` before picking it: only what the
-/// daemon says and where it signs in and runs, as rho can't tell whether it
-/// is signed in; for one missing, how installing it goes. Where the session
+/// daemon says and where it signs in and runs, or that it needs signing in; for one missing, how installing it goes. Where the session
 /// would open in a `mode` it doesn't take, why it can't be picked.
 fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
     let modes = agent.modes.as_deref().unwrap_or_default();
@@ -857,7 +891,11 @@ fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
         return format!("Runs only in {named}; the session would open in {mode}").into();
     }
     match &agent.presence {
-        Presence::Found => {}
+        Presence::Found => {
+            if let Some(needs) = agent.needs_sign_in() {
+                return needs.into();
+            }
+        }
         Presence::Missing { attempt, .. } => {
             return match attempt {
                 None => "Not installed",
@@ -886,7 +924,7 @@ fn agent_line(agent: &Agent, mode: Option<PermissionMode>) -> SharedString {
 fn named(
     logo: impl IntoElement,
     name: impl Into<SharedString>,
-    subtitle: SharedString,
+    subtitle: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
     h_flex().gap(rems(0.75)).child(logo).child(

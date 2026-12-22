@@ -442,6 +442,8 @@ pub(crate) struct SessionView {
     /// The sign-in its model's auth profile needs, while it is signed out;
     /// see [`Self::with_sign_in`].
     sign_in: Option<SignInSlot>,
+    /// Whether the agent its last turn found signed out was signed in since.
+    agent_signed_in: bool,
     /// The directories the session reaches besides its workspace, in the
     /// title bar.
     added_dirs: Entity<AddedDirs>,
@@ -653,6 +655,7 @@ impl SessionView {
             settings,
             link_menu: cx.new(|_| LinkMenu::default()),
             sign_in: None,
+            agent_signed_in: false,
             prs: None,
             machines: machines.clone(),
             session_list: None,
@@ -2045,10 +2048,11 @@ impl SessionView {
                 self.history_stale(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
-                if matches!(self.session.state(), RunState::Failed(_)) {
-                    if let Some(slot) = &self.sign_in {
-                        slot.refresh(cx);
-                    }
+                if matches!(
+                    self.session.state(),
+                    RunState::Failed(_) | RunState::Unauthenticated(_)
+                ) {
+                    self.failed_sign_in(cx);
                 }
                 cx.emit(SessionEvent::Saved);
             }

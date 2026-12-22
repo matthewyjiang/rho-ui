@@ -16,6 +16,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
+    label::Label,
     list::{ListItem, ListState},
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
@@ -32,7 +33,7 @@ use super::{Availability, Fetched};
 use crate::design::{space, TOOL};
 use crate::previews;
 
-/// The key context of the install row's buttons.
+/// The key context of the buttons of the rows that install and sign in.
 const CONTEXT: &str = "RuntimeInstall";
 
 /// Leaves Enter on the row's buttons to the button: the list around them
@@ -284,6 +285,44 @@ pub(super) fn install_item(
         .accessibility_label(says)
         .py_0()
         .child(lane(None, buttons));
+    gpui_kit::InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}
+
+/// The row that signs `runtime`'s agent in, on the rows' text lane, after
+/// `why`. Enter on the row does as its button does.
+pub(super) fn sign_in_item(
+    runtime: Runtime,
+    why: &'static str,
+    cx: &Context<'_, ListState<ModelList>>,
+) -> ListItem {
+    let id = |part: &str| SharedString::from(format!("{part}-{}", runtime_id(runtime)));
+    let content = h_flex()
+        .justify_between()
+        .gap(space::SIBLING)
+        .child(Label::new(why).text_color(cx.theme().warning).truncate())
+        .child(
+            h_flex()
+                .key_context(CONTEXT)
+                .flex_shrink_0()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .child(
+                    Button::new(id("runtime-sign-in"))
+                        .outline()
+                        .with_size(TOOL)
+                        .label("Sign in…")
+                        .accessibility_label(format!("Sign in to {}", runtime.name()))
+                        .on_click(cx.listener(move |list, _, window, cx| {
+                            list.delegate().sign_in(runtime, window, cx);
+                        })),
+                ),
+        );
+    let row = ListItem::new(id("model-sign-in"))
+        .rounded(cx.theme().radius)
+        .accessibility_label(format!("{why}. Sign in to {}", runtime.name()))
+        .py_0()
+        .child(lane(None, content));
     gpui_kit::InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {
         cx.stop_propagation();
     })

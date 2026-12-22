@@ -314,6 +314,9 @@ pub enum RunState {
     Cancelled,
     /// The last turn failed.
     Failed(String),
+    /// The last turn failed because what runs it isn't signed in, or its
+    /// sign-in was refused. Holds the daemon's message.
+    Unauthenticated(String),
     /// The last turn failed because the agent of another runtime running
     /// the session couldn't bring back its own copy of the conversation;
     /// every later turn fails the same way, so the session can only be
@@ -2774,7 +2777,9 @@ impl Session {
     ) -> Option<usize> {
         let why = match self.state {
             RunState::Cancelled => Some(CutShort::Stopped),
-            RunState::Failed(_) | RunState::NotRestored(_) => Some(CutShort::Failed),
+            RunState::Failed(_) | RunState::Unauthenticated(_) | RunState::NotRestored(_) => {
+                Some(CutShort::Failed)
+            }
             RunState::Idle | RunState::Running | RunState::NeedsAction => None,
         };
         let cut = why.map(|why| ending::Cut { why, at });
@@ -2819,6 +2824,7 @@ impl Session {
             )),
             TurnOutcome::Failed { error } => match error.kind {
                 TurnErrorKind::ConversationNotRestored => RunState::NotRestored(error.message),
+                TurnErrorKind::Authentication => RunState::Unauthenticated(error.message),
                 _ => RunState::Failed(error.message),
             },
             _ => RunState::Idle,

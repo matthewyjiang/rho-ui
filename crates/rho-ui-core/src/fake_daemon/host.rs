@@ -20,7 +20,7 @@ use rho_protocol::{
     FsIsFileParams, FsIsFileResponse, FsListing, FsLookParams, FsLookResponse, FsMakeFolderParams,
     FsMakeFolderResponse, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams,
     FsRemoveEmptyFolderResponse, FsResolved, FsService, FsSubfolder, GitHead, HostInfo,
-    HostInfoParams, HostPath, HostService, HostStreamWriter, RpcError,
+    HostInfoParams, HostPath, HostService, HostStreamWriter, LoginStream, RpcError,
 };
 
 use super::{
@@ -421,6 +421,44 @@ impl HostService for Fake {
         _: rho_protocol::DaemonUpdateCheckParams,
     ) -> Result<rho_protocol::DaemonUpdateCheck, RpcError> {
         self.check_update()
+    }
+
+    async fn runtime_sign_in_status(
+        &self,
+        _: Caller,
+        params: rho_protocol::RuntimeSignInStatusParams,
+    ) -> Result<rho_protocol::RuntimeSignInStatusResponse, RpcError> {
+        let (status, wait) = {
+            let mut state = self.lock();
+            let status = state.agent_logins.status(&params);
+            (
+                status,
+                state.answer_holds.of(Answers::AgentSignIns).arrive(),
+            )
+        };
+        released(wait).await?;
+        status
+    }
+
+    async fn runtime_login(
+        &self,
+        _: Caller,
+        params: rho_protocol::RuntimeLoginParams,
+    ) -> Result<(rho_protocol::RuntimeLoginResponse, LoginStream), RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::AgentLogins).arrive();
+        released(wait).await?;
+        self.lock().agent_logins.login(&params)
+    }
+
+    async fn runtime_login_code(
+        &self,
+        _: Caller,
+        params: rho_protocol::RuntimeLoginCodeParams,
+    ) -> Result<rho_protocol::RuntimeLoginCodeResponse, RpcError> {
+        let hold = Answers::AgentLoginCodes;
+        let wait = self.lock().answer_holds.of(hold).arrive();
+        released(wait).await?;
+        self.lock().agent_logins.code(&params)
     }
 
     async fn install_runtime(
