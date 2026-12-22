@@ -25,6 +25,10 @@ pub fn with_changes(file: &str, was: &str, now: &str) -> String {
     let mut lines: Vec<&str> = file.lines().collect();
     let (old, new) = (by_key(was), by_key(now));
     let (had, has) = (machines(&old), machines(&new));
+    // One the app knows by another address, as one of the same ID took its
+    // place: trust in the one is none in the other.
+    let there = by_key(file);
+    let another = |id: &str| had.contains(id) && address(&there, id) != address(&old, id);
     let in_file: HashSet<&str> = lines.iter().filter_map(|line| machine(key(line))).collect();
     lines.retain(|line| {
         let key = key(line);
@@ -32,7 +36,9 @@ pub fn with_changes(file: &str, was: &str, now: &str) -> String {
         // Removed, or added, and so in the file only if another app added
         // one of that ID.
         let machine_gone = machine(key).is_some_and(|id| had.contains(id) != has.contains(id));
-        !gone && !machine_gone
+        let moved = key.ends_with(TRUST)
+            && machine(key).is_some_and(|id| another(id) && address(&old, id) != address(&new, id));
+        !gone && !machine_gone && !moved
     });
     for line in now.lines() {
         let key = key(line);
@@ -40,7 +46,8 @@ pub fn with_changes(file: &str, was: &str, now: &str) -> String {
         let changed = old.get(key) != Some(&line) && new.get(key) == Some(&line);
         let id = machine(key);
         let removed = id.is_some_and(|id| had.contains(id) && !in_file.contains(id));
-        if !changed || removed {
+        let misplaced = key.ends_with(TRUST) && id.is_some_and(another);
+        if !changed || removed || misplaced {
             continue;
         }
         if let Some(at) = lines.iter().rposition(|line| self::key(line) == key) {
@@ -65,6 +72,17 @@ fn key(line: &str) -> &str {
 fn machine(key: &str) -> Option<&str> {
     let (id, _) = key.strip_prefix("machine.")?.rsplit_once('.')?;
     Some(id)
+}
+
+/// Where the machine `id` is reached, by `lines`: over ssh at its ID unless
+/// they say otherwise.
+fn address<'a>(lines: &HashMap<&'a str, &'a str>, id: &'a str) -> &'a str {
+    let value = |field: &str| {
+        let line = lines.get(format!("machine.{id}.{field}").as_str())?;
+        let (_, value) = line.split_once('=')?;
+        Some(value.trim())
+    };
+    value("bridge").or_else(|| value("ssh")).unwrap_or(id)
 }
 
 /// The line that counts for each key of `text`.
@@ -174,6 +192,29 @@ mod tests {
         assert_eq!(
             with_changes(other, LOADED, &added),
             "ui_scale = 90\nmachine.a.bridge = ws://b\n"
+        );
+    }
+
+    /// Another app replaced the machine `a` by one of the same ID that this
+    /// one hasn't heard of.
+    #[test]
+    fn trust_stays_with_the_machine_it_was_given_to() {
+        let known = "machine.a.bridge = ws://a\n";
+        let trusted = format!("{known}machine.a.trust_project_hooks = true\n");
+        let replaced = "machine.a.bridge = ws://b\n";
+        assert_eq!(with_changes(replaced, known, &trusted), replaced);
+        assert_eq!(
+            with_changes(
+                "machine.a.bridge = ws://b\nmachine.a.trust_project_hooks = true\n",
+                known,
+                "machine.a.bridge = ws://c\n"
+            ),
+            "machine.a.bridge = ws://c\n"
+        );
+        // One this app knows keeps it as it moves.
+        assert_eq!(
+            with_changes(&trusted, &trusted, &trusted.replace("//a", "//c")),
+            trusted.replace("//a", "//c")
         );
     }
 

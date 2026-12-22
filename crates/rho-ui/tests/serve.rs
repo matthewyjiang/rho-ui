@@ -19,7 +19,7 @@ use rho_ui_core::{
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
         wire::{self, SettingsFile, StateWrite},
-        SharedNews, SharedState,
+        SharedNews, SharedState, NO_SERVER,
     },
     Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, OpenWith, Redial, Runtime,
     ServerTarget,
@@ -280,6 +280,8 @@ async fn until(events: &mut DaemonEvents, wanted: impl Fn(&DaemonEvent) -> bool)
 /// A TCP proxy between a page and its server, whose links the test breaks.
 struct Proxy {
     address: String,
+    /// The server it leads to.
+    to: Arc<Mutex<String>>,
     links: Arc<Mutex<Vec<ProxyLink>>>,
 }
 
@@ -353,9 +355,11 @@ impl Proxy {
         let address = listener.local_addr().expect("an address").to_string();
         let links: Arc<Mutex<Vec<ProxyLink>>> = Arc::default();
         let accepted = Arc::clone(&links);
+        let to = Arc::new(Mutex::new(to));
+        let leads_to = Arc::clone(&to);
         std::thread::spawn(move || {
             for page in listener.incoming().map_while(Result::ok) {
-                let Ok(server) = TcpStream::connect(&to) else {
+                let Ok(server) = TcpStream::connect(&*leads_to.lock().expect("the server")) else {
                     return;
                 };
                 let clone = |stream: &TcpStream| stream.try_clone().expect("a clone");
@@ -375,7 +379,12 @@ impl Proxy {
                 });
             }
         });
-        Self { address, links }
+        Self { address, to, links }
+    }
+
+    /// Leads new links to the server at `address`.
+    fn lead_to(&self, address: &str) {
+        address.clone_into(&mut self.to.lock().expect("the server"));
     }
 
     fn take(&self) -> Vec<ProxyLink> {
@@ -843,4 +852,30 @@ fn a_page_is_told_when_its_settings_are_not_saved() {
         "and nothing before that"
     );
     assert_eq!(std::fs::read_to_string(&file).expect("settings"), larger);
+}
+
+/// A page whose new connection the server refuses, as one that restarted
+/// does, is told that what it changed isn't saved, and any later change
+/// says so at once.
+#[test]
+fn a_page_the_server_refused_is_told_that_nothing_is_saved() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let mut page = block_on(target.open_state()).expect("the state loads");
+    let restarted = Server::start(&home);
+    proxy.lead_to(&restarted.address);
+    proxy.cut();
+    assert!(page
+        .writer
+        .write(settings("ui_scale = 100\n", "ui_scale = 110\n")));
+    let told = block_on(page.news.next());
+    let nothing_saved = SharedNews::Unsaved(Some(NO_SERVER.to_owned()));
+    assert_eq!(told, Some(nothing_saved));
+    block_on(page.done.wait());
+    assert!(!page
+        .writer
+        .write(settings("ui_scale = 110\n", "ui_scale = 90\n")));
 }

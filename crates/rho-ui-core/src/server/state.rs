@@ -378,11 +378,12 @@ async fn save(
         if socket.is_none() && (page.is_some() || !outbox.is_empty()) {
             // A network that goes dark again closes nothing.
             let resumed = within(CONNECT_TIMEOUT, Box::pin(open(server, page))).await;
+            // What changed meanwhile was for the connection that went.
+            while let Some(Some(write)) = writes.next().now_or_never() {
+                outbox.add(write);
+            }
             match resumed.unwrap_or_else(|_| Err(Unopened::Away("no answer".to_owned()))) {
                 Ok((opened, _)) => {
-                    while let Some(Some(write)) = writes.next().now_or_never() {
-                        outbox.add(write);
-                    }
                     outbox.come_late();
                     socket = Some(opened);
                 }

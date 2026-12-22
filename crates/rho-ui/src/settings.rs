@@ -7,7 +7,7 @@
 //! machine, as `rho-ui serve` shares it. The look applies to GPUI Kit's
 //! theme; the app follows the machines.
 
-use std::fmt::Write as _;
+use std::fmt::Display;
 #[cfg(not(target_family = "wasm"))]
 use std::io;
 #[cfg(not(target_family = "wasm"))]
@@ -595,55 +595,48 @@ impl Settings {
     /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
     /// `local.icon` and `machine.<id>.icon` once one is chosen.
     fn to_text(&self) -> String {
-        let mut text = format!(
-            "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\noutput_streaming = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
-            self.appearance.name(),
-            self.light_theme,
-            self.dark_theme,
-            self.ui_scale.percent(),
-            self.smooth_scroll.name(),
-            self.streaming.name(),
-            self.notifications.name(),
-            self.ui_font,
-            self.code_font,
-            self.warn_other_builds,
-            self.local_label,
-            self.local_clone_folder,
-        );
-        // Writing to a String can't fail.
+        let mut text = String::new();
+        let mut line = |key: &str, value: &dyn Display| write_line(&mut text, key, value);
+        line("appearance", &self.appearance.name());
+        line("light_theme", &self.light_theme);
+        line("dark_theme", &self.dark_theme);
+        line("ui_scale", &self.ui_scale.percent());
+        line("smooth_scroll", &self.smooth_scroll.name());
+        line("output_streaming", &self.streaming.name());
+        line("notifications", &self.notifications.name());
+        line("ui_font", &self.ui_font);
+        line("code_font", &self.code_font);
+        line("warn_other_builds", &self.warn_other_builds);
+        line("local.label", &self.local_label);
+        line("local.clone_folder", &self.local_clone_folder);
         if let Some(icon) = self.local_icon {
-            let _ = writeln!(text, "local.icon = {}", icon.name());
+            line("local.icon", &icon.name());
         }
         for (cli, path) in self.local_cli.iter() {
-            let _ = writeln!(text, "local.{} = {path}", cli.program());
+            line(&format!("local.{}", cli.program()), &path);
         }
         for machine in &self.machines {
-            let id = &machine.id;
-            let (label, folder) = (&machine.label, &machine.clone_folder);
-            // Writing to a String can't fail.
-            let _ = writeln!(text, "machine.{id}.label = {label}");
-            let _ = match &machine.reach {
+            let mut line = |field: &str, value: &dyn Display| {
+                line(&format!("machine.{}.{field}", machine.id), value);
+            };
+            line("label", &machine.label);
+            match &machine.reach {
                 Reach::Ssh { host, rho } => {
-                    write!(
-                        text,
-                        "machine.{id}.ssh = {host}\nmachine.{id}.rho = {rho}\n"
-                    )
+                    line("ssh", host);
+                    line("rho", rho);
                 }
                 Reach::Bridge { address, trusted } => {
                     let trusted: Vec<String> = trusted.iter().map(ToString::to_string).collect();
-                    write!(
-                        text,
-                        "machine.{id}.bridge = {address}\nmachine.{id}.trusted = {}\n",
-                        trusted.join("; ")
-                    )
+                    line("bridge", address);
+                    line("trusted", &trusted.join("; "));
                 }
-            };
-            let _ = writeln!(text, "machine.{id}.clone_folder = {folder}");
+            }
+            line("clone_folder", &machine.clone_folder);
             if let Some(icon) = machine.icon {
-                let _ = writeln!(text, "machine.{id}.icon = {}", icon.name());
+                line("icon", &icon.name());
             }
             for (cli, path) in machine.cli.iter() {
-                let _ = writeln!(text, "machine.{id}.{} = {path}", cli.program());
+                line(cli.program(), &path);
             }
         }
         text
@@ -905,6 +898,16 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
     true
 }
 
+/// Adds the line that sets `key` to `value`, without control characters: a
+/// machine's name or a folder can come from another machine, and a line
+/// break in it would start a setting of its own.
+fn write_line(text: &mut String, key: &str, value: &dyn Display) {
+    let value = value.to_string();
+    let shown = value.chars().filter(|c| !c.is_control());
+    text.extend(key.chars().chain(" = ".chars()).chain(shown));
+    text.push('\n');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -932,6 +935,24 @@ mod tests {
         settings.save_streaming(Streaming::Live);
         assert_eq!(settings.streaming(), Streaming::Live);
         assert_eq!(parse(&settings.to_text()).streaming(), Streaming::Live);
+    }
+
+    /// A renamed machine's Rho answers the name it kept.
+    #[test]
+    fn a_machines_name_sets_nothing_else() {
+        let mut machine = RemoteMachine::new("box");
+        machine.label = "box\nlocal.label = other\nui_scale = 125".to_owned();
+        let settings = Settings {
+            machines: vec![machine],
+            ..Settings::default()
+        };
+        let read = parse(&settings.to_text());
+        assert_eq!(read.local_label, LOCAL);
+        assert_eq!(read.ui_scale, UiScale::default());
+        assert_eq!(
+            read.machines[0].label,
+            "boxlocal.label = otherui_scale = 125"
+        );
     }
 
     #[test]
