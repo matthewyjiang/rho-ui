@@ -768,6 +768,16 @@ impl SessionSettings {
         options.permission_mode().map(Choices::current)
     }
 
+    /// The reasoning level the controls show, if the model has any.
+    pub(crate) fn shown_reasoning(&self) -> Option<ReasoningLevel> {
+        self.shown.as_ref()?.reasoning().map(Choices::current)
+    }
+
+    /// Whether the controls show fast mode on, if the model has it.
+    pub(crate) fn shown_fast_mode(&self) -> Option<bool> {
+        self.shown.as_ref()?.fast_mode()
+    }
+
     /// What the sessions this one starts open with, as the controls show
     /// it, while the session can start any: an agent of another runtime
     /// starts none of rho's sessions.

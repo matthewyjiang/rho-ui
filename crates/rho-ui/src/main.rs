@@ -56,6 +56,7 @@ mod mcp_status;
 mod model_refresh;
 mod motion;
 mod no_project;
+mod on_reach;
 mod onboarding;
 mod parts;
 mod path_links;
@@ -100,6 +101,7 @@ mod transcript;
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
+mod unsent;
 mod updates;
 mod usage;
 #[cfg(target_family = "wasm")]
@@ -757,14 +759,10 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(machines::JoinStore::load(db));
     #[cfg(not(target_family = "wasm"))]
     cx.set_global(machines::ClientId::load(db));
-    #[cfg(not(target_family = "wasm"))]
     cx.set_global(session_view::GuestOrigins(db.clone()));
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
     cx.bind_keys([
-        // Kit's Enter confirms a dialog whatever has the keyboard, a field
-        // or Cancel too: here it is the focused control's alone.
-        KeyBinding::new("enter", NoAction, Some("Dialog")),
         KeyBinding::new("escape", StopTurn, Some("SessionView")),
         // Alt+Enter starts a line, as Kit's Shift+Enter does.
         KeyBinding::new(

@@ -21,7 +21,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Enter, Input, InputEvent, InputState},
     popover::Popover,
     select::{Select, SelectEvent, SelectState},
     switch::Switch,
@@ -653,6 +653,9 @@ fn folder_field(
         .id(SharedString::from(format!("grant-folder-path-{keeper}")))
         .aria_label(list::control_name("Folder", keeper, cx))
         .w(gpui_kit::rems(16.));
+    // Enter adds the folder and goes no further: the dialog would take it for
+    // a Confirm, which closes the popover the field is in.
+    let field = div().on_action(|_: &Enter, _, _| {}).child(field);
     h_flex().gap_2().child(field).child(
         Button::new(SharedString::from(format!("grant-folder-confirm-{keeper}")))
             .primary()

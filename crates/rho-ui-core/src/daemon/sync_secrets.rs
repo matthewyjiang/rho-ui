@@ -1,12 +1,12 @@
 //! The secrets settings sync copies without ever holding them: API keys and
-//! MCP servers' header and environment values, sealed by the source daemon
+//! MCP servers' header, environment and stored values, sealed by the source daemon
 //! to a one-time key the target issues (`rho/sync/recipient|export|
 //! compare|import_keys`), and the MCP servers they belong to
 //! (`rho/mcp/config/*`). The target journals what each write replaced, so
 //! the sync can be reverted there (`rho/sync/status|revert|discard`).
 
 use rho_protocol::{
-    methods, ErrorCode, ImportedSecret, McpConfigGetParams, McpConfigGetResponse,
+    methods, ConfigRevision, ErrorCode, ImportedSecret, McpConfigGetParams, McpConfigGetResponse,
     McpConfigSetParams, RevertedItem, SealRecipient, SealedSecrets, SecretComparison, SecretItem,
     SyncCompareParams, SyncDiscardParams, SyncExportParams, SyncExportResponse, SyncId,
     SyncImportKeysParams, SyncItem, SyncRecipientParams, SyncRevertParams, SyncStatusParams,
@@ -33,18 +33,24 @@ impl Daemon {
 
     /// Seals this daemon's values of `items` to `recipient`; the items it
     /// has no saved value for, as a key an environment variable holds, come
-    /// back as missing.
+    /// back as missing. A stored MCP secret needs `mcp_revision`, the
+    /// revision its server was read at.
     ///
     /// # Errors
     ///
-    /// Fails if the daemon refuses, as a credential store it can't reach,
-    /// or the connection is gone.
+    /// [`DaemonError::Conflict`] if the MCP servers changed since
+    /// `mcp_revision`. Also fails if the daemon refuses, as a credential
+    /// store it can't reach, or the connection is gone.
     pub async fn sync_export(
         &self,
         recipient: SealRecipient,
         items: Vec<SecretItem>,
+        mcp_revision: Option<ConfigRevision>,
     ) -> Result<SyncExportResponse, DaemonError> {
-        let params = SyncExportParams::new(recipient, items);
+        let mut params = SyncExportParams::new(recipient, items);
+        if let Some(revision) = mcp_revision {
+            params = params.with_mcp_revision(revision);
+        }
         Ok(self.client.request::<methods::SyncExport>(&params).await?)
     }
 

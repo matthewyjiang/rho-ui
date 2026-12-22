@@ -26,6 +26,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Point, Render, SharedString, Subscription, Window,
 };
 use rho_ui_core::PullRequestId;
+use url::{Host, Url};
 
 use crate::{
     desktop::{self, FileAct, Handed},
@@ -60,12 +61,24 @@ pub(crate) struct FileLink {
     pub(crate) relative: Option<String>,
 }
 
+/// Where a session runs, seen from rho-ui: its files and its `localhost`
+/// are that machine's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Runs {
+    /// On the machine rho-ui runs on.
+    #[default]
+    Here,
+    /// On another one.
+    Remote,
+    /// On another one than the computer rho-ui shows on, as a page, which
+    /// mustn't open the session's `localhost` there.
+    BehindPage,
+}
+
 /// What the session can do with a link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Here {
-    /// The session runs on another machine than rho-ui: its files and its
-    /// `localhost` are that machine's.
-    pub(crate) remote: bool,
+    pub(crate) runs: Runs,
     /// Its Browser panel can open a page.
     pub(crate) browser: bool,
     /// The agent drives its browser, which a page opened there would take
@@ -80,6 +93,9 @@ pub(crate) enum Pick {
     Panel(PanelRequest),
     /// Does something with it on this machine ([`act`]).
     Desktop(Act),
+    /// Says that this web page is on the session's machine, which only
+    /// its Browser panel reaches, and offers that panel if it has one.
+    Elsewhere { url: String, panel: bool },
 }
 
 /// What a [`Pick`] does on this machine.
@@ -139,8 +155,9 @@ pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
 };
 
 /// A linked pull request opens in its panel. A remote session's `localhost`
-/// opens in its Browser panel unless the agent drives it. Other web pages
-/// open in the system's browser, and other schemes open nothing.
+/// opens in its Browser panel unless the agent drives it, and in a page
+/// nowhere else. Other web pages open in the system's browser, and other
+/// schemes open nothing.
 pub(crate) fn left_click(
     url: &str,
     pull_request: Option<&PullRequestId>,
@@ -151,13 +168,15 @@ pub(crate) fn left_click(
         return Some(Pick::Panel(PanelRequest::PullRequest(id.clone())));
     }
     let url = url.to_owned();
-    Some(
-        if here.remote && here.browser && !here.agent_browses && is_loopback(&url) {
-            Pick::Panel(PanelRequest::Page(url))
-        } else {
-            Pick::Desktop(Act::Browse(url))
-        },
-    )
+    let there = here.runs != Runs::Here && is_loopback(&url);
+    Some(if there && here.browser && !here.agent_browses {
+        Pick::Panel(PanelRequest::Page(url))
+    } else if there && here.runs == Runs::BehindPage {
+        let panel = here.browser;
+        Pick::Elsewhere { url, panel }
+    } else {
+        Pick::Desktop(Act::Browse(url))
+    })
 }
 
 /// What `link`'s menu offers, in order.
@@ -173,11 +192,13 @@ fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> V
     let Some(first) = left_click(url, pull_request, here) else {
         return vec![copy];
     };
-    let browse = item(
-        "Open in default browser",
-        Lucide::Globe,
-        Act::Browse(url.to_owned()),
-    );
+    let browse = (here.runs != Runs::BehindPage || !is_loopback(url)).then(|| {
+        item(
+            "Open in default browser",
+            Lucide::Globe,
+            Act::Browse(url.to_owned()),
+        )
+    });
     let pull_request = pull_request.map(|id| {
         item(
             "Open in Pull request panel",
@@ -192,7 +213,7 @@ fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> V
             PanelRequest::Page(url.to_owned()),
         )
     });
-    let mut entries: Vec<Entry> = [pull_request, Some(browse), panel]
+    let mut entries: Vec<Entry> = [pull_request, browse, panel]
         .into_iter()
         .flatten()
         .collect();
@@ -200,7 +221,10 @@ fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> V
     if matches!(first, Pick::Panel(PanelRequest::Page(_))) {
         entries.rotate_right(1);
     }
-    entries.extend([Entry::Separator, copy]);
+    if !entries.is_empty() {
+        entries.push(Entry::Separator);
+    }
+    entries.push(copy);
     entries
 }
 
@@ -212,19 +236,19 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
         PanelRequest::File(file.located.clone()),
     )];
     if desktop::OPENS_FILES {
-        if here.remote {
-            entries.push(item(
-                "Open a copy in default app",
-                Lucide::ExternalLink,
-                Act::OpenCopy(path()),
-            ));
-        } else {
+        if here.runs == Runs::Here {
             entries.push(item(
                 "Open in default app",
                 Lucide::ExternalLink,
                 Act::OpenFile(path()),
             ));
             entries.push(item(SHOW_FILE, Lucide::FolderOpen, Act::ShowFile(path())));
+        } else {
+            entries.push(item(
+                "Open a copy in default app",
+                Lucide::ExternalLink,
+                Act::OpenCopy(path()),
+            ));
         }
     }
     entries.extend([
@@ -241,33 +265,38 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
     entries
 }
 
-/// Whether web page `url` is on the machine that opens it: `localhost` or
-/// a name under it, a loopback address, or the unspecified one (`0.0.0.0`,
-/// `::`), which servers print for every address of their own machine. A
-/// `\\` ends the host, as browsers read it.
-fn is_loopback(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else {
+/// Whether web page `url`, read as a browser reads it, is on the machine
+/// that opens it: `localhost` or a name under it, a loopback address, or
+/// the unspecified one (`0.0.0.0`, `::`), which servers print for every
+/// address of their own machine.
+pub(crate) fn is_loopback(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
         return false;
     };
-    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    if let Some(bracketed) = host_port.strip_prefix('[') {
-        let host = bracketed.split(']').next().unwrap_or_default();
-        return host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| {
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => {
             let ip = ip.to_canonical();
             ip.is_loopback() || ip.is_unspecified()
-        });
+        }
+        None => false,
     }
-    let host = host_port.split(':').next().unwrap_or_default();
-    let host = host.to_ascii_lowercase();
-    let host = host.trim_end_matches('.');
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// The host and port of web page `url`, to name it by.
+pub(crate) fn host_of(url: &str) -> String {
+    let Ok(parsed) = Url::parse(url) else {
+        return url.to_owned();
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
 }
 
 /// What a session does with a pick.
@@ -425,7 +454,7 @@ mod tests {
     /// when it is this machine's, or a copy of it when it isn't.
     #[test]
     fn a_menu_starts_with_what_a_click_does() {
-        let page = url("https://gpui-kit.com/docs", None);
+        let docs = url("https://gpui-kit.com/docs", None);
         let dev = url("http://localhost:5173/", None);
         let pull_request = PullRequestId::new("github.com", "o", "rho", 12);
         let address = "https://github.com/o/rho/pull/12";
@@ -435,9 +464,17 @@ mod tests {
             ..Here::default()
         };
         let remote = Here {
-            remote: true,
+            runs: Runs::Remote,
             browser: true,
-            agent_browses: false,
+            ..Here::default()
+        };
+        let page = Here {
+            runs: Runs::BehindPage,
+            ..remote
+        };
+        let no_panel = Here {
+            browser: false,
+            ..page
         };
         let agent_browses = Here {
             agent_browses: true,
@@ -452,13 +489,16 @@ mod tests {
         let panel = "Open in Browser panel";
         let copy = "Copy link";
         let (show, path, relative) = (SHOW_FILE, "Copy path", "Copy relative path");
-        let cases: [(&MenuLink, Here, Vec<&str>); 9] = [
-            (&page, local, vec![open, panel, "-", copy]),
-            (&page, Here::default(), vec![open, "-", copy]),
-            (&page, remote, vec![open, panel, "-", copy]),
+        let cases: [(&MenuLink, Here, Vec<&str>); 12] = [
+            (&docs, local, vec![open, panel, "-", copy]),
+            (&docs, Here::default(), vec![open, "-", copy]),
+            (&docs, remote, vec![open, panel, "-", copy]),
             (&dev, local, vec![open, panel, "-", copy]),
             (&dev, remote, vec![panel, open, "-", copy]),
             (&dev, agent_browses, vec![open, panel, "-", copy]),
+            (&docs, page, vec![open, panel, "-", copy]),
+            (&dev, page, vec![panel, "-", copy]),
+            (&dev, no_panel, vec![copy]),
             (
                 &linked,
                 local,
@@ -495,6 +535,18 @@ mod tests {
             left_click(address, Some(&pull_request), local),
             Some(Pick::Panel(PanelRequest::PullRequest(pull_request)))
         );
+        let address = "http://localhost:5173/";
+        let taken = Here {
+            agent_browses: true,
+            ..page
+        };
+        for (here, panel) in [(no_panel, false), (taken, true)] {
+            let url = address.to_owned();
+            assert_eq!(
+                left_click(address, None, here),
+                Some(Pick::Elsewhere { url, panel }),
+            );
+        }
         let mail = url("mailto:me@example.com", None);
         assert_eq!(labels(&mail, local), [copy]);
     }
@@ -513,6 +565,10 @@ mod tests {
             ("http://[::1]:8000/", true),
             ("http://0.0.0.0:8000", true),
             ("http://me:pw@localhost/", true),
+            // As browsers read them.
+            ("http://127.1:3000", true),
+            ("http:///localhost:3000", true),
+            ("http://%6cocalhost", true),
             ("https://example.com/localhost", false),
             ("https://example.com/?h=127.0.0.1", false),
             ("https://localhost.example.com", false),

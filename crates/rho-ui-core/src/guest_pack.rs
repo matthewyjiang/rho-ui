@@ -50,7 +50,7 @@ pub enum GuestPackSource {
 /// Why sharing can't start.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GuestPackError {
-    /// The daemon or the connection failed, not the pack.
+    /// The daemon couldn't be asked.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
     /// rho-ui runs nothing on a machine it reaches over a bridge. Why the
@@ -71,6 +71,10 @@ pub enum GuestPackError {
     /// The download failed; why, in curl's words.
     #[error("The machine running this session couldn’t download the guest page from GitHub: {0}")]
     Download(String),
+    /// The connection to the machine went, or couldn't run the script, so
+    /// how the download ended isn't known.
+    #[error("Couldn’t finish downloading the guest page: {0}")]
+    Interrupted(#[source] DaemonError),
     /// The download isn't what the release lists.
     #[error("The downloaded guest page doesn’t match its checksum, so it wasn’t installed.")]
     Mismatch,
@@ -187,7 +191,10 @@ impl Place<'_> {
             Via::Link(link) => {
                 let version = version.as_deref().unwrap_or_default();
                 let args = [home, version, CONNECT_SECS, STALL_SECS];
-                let printed = link.run_long_script(INSTALL, &args).await?;
+                let printed = link
+                    .run_long_script(INSTALL, &args)
+                    .await
+                    .map_err(GuestPackError::Interrupted)?;
                 outcome(&String::from_utf8_lossy(&printed))
             }
             #[cfg(local)]
