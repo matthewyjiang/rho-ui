@@ -86,6 +86,7 @@ mod configured;
 mod cross_machine;
 mod devices;
 mod devin;
+mod diagram_viewer;
 mod dialog_enter;
 mod dialog_layers;
 mod draft_settings;
@@ -135,6 +136,7 @@ mod onboarding;
 mod origins;
 mod outputs;
 mod panel_focus;
+mod panel_menus;
 mod panel_room;
 mod path_links;
 mod plugins;
@@ -171,6 +173,7 @@ mod started_reasoning;
 mod streaming;
 mod surfaces;
 mod sync;
+mod tab_row;
 mod terminal;
 mod themes;
 mod title_bar;
@@ -9074,6 +9077,9 @@ fn the_context_ring_opens_what_fills_the_context() {
     ui.wait_until("the second approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+    // Asked or not, it says they are from before the turn.
+    ui.act(|window, _| assert!(is_visible(window, "context-previous")));
+    shots(&mut ui, "previous");
     ui.click("composer-usage");
     ui.wait_until("the busy read", |window, cx, app| {
         matches!(app.context_read(cx), Some((Some(ReportError::Busy), Some(tokens), _)) if tokens == before)
@@ -9082,10 +9088,10 @@ fn the_context_ring_opens_what_fills_the_context() {
 
     // The turn's end reads it again, grown by its conversation.
     ui.click("approval-allow-once");
-    ui.wait_until(
-        "the context after the turn",
-        |_, cx, app| matches!(app.context_read(cx), Some((None, Some(after), _)) if after > before),
-    );
+    ui.wait_until("the context after the turn", |window, cx, app| {
+        matches!(app.context_read(cx), Some((None, Some(after), _)) if after > before)
+            && !is_visible(window, "context-previous")
+    });
 
     // The app lets the session go while another shows, so the daemon can
     // unload it. Back on screen, the panel reads before the session is

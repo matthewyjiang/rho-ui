@@ -7,7 +7,7 @@
 //! changes between turns, when the
 //! session view's live state changes while a read may predate the
 //! session's load, and when the composer's context ring is clicked. The daemon reads reports between
-//! turns only, so a read during a turn keeps the numbers shown.
+//! turns only, so a turn keeps the numbers shown, under a note that says so.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,7 +27,10 @@ use rho_ui_core::{
     SessionCompactionReport, SessionContextReport, SessionId, ToolSchemaOrigin,
 };
 
-use super::report_read::{Placeholder, ReportRead};
+use super::{
+    links::TabLinks,
+    report_read::{previous_state, Placeholder, ReportRead},
+};
 use crate::design::space;
 use crate::{machines::MachineId, usage::tokens, workspaces::tilde};
 
@@ -159,6 +162,8 @@ fn category(source: Source, mut parts: Vec<(String, u64)>) -> Category {
 /// says which daemon to read and when.
 pub(super) struct ContextSurface {
     reads: ReportRead<Reports>,
+    /// Finds the session's view, which says whether a turn runs.
+    links: TabLinks,
     /// The session's machine, whose rho may be too old for the reports.
     machine: MachineId,
     /// The sources whose parts show.
@@ -166,9 +171,10 @@ pub(super) struct ContextSurface {
 }
 
 impl ContextSurface {
-    pub(super) fn new(machine: MachineId) -> Self {
+    pub(super) fn new(machine: MachineId, links: TabLinks) -> Self {
         Self {
             reads: ReportRead::new(),
+            links,
             machine,
             open: Vec::new(),
         }
@@ -283,6 +289,11 @@ impl Render for ContextSurface {
                 .child(body)
                 .into_any_element();
         };
+        let turn_runs = self.reads.failed() == Some(&ReportError::Busy)
+            || self
+                .links
+                .view(cx)
+                .is_some_and(|view| view.read(cx).turn_runs());
         // Kit's scrollbar takes the scrolled element's ID: the page's, which
         // UI tests find, goes inside it.
         let page = v_flex()
@@ -292,6 +303,7 @@ impl Render for ContextSurface {
             .py_3()
             .gap_4()
             .text_sm()
+            .children(turn_runs.then(|| previous_state("context-previous", cx)))
             .child(
                 v_flex()
                     .gap(space::PART)

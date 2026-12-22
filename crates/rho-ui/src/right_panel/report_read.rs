@@ -5,12 +5,17 @@
 
 use std::future::Future;
 
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::{AnyElement, Context, IntoElement as _, Task};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{h_flex, spinner::Spinner, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::{
+    div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, Task,
+};
 use rho_ui_core::ReportError;
 
 use super::{message, message_with_action};
-use crate::{machines::MachineId, updates::UpdateRho};
+use crate::{design::space, machines::MachineId, updates::UpdateRho};
 
 /// What a surface says in place of its report until a read finds it.
 pub(super) struct Placeholder {
@@ -126,4 +131,27 @@ impl<T: 'static> ReportRead<T> {
             Some(ReportError::Daemon(error)) => message(error.to_string(), None),
         }
     }
+}
+
+/// Says over a report, as `id`, that it is from before the turn that runs.
+pub(super) fn previous_state(id: &'static str, cx: &App) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .items_start()
+        .gap(space::PART)
+        .text_xs()
+        .text_color(cx.theme().warning)
+        .child(
+            Icon::new(Lucide::TriangleAlert)
+                .xsmall()
+                .flex_shrink_0()
+                .mt_0p5(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child("Turn running; showing previous state."),
+        )
 }

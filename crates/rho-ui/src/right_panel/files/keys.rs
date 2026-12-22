@@ -99,8 +99,7 @@ impl FilesSurface {
             RowKey::Previous => self.go_to(at.map_or(0, |ix| ix.saturating_sub(1)), cx),
             RowKey::Next => self.go_to(at.map_or(0, |ix| ix + 1), cx),
             RowKey::Open => self.open_highlighted(window, cx),
-            // The rows have none.
-            RowKey::Menu => {}
+            RowKey::Menu => self.cursor.open_menu(window, cx),
             // The panel knows where to.
             RowKey::Leave => cx.propagate(),
         }

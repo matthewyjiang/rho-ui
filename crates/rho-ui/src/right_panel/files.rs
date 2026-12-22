@@ -516,16 +516,24 @@ impl FilesSurface {
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
     }
 
-    /// The tree of files; a click on a file opens it.
+    /// The tree of files; a click on a file opens it, and a right click
+    /// opens its menu.
     fn render_tree(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
+        let (links, folder) = (self.links.clone(), self.place.path.clone());
         let tree = tree(&self.tree, move |_, entry, _, _, cx| {
             let row = render_entry(entry, &view, muted);
             match view.upgrade() {
                 Some(view) => view.read(cx).cursor.mark(row, &entry.item().id, cx),
                 None => row,
             }
+        })
+        .context_menu(move |_, entry, menu, _, cx| {
+            if entry.is_folder() {
+                return menu;
+            }
+            links.file_menu(&folder, &entry.item().id, menu, cx)
         });
         self.keyed(div().id("files-tree").size_full().child(tree), window, cx)
     }
