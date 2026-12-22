@@ -258,6 +258,13 @@ jobs:
           path: target/ui-shots/
           retention-days: 14
           if-no-files-found: ignore
+      # The desktop's half of the `views` job.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: views-desktop
+          path: target/views-desktop/
+          retention-days: 14
 
   # rho-ui-core without its default features, `ssh`, `local`, `keychain`
   # and `lan-trust`, as the iOS app builds it: a client that reaches
@@ -360,6 +367,25 @@ jobs:
           path: target/browser-test/
           retention-days: 14
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: views-page
+          path: target/views-page/
+          retention-days: 14
+
+  # Fails if the desktop app has a control the page lacks (docs/testing.md).
+  views:
+    name: same controls on the web
+    needs: [linux, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: views-*
+          path: target
+      - run: python3 tests/browser/compare_views.py target/views-desktop target/views-page
 
   windows:
     name: ${{ matrix.os }} (${{ matrix.shard }}/2)

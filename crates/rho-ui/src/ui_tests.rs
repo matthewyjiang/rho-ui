@@ -159,6 +159,8 @@ mod runtime_install;
 mod runtime_options;
 mod runtime_switch;
 mod runtimes;
+#[cfg(target_os = "linux")]
+mod same_controls;
 mod secret_ask;
 mod sessions_steps;
 mod settings_stick;

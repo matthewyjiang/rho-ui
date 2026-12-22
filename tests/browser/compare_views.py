@@ -1,0 +1,53 @@
+"""Fails if the desktop app draws a control the page of `rho-ui serve` lacks,
+or has disabled, in a view of views.json: compare_views.py DESKTOP PAGE, the
+folders the two halves write (docs/testing.md)."""
+
+import json
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+# What the page lacks today, by id or label.
+LACKS = {"Export conversation…", "scroll-system", "scroll-on", "scroll-off"}
+
+
+def control(id, label):
+    """What to know a control by on both sides: numbers differ from run to
+    run, and an id that is only a place says nothing without its label."""
+    id, label = (re.sub(r"\d+", "#", text) for text in (id, label))
+    if "/" in id or not re.search(r"[a-z]", id):
+        id = ""
+    return (id, label) if id or label else None
+
+
+def controls(folder, view):
+    """How many of each control the view has enabled, and disabled."""
+    drawn = json.loads((folder / f"{view}.json").read_text())
+    enabled, disabled = Counter(), Counter()
+    for c in drawn:
+        if name := control(c["id"], c["label"]):
+            (disabled if c["disabled"] else enabled)[name] += 1
+    return enabled, disabled
+
+
+def main(desktop, page):
+    problems = []
+    for view in json.loads(Path(__file__).with_name("views.json").read_text()):
+        wanted, resting = controls(desktop, view)
+        enabled, disabled = controls(page, view)
+        # One the desktop has disabled, as an empty composer's Send, has to be there too.
+        missing = (wanted + resting - enabled - disabled) | (wanted - enabled)
+        for name in sorted(missing):
+            id, label = name
+            if not {id, label} & LACKS:
+                problems.append(
+                    f'{view}: "{label or id}" ({id or "no id"}): the desktop app has {wanted[name]} '
+                    f"and {resting[name]} disabled, the page {enabled[name]} and {disabled[name]} disabled"
+                )
+    print("\n".join(problems) or "the page has every control the desktop app has")
+    return bool(problems)
+
+
+if __name__ == "__main__":
+    sys.exit(main(*map(Path, sys.argv[1:])))

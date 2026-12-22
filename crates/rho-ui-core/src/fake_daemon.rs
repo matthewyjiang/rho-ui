@@ -467,6 +467,7 @@ mod shell;
 mod started;
 mod steers;
 pub mod surface;
+mod tally;
 mod tree;
 mod update;
 mod uploads;

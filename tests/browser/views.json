@@ -1,0 +1,11 @@
+{
+  "start": { "open": [], "shows": "session-local-tally" },
+  "session": { "from": "start", "open": ["session-local-tally"], "shows": "reply-1" },
+  "session-menu": { "from": "session", "open": ["session-menu"], "shows": "popup-menu" },
+  "panel": { "from": "session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
+  "changes": { "from": "panel", "open": ["open-surface-diff"], "shows": "diff-summary" },
+  "files": { "from": "panel", "open": ["open-surface-files"], "shows": "files-entry-tally.py" },
+  "file": { "from": "files", "open": ["files-entry-tally.py"], "shows": "files-text" },
+  "new-session": { "from": "start", "open": ["new-session"], "shows": "config-panel" },
+  "settings": { "from": "start", "open": ["open-settings"], "shows": "setting-ui-font" }
+}

@@ -22,18 +22,29 @@ uv run playwright install chromium --only-shell
 uv run pytest               # one step: uv run pytest -k terminal
 ```
 
-Each step is a function in `tests/browser/test_page.py` with a page, a machine and a daemon of its own. To add one, do what the user does, then wait for its effect, never for a time:
+A view that only has to open and draw is a line in `tests/browser/views.json` (below). Any other step is a function in `test_page.py`. Each has a page, a machine and a daemon of its own. To add one, do what the user does, then wait for its effect, never for a time:
 
 ```python
-def test_files_opens(page):
-    open_session(page, "files")
-    page.click("files-entry-tally.py")
-    page.wait_drawn("files-text")
+def test_enter_sends_a_prompt_once(page, daemon):
+    open_session(page)
+    page.type("list the files")
+    page.press("Enter")
+    page.click("approval-allow-once")
+    page.wait("the reply", lambda: page.says("you chose"))
+    assert daemon.prompts("tally") == 1
 ```
 
 - `page` finds elements by the `ElementId` the headless UI tests use, not by position (`page.py`). An element that isn't one of Kit's controls needs `.test_support()`.
 - `page.says` finds text on screen, `daemon` what the daemon got, such as `daemon.prompts("tally")`, and `machine.folder` the session's files. Something new to ask the daemon is a line in `daemon.rs`.
 - `@on_each_computer` runs a step twice, with the browser saying it is on Linux and on a Mac; `page.press("Mod+c")` presses Ctrl or Cmd to match.
+
+The `same controls on the web` job fails if the desktop app draws a control that the page lacks or has disabled. Both open the views in `tests/browser/views.json` on the same fake daemon (`FakeDaemon::start_with_tally`), the desktop in `ui_tests/same_controls.rs` and the page in `test_views.py`, and `compare_views.py` compares the elements by id and label. One that is there but hidden counts as drawn. A PR that adds a view, a menu or a dialog adds its line there: the view it opens from, what to click there, and the last element to show once it has loaded. The desktop's half runs on Linux only. After the build above, run both and compare them:
+
+```bash
+cargo test -p rho-ui same_controls
+(cd tests/browser && uv run pytest test_views.py)
+python3 tests/browser/compare_views.py target/views-desktop target/views-page
+```
 
 A step leaves its last screenshot, the console, and the server's and daemon's output in `target/browser-test/`, which CI uploads as `browser-test` when one fails. The page is built with CI's profile and says where its elements are (`crates/rho-ui/src/web/seen.rs`); no other build does. It draws in software, in Chromium alone, so check Safari, Firefox and a real GPU by hand, with `cargo xtask web` and `cargo run -p rho-ui -- serve`.
 
