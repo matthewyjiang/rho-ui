@@ -812,11 +812,14 @@ impl SettingsView {
                     ]),
                 ]),
             )
-            .group(
-                SettingGroup::new()
-                    .item(streaming_item(cx))
-                    .item(scrolling_item()),
-            )
+            .group({
+                let group = SettingGroup::new().item(streaming_item(cx));
+                if SmoothScroll::applies(cx) {
+                    group.item(scrolling_item())
+                } else {
+                    group
+                }
+            })
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
                 SettingGroup::new()
