@@ -17,15 +17,16 @@ use gpui_kit::component::{
     button::Button,
     diff::{Diff, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
     h_flex,
+    menu::ContextMenuExt as _,
     spinner::Spinner,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, ElementExt as _, StyledExt as _,
+    v_flex, ActiveTheme as _, ElementExt as _, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, BackgroundExecutor, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, AnyElement, App, AppContext as _, BackgroundExecutor, Context, ElementId, Entity,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use rho_ui_core::{Host, Patch};
@@ -33,6 +34,7 @@ use rho_ui_core::{Host, Patch};
 use super::{
     failed_read,
     follow::{follow, Followed},
+    links::TabLinks,
     message, message_with_action, RefreshAt,
 };
 use crate::design::{space, IconLine};
@@ -78,6 +80,7 @@ pub(super) struct DiffSurface {
     workspaces: Entity<Workspaces>,
     /// The session's folder.
     place: Place,
+    links: TabLinks,
     state: Entity<DiffState>,
     top_header: TopHeader,
     /// The files of [`Self::patch`] until the next render puts them in
@@ -98,11 +101,13 @@ impl DiffSurface {
     pub(super) fn new(
         workspaces: Entity<Workspaces>,
         place: Place,
+        links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let mut this = Self {
             workspaces,
             place,
+            links,
             state: cx.new(|cx| DiffState::new([], cx)),
             top_header: TopHeader::default(),
             unshown: None,
@@ -170,7 +175,8 @@ impl DiffSurface {
             .and_then(|range| follow_range(&range, old.files(), &files));
         let spot = Spot::of(old, self.top_header.borrow().as_ref().map(|(_, path)| path))
             .and_then(|spot| spot.follow(old.files(), &files));
-        let focused = old.focus_handle(cx).is_focused(window);
+        // On a file's header too, which goes with the old state.
+        let focused = old.focus_handle(cx).contains_focused(window, cx);
         self.state = cx.new(|cx| {
             let mut state = DiffState::new(files, cx);
             state.set_files_collapsed(folded, true, cx);
@@ -288,7 +294,13 @@ impl DiffSurface {
                 ),
             );
         }
-        let (forget, headers) = (Rc::clone(&self.top_header), Rc::clone(&self.top_header));
+        let forget = Rc::clone(&self.top_header);
+        let header = Header {
+            topmost: Rc::clone(&self.top_header),
+            repository: self.patch.top.clone(),
+            links: self.links.clone(),
+            changes: self.state.focus_handle(cx),
+        };
         v_flex()
             .size_full()
             .child(self.render_summary(window, cx))
@@ -302,7 +314,9 @@ impl DiffSurface {
                         &self.state,
                         Diff::new(&self.state)
                             .soft_wrap(true)
-                            .render_header(move |file, _, cx| file_header(file, &headers, cx))
+                            .render_header(move |file, window, cx| {
+                                file_header(file, &header, window, cx)
+                            })
                             .size_full(),
                     )),
             )
@@ -430,12 +444,27 @@ fn line_counts(added: usize, deleted: usize, cx: &App) -> impl gpui_kit::Styled 
         .child(div().text_color(theme.red).child(format!("−{deleted}")))
 }
 
-/// A file's header: its path (old → new for a rename), lines added in
+/// What the files' headers share.
+struct Header {
+    /// Which is drawn above the others, as each notes.
+    topmost: TopHeader,
+    /// The repository's top folder, which the files' paths are from.
+    repository: PathBuf,
+    links: TabLinks,
+    /// The keyboard's place in the changes, which scrolls them.
+    changes: FocusHandle,
+}
+
+/// `file`'s header: its path (old → new for a rename), lines added in
 /// green and removed in red, as the summary above shows them, and how the
-/// file changed when it was added, deleted or renamed. It notes in `top`
-/// if it is drawn above the others.
-fn file_header(file: &DiffFile, top: &TopHeader, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
+/// file changed when it was added, deleted or renamed. It is a Tab stop,
+/// for the keyboard to open its menu.
+fn file_header(
+    file: &DiffFile,
+    header: &Header,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let name: SharedString = match (file.original_path(), file.modified_path()) {
         (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
         _ => file.path().clone(),
@@ -450,8 +479,37 @@ fn file_header(file: &DiffFile, top: &TopHeader, cx: &App) -> impl IntoElement {
     };
     let counted = file.additions() + file.deletions() > 0;
     let whole = name.clone();
-    let (top, path) = (Rc::clone(top), file.path().clone());
+    let (top, path) = (Rc::clone(&header.topmost), file.path().clone());
+    let (repository, links) = (header.repository.clone(), header.links.clone());
+    let changes = header.changes.clone();
+    let menu_path = path.clone();
+    // A file git no longer tracks but that is still there is listed twice:
+    // deleted, and added.
+    let id = SharedString::from(match file.status() {
+        DiffFileStatus::Deleted => format!("diff-deleted-file-{path}"),
+        _ => format!("diff-file-{path}"),
+    });
+    let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
+        cx.focus_handle().tab_stop(true)
+    });
+    let focus = focus.read(cx).clone();
+    let theme = cx.theme();
     h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Group)
+        .aria_label(name.clone())
+        .track_focus(&focus)
+        .rounded(theme.radius)
+        .when(focus.is_focused(window), |this| {
+            this.focus_ring_style(window, cx)
+        })
+        // A click goes on taking the keyboard to the changes, to scroll
+        // them.
+        .on_any_mouse_down(move |_, window, cx| {
+            window.focus(&changes, cx);
+            window.prevent_default();
+        })
         .on_prepaint(move |bounds, _, _| {
             let mut top = top.borrow_mut();
             if top.as_ref().is_none_or(|(y, _)| bounds.top() < *y) {
@@ -483,6 +541,7 @@ fn file_header(file: &DiffFile, top: &TopHeader, cx: &App) -> impl IntoElement {
         .when(counted, |this| {
             this.child(line_counts(file.additions(), file.deletions(), cx))
         })
+        .context_menu(move |menu, _, cx| links.file_menu(&repository, &menu_path, menu, cx))
 }
 
 impl Render for DiffSurface {

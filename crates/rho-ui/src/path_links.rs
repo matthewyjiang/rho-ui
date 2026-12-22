@@ -207,6 +207,13 @@ impl PathLinks {
         }
     }
 
+    /// The file at `path` in folder `root`, `/` between its names, as a
+    /// link's menu offers it.
+    pub(crate) fn file_in(&self, root: &Path, path: &str) -> FileLink {
+        let absolute = format!("{}/{path}", slashed_root(root));
+        self.file_link(&self.located(&absolute, None, None))
+    }
+
     /// The files `path`, as written, may name, in the order they are tried.
     fn candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = String> + 'a {
         candidates(&self.roots, path)

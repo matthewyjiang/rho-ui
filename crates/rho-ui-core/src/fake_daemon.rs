@@ -432,6 +432,7 @@ pub use ended::{AWAY_PROCESS, LOST_PROCESS};
 pub mod export;
 mod forge;
 mod git;
+mod global_files;
 mod history;
 mod hold;
 mod hook_trust;
@@ -486,6 +487,7 @@ pub use configured::{
 pub use deferral::ToolOutputs;
 pub use devices::DeviceMethods;
 pub use forge::Acted;
+pub use global_files::{GlobalFiles, OtherWriter};
 pub use history::HistoryPages;
 use history::SavedStart;
 pub use hold::Answers;
@@ -838,6 +840,9 @@ pub struct Script {
     /// Whether the daemon lists agents and edits their files, or is from
     /// before that.
     pub agents: AgentMethods,
+    /// Which global instructions and prompt templates the user has, or
+    /// whether the daemon is from before it served them.
+    pub global_files: GlobalFiles,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
     /// Whether the daemon reads a session's commands again, or is from
@@ -4247,6 +4252,8 @@ struct State {
     config_files: FakeConfigFiles,
     /// The user's hooks file and each project's.
     hooks_files: FakeHooksFiles,
+    /// The global instructions and prompt templates.
+    global_files: global_files::FakeGlobalFiles,
     /// The live sync recipients, `[mcp.servers]` and how each was last
     /// seen started, and the sync journal.
     secrets: FakeSecrets,
@@ -4464,6 +4471,7 @@ impl State {
             failed_job_reads: script.failed_job_reads,
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
+            global_files: global_files::FakeGlobalFiles::new(&script),
             secrets: FakeSecrets::new(script.mcp_config, script.stored_secret_copies),
             models: watch::Sender::new(Arc::new(match script.conversation_model {
                 ConversationModel::Chosen => model_list(&MODELS),
@@ -4497,20 +4505,25 @@ impl State {
             .to_owned(),
         };
         if script.tui_job == TuiJob::Running {
-            let mut session = FakeSession::new("/w/a", Some("from the tui"), 1_767_398_400);
-            let mut turn = state.next_turn();
-            // Under way for a minute and a half when the test starts.
-            turn.began = turn
-                .began
-                .checked_sub(Duration::from_secs(90))
-                .expect("the machine has been up for 90 s");
-            session.turn = Some(turn);
-            session.state(JobState::Running);
-            session.publish(user_message("tui-u1", "refactor the parser"));
-            session.say("tui-m1", "Reading the parser.");
-            state.sessions.insert(TUI_SESSION.to_owned(), session);
+            state.run_tui_turn();
         }
         state
+    }
+
+    /// Adds the session a TUI has open, with its turn under way.
+    fn run_tui_turn(&mut self) {
+        let mut session = FakeSession::new("/w/a", Some("from the tui"), 1_767_398_400);
+        let mut turn = self.next_turn();
+        // Under way for a minute and a half when the test starts.
+        turn.began = turn
+            .began
+            .checked_sub(Duration::from_secs(90))
+            .expect("the machine has been up for 90 s");
+        session.turn = Some(turn);
+        session.state(JobState::Running);
+        session.publish(user_message("tui-u1", "refactor the parser"));
+        session.say("tui-m1", "Reading the parser.");
+        self.sessions.insert(TUI_SESSION.to_owned(), session);
     }
 
     /// The date of a session that saves something now: the time, as a

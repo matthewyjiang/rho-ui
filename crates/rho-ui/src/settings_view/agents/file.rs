@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::{App, Window};
 
 use super::row::Row;
-use crate::settings_view::file_dialog::{FileDialog, FileText, Save};
+use crate::settings_view::file_dialog::{FileDialog, FileText, Save, DISCONNECTED};
 
 /// What Edit… or View… opens on.
 #[derive(Clone)]
@@ -22,22 +22,19 @@ pub(super) struct Opens {
 
 impl Opens {
     pub(super) fn open(&self, window: &mut Window, cx: &mut App) {
-        let Row {
-            agent, configured, ..
-        } = &self.row;
-        let read = configured
-            .update(cx, |configured, cx| {
-                configured.read_agent_file(&agent.machine, &agent.key, cx)
-            })
-            .map(|read| {
-                cx.spawn(async move |_| match read.await {
-                    Ok(read) => Ok(FileText {
-                        text: read.text,
-                        revision: read.revision,
-                    }),
-                    Err(error) => Err(error.to_string().into()),
-                })
-            });
+        let row = self.row.clone();
+        let read = Rc::new(move |cx: &mut App| {
+            let read = row.configured.update(cx, |configured, cx| {
+                configured.read_agent_file(&row.agent.machine, &row.agent.key, cx)
+            })?;
+            Some(cx.spawn(async move |_| match read.await {
+                Ok(read) => Ok(FileText {
+                    text: Some(read.text),
+                    revision: read.revision,
+                }),
+                Err(error) => Err(error.to_string().into()),
+            }))
+        });
         let save = self.editable.then(|| {
             let row = self.row.clone();
             let save: Save = Rc::new(move |read: &FileText, text: String, cx: &mut App| {
@@ -50,7 +47,7 @@ impl Opens {
                         cx,
                     )
                 });
-                saved.ok_or_else(|| "The machine isn't connected.".into())
+                saved.ok_or_else(|| DISCONNECTED.into())
             });
             save
         });
@@ -59,6 +56,7 @@ impl Opens {
             title: self.title.clone(),
             read,
             save,
+            beside: None,
         }
         .open(window, cx);
     }

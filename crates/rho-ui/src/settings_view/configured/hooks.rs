@@ -214,7 +214,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
                     .label("Edit file…")
                     .disabled(held)
                     .on_click(move |_, window, cx| {
-                        file::dialog(&machine, title.clone(), &configured, cx).open(window, cx);
+                        file::dialog(&machine, title.clone(), &configured).open(window, cx);
                     }),
             )
     };

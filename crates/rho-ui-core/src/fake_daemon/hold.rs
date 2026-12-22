@@ -136,6 +136,9 @@ pub enum Answers {
     /// one that waits on a slow forge is: it says what was so when it was
     /// asked.
     ForgeLists,
+    /// The writes of the global instructions and prompt templates, made and
+    /// answered once released, as over a slow link.
+    GlobalFileWrites,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
@@ -190,6 +193,7 @@ impl Holds {
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,
             Answers::ForgeLists => 36,
+            Answers::GlobalFileWrites => 37,
         };
         &self.0[index]
     }

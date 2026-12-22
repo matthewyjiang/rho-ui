@@ -2812,6 +2812,44 @@ impl SettingsService for Fake {
         Ok(HooksConfigSetResponse::new(revision))
     }
 
+    async fn read_instructions_file(
+        &self,
+        _: rho_protocol::InstructionsFileGetParams,
+    ) -> Result<rho_protocol::InstructionsFileGetResponse, RpcError> {
+        self.lock().global_files.get_instructions()
+    }
+
+    async fn write_instructions_file(
+        &self,
+        params: rho_protocol::InstructionsFileSetParams,
+    ) -> Result<rho_protocol::InstructionsFileSetResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.set_instructions(params)
+    }
+
+    async fn list_prompt_templates(
+        &self,
+        params: rho_protocol::PromptTemplatesListParams,
+    ) -> Result<rho_protocol::PromptTemplatesListResponse, RpcError> {
+        self.lock().global_files.list_templates(&params)
+    }
+
+    async fn write_prompt_template_file(
+        &self,
+        params: rho_protocol::PromptTemplatesFileSetParams,
+    ) -> Result<rho_protocol::PromptTemplatesFileSetResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.set_template(params)
+    }
+
+    async fn delete_prompt_template_file(
+        &self,
+        params: rho_protocol::PromptTemplatesFileDeleteParams,
+    ) -> Result<rho_protocol::PromptTemplatesFileDeleteResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.delete_template(&params)
+    }
+
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
         let mut state = self.lock();
         refuse(

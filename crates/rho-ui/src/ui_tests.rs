@@ -86,6 +86,7 @@ mod configured;
 mod cross_machine;
 mod devices;
 mod devin;
+mod diagram_viewer;
 mod dialog_enter;
 mod dialog_layers;
 mod draft_settings;
@@ -135,6 +136,7 @@ mod onboarding;
 mod origins;
 mod outputs;
 mod panel_focus;
+mod panel_menus;
 mod panel_room;
 mod path_links;
 mod plugins;
@@ -142,6 +144,7 @@ mod pr_overview;
 mod pr_scroll;
 mod pr_under_way;
 mod project_icons;
+mod prompts;
 mod provider_mark;
 mod proxy_setup;
 mod quota;
@@ -170,6 +173,7 @@ mod started_reasoning;
 mod streaming;
 mod surfaces;
 mod sync;
+mod tab_row;
 mod terminal;
 mod themes;
 mod title_bar;
@@ -1093,8 +1097,14 @@ impl Harness {
     }
 
     /// Types `text` in the composer and presses Enter. In a session, it
-    /// first moves the keyboard to the composer, as a click in it would.
+    /// first waits for the daemon's answer to the prompt sent last, as until
+    /// then Enter sends no other, and moves the keyboard to the composer, as
+    /// a click in it would.
     fn send(&mut self, text: &str) {
+        self.wait_until("the answer to the last prompt", |_, cx, app| {
+            app.active_session()
+                .is_none_or(|view| !view.read(cx).awaits_answer())
+        });
         self.type_in(text);
         self.act(|window, cx| window.press("enter", cx));
     }
@@ -4286,10 +4296,7 @@ fn a_new_prompt_leaves_finished_turns_folded() {
     assert!(turn_took(&mut ui, 1).is_some(), "so does the new turn");
 
     // A refused prompt starts no turn.
-    ui.act(|window, cx| {
-        window.input("fail", cx);
-        window.press("enter", cx);
-    });
+    ui.send("fail");
     ui.wait_for_session("the refusal", |session| {
         matches!(session.state(), RunState::Failed(_))
     });
@@ -9073,6 +9080,9 @@ fn the_context_ring_opens_what_fills_the_context() {
     ui.wait_until("the second approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+    // Asked or not, it says they are from before the turn.
+    ui.act(|window, _| assert!(is_visible(window, "context-previous")));
+    shots(&mut ui, "previous");
     ui.click("composer-usage");
     ui.wait_until("the busy read", |window, cx, app| {
         matches!(app.context_read(cx), Some((Some(ReportError::Busy), Some(tokens), _)) if tokens == before)
@@ -9081,10 +9091,10 @@ fn the_context_ring_opens_what_fills_the_context() {
 
     // The turn's end reads it again, grown by its conversation.
     ui.click("approval-allow-once");
-    ui.wait_until(
-        "the context after the turn",
-        |_, cx, app| matches!(app.context_read(cx), Some((None, Some(after), _)) if after > before),
-    );
+    ui.wait_until("the context after the turn", |window, cx, app| {
+        matches!(app.context_read(cx), Some((None, Some(after), _)) if after > before)
+            && !is_visible(window, "context-previous")
+    });
 
     // The app lets the session go while another shows, so the daemon can
     // unload it. Back on screen, the panel reads before the session is
