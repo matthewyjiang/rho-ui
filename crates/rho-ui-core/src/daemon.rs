@@ -107,6 +107,8 @@ mod mcp_serve;
 mod mcp_servers;
 mod mesh;
 mod models;
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) mod page_upload;
 mod plugins;
 mod processes;
 mod pull_requests;
@@ -117,7 +119,6 @@ mod seen;
 mod sync_secrets;
 mod tool_output;
 mod tree;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod uploads;
 mod usage;
 mod worktrees;

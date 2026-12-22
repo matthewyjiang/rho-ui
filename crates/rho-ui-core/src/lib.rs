@@ -43,10 +43,9 @@ mod prompt;
 pub mod release;
 mod rho_install;
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
+#[cfg_attr(target_family = "wasm", path = "page_file.rs")]
 mod selection;
 pub mod server;
-#[cfg(not(target_family = "wasm"))]
 pub use selection::{SelectedFile, SelectionError};
 mod session;
 pub mod session_list;
@@ -83,9 +82,8 @@ pub use connection::{
     Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
-#[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
-    PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
+    LimitUnit, PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,

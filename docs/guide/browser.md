@@ -23,7 +23,7 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 ## What differs from the desktop
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
-- The composer has no attach button, but takes a pasted image.
+- Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Attached files you haven’t sent are lost when the page reloads or closes.
 - Notifications need your permission, and https or `localhost` ([Notifications](./notifications#in-a-browser)).
 - Scrolling follows your browser and system, so Settings has no **Smooth scrolling**.
 - In a window narrower than 720 px, as on a phone, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.
