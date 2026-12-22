@@ -44,4 +44,4 @@ cargo xtask web && cargo run -p rho-ui -- serve   # the browser build
 cargo xtask dist                                  # a release build, web build inside
 ```
 
-[docs/architecture.md](docs/architecture.md) explains the crate layout and how Rho UI talks to the daemon, and [docs/testing.md](docs/testing.md) the tests. [AGENTS.md](AGENTS.md) has the rules for changes. The docs site's source is [docs/](docs/) (`npm run docs:dev` to preview).
+[docs/architecture.md](docs/architecture.md) explains the crate layout and how Rho UI talks to the daemon, and [docs/testing.md](docs/testing.md) the tests. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for the guidelines, and [AGENTS.md](AGENTS.md) for the full rules for changes. The docs site's source is [docs/](docs/) (`npm run docs:dev` to preview).
