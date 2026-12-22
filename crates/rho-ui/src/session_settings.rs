@@ -91,6 +91,7 @@ use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
 use crate::rho_settings::{Loaded, RhoSettings};
+use crate::view_focus::leave_field_on_press;
 pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Push};
@@ -249,8 +250,8 @@ pub(crate) struct SessionSettings {
     /// The keyboard's places in the row that installs the runtime of the
     /// sessions it starts.
     started_install: InstallFocus,
-    /// The panel's own focus, which tells whether one of its controls had
-    /// the keyboard ([`Self::keep_keyboard`]).
+    /// The panel's own focus: keys typed there search, and it tells whether
+    /// one of its controls had the keyboard ([`Self::keep_keyboard`]).
     panel_focus: FocusHandle,
     _focus_lost: Subscription,
     /// Asking for the models of the runtimes that list none yet, since the
@@ -1038,10 +1039,15 @@ impl SessionSettings {
         }
     }
 
-    /// Hands the keyboard to the list's search.
+    /// Hands the keyboard to the list's search, or after a tap in a page to
+    /// the panel ([`keys::field_or_view`]), whose keys go to the search.
     fn focus_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(picker) = &self.models {
-            picker.list.update(cx, |list, cx| list.focus(window, cx));
+            let search = picker.list.focus_handle(cx);
+            window.focus(
+                &keys::field_or_view(search, &self.panel_focus, window, cx),
+                cx,
+            );
         }
     }
 
@@ -1078,20 +1084,10 @@ impl SessionSettings {
         let Some(picker) = &self.models else {
             return false;
         };
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let text = keystroke
-            .key_char
-            .as_deref()
-            .filter(|text| !text.is_empty() && *text != " " && !text.chars().any(char::is_control));
-        let Some(text) = text else {
+        let Some(text) = keys::written(&event.keystroke, cx).filter(|text| text != " ") else {
             return false;
         };
-        if modifiers.control
-            || modifiers.platform
-            || modifiers.function
-            || picker.list.focus_handle(cx).is_focused(window)
-        {
+        if picker.list.focus_handle(cx).is_focused(window) {
             return false;
         }
         picker.list.update(cx, |list, cx| {
@@ -1100,6 +1096,13 @@ impl SessionSettings {
             list.focus(window, cx);
         });
         true
+    }
+
+    /// Has a word an input method starts on the panel go on in the search.
+    fn start_word(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(picker) = &self.models {
+            picker.list.update(cx, |list, cx| list.focus(window, cx));
+        }
     }
 
     /// Sends changes to `daemon` from now on, as once the session's
@@ -1447,8 +1450,8 @@ impl SessionSettings {
         }
         if self.picking != Picking::Own {
             self.set_picking(Picking::Own, window, cx);
-            self.focus_search(window, cx);
         }
+        self.focus_search(window, cx);
         if let Some(picker) = &self.models {
             let list = picker.list.clone();
             // A drag the panel closed during never dropped.
@@ -1566,7 +1569,6 @@ impl SessionSettings {
         let mark = button_mark(named.model().current(), &settings.provider_entries(), cx);
         let room = Rc::clone(&settings.room);
         let list = settings.models.as_ref()?.list.clone();
-        let focus = list.focus_handle(cx);
         let weak = this.downgrade();
         let open = weak.clone();
         // Kit's popover has no motion of its own: the panel draws its own
@@ -1584,7 +1586,7 @@ impl SessionSettings {
                     }
                 });
             })
-            .track_focus(&focus)
+            .track_focus(&list.focus_handle(cx))
             // The footer's one control that gives way in a narrow pane,
             // as far as the composer lets it: the model's name first.
             .trigger_style(StyleRefinement::default().min_w_0())
@@ -1613,6 +1615,9 @@ impl SessionSettings {
                 h_flex()
                     .min_w_0()
                     .child(popover)
+                    // Kit's popover gives the keyboard back to what has it
+                    // now, before it says that it opens.
+                    .when(!settings.open, leave_field_on_press)
                     .on_prepaint(move |bounds, window, _| {
                         room.button_drawn(bounds.top(), window);
                     }),

@@ -2984,13 +2984,16 @@ impl RhoApp {
             if let Some(cwd) = view.read(cx).lost_first_session().filter(|_| missing) {
                 if let Some(prompt) = view.update(cx, |view, cx| view.recover_upload(window, cx)) {
                     let shown = matches!(&self.pane,Pane::Session(active) if *active==view);
+                    let on_message = view.read(cx).on_message(window, cx);
                     self.forget_session(id, window, cx);
                     self.sidebar
                         .update(cx, |sidebar, cx| sidebar.remove(id, cx));
                     let recovered = self.recover_upload(prompt, Pick::Folder(cwd), window, cx);
                     self.forget_unsent(id);
-                    if shown {
+                    if shown && on_message {
                         self.replace_pane(Pane::Draft(recovered), window, cx);
+                    } else if shown {
+                        self.replace_pane_quietly(Pane::Draft(recovered), window, cx);
                     }
                 }
             }
@@ -3131,6 +3134,7 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let shown = matches!(&self.pane, Pane::Draft(view) if view == draft);
+        let typing_key = draft.read(cx).typing_key(window, cx);
         let Some(daemon) = self.daemon(&cwd.machine).cloned() else {
             draft.update(cx, |draft, cx| {
                 draft.fail("Reconnect and send again.".into(), cx);
@@ -3150,7 +3154,9 @@ impl RhoApp {
             open.draft = started;
         }
         self.drafts.retain(|open| open.view != *draft);
-        if shown {
+        if shown && typing_key {
+            self.replace_pane_quietly(Pane::Session(view), window, cx);
+        } else if shown {
             self.replace_pane(Pane::Session(view), window, cx);
         } else {
             self.sync_drafts(cx);
@@ -3456,6 +3462,20 @@ impl RhoApp {
         }
     }
 
+    /// Replaces the pane as [`Self::replace_pane`] does, with the keyboard
+    /// in none of its fields: what the user types wasn't for a message.
+    fn replace_pane_quietly(
+        &mut self,
+        pane: Pane,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.replace_pane(pane, window, cx);
+        if self.limits.is_none() {
+            self.focus_pane_view(window, cx);
+        }
+    }
+
     /// Runs `shortcut` on the right panel's terminal with the keyboard or
     /// under the pointer. With none, the key goes on as if unbound, so a
     /// text field still gets it.
@@ -3587,7 +3607,8 @@ impl RhoApp {
     }
 
     /// Puts the keyboard in the main pane's composer, or after a tap in a
-    /// page, on its view ([`crate::keys::field_or_view`]), unless a dialog such as
+    /// page, where a first letter goes on to it
+    /// ([`crate::view_focus::ViewFocus::for_message`]), unless a dialog such as
     /// settings is open: it keeps the keyboard until it closes.
     fn focus_pane(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) || self.keep_in_side(window, cx) {

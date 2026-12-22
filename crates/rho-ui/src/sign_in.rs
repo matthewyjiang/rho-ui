@@ -21,8 +21,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Subscription, Window,
 };
 use rho_ui_core::{AuthKind, AuthStatus, AuthSummary, LoginPrompt};
 
@@ -371,6 +372,11 @@ impl SignInSlot {
     /// Whether a key is typed and not saved.
     pub(crate) fn has_key(&self, cx: &App) -> bool {
         !self.key.read(cx).value().is_empty()
+    }
+
+    /// Whether the keyboard is in the key box.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.key.focus_handle(cx).is_focused(window)
     }
 
     /// The sign-ins it offers, and the machine it offers them on.

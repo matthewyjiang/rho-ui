@@ -206,6 +206,34 @@ pub(crate) fn browser_types(keystroke: &Keystroke, cx: &App) -> bool {
     !keystroke.key.is_ascii() && types && !held.platform
 }
 
+/// The text `keystroke` writes, if it writes any: a shortcut doesn't, nor do
+/// Enter, Tab, Escape and the arrows.
+pub(crate) fn written(keystroke: &Keystroke, cx: &App) -> Option<String> {
+    let held = keystroke.modifiers;
+    if browser_types(keystroke, cx) {
+        // GPUI names the key in lowercase. With Caps Lock on, a first
+        // letter comes out small.
+        let key = &keystroke.key;
+        return Some(if held.shift {
+            key.to_uppercase()
+        } else {
+            key.clone()
+        });
+    }
+    // Off a Mac, a page has AltGr as Ctrl and Alt, and Alt alone is the
+    // browser's.
+    let shortcut = if in_page(cx) && !mac_keys(cx) {
+        held.control != held.alt
+    } else {
+        held.control
+    };
+    if shortcut || held.platform || held.function {
+        return None;
+    }
+    let text = keystroke.key_char.as_ref()?;
+    (!text.is_empty() && !text.chars().any(char::is_control)).then(|| text.clone())
+}
+
 /// A key pressed in a page, as the browser's `keydown` tells it, for
 /// whether an input method takes it. Delete it with `web/typing.rs`.
 #[cfg(any(target_family = "wasm", test))]
@@ -445,6 +473,35 @@ mod tests {
             let keystroke = Keystroke::parse(keys).expect("a keystroke");
             let types = cx.update(|cx| browser_types(&keystroke, cx));
             assert_eq!(types, expected, "{keys} on {os:?}, {target:?}");
+        }
+    }
+
+    /// A first letter counts in every alphabet, though GPUI gives a page no
+    /// text for one outside ASCII; a key that moves or confirms never does.
+    #[test]
+    fn only_a_key_that_writes_counts() {
+        let (mac, linux) = (OperatingSystem::Mac, OperatingSystem::Linux);
+        for (os, keys, text) in [
+            (mac, "a->a", Some("a")),
+            (mac, "shift-a->A", Some("A")),
+            (mac, "ö", Some("ö")),
+            (mac, "shift-ж", Some("Ж")),
+            (mac, "alt-ß", Some("ß")),
+            (mac, "space-> ", Some(" ")),
+            (linux, "ctrl-alt-q->@", Some("@")),
+            (linux, "alt-f->f", None),
+            (linux, "ctrl-ж", None),
+            (mac, "ctrl-a->a", None),
+            (mac, "cmd-a->a", None),
+            (mac, "enter->\n", None),
+            (mac, "tab->\t", None),
+            (mac, "escape", None),
+            (mac, "left", None),
+        ] {
+            let cx = page_on(os);
+            let keystroke = Keystroke::parse(keys).expect("a keystroke");
+            let written = cx.update(|cx| written(&keystroke, cx));
+            assert_eq!(written.as_deref(), text, "{keys} on {os:?}");
         }
     }
 
