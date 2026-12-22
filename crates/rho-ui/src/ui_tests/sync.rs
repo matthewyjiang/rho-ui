@@ -304,7 +304,10 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         let (first, second) = (start(), start());
         let local = local_to_copy();
         let mut settings = Settings::default();
-        settings.machines = vec![RemoteMachine::new("box")];
+        let mut machine = RemoteMachine::new("box");
+        // Else its host names it, and its fields.
+        machine.label = "box".to_owned();
+        settings.machines = vec![machine];
         settings.smooth_scroll = SmoothScroll::Off;
         let at = |host: &str, daemon| (host.to_owned(), socket(daemon));
         let mut ui = Harness::open_with(
