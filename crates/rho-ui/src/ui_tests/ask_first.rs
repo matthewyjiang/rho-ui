@@ -225,9 +225,9 @@ fn a_discarded_draft_sends_nothing() {
     assert_eq!(ui.fake().prompts(session.id.as_str()), 0, "nothing sent");
 }
 
-/// A setting reset while the keyboard is in its box stays reset: the box
-/// shows the default, and doesn't write its old text back as it loses the
-/// keyboard.
+/// A setting reset while the keyboard is in its box stays reset: a box that
+/// kept the old text would write it back at the next Enter, or as it loses
+/// the keyboard.
 #[test]
 fn a_setting_reset_from_its_own_box_stays_reset() {
     let fake = FakeDaemon::start(Script::default());
@@ -247,9 +247,10 @@ fn a_setting_reset_from_its_own_box_stays_reset() {
     ui.click("reset");
     ui.click("confirm-ok");
     ui.wait_until("the timeout reset", |_, _, _| timeout_is(120));
-    ui.act(|window, cx| window.press("secondary-f", cx));
+    // The keyboard is back in the box, and Enter writes what it holds.
+    ui.act(|window, cx| window.press("enter", cx));
     ui.settle();
-    assert!(timeout_is(120), "the box wrote its old text back");
+    assert!(timeout_is(120), "the box kept its old text");
 }
 
 /// Closing a terminal that runs a program asks, naming it. One whose
