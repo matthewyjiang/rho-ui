@@ -1,7 +1,8 @@
-//! What tells the user that a session wants them while rho-ui is in the
-//! background: a desktop notification when a session starts to need them or
-//! its turn ends (its sidebar row turns Done), and the count of the sessions
-//! that do in the window's title, `(2) Rho`, and on macOS on the Dock icon.
+//! What tells the user that a main session, one directly in the sidebar,
+//! wants them while rho-ui is in the background: a desktop notification when
+//! it or a session under it starts to need them or its own turn ends (its
+//! sidebar row turns Done), and the count of the main sessions that do in
+//! the window's title, `(2) Rho`, and on macOS on the Dock icon.
 //!
 //! [`Watch`] tells which sessions newly want the user from the sidebar's
 //! list as it changes, so a session on a remote machine counts as one here
@@ -17,8 +18,9 @@
 //!   its body answers. On macOS it uses `UNUserNotificationCenter`, which
 //!   only works in the app bundle: run as a bare binary, nothing shows.
 //! - `Window::request_attention`: the urgency hint on X11, which the window
-//!   manager clears on focus, and one bounce of the Dock icon on macOS.
-//!   On Wayland it does nothing.
+//!   manager clears on focus, one bounce of the Dock icon on macOS, and one
+//!   flash of the title bar and the taskbar button on Windows
+//!   (`FlashWindowEx`). On Wayland it does nothing.
 //! - No badge. The Dock's is set here through `AppKit` ([`set_dock_badge`]),
 //!   which GPUI's Mac platform builds already; Linux has no common one.
 
@@ -137,11 +139,12 @@ impl Watch {
     }
 }
 
-/// A session in a notification.
+/// A main session in a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Called {
-    /// Its sidebar row's element ID, which the notification's tag carries
-    /// back when it is clicked.
+    /// The element ID of the row to open, which the notification's tag
+    /// carries back when it is clicked: its own, or that of the session
+    /// under it that asks.
     pub(crate) row: SharedString,
     pub(crate) title: SharedString,
     pub(crate) call: Call,

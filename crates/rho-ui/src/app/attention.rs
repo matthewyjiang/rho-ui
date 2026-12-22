@@ -5,8 +5,13 @@
 //! the focus, one for what [`COALESCE`] brings. A click on it brings the
 //! window forward, where the platform lets an app do that, and opens the
 //! session.
+//!
+//! Only main sessions, the ones directly in the sidebar, call: what a
+//! session they started finishes is theirs to read. A request under one
+//! that waits on the user calls as the main session's, and a click opens
+//! the session that asks.
 
-use std::{mem, time::Duration};
+use std::{collections::HashSet, mem, time::Duration};
 
 use gpui_kit::{App, Context, Task, Window};
 use rho_ui_core::JobFeed;
@@ -16,17 +21,19 @@ use crate::{
     attention::{self, Call, Called, Notifier, Watch},
     machines::{MachineId, SessionKey},
     pull_requests::Focus,
+    session_list::{Family, Row},
     settings::Settings,
     shelf::Shelf,
+    sidebar::SidebarView,
 };
 
 /// How long the first session to want the user waits for others, to go in
 /// one notification with them. A session that isn't open here changes on
 /// the daemon's jobs, pushed as they change or polled every [`JobFeed::POLL`]
-/// from a daemon before rho 3.10, so sessions that settle together, as a
-/// lead's workers or a turn and the session it started, land at most one
-/// poll apart: two polls catch them, and a notification
-/// two seconds late costs nothing to someone away from the window.
+/// from a daemon before rho 3.10, so sessions that call together, as a
+/// lead that ends its turn and one of its workers that asks, land at most
+/// one poll apart: two polls catch them, and a notification two seconds
+/// late costs nothing to someone away from the window.
 const COALESCE: Duration = JobFeed::POLL.saturating_mul(2);
 
 /// What [`RhoApp`] keeps to tell the user of sessions that want them.
@@ -58,6 +65,14 @@ impl Attention {
     }
 }
 
+/// The main session that session `id`'s `call` reaches the user as, if it
+/// does: a request under a main session calls as that one's, while a turn
+/// that ends there is its starter's to read.
+fn calls_as<'a>(sidebar: &'a SidebarView, id: &SessionKey, call: Call) -> Option<&'a Row> {
+    let main = sidebar.list().main_session(id)?;
+    (call == Call::NeedsYou || main.id == *id).then_some(main)
+}
+
 impl RhoApp {
     /// Answers a click on one of rho-ui's notifications, from now on, in
     /// this window.
@@ -72,15 +87,20 @@ impl RhoApp {
         });
     }
 
-    /// The sidebar's list changed: counts the sessions that want the user
-    /// in the title and on the Dock, and queues a notification for each
-    /// that started to, unless the window has the focus.
+    /// The sidebar's list changed: counts the main sessions that want the
+    /// user, for themselves or for one under them, in the title and on the
+    /// Dock, and queues a notification for each main session that started
+    /// to, and each under one that started to need them, unless the window
+    /// has the focus.
     pub(super) fn attention_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let sidebar = self.sidebar.read(cx);
         let count = sidebar
             .rows()
-            .filter(|row| {
-                row.shelf == Shelf::Active && !row.away() && Call::of(row.status()).is_some()
+            .filter(|row| match row.family {
+                Family::Top(marks) => {
+                    row.shelf == Shelf::Active && (marks.asks() || Call::of(row.status()).is_some())
+                }
+                Family::Started { .. } | Family::Hidden => false,
             })
             .count();
         let mut calls = self
@@ -96,7 +116,9 @@ impl RhoApp {
             return;
         }
         let sends = cx.global::<Settings>().notifications;
-        calls.retain(|&(_, call)| sends.sends(call));
+        // Dropped here and not from what the watch takes: a child whose
+        // starter goes, and which is then a main session, isn't news.
+        calls.retain(|(id, call)| sends.sends(*call) && calls_as(sidebar, id, *call).is_some());
         if calls.is_empty() {
             return;
         }
@@ -111,23 +133,26 @@ impl RhoApp {
 
     /// Posts the batch as one notification, of the sessions that still want
     /// what they started to and the setting still sends: a question
-    /// answered elsewhere meanwhile is left out.
+    /// answered elsewhere meanwhile is left out. A main session is in it
+    /// once, needing the user over Done.
     fn post_attention(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.attention.post = None;
-        let batch = mem::take(&mut self.attention.batch);
+        let mut batch = mem::take(&mut self.attention.batch);
+        batch.sort_by_key(|&(_, call)| call == Call::Done);
         // The setting may have changed meanwhile.
         let sends = cx.global::<Settings>().notifications;
         let sidebar = self.sidebar.read(cx);
         let mut called: Vec<Called> = Vec::new();
+        let mut listed = HashSet::new();
         for (id, call) in batch {
-            let Some(row) = sidebar.rows().find(|row| row.id == id) else {
+            let Some((row, main)) = sidebar.row(&id).zip(calls_as(sidebar, &id, call)) else {
                 continue;
             };
-            let listed = called.iter().any(|called| *called.row == *row.element_id);
-            if Call::of(row.status()) == Some(call) && sends.sends(call) && !listed {
+            let stands = Call::of(row.status()) == Some(call) && sends.sends(call);
+            if stands && listed.insert(&main.id) {
                 called.push(Called {
                     row: row.element_id.as_ref().into(),
-                    title: row.title().into(),
+                    title: main.title().into(),
                     call,
                 });
             }

@@ -51,6 +51,13 @@ pub struct FamilyMarks {
     movable: bool,
 }
 
+impl FamilyMarks {
+    /// Whether any session of the family needs the user.
+    pub fn asks(&self) -> bool {
+        self.rank.attention == Attention::Asks
+    }
+}
+
 /// What the agents represented by a session are doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -257,6 +264,15 @@ impl Families {
 }
 
 impl SessionList {
+    /// The main session of session `id`, listed directly in the sidebar:
+    /// the top-most listed one that started it, else itself. `None` if the
+    /// list doesn't hold `id` or hides it ([`Family::Hidden`]).
+    pub fn main_session(&self, id: &SessionKey) -> Option<&Row> {
+        let ix = self.rows.iter().position(|row| row.id == *id)?;
+        let top = Families::of(&self.rows).starter(ix);
+        Some(&self.rows[top.unwrap_or(ix)]).filter(|row| row.listed())
+    }
+
     /// Puts session `id` on screen, or none.
     pub fn set_on_screen(&mut self, id: Option<&SessionKey>) {
         self.on_screen = id.cloned();
