@@ -619,6 +619,8 @@ fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
         remote,
     );
     open_settings_page(&mut ui, "MCP & hooks");
+    ui.click("machine-picker-machine");
+    click_menu_item(&mut ui, DEVBOX);
     ui.wait_until("Update", |window, _, _| is_usable(window, UPDATE));
     ui.click(UPDATE);
     ui.wait_until("updated, with nothing more to do", |window, _, _| {

@@ -547,15 +547,11 @@ impl Updates {
             )
             | None => {
                 let installs = self.installs.read(cx);
-                let status = self.machines.read(cx).status(machine);
-                let runs_newest = matches!(
-                    status,
-                    Some(MachineStatus::Ready { version, .. })
-                        if installs.newest(machine) == Some(version.as_ref())
-                );
+                let newest = installs.newest(machine);
+                let has_newest = newest.is_some() && newest == installs.installed(machine);
                 match installs.offer(machine, cx) {
                     Some(Offer::InTerminal { command, .. }) => Remedy::ByHand(command),
-                    _ if runs_newest || installs.checking(machine) => Remedy::Nothing,
+                    _ if has_newest || installs.checking(machine) => Remedy::Nothing,
                     _ if installs.offers_daemon_update(machine, cx) => Remedy::Daemon,
                     _ => Remedy::ByHand("rho update".into()),
                 }
