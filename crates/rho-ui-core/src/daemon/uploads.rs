@@ -82,9 +82,10 @@ pub enum RemoteSendError {
 /// `count` as a person reads it: in MiB from one up, which only a number of
 /// bytes reaches.
 fn amount(count: u64) -> String {
-    match usize::try_from(count) {
-        Ok(count) if count < 1 << 20 => count.to_string(),
-        count => crate::mebibytes(count.unwrap_or(usize::MAX)),
+    if count < 1 << 20 {
+        count.to_string()
+    } else {
+        crate::mebibytes(count)
     }
 }
 

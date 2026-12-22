@@ -470,10 +470,9 @@ pub(crate) async fn read(file: SelectedFile) -> Result<ReadFile, String> {
 /// `file` as what its `bytes` make it; `None` for one too large to hold.
 fn sort(file: SelectedFile, bytes: Option<Vec<u8>>) -> ReadFile {
     let Some(bytes) = bytes else {
-        let len = usize::try_from(file.size()).unwrap_or(usize::MAX);
         let why = format!(
             "{}, over the {} a message carries",
-            mebibytes(len),
+            mebibytes(file.size()),
             mebibytes(SelectedFile::INLINE_BYTES)
         );
         return ReadFile::linked(file, Some(why));

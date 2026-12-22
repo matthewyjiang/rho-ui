@@ -73,7 +73,9 @@ pub fn check_attachment_total<'a>(
 /// `bytes` in MiB, to one decimal place, such as `12.0 MiB`: how limits
 /// on what a message carries are worded.
 #[must_use]
-pub fn mebibytes(bytes: usize) -> String {
+pub fn mebibytes(bytes: impl TryInto<u64>) -> String {
+    // Not in `usize`, whose 32 bits in a browser end at 409.5 MiB of tenths.
+    let bytes: u64 = bytes.try_into().unwrap_or(u64::MAX);
     let tenths = bytes.saturating_mul(10) / (1024 * 1024);
     format!("{}.{} MiB", tenths / 10, tenths % 10)
 }
