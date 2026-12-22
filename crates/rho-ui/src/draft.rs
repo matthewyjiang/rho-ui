@@ -565,8 +565,8 @@ impl DraftView {
     }
 
     /// Opens the project window over the draft, as New session, New lead
-    /// and the title bar's project do. Closing it gives the keyboard to the
-    /// composer, for the message.
+    /// and the title bar's project do. Closing it gives the keyboard to
+    /// [`Self::focus_target`], for the message.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let back = self.focus_target(window, cx);
         self.picker

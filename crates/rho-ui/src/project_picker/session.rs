@@ -78,10 +78,11 @@ const AGE_REMS: f32 = 2.;
 
 impl ProjectPicker {
     /// Opens the project window over the page, the keyboard in its search
-    /// on the draft's own project, so Enter keeps it. A search left there
-    /// last time goes, or Enter could take another project. Closing it
-    /// gives the keyboard back to `return_to`. Nothing with no projects to
-    /// list, or with a dialog open.
+    /// on the draft's own project, so Enter keeps it, or after a tap in a
+    /// page on the window alone ([`keys::raises_keyboard`]). A search left
+    /// there last time goes, or Enter could take another project. Closing
+    /// it gives the keyboard back to `return_to`. Nothing with no projects
+    /// to list, or with a dialog open.
     pub(crate) fn open_window(
         &mut self,
         return_to: &FocusHandle,
