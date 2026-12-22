@@ -26,11 +26,10 @@
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
 //!   Devin runs in Bypass alone, and Antigravity in Plan or Bypass: a
 //!   session opens on one only in a mode it runs in, asked for or the
-//!   config's `behavior.permission_mode` ([`DEVIN_NEEDS_BYPASS`] for Devin
-//!   in the fake's Auto), and rho refuses a switch to Devin from any other
-//!   mode ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
-//!   [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose `devin` is
-//!   signed out.
+//!   config's `behavior.permission_mode`, and rho refuses a switch to Devin
+//!   from any other mode ([`ErrorCode::PermissionModeUnsupported`]). Its
+//!   turn for [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose
+//!   `devin` is signed out.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree.
@@ -220,12 +219,6 @@ pub const DEVIN_SIGNED_OUT_PROMPT: &str = "devin signed out";
 /// words.
 pub const DEVIN_SIGNED_OUT: &str =
     "devin is not signed in: run /login devin, or `rho login devin` in a shell, then try again";
-
-/// Why rho 3.18 refuses to open a Devin session while the config's mode
-/// is Auto, the fake's, in its words.
-pub const DEVIN_NEEDS_BYPASS: &str = "could not open session: devin agents run only in Bypass, \
-    not auto: Devin runs every tool on its own cloud VM and asks no permission, so Rho cannot \
-    fence or approve its tool calls";
 
 /// Devin's model `name`.
 pub fn devin_model(name: &str) -> ModelRef {

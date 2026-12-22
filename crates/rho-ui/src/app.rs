@@ -4118,7 +4118,8 @@ impl RhoApp {
         if self.limits.is_some() || !cx.global::<Settings>().machines.is_empty() {
             return None;
         }
-        let onboarding = onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)?;
+        let onboarding =
+            onboarding::view::render(&self.onboarding, &MachineId::local(), None, window, cx)?;
         Some(
             div()
                 .relative()
@@ -4175,10 +4176,10 @@ impl RhoApp {
             Pane::Draft(view) => {
                 let machine = &view.read(cx).request().0.machine;
                 let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(machine));
-                onboarding::view::render(&self.onboarding, machine, chip, cx)
+                onboarding::view::render(&self.onboarding, machine, chip, window, cx)
             }
             Pane::Empty => {
-                onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)
+                onboarding::view::render(&self.onboarding, &MachineId::local(), None, window, cx)
             }
             Pane::Session(_) => None,
         };

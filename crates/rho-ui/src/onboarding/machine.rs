@@ -12,8 +12,9 @@
 //! Welcome is this machine's alone; a remote machine starts at Install or
 //! Provider. Install is there only while rho is missing. The provider step
 //! also lists the agents found on the machine, such as Claude Code:
-//! continuing with one ends the onboarding, with no model for rho. Without
-//! any, choosing a provider is passed over when the daemon already lists
+//! continuing with one ends the onboarding, with no model for rho. One the
+//! daemon can install is listed too, and installs from there. Without any
+//! found, choosing a provider is passed over when the daemon already lists
 //! models. Signing in is when the provider picked is signed in. A server the user
 //! runs, as a local Ollama, signs in by its address: always asked, since
 //! its models list only once rho has it.
@@ -23,6 +24,7 @@ use std::collections::BTreeSet;
 use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime};
 
 use crate::rho_settings::Model;
+use crate::session_settings::Attempt;
 
 /// Which machine an onboarding sets up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +62,8 @@ pub(crate) struct Facts {
     /// The auth profiles with credentials, by ID.
     pub(crate) signed_in: BTreeSet<String>,
     pub(crate) models: Models,
-    /// The agents found on the machine, in the daemon's order; `None` while
-    /// they are being read.
+    /// The agents the machine has, in the daemon's order, then those it
+    /// lacks that can be listed; `None` while they are being read.
     pub(crate) agents: Option<Vec<Agent>>,
     /// The permission mode new sessions open in there, or the failed draft
     /// this was opened from, once known.
@@ -100,30 +102,38 @@ impl Facts {
         self.model != Model::Unread && self.agents.is_some()
     }
 
-    /// The agents found so far.
+    /// The agents read so far.
     pub(crate) fn agents(&self) -> &[Agent] {
         self.agents.as_deref().unwrap_or_default()
     }
 
-    /// Whether new sessions can run on `runtime`.
-    fn runs(&self, runtime: Runtime) -> bool {
+    /// The agent `runtime`, if it can be picked.
+    fn pickable(&self, runtime: Runtime) -> Option<&Agent> {
         self.agents()
             .iter()
-            .any(|agent| agent.runtime == runtime && agent.takes(self.mode))
+            .find(|agent| agent.runtime == runtime && agent.is_pickable(self.mode))
     }
 
-    /// The agent picked for the user: the first that isn't a preview and
-    /// can run new sessions.
+    /// Whether the machine has an agent.
+    fn has_agent(&self) -> bool {
+        self.agents()
+            .iter()
+            .any(|agent| agent.presence == Presence::Found)
+    }
+
+    /// The agent picked for the user: the first there that isn't a preview
+    /// and can run new sessions.
     fn first_agent(&self) -> Option<Picked> {
         self.agents()
             .iter()
-            .find(|agent| !agent.preview && agent.takes(self.mode))
+            .find(|agent| {
+                agent.presence == Presence::Found && !agent.preview && agent.takes(self.mode)
+            })
             .map(|agent| Picked::Agent(agent.runtime))
     }
 }
 
-/// An agent found on the machine that runs sessions in rho's place, on its
-/// own sign-in.
+/// An agent that runs sessions in rho's place, on its own sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Agent {
     pub(crate) runtime: Runtime,
@@ -132,9 +142,31 @@ pub(crate) struct Agent {
     /// The permission modes a session on it takes; `None` when the daemon
     /// doesn't say.
     pub(crate) modes: Option<Vec<PermissionMode>>,
+    pub(crate) presence: Presence,
+}
+
+/// Whether the machine has what an [`Agent`]'s sessions run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Found,
+    /// It lacks it, and its daemon can install it.
+    Missing {
+        /// What a person runs to install it by hand.
+        command: String,
+        /// The install under way, or how the last one failed.
+        attempt: Option<Attempt>,
+    },
+    /// Installed, but it can't run there: the daemon's reason.
+    Unusable(String),
 }
 
 impl Agent {
+    /// Whether it can be picked, to run sessions that open in `mode` now or
+    /// once installed.
+    pub(crate) fn is_pickable(&self, mode: Option<PermissionMode>) -> bool {
+        !matches!(self.presence, Presence::Unusable(_)) && self.takes(mode)
+    }
+
     /// Whether a session on it opens in `mode`, as far as is known.
     pub(crate) fn takes(&self, mode: Option<PermissionMode>) -> bool {
         match (&self.modes, mode) {
@@ -475,6 +507,9 @@ pub(crate) enum Effect {
     /// rho's `rho/config/changed` follows a save that lands, so the model
     /// becomes [`Model::Chosen`] while the daemon stays connected.
     SaveModel(ModelRef),
+    /// Have the machine's daemon install the agent, unless it is at it; its
+    /// progress is [`Agent::presence`].
+    InstallAgent(Runtime),
     /// Remember the agent for the machine's new sessions, and open one: the
     /// onboarding is over.
     UseAgent(Runtime),
@@ -598,7 +633,7 @@ fn to_install(facts: &Facts) -> Option<Step> {
 fn past_install(facts: &Facts) -> Option<Step> {
     if facts.model == Model::Chosen {
         None
-    } else if facts.models().is_empty() || !facts.agents().is_empty() {
+    } else if facts.models().is_empty() || facts.has_agent() {
         Some(Step::providers(facts.first_agent()))
     } else {
         Some(model_step(Scope::All, facts))
@@ -721,7 +756,9 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             more,
             picked: Some(Picked::Provider(provider)),
         }),
-        (Step::Provider { more, .. }, Event::PickAgent(runtime)) if facts.runs(runtime) => {
+        (Step::Provider { more, .. }, Event::PickAgent(runtime))
+            if facts.pickable(runtime).is_some() =>
+        {
             to(Step::Provider {
                 more,
                 picked: Some(Picked::Agent(runtime)),
@@ -732,7 +769,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         (Step::Provider { more, picked }, Event::FactsChanged) => to(Step::Provider {
             more,
             picked: picked.filter(|picked| match picked {
-                Picked::Agent(runtime) => facts.runs(*runtime),
+                Picked::Agent(runtime) => facts.pickable(*runtime).is_some(),
                 Picked::Provider(_) => true,
             }),
         }),
@@ -742,11 +779,25 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         }),
         (
             Step::Provider {
+                more,
                 picked: Some(Picked::Agent(runtime)),
-                ..
             },
             Event::Continue,
-        ) => (None, Some(Effect::UseAgent(runtime))),
+        ) => {
+            let step = Step::Provider {
+                more,
+                picked: Some(Picked::Agent(runtime)),
+            };
+            match facts.pickable(runtime).map(|agent| &agent.presence) {
+                Some(Presence::Found) => (None, Some(Effect::UseAgent(runtime))),
+                // The user goes on, once it is there.
+                Some(Presence::Missing {
+                    attempt: None | Some(Attempt::Failed(_)),
+                    ..
+                }) => (Some(step), Some(Effect::InstallAgent(runtime))),
+                _ => to(step),
+            }
+        }
         (
             Step::Provider {
                 picked: Some(Picked::Provider(provider)),

@@ -94,8 +94,9 @@ pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
-pub(crate) use install::bind_keys;
-use install::{InstallChanged, RuntimeInstalls};
+#[cfg(test)]
+pub(crate) use install::Failure;
+pub(crate) use install::{bind_keys, Attempt, InstallChanged, RuntimeInstalls};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -319,7 +320,7 @@ enum ModelAsk {
 
 /// What `rho/runtime/list` and `rho/model/list` answered.
 #[derive(Clone)]
-enum Fetched {
+pub(crate) enum Fetched {
     /// The runtimes, and rho's own models unless their read failed.
     Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
     /// A daemon before rho 3.10.

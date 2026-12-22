@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_settings::Failure;
 
 fn method(auth: &str, kind: MethodKind) -> Method {
     Method {
@@ -116,6 +117,24 @@ fn found(runtime: Runtime, modes: &[PermissionMode]) -> Agent {
         runtime,
         preview: runtime == Runtime::Devin,
         modes: Some(modes.to_vec()),
+        presence: Presence::Found,
+    }
+}
+
+/// Claude Code as `presence` says, taking the modes it does.
+fn claude_code(presence: Presence) -> Agent {
+    use PermissionMode::{Bypass, Plan, Supervised};
+    Agent {
+        presence,
+        ..found(Runtime::ClaudeCode, &[Plan, Supervised, Bypass])
+    }
+}
+
+/// Missing, with its install as `attempt` says.
+fn missing_agent(attempt: Option<Attempt>) -> Presence {
+    Presence::Missing {
+        command: "npm install -g adapter".to_owned(),
+        attempt,
     }
 }
 
@@ -213,6 +232,7 @@ fn login_ended(auth: &str, ended: Result<(), String>) -> Event {
 }
 
 /// One onboarding, moved by events as the owner would.
+#[derive(Clone)]
 struct Walk {
     facts: Facts,
     journey: Option<Journey>,
@@ -396,6 +416,71 @@ fn an_agent_ends_the_onboarding() {
         Some(&Effect::UseAgent(Runtime::ClaudeCode)),
         None,
     );
+}
+
+/// An agent the machine lacks is never picked for the user, nor keeps a
+/// machine that lists models from them. Picked, it installs, once at a
+/// time and again after a failure, and stays picked once there, for the user
+/// to go on with; one that still can't run doesn't.
+#[test]
+fn a_missing_agent_installs_before_it_ends_the_onboarding() {
+    let mut walk = Walk::start(Facts {
+        agents: Some(vec![claude_code(missing_agent(None))]),
+        ..fresh(Place::Remote)
+    });
+    let with_models = Facts {
+        models: Models::Listed(models()),
+        ..walk.facts.clone()
+    };
+    let journey = start(&with_models).expect("an onboarding");
+    assert!(matches!(journey.step(), Step::Model { .. }));
+    walk.go(&Event::Continue, None, Some(&providers()));
+
+    let claude = agent_picked(Runtime::ClaudeCode);
+    let install = Effect::InstallAgent(Runtime::ClaudeCode);
+    walk.go(&Event::PickAgent(Runtime::ClaudeCode), None, Some(&claude));
+    walk.go(&Event::Continue, Some(&install), Some(&claude));
+    let becomes = |walk: &mut Walk, presence| {
+        walk.facts.agents = Some(vec![claude_code(presence)]);
+    };
+    becomes(&mut walk, missing_agent(Some(Attempt::Running)));
+    walk.go(&Event::FactsChanged, None, Some(&claude));
+    walk.go(&Event::Continue, None, Some(&claude));
+    let failed = Attempt::Failed(Failure::new("npm could not write"));
+    becomes(&mut walk, missing_agent(Some(failed)));
+    walk.go(&Event::FactsChanged, None, Some(&claude));
+    walk.go(&Event::Continue, Some(&install), Some(&claude));
+
+    let mut unusable = walk.clone();
+    becomes(&mut unusable, Presence::Unusable("no node".to_owned()));
+    unusable.go(&Event::FactsChanged, None, Some(&providers()));
+    unusable.go(
+        &Event::PickAgent(Runtime::ClaudeCode),
+        None,
+        Some(&providers()),
+    );
+
+    becomes(&mut walk, Presence::Found);
+    walk.go(&Event::FactsChanged, None, Some(&claude));
+    let done = Effect::UseAgent(Runtime::ClaudeCode);
+    walk.go(&Event::Continue, Some(&done), None);
+}
+
+/// An agent to install that doesn't take the mode new sessions open in
+/// can't be picked: it couldn't run them once there.
+#[test]
+fn an_agent_the_mode_rules_out_is_not_installed() {
+    let mut walk = Walk::start(Facts {
+        agents: Some(vec![claude_code(missing_agent(None))]),
+        mode: Some(PermissionMode::Auto),
+        ..fresh(Place::Remote)
+    });
+    walk.go(
+        &Event::PickAgent(Runtime::ClaudeCode),
+        None,
+        Some(&providers()),
+    );
+    walk.go(&Event::Continue, None, Some(&providers()));
 }
 
 /// The user can open it again on a machine with an agent remembered, while
