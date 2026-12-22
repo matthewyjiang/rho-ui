@@ -56,6 +56,26 @@ fn the_way_out_leaves_the_project_and_the_window_brings_one_back() {
     shots(&mut ui, "narrow-window");
 }
 
+/// On a phone, New session leaves the keyboard down, over the projects and
+/// once one is picked.
+#[test]
+fn new_session_leaves_a_phones_keyboard_down() {
+    let daemon = FakeDaemon::start(Script::default());
+    let projects = Projects::of(["/w/a", "/w/b"]);
+    let mut ui = Harness::open("ns-phone", daemon.target(), Some(daemon), projects);
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    history::tap(&mut ui, &"new-session".into());
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-local:/w/b")
+    });
+    ui.settle();
+    ui.act(|window, cx| assert!(!window.has_focused_input(cx), "over the projects"));
+    history::tap(&mut ui, &"project-local:/w/b".into());
+    ui.settle();
+    ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
+    ui.act(|window, cx| assert!(!window.has_focused_input(cx), "on the draft"));
+}
+
 /// However many projects the window lists, No project stays in sight
 /// under them, and picks no project.
 #[test]
