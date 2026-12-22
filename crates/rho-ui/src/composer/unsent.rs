@@ -6,7 +6,7 @@ use rho_ui_core::{Attachment, Prompt};
 
 use super::{ComposerState, Delivery, Item};
 use crate::{
-    attachments::Preview,
+    attachments::{Picked, Preview},
     unsent::{Attached, Message},
 };
 
@@ -22,10 +22,7 @@ impl ComposerState {
             .attachments
             .iter()
             .map(|item| (item.order, Attached::from(&item.attachment)));
-        let reading = self
-            .files
-            .iter()
-            .map(|(id, path)| (*id, Attached::ByPath(path.clone())));
+        let reading = self.files.iter().map(|(id, file)| (*id, unread(file)));
         let mut attachments: Vec<_> = held.chain(reading).collect();
         attachments.sort_by_key(|(order, _)| *order);
         Some(Message {
@@ -51,7 +48,11 @@ impl ComposerState {
         for attached in message.attachments {
             match attached {
                 Attached::Whole(attachment) => self.put_back_whole(attachment),
-                Attached::ByPath(path) => self.attach_paths(vec![path], cx),
+                #[cfg(not(target_family = "wasm"))]
+                Attached::ByPath(path) => self.attach_files(vec![path], cx),
+                // A browser keeps no message to put back.
+                #[cfg(target_family = "wasm")]
+                Attached::ByPath(_) => {}
             }
         }
         if message.maybe_sent {
@@ -65,8 +66,17 @@ impl ComposerState {
         self.attachments.push(Item {
             id: self.next_id,
             order: self.next_id,
-            preview: Preview::new(&attachment).unwrap_or_else(Preview::unreadable),
+            preview: Preview::new(&attachment).unwrap_or_else(|| Preview::unreadable(None)),
             attachment,
         });
     }
+}
+
+/// A file still being read. A browser gives no path for one, only itself.
+fn unread(file: &Picked) -> Attached {
+    #[cfg(not(target_family = "wasm"))]
+    let unread = Attached::ByPath(file.clone());
+    #[cfg(target_family = "wasm")]
+    let unread = Attached::Whole(Attachment::File(file.clone().linked()));
+    unread
 }

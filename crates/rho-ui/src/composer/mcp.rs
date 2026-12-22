@@ -236,6 +236,7 @@ impl ComposerState {
                 detail: "Reading…".into(),
                 tooltip: resource.uri.clone().into(),
                 icon: Lucide::Plug,
+                image: None,
             },
             _task: task,
         });

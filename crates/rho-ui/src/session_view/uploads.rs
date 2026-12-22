@@ -8,7 +8,7 @@ use futures::{
 use rho_ui_core::{PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt};
 
 use super::*;
-use crate::{composer::paths, unsent::Message};
+use crate::{composer::paths, unsent::Message, workspaces::reads_here};
 
 pub(super) struct Upload {
     ticket: Rc<()>,
@@ -65,7 +65,7 @@ impl SessionView {
     }
 
     pub(super) fn needs_upload(&self, prompt: &Prompt) -> bool {
-        !self.cwd.machine.is_local() && paths(prompt).next().is_some()
+        !reads_here(&self.cwd.machine) && paths(prompt).next().is_some()
     }
 
     fn upload(&self) -> Option<&Upload> {
