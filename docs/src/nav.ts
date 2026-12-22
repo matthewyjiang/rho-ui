@@ -87,7 +87,9 @@ export const sidebar = [
         { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },
         { label: 'Online, asleep and unreachable', slug: 'guide/machine-states' },
       ]),
-      { label: 'In a browser', slug: 'guide/browser' },
+      topic('In a browser', 'guide/browser', [
+        { label: 'From another machine', slug: 'guide/browser-remote' },
+      ]),
     ],
   },
   {

@@ -10,8 +10,9 @@
 //!
 //! Whoever reaches it can run anything as this user, so it listens on
 //! 127.0.0.1 unless told otherwise, and answers only a page that holds the
-//! token it prints at start (`auth.rs`). Reach it from another machine
-//! through a tunnel, such as `ssh -L`.
+//! token it prints at start (`auth.rs`). It speaks plain http: reach it from
+//! another machine over Tailscale, through a tunnel, such as `ssh -L`, or
+//! through a proxy that serves it over https.
 //!
 //! The page itself is the web build `cargo xtask web` makes: embedded in
 //! a release that `cargo xtask dist` builds, else read from `target/web`
@@ -35,7 +36,7 @@ use std::{
 };
 
 use axum::{extract::Query, routing::get, Router};
-use rho_ui_core::{server::wire, DaemonError, SshLink, SshTarget};
+use rho_ui_core::{server::wire, DaemonError, Network, SshLink, SshTarget};
 use serde::Deserialize;
 
 use self::{auth::Token, files::Web};
@@ -47,8 +48,10 @@ const DEFAULT_PORT: u16 = 8765;
 const USAGE: &str = "usage: rho-ui serve [--port PORT] [--bind ADDRESS] [--web DIR]
 
 Serves rho-ui in a browser at http://ADDRESS:PORT (127.0.0.1:8765 unless
-told). Whoever reaches it can run commands as you: keep it on 127.0.0.1
-and reach it from elsewhere through a tunnel such as `ssh -L`.
+told). Whoever reaches it with the token it prints can run commands as you,
+and it isn't encrypted: on a network others share, they could read the
+token. Keep it on 127.0.0.1, or bind it to a Tailscale address, and reach
+it from elsewhere through `ssh -L` or an https proxy.
 
 --web DIR serves the web build in DIR, as `cargo xtask web` makes it in
 target/web, in place of the one built in.";
@@ -163,6 +166,14 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
         // reach: not loopback, and not 0.0.0.0 or ::, which only name
         // every address the server listens on.
         let ip = address.ip();
+        // A WireGuard network encrypts too, but its addresses are any
+        // private network's.
+        if !matches!(Network::of(ip), Network::Loopback | Network::Tailscale) {
+            eprintln!(
+                "rho-ui serve: not encrypted: others on the network could read the token and run \
+                 commands as you. Use Tailscale, `ssh -L` or an https proxy instead"
+            );
+        }
         if std::io::stderr().is_terminal() && !ip.is_loopback() && !ip.is_unspecified() {
             eprint!("{}", qr::render(&url));
         }

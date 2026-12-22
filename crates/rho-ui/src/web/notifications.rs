@@ -292,12 +292,11 @@ impl Turn {
             // a page may store nothing.
             let ended = JsFuture::from(held).await;
             drop(granted);
-            let taken = was_granted.get() || (ask == Ask::Take && is_abort(&ended));
-            if !taken {
+            if ask == Ask::Wait && !was_granted.get() {
+                turn.waits.set(false);
+            }
+            if !was_granted.get() && !is_abort(&ended) {
                 log::warn!("rho-ui: no lock, so every tab may notify: {ended:?}");
-                if ask == Ask::Wait {
-                    turn.waits.set(false);
-                }
                 if turn.held.get().is_none() {
                     turn.held.set(Some(request));
                 }
@@ -313,7 +312,8 @@ impl Turn {
     }
 }
 
-/// Whether a request for a lock ended because another took it.
+/// Whether a request for a lock ended because another took it: the only end
+/// the browser names so, as the page never aborts one itself.
 fn is_abort(ended: &Result<JsValue, JsValue>) -> bool {
     ended.as_ref().is_err_and(|error| {
         Reflect::get(error, &"name".into()).is_ok_and(|name| name == "AbortError")

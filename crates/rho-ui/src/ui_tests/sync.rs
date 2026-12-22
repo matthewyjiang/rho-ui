@@ -300,3 +300,56 @@ fn a_login_row_signs_the_target_in() {
     reveal(&mut ui, "sync-sign-in-sign-ins-fake-login");
     assert!(remote.signed_in(LOGIN_AUTH));
 }
+
+/// An MCP server syncs with the stored secrets the source has. One that
+/// lacks a secret loses its check once box's server of that name runs
+/// something else, as box's own value would go elsewhere; synced all the
+/// same, a warning says the secret is missing.
+#[test]
+fn a_server_synced_without_a_stored_secret_warns() {
+    let local = FakeDaemon::start(Script::default());
+    let reads = |command: &str| {
+        let secrets = ["KEY", "TOKEN"];
+        json!({"transport": "stdio", "command": command, "env_from_secret": secrets})
+    };
+    let mut docs = reads("docs-mcp");
+    docs["log_level"] = json!("debug");
+    local.edit_mcp_server("docs", Some((docs, &[])));
+    local.store_secret("docs", "KEY", Some("laptop-key"));
+    local.edit_mcp_server("search", Some((reads("search-mcp"), &[])));
+    local.store_secret("search", "KEY", Some("search-key"));
+    local.store_secret("search", "TOKEN", Some("search-token"));
+    let (mut ui, remote) = open_with_remote(local);
+    remote.edit_mcp_server("docs", Some((reads("docs-mcp"), &[])));
+    remote.store_secret("docs", "KEY", Some("laptop-key"));
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    open_sync(&mut ui);
+    assert_eq!(checked(&mut ui, "sync-row-mcp-search"), Some(true));
+    assert_eq!(checked(&mut ui, "sync-row-mcp-docs"), Some(true));
+    remote.edit_mcp_server("docs", Some((reads("old-docs"), &[])));
+    remote.store_secret("docs", "KEY", Some("old-key"));
+    click_revealed(&mut ui, "sync-submit");
+    ui.poll(
+        WAIT,
+        "docs without its check",
+        |ui| checked(ui, "sync-row-mcp-docs") == Some(false),
+        Harness::labels_seen,
+    );
+    assert_eq!(checked(&mut ui, "sync-row-mcp-search"), Some(true));
+    ui.shot("secret-left-review");
+    click_revealed(&mut ui, "sync-row-mcp-docs");
+    click_revealed(&mut ui, "sync-submit");
+    reveal(&mut ui, "sync-left-docs");
+    ui.shot("secret-left");
+    ui.act(|window, _| {
+        assert!(
+            window.try_find("sync-left-search").is_none(),
+            "search has all"
+        );
+    });
+    let key = |server| remote.asked_secret(server, "KEY");
+    assert_eq!(key("docs").as_deref(), Some("laptop-key"));
+    assert_eq!(key("search").as_deref(), Some("search-key"));
+    assert_eq!(remote.asked_secret("docs", "TOKEN"), None);
+}

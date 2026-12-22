@@ -4,10 +4,10 @@
 //! `MotionTokens` (the theme's), so they move alike.
 //!
 //! Reduced motion follows the OS: Kit reads its setting at start and
-//! follows it, and the motion here settles on its first frame while it asks
-//! for less. Nothing waits for a move to end: the keyboard and the pane's
-//! state change at once, and a pane's content takes clicks wherever it
-//! shows.
+//! follows it, as `web/reduce_motion.rs` does in a page, and the motion
+//! here settles on its first frame while it asks for less. Nothing waits
+//! for a move to end: the keyboard and the pane's state change at once, and
+//! a pane's content takes clicks wherever it shows.
 
 use std::cell::Cell;
 use std::fmt;

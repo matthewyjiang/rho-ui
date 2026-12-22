@@ -19,7 +19,7 @@ While Rho UI's window doesn't have the focus, a main session, one listed directl
 
 A [page](./browser) sends the same notifications through the browser, once you allow them in **Settings → Notifications**. The browser keeps that permission for the page's address; which sessions notify is a setting the page shares with the desktop app.
 
-- Browsers allow notifications only over https or on `localhost`. A page opened over plain http from another address can't send any, but its tab's title still counts the sessions that want you. An [ssh tunnel](./browser#from-another-machine) makes the page a `localhost` one.
+- Browsers allow notifications only over https or on `localhost`. A page opened over plain http from another address can't send any, but its tab's title still counts the sessions that want you. An [ssh tunnel](./browser-remote#an-ssh-tunnel) makes the page a `localhost` one.
 - With the page open in several tabs, only the tab you used last sends them.
 - Nothing comes once the page is closed, or while the browser has put its tab to sleep to save memory or power.
 - Chrome on Android and browsers on iPhone don't let a page send notifications.

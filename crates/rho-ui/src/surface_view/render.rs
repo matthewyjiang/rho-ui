@@ -35,7 +35,7 @@ use super::{
     icons::lucide,
     Handle, Part, SurfaceEvent, SurfacePanel,
 };
-use crate::design::space;
+use crate::{design::space, web_link};
 
 /// The widest a card grows, in rems: a form reads badly stretched over
 /// the transcript's whole measure.
@@ -44,13 +44,13 @@ const CARD_MAX_REMS: f32 = 36.;
 impl SurfacePanel {
     pub(super) fn render_node(&self, node: &Node, panel: &Handle, cx: &App) -> AnyElement {
         match node {
-            Node::Text(text) => self.render_text(text, cx),
+            Node::Text(text) => self.render_text(text, panel, cx),
             Node::Icon(icon) => {
                 Icon::new(icon.name.as_deref().map_or(Lucide::SquareDashed, lucide))
                     .small()
                     .into_any_element()
             }
-            Node::Media(media) => self.render_media(media, cx),
+            Node::Media(media) => self.render_media(media, panel, cx),
             Node::Divider(Axis::Vertical) => div()
                 .h_full()
                 .min_h_4()
@@ -80,8 +80,16 @@ impl SurfacePanel {
         }
     }
 
-    fn render_text(&self, text: &Text, cx: &App) -> AnyElement {
+    fn render_text(&self, text: &Text, panel: &Handle, cx: &App) -> AnyElement {
         let view = TextView::markdown(self.id(Part::Control(&text.target)), text.text.clone())
+            .on_link_click({
+                let panel = panel.clone();
+                move |url, event, _, cx| {
+                    if web_link::opens(event) {
+                        emit(&panel, SurfaceEvent::Link(url.to_string()), cx);
+                    }
+                }
+            })
             .selectable(true);
         match text.style {
             TextStyle::Body => view.into_any_element(),

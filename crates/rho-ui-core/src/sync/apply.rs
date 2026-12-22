@@ -14,20 +14,26 @@ use crate::{Daemon, DaemonError};
 /// What applying a plan came to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
-    /// The rows that landed, in order, with those that landed only in part.
+    /// The rows that landed, in order, with those that landed only in part,
+    /// but for the unsettled ones.
     pub landed: Vec<Planned>,
     /// The rows that didn't, or only in part, in order, each with why.
     pub failed: Vec<Failure>,
     /// A store changed on the target since it was read, so the plan
     /// stopped there: nothing after it was written, plugins included.
     pub stale: bool,
+    /// The failed MCP servers the target may have written in part, so its
+    /// journal of this sync alone may hold a secret it replaced: until each
+    /// lands or is reverted, every sync to it must be more of this one
+    /// ([`super::Snapshot::is_unfinished`]).
+    pub unsettled: Vec<Planned>,
 }
 
 impl Written {
     /// Whether it changed anything on the target: a row the target already
     /// held as it would write lands without a write.
     pub fn wrote(&self) -> bool {
-        self.landed.iter().any(|item| !item.change.is_noop())
+        !self.unsettled.is_empty() || self.landed.iter().any(|item| !item.change.is_noop())
     }
 
     /// The rows that landed whole.
@@ -131,7 +137,12 @@ impl Step {
             } => {
                 let wrote = match store {
                     Store::Table(table) => tables::write(target, table, revision, &items).await,
-                    Store::Mcp => mcp::write(source, target, label, revision, &items, sync).await,
+                    Store::Mcp => mcp::write(source, target, label, revision, &items, sync)
+                        .await
+                        .map_err(|unwritten| {
+                            written.unsettled.extend(unwritten.unsettled);
+                            unwritten.error
+                        }),
                     Store::Settings => settings::write(target, revision, &items).await,
                     Store::Hooks => hooks::write(target, revision, &items).await,
                 };
@@ -235,14 +246,36 @@ pub async fn retry(machines: Machines<'_>, failure: &Failure, sync: &SyncId) -> 
             after: after.clone(),
         }),
         Change::Mcp {
-            identity, after, ..
-        } => mcp::value(&now, identity).map(|before| Change::Mcp {
-            identity: identity.clone(),
-            before,
-            after: after.clone(),
-            // The target may have changed a secret it held the same: seal
-            // them all from the source.
-            keep: Vec::new(),
+            identity,
+            before: found,
+            after,
+            stored,
+            left,
+            read_at,
+            ..
+        } => mcp::value(&now, identity).and_then(|before| {
+            // What it leaves behind was weighed against the server found
+            // there: another one may have a secret this would send away.
+            if left.is_some() && before != *found && before != *after {
+                let label = machines.label;
+                return Err(format!("{identity} changed on {label} since it was read"));
+            }
+            Ok(Change::Mcp {
+                identity: identity.clone(),
+                before,
+                after: after.clone(),
+                // The target may have changed a secret it held the same:
+                // seal them all from the source.
+                keep: Vec::new(),
+                stored: stored.clone(),
+                left: left.clone().map(|mut left| {
+                    // Nothing says a value the server there runs by, kept
+                    // out of its entry, is still what it was.
+                    left.goes_to = after.as_ref().map(mcp::address);
+                    left
+                }),
+                read_at: read_at.clone(),
+            })
         }),
         // What the journal keeps goes back over what the target holds now.
         Change::Restore { item, .. } => Ok(Change::Restore {
