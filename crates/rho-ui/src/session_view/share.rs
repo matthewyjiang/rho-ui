@@ -25,28 +25,12 @@ use rho_ui_core::{
 };
 
 use super::{Link, SessionView};
-use crate::{design::space, store::StateDb};
+use crate::{design::space, keys::in_page, store::StateDb};
 
 mod pack;
 
 pub(crate) struct GuestOrigins(pub(crate) StateDb);
 impl Global for GuestOrigins {}
-
-/// Makes a headless test's app a page: only GPUI's other test context can
-/// set the platform.
-#[cfg(test)]
-pub(crate) struct AsPage;
-#[cfg(test)]
-impl Global for AsPage {}
-
-/// [`crate::keys::in_page`], or a test's page.
-fn in_page(cx: &App) -> bool {
-    #[cfg(test)]
-    if cx.has_global::<AsPage>() {
-        return true;
-    }
-    crate::keys::in_page(cx)
-}
 
 struct Host {
     machine: String,

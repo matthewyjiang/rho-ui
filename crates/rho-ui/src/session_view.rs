@@ -61,8 +61,6 @@ pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
 mod share;
-#[cfg(test)]
-pub(crate) use share::AsPage;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
@@ -1812,7 +1810,7 @@ impl SessionView {
         // `contains_focused` reads the last painted frame, which a session
         // opened this frame isn't in yet, so its focused composer counts too.
         let here = self.focus_handle.contains_focused(window, cx)
-            || self.focus_target(window, cx).is_focused(window);
+            || self.composer.focus_handle(cx).is_focused(window);
         if !typing && here {
             self.focus_card(window, cx);
         }

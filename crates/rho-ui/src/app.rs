@@ -89,7 +89,6 @@ use crate::{
     draft::{DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
     failure,
     forge::Forges,
-    keys,
     kinetic::Kinetic,
     machines::{
         DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId, MachineStatus,
@@ -3405,7 +3404,7 @@ impl RhoApp {
     }
 
     /// Puts the keyboard in the main pane's composer, or after a tap in a
-    /// page, on its view ([`keys::field_or_view`]), unless a dialog such as
+    /// page, on its view ([`crate::keys::field_or_view`]), unless a dialog such as
     /// settings is open: it keeps the keyboard until it closes.
     fn focus_pane(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) || self.keep_in_side(window, cx) {

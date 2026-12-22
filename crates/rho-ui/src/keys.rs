@@ -27,8 +27,19 @@ pub(crate) fn main_modifier(modifiers: Modifiers, cx: &App) -> bool {
     }
 }
 
+/// Makes a headless test's app a page: only GPUI's other test context can
+/// set the platform.
+#[cfg(test)]
+pub(crate) struct AsPage;
+#[cfg(test)]
+impl gpui_kit::Global for AsPage {}
+
 /// Whether the app runs in a browser, as rho-ui's web build does.
 pub(crate) fn in_page(cx: &App) -> bool {
+    #[cfg(test)]
+    if cx.has_global::<AsPage>() {
+        return true;
+    }
     cx.platform_info().target == PlatformTarget::Web
 }
 

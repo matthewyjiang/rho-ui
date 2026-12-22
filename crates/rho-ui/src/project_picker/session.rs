@@ -117,9 +117,15 @@ impl ProjectPicker {
         let picker = cx.entity();
         let first = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
-            // A tap opens it to its list, not its search.
-            if first.replace(false) && !keys::raises_keyboard(window, cx) {
-                picker.update(cx, |picker, cx| picker.focus(window, cx));
+            if first.replace(false) {
+                picker.update(cx, |picker, cx| {
+                    if keys::raises_keyboard(window, cx) {
+                        // Kit puts a keyboard left alone in the first field.
+                        window.focus(&picker.window_focus, cx);
+                    } else {
+                        picker.focus(window, cx);
+                    }
+                });
             }
             let (content, closed) = (picker.clone(), picker.downgrade());
             // Kit's search field draws its spinner, or with text its own
@@ -182,6 +188,7 @@ impl ProjectPicker {
             .id("project-picker")
             .test_support()
             .key_context(CONTEXT)
+            .track_focus(&self.window_focus)
             .on_action(cx.listener(Self::check_selected))
             .w_full()
             .child(
