@@ -199,6 +199,10 @@ impl MarkdownPreview {
             let drawn = view.bounds_for_source_offset(offset, affinity)?;
             Some(drawn.top() - corner.y)
         };
+        // There is none once the view has left the window.
+        let Some(hit) = view.source_offset_for_point(corner) else {
+            return;
+        };
         if !std::mem::replace(&mut self.settled, true) {
             let off = self
                 .top
@@ -209,12 +213,10 @@ impl MarkdownPreview {
                 return;
             }
         }
-        self.top = view.source_offset_for_point(corner).and_then(|hit| {
-            Some(Spot {
-                offset: hit.offset(),
-                affinity: hit.affinity(),
-                below: drawn(hit.offset(), hit.affinity())?,
-            })
+        self.top = drawn(hit.offset(), hit.affinity()).map(|below| Spot {
+            offset: hit.offset(),
+            affinity: hit.affinity(),
+            below,
         });
     }
 
