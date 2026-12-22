@@ -56,10 +56,10 @@ fn the_way_out_leaves_the_project_and_the_window_brings_one_back() {
     shots(&mut ui, "narrow-window");
 }
 
-/// On a phone, New session leaves the keyboard down over the projects, and
-/// Send keeps up the one the first message was typed on.
+/// On a phone, New session leaves the keyboard down, over the projects and
+/// once one is picked.
 #[test]
-fn a_tap_moves_a_phones_keyboard_only_with_its_field() {
+fn new_session_leaves_a_phones_keyboard_down() {
     let daemon = FakeDaemon::start(Script::default());
     let projects = Projects::of(["/w/a", "/w/b"]);
     let mut ui = Harness::open("ns-phone", daemon.target(), Some(daemon), projects);
@@ -74,23 +74,6 @@ fn a_tap_moves_a_phones_keyboard_only_with_its_field() {
     ui.settle();
     ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
     ui.act(|window, cx| assert!(!window.has_focused_input(cx), "on the draft"));
-
-    let app = ui.app.clone();
-    ui.act(|window, cx| {
-        let draft = app.read(cx).draft().expect("the draft");
-        let composer = draft.read(cx).composer_focus_handle(cx);
-        window.focus(&composer, cx);
-        window.input("Hello", cx);
-    });
-    ui.wait_until("Send", |window, _, _| is_usable(window, "composer-send"));
-    history::tap(&mut ui, &"composer-send".into());
-    ui.wait_until(
-        "the session, its composer with the keyboard",
-        |window, cx, app| {
-            app.active_session()
-                .is_some_and(|view| view.read(cx).composer_focus_handle(cx).is_focused(window))
-        },
-    );
 }
 
 /// However many projects the window lists, No project stays in sight

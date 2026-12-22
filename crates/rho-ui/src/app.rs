@@ -2998,13 +2998,7 @@ impl RhoApp {
         }
         self.drafts.retain(|open| open.view != *draft);
         if shown {
-            let composer = view.read(cx).composer_focus_handle(cx);
-            let typing = (draft.read(cx).composer_focus_handle(cx)).is_focused(window);
             self.replace_pane(Pane::Session(view), window, cx);
-            if typing {
-                // From field to field, so a phone's keyboard stays up.
-                window.focus(&composer, cx);
-            }
         } else {
             self.sync_drafts(cx);
         }
