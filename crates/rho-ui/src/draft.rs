@@ -435,7 +435,7 @@ impl DraftView {
         match event {
             PickerEvent::Picked(start) => self.move_to(start.clone(), window, cx),
             PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
-            PickerEvent::Dismissed => self.offer_composer(window, cx),
+            PickerEvent::Dismissed => window.focus(&self.focus_target(window, cx), cx),
         }
     }
 
@@ -503,6 +503,17 @@ impl DraftView {
         self.focus_handle.clone()
     }
 
+    /// Where the keyboard goes when the draft is shown or changed: its
+    /// composer, unless that is no place for it ([`keys::field_or_view`]).
+    pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
+        keys::field_or_view(
+            self.composer.focus_handle(cx),
+            &self.focus_handle,
+            window,
+            cx,
+        )
+    }
+
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
     }
@@ -553,26 +564,11 @@ impl DraftView {
         self.picker.read(cx).selected_row(cx)
     }
 
-    /// Gives the keyboard to the composer, as the draft is ready for its
-    /// message.
-    fn offer_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        keys::offer_field(
-            &self.composer.focus_handle(cx),
-            &self.focus_handle,
-            window,
-            cx,
-        );
-    }
-
     /// Opens the project window over the draft, as New session, New lead
     /// and the title bar's project do. Closing it gives the keyboard to the
     /// composer, for the message.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let back = if keys::raises_keyboard(window, cx) {
-            self.focus_handle.clone()
-        } else {
-            self.composer.focus_handle(cx)
-        };
+        let back = self.focus_target(window, cx);
         self.picker
             .update(cx, |picker, cx| picker.open_window(&back, window, cx));
     }
@@ -603,7 +599,7 @@ impl DraftView {
     fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
         if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
-            self.offer_composer(window, cx);
+            window.focus(&self.focus_target(window, cx), cx);
             return;
         }
         let cwd = start.pick.cwd();
@@ -626,7 +622,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.sent() {
-            self.offer_composer(window, cx);
+            window.focus(&self.focus_target(window, cx), cx);
             return;
         }
         self.picker.update(cx, |picker, cx| {
@@ -670,7 +666,7 @@ impl DraftView {
         self.workspace = workspace;
         self.fallback = None;
         self.replace_session(cx);
-        self.offer_composer(window, cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// Lets the open session go, unfollowed and unsaved, and asks the app
@@ -1179,7 +1175,7 @@ impl DraftView {
         self.pick_runtime(runtime, window, cx);
         self.picked = Picked { model, mode };
         self.replace_session(cx);
-        self.offer_composer(window, cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// The button on the refusal of a runtime that runs in Bypass alone: it

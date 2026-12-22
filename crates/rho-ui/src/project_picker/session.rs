@@ -48,6 +48,7 @@ use crate::{
     cloning::Source,
     design::{quiet, space, TOOL},
     folders::Typed,
+    keys,
     machines::{self, MachineId, Presence},
     project_stack::{self, Naming},
     session_list::contains_ignore_case,
@@ -116,7 +117,8 @@ impl ProjectPicker {
         let picker = cx.entity();
         let first = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
+            // A tap opens it to its list, not its search.
+            if first.replace(false) && !keys::raises_keyboard(window, cx) {
                 picker.update(cx, |picker, cx| picker.focus(window, cx));
             }
             let (content, closed) = (picker.clone(), picker.downgrade());

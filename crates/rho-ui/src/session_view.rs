@@ -1371,11 +1371,14 @@ impl SessionView {
         self.focus_handle.clone()
     }
 
-    /// Where the keyboard goes when the session is shown: its composer, or
-    /// for a subagent's that takes no messages, which has none, the view.
-    pub(crate) fn focus_target(&self, cx: &App) -> FocusHandle {
+    /// Where the keyboard goes when the session is shown, or what had it is
+    /// done: its composer, unless that is no place for it
+    /// ([`keys::field_or_view`]), or for a subagent's that takes no messages,
+    /// which has none, the view.
+    pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
         if self.takes_messages() {
-            self.composer.focus_handle(cx)
+            let composer = self.composer.focus_handle(cx);
+            keys::field_or_view(composer, &self.focus_handle, window, cx)
         } else {
             self.focus_handle.clone()
         }
@@ -1809,7 +1812,7 @@ impl SessionView {
         // `contains_focused` reads the last painted frame, which a session
         // opened this frame isn't in yet, so its focused composer counts too.
         let here = self.focus_handle.contains_focused(window, cx)
-            || self.focus_target(cx).is_focused(window);
+            || self.focus_target(window, cx).is_focused(window);
         if !typing && here {
             self.focus_card(window, cx);
         }
@@ -1854,16 +1857,6 @@ impl SessionView {
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.composer
             .update(cx, |composer, cx| composer.focus_end(window, cx));
-    }
-
-    /// Gives the keyboard to the composer, as what had it is done with.
-    fn offer_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        keys::offer_field(
-            &self.composer.focus_handle(cx),
-            &self.focus_handle,
-            window,
-            cx,
-        );
     }
 
     /// Puts `message` back in the composer, which warns of one that may
@@ -2671,7 +2664,7 @@ impl SessionView {
                     .to_owned(),
             );
         } else if focused {
-            self.offer_composer(window, cx);
+            window.focus(&self.focus_target(window, cx), cx);
         }
     }
 
@@ -2683,7 +2676,7 @@ impl SessionView {
             .as_ref()
             .is_some_and(|(card, _)| card.read(cx).contains_focus(window, cx));
         if inside {
-            window.focus(&self.focus_target(cx), cx);
+            window.focus(&self.focus_target(window, cx), cx);
         }
         inside
     }
@@ -2711,7 +2704,7 @@ impl SessionView {
                 // With more requests waiting, it stays to follow the next;
                 // a secret's stays in its box, should the daemon refuse it.
                 if self.session.inputs().len() <= 1 && !secret {
-                    self.offer_composer(window, cx);
+                    window.focus(&self.focus_target(window, cx), cx);
                 }
                 self.answer(*request, answer.clone(), card, window, cx);
             }
@@ -2835,7 +2828,7 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
-        self.offer_composer(window, cx);
+        window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let _ = panel.update(cx, SurfacePanel::sending);
@@ -4031,7 +4024,7 @@ impl SessionView {
             let drawn = self.loading.drawn(&self.session).unwrap_or_default();
             self.transcript.close_find(drawn, cx);
             self.seek_find(window, cx);
-            keys::offer_field(&self.focus_target(cx), &self.focus_handle, window, cx);
+            window.focus(&self.focus_target(window, cx), cx);
             cx.notify();
         }
     }

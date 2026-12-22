@@ -61,26 +61,39 @@ fn in_app_window() -> bool {
 }
 
 /// Whether a text field given the keyboard now would raise one on the
-/// screen, over half of a phone's: in a page, after a tap. A tap on a field
-/// asks for that; any other doesn't.
+/// screen, over half of a phone's: in a page, after a tap, on a device used
+/// with fingers. A tap on a field asks for that; any other doesn't.
 pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
-    in_page(cx) && window.last_input_was_touch()
+    in_page(cx) && window.last_input_was_touch() && by_finger()
 }
 
-/// Gives the keyboard to `field`, for what the user may type next, or to
-/// `view`, which holds it, where that [`raises_keyboard`].
-pub(crate) fn offer_field(
-    field: &FocusHandle,
+/// Whether the device is mostly used with fingers, as a laptop with a touch
+/// screen isn't: GPUI's web platform raises a keyboard only then.
+#[cfg(target_family = "wasm")]
+fn by_finger() -> bool {
+    web_sys::window()
+        .and_then(|window| window.match_media("(pointer: coarse)").ok()?)
+        .is_some_and(|coarse| coarse.matches())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn by_finger() -> bool {
+    true
+}
+
+/// What to give the keyboard, for what the user may type next: `field`, or
+/// the `view` it is in, where the field [`raises_keyboard`].
+pub(crate) fn field_or_view(
+    field: FocusHandle,
     view: &FocusHandle,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let to = if raises_keyboard(window, cx) {
-        view
+    window: &Window,
+    cx: &App,
+) -> FocusHandle {
+    if raises_keyboard(window, cx) {
+        view.clone()
     } else {
         field
-    };
-    window.focus(to, cx);
+    }
 }
 
 /// In a page, leaves the paste key in text fields to the browser, over
@@ -330,9 +343,8 @@ mod tests {
             cx.update(|window, cx| {
                 window.dispatch_event(input, cx);
                 let (field, view) = (cx.focus_handle(), cx.focus_handle());
-                offer_field(&field, &view, window, cx);
-                assert_eq!(field.is_focused(window), in_field, "{case}");
-                assert_eq!(view.is_focused(window), !in_field, "{case}");
+                let to = field_or_view(field.clone(), &view, window, cx);
+                assert!(to == if in_field { field } else { view }, "{case}");
             });
         }
     }
