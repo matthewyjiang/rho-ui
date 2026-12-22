@@ -230,6 +230,14 @@ mod tests {
         assert!(!svg.contains("--"), "no declarations left for resvg: {svg}");
     }
 
+    /// A node's image isn't drawn, but its label is.
+    #[test]
+    fn a_nodes_image_is_left_out() {
+        let node = "flowchart LR\n  A@{ img: \"cat.png\", label: \"Cat\", w: 60, h: 60 }";
+        let svg = &draw(node).expect("a diagram").svg;
+        assert!(svg.contains("Cat") && !svg.contains("<image"), "{svg}");
+    }
+
     #[test]
     fn what_pele_cant_read_is_not_drawn() {
         assert!(draw("flowchart TD\n  A -->").is_none());

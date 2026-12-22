@@ -19,6 +19,8 @@ disallowed-methods = [
     { path = "gpui::px", reason = "use a rem length (a scale helper, `rems`, or `crate::design`); pixels only for physical geometry, with an `expect` saying why" },
     { path = "gpui_component::WindowExt::open_dialog", reason = "use crate::confirm::open_dialog: Kit closes a dialog opened this way on Enter in one of its fields" },
     { path = "gpui_component::WindowExt::open_alert_dialog", reason = "ask through crate::confirm::Confirmation: Kit closes a dialog opened this way on Enter" },
+    { path = "gpui_component::text::TextView::new", reason = "use crate::decoded::text_view, which decodes a text's `data:` images as the app's other pictures" },
+    { path = "gpui_component::text::TextView::markdown", reason = "use crate::decoded::markdown, which decodes a text's `data:` images as the app's other pictures" },
     { path = "std::fs::canonicalize", reason = "use rho_ui_core::platform::canonicalize, which leaves out Windows' \\\\?\\ prefix" },
     { path = "std::path::Path::canonicalize", reason = "use rho_ui_core::platform::canonicalize, which leaves out Windows' \\\\?\\ prefix" },
 ]

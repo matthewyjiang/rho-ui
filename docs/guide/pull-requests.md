@@ -25,5 +25,5 @@ Links to these PRs in the transcript or a lead’s brief, and the title bar’s 
 ## Pictures
 
 - **Profile pictures and images come from the session's machine.** Its Rho fetches each from where GitHub serves it. Images on the PR's own host, such as a private repository's uploads, are fetched signed in with that machine's `gh`. For a profile picture that needs a sign-in, initials show.
-- **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG, GIF or WebP, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link to open in the browser.
+- **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG or GIF, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link to open in the browser, and `data:` images as a note.
 - **Refresh**, or a click on one, asks again for the ones that didn't load.

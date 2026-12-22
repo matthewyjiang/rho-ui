@@ -22,7 +22,7 @@ use gpui_kit::component::{
     h_flex,
     separator::Separator,
     spinner::Spinner,
-    text::{TextView, TextViewState},
+    text::TextViewState,
     v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -545,7 +545,7 @@ fn summary_text(
         .text_sm()
         .when_some(color, gpui_kit::Styled::text_color)
         .child(
-            TextView::new(text)
+            crate::decoded::text_view(text)
                 // The summary's headings name its sections, as labels in a
                 // quote, so they keep the body's size.
                 .style(message_style(small_text(cx), cx).heading_font_size(|_, body| body))

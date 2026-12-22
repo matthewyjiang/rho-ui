@@ -6719,6 +6719,42 @@ fn a_gif_cut_short_in_a_reply_shows() {
     assert!(!is_kept(&mut ui), "GPUI let it go too");
 }
 
+/// `bytes`, an image of `kind`, as a `data:` URL.
+fn data_url(kind: &str, bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:image/{kind};base64,{data}")
+}
+
+/// A message's image from a `data:` URL is decoded as its other pictures
+/// are: a GIF cut short shows what it has, and counts as memory. So does an
+/// SVG, in base64 or not, at twice its size as GPUI draws one.
+#[test]
+fn a_messages_data_image_is_decoded_as_its_other_pictures() {
+    let mut gif = crate::attachments::gif(2);
+    gif.pop();
+    let svg = |side| {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='{side}' height='{side}'><rect width='1' height='1'/></svg>")
+    };
+    let text = format!(
+        "Look ![here]({}) at ![this]({}) and ![that](<data:image/svg+xml,{}>) now",
+        data_url("gif", &gif),
+        data_url("svg+xml", svg(4).as_bytes()),
+        svg(5).replace('<', "%3C").replace('>', "%3E"),
+    );
+    // Its session shows one picture already, of 4 × 4 px.
+    let plot = crate::attachments::png(4, 4, RED);
+    let (_dir, mut ui, _) = reply_with_pictures("data-image", plot);
+    ui.send(&text);
+    let taken = |ui: &mut Harness| {
+        ui.frame();
+        ui.cx.update(crate::decoded::test::taken)
+    };
+    let said = |ui: &mut Harness| format!("decoded: {} bytes", taken(ui));
+    let all = 4 * ((1 + 2) * 4 * 4 + 8 * 8 + 10 * 10);
+    ui.poll(WAIT, "the pictures", |ui| taken(ui) == all, said);
+}
+
 /// Whether the session view shows an error: a failed turn, or a request
 /// that failed.
 fn shows_an_error(window: &Window) -> bool {
