@@ -31,6 +31,7 @@ mod configured;
 mod confirm;
 mod design;
 mod desktop;
+mod dialog_layers;
 mod draft;
 mod failure;
 mod figures;
@@ -631,6 +632,7 @@ fn open_app(
 fn init(cx: &mut App, db: &StateDb) {
     gpui_kit::init(cx);
     web_keys::init(cx);
+    dialog_layers::init(cx);
     rho_ui_widgets::init(cx);
     folder_chooser::init(cx);
     project_picker::init(cx);
