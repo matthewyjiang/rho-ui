@@ -11,6 +11,8 @@
 pub(crate) mod custom;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod folder;
+#[cfg(test)]
+mod readable_tests;
 
 use std::rc::Rc;
 
@@ -30,8 +32,8 @@ pub(crate) const DEFAULT_DARK: &str = "rho Dark";
 /// rho-ui's own theme file.
 const RHO_UI: &str = include_str!("../themes/rho-ui.json");
 
-/// The theme files, rho-ui's first. Kit's are copied unmodified; see
-/// `themes/gpui-kit/README.md`.
+/// The theme files, rho-ui's first. Kit's are copies with the colors that
+/// were too faint to read moved; see `themes/gpui-kit/README.md`.
 const FILES: [&str; 9] = [
     RHO_UI,
     include_str!("../themes/gpui-kit/ayu.json"),

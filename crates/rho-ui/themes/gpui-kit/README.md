@@ -1,6 +1,6 @@
 # Themes from GPUI Kit
 
-These theme files are copied unmodified from GPUI Kit's `themes/` folder,
+These theme files are modified copies from GPUI Kit's `themes/` folder,
 https://github.com/longbridge/gpui-kit/tree/1c59d661e04f95ffa6afa7f751675118689bec63/themes,
 under the Apache License 2.0 (`LICENSE-APACHE`, from the same commit, Copyright
 2024 - 2026 Longbridge). Each is Kit's port of another project's color scheme,
@@ -16,6 +16,14 @@ under that project's license:
 | `solarized.json` | Solarized | https://github.com/altercation/solarized | MIT | Copyright (c) 2011 Ethan Schoonover |
 | `spaceduck.json` | Spaceduck | https://github.com/pineapplegiant/spaceduck | MIT | Copyright (c) 2020 pineapplegiant |
 | `tokyonight.json` | Tokyo Night | https://github.com/folke/tokyonight.nvim | Apache-2.0 | none given; author Folke Lemaitre |
+
+Rho UI changed colors in them so that text reads: muted, status, tab and sidebar
+text and the Delete button's label reach a contrast of 4.5 to 1 on everything
+Rho UI draws them on, and a selected row stands out from the list. Each color
+that fell short moved in lightness, by the least that passes, with its hue
+kept. Main text moved too where it fell short as the sidebar's text, so that it
+stays stronger than muted text. `src/themes/readable_tests.rs` checks this for
+every bundled theme: after copying a newer file from Kit, move what it names.
 
 The MIT notices, verbatim, are in `LICENSE-THIRD-PARTY`; the Apache License's
 text is `LICENSE-APACHE`.

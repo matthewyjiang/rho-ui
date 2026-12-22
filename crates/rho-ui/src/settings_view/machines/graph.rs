@@ -1008,7 +1008,9 @@ enum Border {
 }
 
 /// The box every card is: bordered, in the ring colour while selected or
-/// focused, `border` drawn so.
+/// focused, `border` drawn so. Its fill lets nothing through, whatever the
+/// theme: the links run under it from centre to centre, and would strike its
+/// name through.
 fn frame(item: &ItemState, border_style: Border, cx: &App) -> gpui_kit::Div {
     let dashed = border_style == Border::Dashed;
     let theme = cx.theme();
@@ -1025,10 +1027,12 @@ fn frame(item: &ItemState, border_style: Border, cx: &App) -> gpui_kit::Div {
         .border_1()
         .border_color(border)
         .when(dashed, gpui_kit::Styled::border_dashed)
-        .when(!dashed, |card| card.bg(theme.background))
-        .when(item.selected, |card| card.bg(theme.secondary))
+        .bg(theme.background)
+        .when(item.selected, |card| {
+            card.bg(theme.background.blend(theme.secondary))
+        })
         .when(!item.selected, |card| {
-            card.hover(|style| style.bg(theme.secondary_hover))
+            card.hover(|style| style.bg(theme.background.blend(theme.list_hover)))
         })
         .cursor_pointer()
 }
