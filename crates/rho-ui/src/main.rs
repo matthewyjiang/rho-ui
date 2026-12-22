@@ -113,6 +113,7 @@ mod updates;
 mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
+mod web_gaps;
 mod web_keys;
 mod web_link;
 mod window_chrome;

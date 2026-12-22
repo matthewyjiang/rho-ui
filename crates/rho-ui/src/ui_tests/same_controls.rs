@@ -32,6 +32,10 @@ fn every_view_shows_its_controls() {
             .expect("views.json names views");
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/views-desktop");
     std::fs::create_dir_all(&out).expect("create the views' folder");
+    let left_out = crate::web_gaps::LEFT_OUT;
+    let left_out: Vec<&str> = left_out.iter().flat_map(|(_, ids)| *ids).copied().collect();
+    std::fs::write(out.join("left-out.json"), json!(left_out).to_string())
+        .expect("write what the page leaves out");
     for name in views.keys() {
         let home = tempfile::tempdir().expect("a folder for the session's");
         let mut ui = open(&home.path().join("tally"));

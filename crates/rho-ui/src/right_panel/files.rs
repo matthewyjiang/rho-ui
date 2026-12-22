@@ -60,6 +60,7 @@ use crate::{
     machines::Place,
     path_links::{self, Located},
     row_keys::RowCursor,
+    web_gaps::Gap,
     work::deferred::size,
     workspaces::{tilde, Workspaces},
 };
@@ -671,9 +672,7 @@ impl FilesSurface {
                 message_with_action(why.clone(), None, Some(retry.into_any_element()))
             }
             Some(Ok(Read::Gone)) => message("This file isn't there anymore.", None),
-            Some(Ok(Read::PdfInPage)) => {
-                message_with_action("PDF previews require the desktop app.", None, offer)
-            }
+            Some(Ok(Read::PdfInPage)) => message_with_action(Gap::Pdf.why(), None, offer),
             Some(Ok(Read::Binary)) => {
                 message_with_action("No preview for this file type.", None, offer)
             }

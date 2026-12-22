@@ -23,10 +23,9 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 ## What differs from the desktop
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
-- Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app. Those over ssh work in both.
+- Some things [work only in the desktop app](./browser-limits), such as machines reached over a WebSocket bridge. Those over ssh work in both.
 - Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Closing the page loses unsent ones, so the browser asks first. A reload keeps pictures and text files, up to about 3 MB together.
 - Notifications need your permission, and https or `localhost` ([Notifications](./notifications#in-a-browser)).
-- Scrolling follows your browser and system, so Settings has no **Smooth scrolling**.
 - In a window narrower than 720 px, as on a phone, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.
 - On a Linux server without a desktop, `rho-ui` still needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries installed to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora.
 
@@ -36,5 +35,3 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 
 - <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> with <kbd>K</kbd>, <kbd>P</kbd>, <kbd>L</kbd> or <kbd>Q</kbd>, and the shortcut for going back from a child session. The command palette opens from the sidebar instead.
 - In a tab, the shortcuts for a new session, for a new terminal tab, for closing a pane and for changing tabs, and on a Mac <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>Left</kbd> and <kbd>Right</kbd>. Installed as an app from the browser's menu, the page has these too.
-
-On an address that is neither `https` nor localhost, a browser lets a page paste only with the keyboard, so a menu's **Paste** can't.

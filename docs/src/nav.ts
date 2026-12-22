@@ -90,6 +90,7 @@ export const sidebar = [
       ]),
       topic('In a browser', 'guide/browser', [
         { label: 'From another machine', slug: 'guide/browser-remote' },
+        { label: "What a browser can't do", slug: 'guide/browser-limits' },
       ]),
     ],
   },

@@ -35,6 +35,7 @@ use crate::machines::{
     self, DaemonAction, MachineId, MachineStatus, Machines, Reach, RemoteMachine,
 };
 use crate::settings::Settings;
+use crate::web_gaps::Gap;
 
 /// A bridge machine's fields.
 pub(super) struct BridgeFields {
@@ -375,7 +376,7 @@ fn token_of(
 ) -> Task<Result<BridgeToken, Note>> {
     Task::ready(match paste {
         BridgePaste::Pairing { token, .. } | BridgePaste::Token(token) => Ok(token.clone()),
-        BridgePaste::Code { .. } => Err(Note::says("A browser can't pair with a bridge.")),
+        BridgePaste::Code { .. } => Err(Note::says(Gap::Bridge.why())),
     })
 }
 
@@ -548,7 +549,10 @@ pub(super) fn token_row(
                 .outline()
                 .label("Replace")
                 .accessibility_label(list::control_name("Replace token", &id, cx))
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
+                    if Gap::Bridge.stops(window, cx) {
+                        return;
+                    }
                     let _ = view.update(cx, |this, cx| this.replace_token(&id, cx));
                 });
             let kept = h_flex()
@@ -558,13 +562,7 @@ pub(super) fn token_row(
                 .text_color(muted)
                 .child(Icon::new(Lucide::KeyRound).small().text_color(success))
                 .child("In the keychain");
-            // A browser can't reach the keychain to keep a new one.
-            let replace = (!cfg!(target_family = "wasm")).then(|| replace.into_any_element());
-            row_of(
-                std::iter::once(kept.into_any_element())
-                    .chain(replace)
-                    .collect(),
-            )
+            row_of(vec![kept.into_any_element(), replace.into_any_element()])
         }
         TokenRow::Unreadable { why, retry } => {
             let note = div()
