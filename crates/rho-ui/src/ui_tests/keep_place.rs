@@ -350,18 +350,17 @@ fn changes_catch_up_after_a_dropped_link_and_outlive_a_failed_read() {
     let index = std::fs::read(repo.join(".git/index")).unwrap();
     std::fs::write(repo.join(".git/index"), "garbage").unwrap();
     ui.click("diff-refresh");
-    ui.wait_until("why the read failed", |_, cx, app| {
-        app.panel_stale(cx).is_some()
+    ui.wait_until("why the read failed", |window, _, _| {
+        is_visible(window, "diff-failed-notice")
     });
     shows(&mut ui, "the changes still", &["a.txt", "b.txt"]);
     ui.act(|window, _| {
-        assert!(is_visible(window, "diff-failed-notice"));
         assert!(is_visible(window, "diff-summary"));
     });
     shots(&mut ui, "failed");
     std::fs::write(repo.join(".git/index"), index).unwrap();
     ui.click("diff-retry");
-    ui.wait_until("a good read", |window, cx, app| {
-        app.panel_stale(cx).is_none() && !is_visible(window, "diff-failed-notice")
+    ui.wait_until("a good read", |window, _, _| {
+        !is_visible(window, "diff-failed-notice")
     });
 }

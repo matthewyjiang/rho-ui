@@ -217,15 +217,6 @@ impl DiffSurface {
         (top, folded)
     }
 
-    /// Why the last read failed, if it did, over the changes, for UI tests.
-    #[cfg(test)]
-    pub(super) fn stale(&self) -> Option<SharedString> {
-        match &self.status {
-            Status::Ready { failed } => failed.clone(),
-            Status::Loading | Status::NotGit | Status::Failed(_) => None,
-        }
-    }
-
     /// "3 files changed, +12 −4", and Refresh.
     fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let files = self.state.read(cx).files();

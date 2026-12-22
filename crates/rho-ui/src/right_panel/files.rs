@@ -417,13 +417,6 @@ impl FilesSurface {
         Some(line.to_owned())
     }
 
-    /// Why the open file's last read failed, if it did, over what an
-    /// earlier one found, for UI tests.
-    #[cfg(test)]
-    pub(super) fn stale(&self) -> Option<SharedString> {
-        self.open.as_ref()?.failed.clone()
-    }
-
     /// Why the last listing failed, if it did, for UI tests.
     #[cfg(test)]
     pub(super) fn failure(&self) -> Option<ReadError> {

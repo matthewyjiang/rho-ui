@@ -1456,17 +1456,6 @@ impl RightPanel {
         })
     }
 
-    /// Why the last read of what the Diff surface shows failed, or of the
-    /// file open in Files, over what an earlier one found, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn stale(&self, cx: &App) -> Option<SharedString> {
-        self.set()?.tabs.iter().find_map(|tab| match tab {
-            Tab::Diff(diff) => diff.read(cx).stale(),
-            Tab::Files(files) => files.read(cx).stale(),
-            _ => None,
-        })
-    }
-
     /// Why the Files surface's last listing failed, if it did, for UI
     /// tests.
     #[cfg(test)]

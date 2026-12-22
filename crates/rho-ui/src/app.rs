@@ -3815,12 +3815,6 @@ impl RhoApp {
     pub(crate) fn file_top_line(&self, cx: &App) -> Option<String> {
         self.panel.read(cx).file_top_line(cx)
     }
-    /// Why the last read of the Diff surface's changes, or of the file open
-    /// in Files, failed, over what an earlier one found, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn panel_stale(&self, cx: &App) -> Option<SharedString> {
-        self.panel.read(cx).stale(cx)
-    }
     /// Why the right panel's Files surface's last listing failed, if it
     /// did, for UI tests.
     #[cfg(test)]
