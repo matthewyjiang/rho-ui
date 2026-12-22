@@ -196,6 +196,8 @@ fn left_secrets(written: &Written) -> Vec<LeftSecrets> {
 pub(crate) struct Revert {
     /// The machine the review read, which the revert writes to.
     target: MachineId,
+    /// When the sync it reverts ran, in Unix seconds.
+    pub(crate) at: i64,
     pub(crate) review: RevertReview,
     /// The changed rows the user checked to revert anyway.
     pub(crate) anyway: BTreeSet<RowKey>,
@@ -215,9 +217,10 @@ pub(crate) struct SettingsSync {
     rho_settings: Entity<RhoSettings>,
     from: MachineId,
     to: Option<MachineId>,
-    /// The computer `to` reached when last read: the comparison, the
-    /// outcome and the revert are of it alone.
-    computer: Option<Computer>,
+    /// The computers `from` and `to` reached when last read: the comparison,
+    /// the outcome and the revert are of those two alone.
+    source: Option<Computer>,
+    target: Option<Computer>,
     compare: Compare,
     outcome: Option<Outcome>,
     revert: Option<Revert>,
@@ -308,7 +311,8 @@ impl SettingsSync {
             rho_settings,
             from: MachineId::local(),
             to: None,
-            computer: None,
+            source: None,
+            target: None,
             compare: Compare::Idle,
             outcome: None,
             revert: None,
@@ -378,20 +382,38 @@ impl SettingsSync {
     /// The last sync to the computer the target reaches now; `None` while
     /// it reaches none.
     fn saved(&self, cx: &App) -> Option<Snapshot> {
-        SyncSnapshots::get(&self.reached(cx)?, cx)
+        SyncSnapshots::get(&self.reached(self.to.as_ref()?, cx)?, cx)
     }
 
-    /// The computer the target reaches now, while it is connected.
-    fn reached(&self, cx: &App) -> Option<Computer> {
-        let to = self.to.as_ref()?;
-        Some(Computer::of(to, &self.daemon(to, cx)?, cx))
+    /// The computer `machine` reaches now, while it is connected.
+    fn reached(&self, machine: &MachineId, cx: &App) -> Option<Computer> {
+        Some(Computer::of(machine, &self.daemon(machine, cx)?, cx))
     }
 
-    /// Whether the target reaches another computer than the page shows, as
-    /// after its address changed.
-    fn moved(&self, cx: &App) -> bool {
-        let reached = self.reached(cx);
-        reached.is_some() && reached != self.computer
+    /// Takes in which computers the two machines reach now; whether either
+    /// is another than was last read, as after its address changed. One out
+    /// of reach is taken for the last.
+    fn follow_computers(&mut self, cx: &App) -> bool {
+        let source = self.reached(&self.from, cx);
+        let target = self.to.as_ref().and_then(|to| self.reached(to, cx));
+        let mut moved = false;
+        for (read, now) in [(&mut self.source, source), (&mut self.target, target)] {
+            if now.is_some() && now != *read {
+                *read = now;
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    /// Reads the two afresh if either reaches another computer than was
+    /// last read; whether it does.
+    fn read_if_moved(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let moved = self.busy.is_none() && self.follow_computers(cx);
+        if moved {
+            self.read(Checks::Fresh, cx);
+        }
+        moved
     }
 
     /// The revert waiting on the user, while the target it read is picked.
@@ -403,15 +425,16 @@ impl SettingsSync {
 
     /// Marks the machines busy with `busy`, writing to `target`, and gives
     /// its computer and daemon; `None` while something else writes, or when
-    /// `target` is unreachable, which the page then says, or reaches another
-    /// computer, which the page then reads. Every write starts here.
+    /// `target` is unreachable, which the page then says, or either machine
+    /// reaches another computer, which the page then reads. Every write
+    /// starts here.
     fn begin(
         &mut self,
         busy: Busy,
         target: &MachineId,
         cx: &mut Context<'_, Self>,
     ) -> Option<(Computer, Daemon)> {
-        if self.busy.is_some() {
+        if self.busy.is_some() || self.read_if_moved(cx) {
             return None;
         }
         let Some(daemon) = self.daemon(target, cx) else {
@@ -420,18 +443,14 @@ impl SettingsSync {
             return None;
         };
         let computer = Computer::of(target, &daemon, cx);
-        if self.computer.as_ref() != Some(&computer) {
-            self.read(Checks::Fresh, cx);
-            return None;
-        }
         self.busy = Some(busy);
         cx.notify();
         Some((computer, daemon))
     }
 
     /// Opens on the first other machine when none is picked, and reads the
-    /// two. A sync the page shows stays as it is, while the target reaches
-    /// the computer it wrote to.
+    /// two. A sync the page shows stays as it is, while both machines reach
+    /// the computers it was between.
     pub(crate) fn open(&mut self, cx: &mut Context<'_, Self>) {
         let machines = self.machines.read(cx);
         let gone = |id: &MachineId| machines.get(id).is_none();
@@ -447,8 +466,10 @@ impl SettingsSync {
                 .map(|machine| machine.id.clone())
                 .find(|id| *id != self.from);
             self.read(Checks::Fresh, cx);
-        } else if matches!(self.compare, Compare::Idle | Compare::Failed(_)) || self.moved(cx) {
+        } else if matches!(self.compare, Compare::Idle | Compare::Failed(_)) {
             self.read(Checks::Fresh, cx);
+        } else {
+            self.read_if_moved(cx);
         }
     }
 
@@ -511,10 +532,11 @@ impl SettingsSync {
         if self.busy.is_some() {
             return;
         }
-        if self.moved(cx) {
-            self.computer = self.reached(cx);
+        if self.follow_computers(cx) {
             checks = Checks::Fresh;
         }
+        // One under way may be of other computers.
+        self.read_task = Task::ready(());
         if checks == Checks::Fresh {
             self.outcome = None;
             self.revert = None;
@@ -808,8 +830,7 @@ impl SettingsSync {
             let journal = sync::journal(&daemon, &label, &snapshot).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
-                if this.moved(cx) {
-                    this.read(Checks::Fresh, cx);
+                if this.read_if_moved(cx) {
                     return;
                 }
                 match target {
@@ -821,6 +842,7 @@ impl SettingsSync {
                         } else {
                             this.revert = Some(Revert {
                                 target: to,
+                                at: snapshot.at,
                                 review,
                                 anyway: BTreeSet::new(),
                             });

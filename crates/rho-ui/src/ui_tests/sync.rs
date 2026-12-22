@@ -287,7 +287,8 @@ fn a_sync_copies_to_another_machine_and_reverts() {
 /// the entry's host is another computer, Revert isn't offered there and a
 /// sync there doesn't join the one that stopped part way, which waits for
 /// its own computer. That is known by its daemon's ID at any host, or by
-/// its host with a rho that names none.
+/// its host with a rho that names none. A revert under review goes too, and
+/// a comparison from the machine is read again.
 #[test]
 fn a_sync_stays_with_its_computer_when_the_host_changes() {
     for (mesh, back) in [
@@ -337,6 +338,11 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
         click_revealed(&mut ui, "sync-submit");
         wait_written(&mut ui);
         assert!(acme(&first).is_some());
+        // Changed since, so the revert waits for a review.
+        let small = Some(json!("acme/small"));
+        first.edit_config_table(ConfigTable::ModelAliases, "fast", small);
+        click_revealed(&mut ui, "sync-revert");
+        reveal(&mut ui, "sync-revert-submit");
 
         move_to(&mut ui, "other");
         // Only the other computer still lacks it.
@@ -350,10 +356,20 @@ fn a_sync_stays_with_its_computer_when_the_host_changes() {
 
         move_to(&mut ui, back);
         click_revealed(&mut ui, "sync-revert");
+        click_revealed(&mut ui, "sync-revert-submit");
         ui.wait_until("the first computer put back", |_, _, _| {
             acme(&first).is_none() && first.api_key(KEY_AUTH).as_deref() == Some(SAVED_KEY)
         });
         assert!(acme(&second).is_some(), "the other keeps its own sync");
+
+        // From box now, whose host changes under the comparison.
+        let slow = Some(json!("acme/slow"));
+        second.edit_config_table(ConfigTable::ModelAliases, "slow", slow);
+        wait_written(&mut ui);
+        click_revealed(&mut ui, "sync-swap");
+        reveal(&mut ui, "sync-row-providers-acme");
+        move_to(&mut ui, "other");
+        reveal(&mut ui, "sync-row-models-alias:slow");
     }
 }
 
