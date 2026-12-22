@@ -38,7 +38,7 @@ Then open the printed URL on your machine.
 
 [Shortcuts](./keys) follow the computer the browser runs on, not the server: <kbd>Cmd</kbd> on a Mac or iPad, <kbd>Ctrl</kbd> elsewhere. The browser keeps these:
 
-- <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> with <kbd>K</kbd>, <kbd>P</kbd>, <kbd>L</kbd> or <kbd>Q</kbd>, and the shortcut for going back from a child session.
+- <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> with <kbd>K</kbd>, <kbd>P</kbd>, <kbd>L</kbd> or <kbd>Q</kbd>, and the shortcut for going back from a child session. The command palette opens from the sidebar instead.
 - In a tab, the shortcuts for a new session, for a new terminal tab, for closing a pane and for changing tabs, and on a Mac <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>Left</kbd> and <kbd>Right</kbd>. Installed as an app from the browser's menu, the page has these too.
 
 On an address that is neither `https` nor localhost, a browser lets a page paste only with the keyboard, so a menu's **Paste** can't.
