@@ -99,7 +99,7 @@ use crate::{
     sign_in::SignInSlot,
     title_bar::TitleBar,
     unsent::Message,
-    workspaces::{WorkspaceRef, Workspaces},
+    workspaces::{reads_here, WorkspaceRef, Workspaces},
 };
 
 /// The question over a session's draft's composer, in rems: 26 px at a
@@ -314,7 +314,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let kind = picker.read(cx).kind(cx);
-        let remote = machines.read(cx).remote_label(&cwd.machine);
+        let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = if let Some(composer) = recovered {
             composer.update(cx, |composer, cx| composer.restart(remote, cx));
             composer
@@ -335,7 +335,7 @@ impl DraftView {
             // Attachments added or removed.
             cx.observe(&composer, |_, _, cx| cx.notify()),
             cx.observe(machines, |this, machines, cx| {
-                let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                let remote = machines.read(cx).upload_label(&this.cwd.machine);
                 this.composer
                     .update(cx, |composer, cx| composer.set_remote(remote, cx));
                 cx.notify();
@@ -648,7 +648,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let remote = self.machines.read(cx).remote_label(&cwd.machine);
+        let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         if cwd.machine != self.cwd.machine {
@@ -763,7 +763,7 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
-        if !self.cwd.machine.is_local()
+        if !reads_here(&self.cwd.machine)
             && self
                 .queued
                 .as_ref()
@@ -1206,7 +1206,6 @@ impl DraftView {
         self.move_to_runtime(needs.runtime(), model, bypass, window, cx);
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn recoverable(&self, cx: &App) -> Option<Entity<ComposerState>> {
         self.composer
             .read(cx)
@@ -1248,7 +1247,6 @@ impl DraftView {
         if !self.composer.read(cx).can_send(cx) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         if let SessionState::Open { daemon, .. } = &self.state {
             if !self
                 .composer

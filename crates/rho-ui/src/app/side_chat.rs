@@ -26,7 +26,6 @@ impl RhoApp {
         let Some((daemon, epoch)) = self.ready(&key.machine) else {
             self.not_connected(&key.machine, "Couldn't start a side chat", window, cx);
             parent.update(cx, |parent, cx| {
-                #[cfg(not(target_family = "wasm"))]
                 if prompt
                     .as_ref()
                     .is_some_and(|p| !parent.release_question(p, window, cx))
@@ -43,7 +42,6 @@ impl RhoApp {
             let opened = this.update_in(cx, |this, window, cx| {
                 let current = this.is_current(&key.machine, epoch);
                 let parent = parent.upgrade();
-                #[cfg(not(target_family = "wasm"))]
                 let parent = parent.filter(|parent| {
                     prompt.as_ref().is_none_or(|question| {
                         parent.update(cx, |parent, cx| {

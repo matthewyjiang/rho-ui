@@ -29,7 +29,7 @@ use rho_ui_core::{
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
-use crate::{forge::CliPaths, machine_icon::MachineIcon};
+use crate::{forge::CliPaths, machine_icon::MachineIcon, workspaces::reads_here};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
@@ -970,10 +970,10 @@ impl Machines {
         })
     }
 
-    /// The label of `id` when it is remote, whose agent can't read this
-    /// machine's files; see [`crate::composer::ComposerState`].
-    pub(crate) fn remote_label(&self, id: &MachineId) -> Option<SharedString> {
-        (!id.is_local()).then(|| self.label(id))
+    /// The label of `id` when files attached here upload to it, as its agent
+    /// can't read them here; see [`crate::composer::ComposerState`].
+    pub(crate) fn upload_label(&self, id: &MachineId) -> Option<SharedString> {
+        (!reads_here(id)).then(|| self.label(id))
     }
 
     pub(crate) fn status(&self, id: &MachineId) -> Option<&MachineStatus> {

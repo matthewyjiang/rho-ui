@@ -67,6 +67,7 @@ pub(crate) fn render(
             provider,
             method,
             state,
+            entry: _,
         } => ui.sign_in(provider, method, state, cx),
         Step::Model {
             scope,
@@ -328,14 +329,10 @@ impl Ui {
                 )
             }
         };
-        if agents.is_empty() && notice.is_some() {
-            return v_flex()
-                .gap(rems(1.25))
-                .child(heading(title))
-                .children(notice)
-                .children(retry.map(|retry| actions().child(retry.primary())))
-                .into_any_element();
-        }
+        let notice = match notice {
+            Some(notice) if agents.is_empty() => return unlisted(title, notice, retry),
+            notice => notice,
+        };
         let proceed = match picked {
             Some(Picked::Agent(runtime)) => format!("Continue with {}", runtime.name()),
             Some(Picked::Provider(_)) | None => "Continue".to_owned(),
@@ -399,11 +396,9 @@ impl Ui {
     /// Reads the providers again, after a list that failed.
     fn read_providers_again(&self, cx: &App) -> Button {
         let (auths, machine) = (self.onboarding.read(cx).auths.clone(), self.machine.clone());
-        Button::new("onboarding-retry")
-            .label("Try again")
-            .on_click(move |_, _, cx| {
-                auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
-            })
+        try_again().on_click(move |_, _, cx| {
+            auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
+        })
     }
 
     /// The row of an agent found on the machine, which can't be picked
@@ -580,14 +575,18 @@ impl Ui {
     ) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
         let saving = *save == Save::Saving;
+        let title = "Choose a model";
         let models = match onboarding.models(&self.machine, scope, cx) {
             Listing::Ready(models) if models.is_empty() => {
                 let none = "This provider lists no models.".into();
-                return listing_pending("Choose a model", Some(none), cx);
+                return unlisted(title, pending(Some(none), cx), None);
             }
             Listing::Ready(models) => models,
-            Listing::Reading => return listing_pending("Choose a model", None, cx),
-            Listing::Failed(why) => return listing_pending("Choose a model", Some(why), cx),
+            Listing::Reading => return unlisted(title, pending(None, cx), None),
+            Listing::Failed(why) => {
+                let retry = try_again().on_click(self.on(Event::Continue));
+                return unlisted(title, pending(Some(why), cx), Some(retry));
+            }
         };
         let rows = models.into_iter().enumerate().map(|(ix, (model, label))| {
             let mark = if picked == Some(&model) {
@@ -624,7 +623,7 @@ impl Ui {
                 cx,
             )
         });
-        list_step("Choose a model", "onboarding-models", &self.machine, rows)
+        list_step(title, "onboarding-models", &self.machine, rows)
             .when_some(
                 match save {
                     Save::Failed(why) => Some(why.clone()),
@@ -667,18 +666,24 @@ impl Ui {
     }
 }
 
-/// A step whose list the daemon hasn't given: a spinner while it reads,
-/// else why it couldn't.
-fn listing_pending(title: &'static str, failed: Option<SharedString>, cx: &App) -> AnyElement {
+/// Asks again for a list that failed.
+fn try_again() -> Button {
+    Button::new("onboarding-retry").label("Try again")
+}
+
+/// A step with nothing to list: the [`pending`] `notice` why, and `retry`
+/// where asking again can help.
+fn unlisted(title: &'static str, notice: AnyElement, retry: Option<Button>) -> AnyElement {
     v_flex()
         .gap(rems(1.25))
         .child(heading(title))
-        .child(pending(failed, cx))
+        .child(notice)
+        .children(retry.map(|retry| actions().child(retry.primary())))
         .into_any_element()
 }
 
-/// What stands in for a list the daemon hasn't given; see
-/// [`listing_pending`].
+/// What stands in for a list the daemon hasn't given: a spinner while it
+/// reads, else why it couldn't.
 fn pending(failed: Option<SharedString>, cx: &App) -> AnyElement {
     match failed {
         Some(why) => problem(why.to_string(), cx).into_any_element(),

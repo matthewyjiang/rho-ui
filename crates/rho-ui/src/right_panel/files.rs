@@ -11,6 +11,7 @@
 //! line, even one outside the folder, in one of the session's added
 //! directories.
 
+pub(super) mod keys;
 mod markdown;
 
 use std::{
@@ -56,6 +57,7 @@ use crate::{
     folders::{self, NoHost, ReadError},
     machines::Place,
     path_links::Located,
+    row_keys::RowCursor,
     workspaces::{tilde, Workspaces},
 };
 
@@ -153,6 +155,8 @@ pub(super) struct FilesSurface {
     place: Place,
     links: TabLinks,
     tree: Entity<TreeState>,
+    /// The row the keyboard is at, which the tree selects.
+    cursor: RowCursor<SharedString>,
     /// The folders opened in the tree, which a new list keeps open.
     expanded: HashSet<SharedString>,
     status: Status,
@@ -170,7 +174,7 @@ pub(super) struct FilesSurface {
     /// Shows the open file; made at the first render that needs it, as
     /// making one takes a window.
     editor: Option<Entity<EditorState>>,
-    _expansions: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl FilesSurface {
@@ -183,17 +187,24 @@ impl FilesSurface {
         cx.on_release(|this: &mut Self, cx| this.release_preview(cx))
             .detach();
         let tree = cx.new(|cx| TreeState::new(cx));
-        let expansions = cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, _| {
-            match event {
-                TreeEvent::Expanded(id) => this.expanded.insert(id.clone()),
-                TreeEvent::Collapsed(id) => this.expanded.remove(id),
-            };
-        });
+        let subscriptions = [
+            cx.subscribe(&tree, |this: &mut Self, _, event: &TreeEvent, _| {
+                match event {
+                    TreeEvent::Expanded(id) => this.expanded.insert(id.clone()),
+                    TreeEvent::Collapsed(id) => this.expanded.remove(id),
+                };
+            }),
+            cx.observe(&tree, |this: &mut Self, _, cx| {
+                this.follow_selection(cx);
+                cx.notify();
+            }),
+        ];
         let mut this = Self {
             workspaces,
             place,
             links,
             tree,
+            cursor: RowCursor::new(cx),
             expanded: HashSet::new(),
             status: Status::Loading,
             listing: Files::default(),
@@ -202,7 +213,7 @@ impl FilesSurface {
             open: None,
             revealing: None,
             editor: None,
-            _expansions: expansions,
+            _subscriptions: subscriptions,
         };
         this.reload(cx);
         this
@@ -232,11 +243,17 @@ impl FilesSurface {
             Ok((listing, nodes)) => {
                 if listing != self.listing {
                     let items = items(&nodes, &self.expanded);
+                    let place = self.cursor.index().filter(|_| self.cursor.has_keyboard());
                     self.tree.update(cx, |tree, cx| {
                         // The tree forgets which row it selects.
                         let selected = tree.selected_item().map(|item| item.id.clone());
                         tree.set_items(items, cx);
-                        let ix = selected.and_then(|id| tree.index_of(&id));
+                        let ix = selected
+                            .and_then(|id| tree.index_of(&id))
+                            // It's gone: the keyboard, if the tree had it
+                            // as last drawn, goes to the row in its place,
+                            // or the last.
+                            .or_else(|| (0..=place?).rev().find(|&ix| tree.entry(ix).is_some()));
                         tree.set_selected_index(ix, cx);
                     });
                     self.listing = listing;
@@ -499,14 +516,17 @@ impl FilesSurface {
     }
 
     /// The tree of files; a click on a file opens it.
-    fn render_tree(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_tree(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
-        tree(&self.tree, move |_, entry, _, _, _| {
-            render_entry(entry, &view, muted)
-        })
-        .flex_1()
-        .min_h_0()
+        let tree = tree(&self.tree, move |_, entry, _, _, cx| {
+            let row = render_entry(entry, &view, muted);
+            match view.upgrade() {
+                Some(view) => view.read(cx).cursor.mark(row, &entry.item().id, cx),
+                None => row,
+            }
+        });
+        self.keyed(div().id("files-tree").size_full().child(tree), window, cx)
     }
 
     fn render_preview(
@@ -722,12 +742,19 @@ fn render_entry(
     let indent = 0.75 + f32::from(depth);
     let row = ListItem::new(SharedString::from(format!("files-entry-{}", item.id)))
         .accessibility_label(item.label.clone())
-        .pl(rems(indent))
-        .pr_2()
-        .py_0p5()
+        .p_0()
         .text_sm()
+        // Said here too, as the highlighted row is what is read out.
+        .when(entry.is_folder(), |row| {
+            row.aria_expanded(entry.is_expanded())
+        })
         .child(
+            // Padded here, not on the row, so the keyboard's highlight goes
+            // around all of it.
             h_flex()
+                .pl(rems(indent))
+                .pr_2()
+                .py_0p5()
                 .gap_2()
                 .min_w_0()
                 .child(Icon::new(icon).small().text_color(muted))
@@ -745,6 +772,7 @@ fn render_entry(
 
 impl Render for FilesSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.follow_keyboard(window, cx);
         let browser = match &self.status {
             Status::Loading => message(
                 "Reading the files…",
@@ -776,7 +804,7 @@ impl Render for FilesSurface {
                         )))
                     } else {
                         list.child(self.render_summary(window, cx))
-                            .child(self.render_tree(cx))
+                            .child(self.render_tree(window, cx))
                     }
                 })
                 .into_any_element(),
@@ -1008,7 +1036,8 @@ impl Read {
                 let (width, height) = preview.pixels();
                 let frame = u64::from(width) * u64::from(height) * 4;
                 let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
+                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1)
+                    .ok_or("Part of this image can’t be decoded.")?;
                 if frame * frames > budget {
                     return Err(format!(
                         "Image preview needs at least {} bytes decoded. The limit is {} MiB.",

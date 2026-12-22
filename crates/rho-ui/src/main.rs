@@ -41,6 +41,7 @@ mod folders;
 mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
+mod in_view;
 mod input_card;
 mod keys;
 mod kinetic;
@@ -732,6 +733,7 @@ fn init(cx: &mut App, db: &StateDb) {
     project_picker::init(cx);
     row_keys::init(cx);
     right_panel::bind_pull_request_keys(cx);
+    right_panel::bind_files_keys(cx);
     themes::install(cx);
     window_chrome::install(cx);
     // Linux UI tests share one font database across all their windows.
