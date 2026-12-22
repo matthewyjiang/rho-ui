@@ -106,6 +106,9 @@ enum Phase {
         cancelled: bool,
     },
     Started(LoginId),
+    /// Told to stop, before it was named or since, so its page is no longer
+    /// good: a prompt still on its way is not shown.
+    Stopping(LoginId),
     /// What the user must do arrived.
     Prompted {
         id: LoginId,
@@ -144,7 +147,7 @@ impl Login {
     pub(crate) fn code(&self) -> Option<&CodeTry> {
         match &self.phase {
             Phase::Prompted { code, .. } => code.as_ref(),
-            Phase::Starting { .. } | Phase::Started(_) => None,
+            Phase::Starting { .. } | Phase::Started(_) | Phase::Stopping(_) => None,
         }
     }
 
@@ -152,7 +155,7 @@ impl Login {
     pub(crate) fn prompt(&self) -> Option<&LoginPrompt> {
         match &self.phase {
             Phase::Prompted { prompt, .. } => Some(prompt),
-            Phase::Starting { .. } | Phase::Started(_) => None,
+            Phase::Starting { .. } | Phase::Started(_) | Phase::Stopping(_) => None,
         }
     }
 
@@ -160,7 +163,7 @@ impl Login {
     fn is_exactly(&self, login: &LoginId) -> bool {
         match &self.phase {
             Phase::Starting { .. } => false,
-            Phase::Started(id) | Phase::Prompted { id, .. } => id == login,
+            Phase::Started(id) | Phase::Stopping(id) | Phase::Prompted { id, .. } => id == login,
         }
     }
 
@@ -168,7 +171,7 @@ impl Login {
     fn is(&self, login: &LoginId) -> bool {
         match &self.phase {
             Phase::Starting { .. } => true,
-            Phase::Started(id) | Phase::Prompted { id, .. } => id == login,
+            Phase::Started(id) | Phase::Stopping(id) | Phase::Prompted { id, .. } => id == login,
         }
     }
 }
@@ -743,10 +746,12 @@ impl Auths {
                 if let Some(under_way) = entry.login.as_mut().filter(|it| it.is(&login)) {
                     under_way.redirects = redirects;
                     if let Phase::Starting { cancelled } = under_way.phase {
-                        if cancelled {
+                        under_way.phase = if cancelled {
                             stop(&daemon, &id, login.clone(), cx);
-                        }
-                        under_way.phase = Phase::Started(login);
+                            Phase::Stopping(login)
+                        } else {
+                            Phase::Started(login)
+                        };
                     }
                 }
                 cx.notify();
@@ -767,13 +772,14 @@ impl Auths {
         match &mut login.phase {
             // Sent once it has an ID.
             Phase::Starting { cancelled } => *cancelled = true,
+            Phase::Stopping(_) => {}
             Phase::Started(id) | Phase::Prompted { id, .. } => {
                 let id = id.clone();
                 stop(&entry.daemon, machine, id.clone(), cx);
-                // Its link is no longer good: one opened again waits for
-                // the next.
-                if let LoginOf::Agent(_) = login.of {
-                    login.phase = Phase::Started(id);
+                // Settings keeps the page a provider's gave until it ends.
+                let shown = matches!(login.phase, Phase::Prompted { .. });
+                if !shown || matches!(login.of, LoginOf::Agent(_)) {
+                    login.phase = Phase::Stopping(id);
                 }
             }
         }
@@ -810,7 +816,10 @@ impl Auths {
         if let Phase::Starting { cancelled: true } = under_way.phase {
             // Named only now, so stopped only now.
             stop(&entry.daemon, machine, login.clone(), cx);
-            under_way.phase = Phase::Started(login);
+            under_way.phase = Phase::Stopping(login);
+            return;
+        }
+        if let Phase::Stopping(_) = under_way.phase {
             return;
         }
         let page = login_page(&prompt).to_owned();
@@ -871,14 +880,11 @@ impl Auths {
             LoginOutcome::Cancelled => Err(Ended::Cancelled),
             _ => Err(Ended::Failed("The sign-in ended.".into())),
         };
-        // An agent can empty a sign-in that expired as it starts a new one,
-        // however that ends.
-        let unsure = match ended.of {
-            LoginOf::Agent(runtime) if result.is_err() => Some(runtime),
-            _ => None,
-        };
-        emit_ended(machine, ended.of, result, cx);
-        self.check_listed(machine, unsure, cx);
+        let failed = result.is_err();
+        emit_ended(machine, ended.of.clone(), result, cx);
+        if failed {
+            self.check_after(machine, &ended.of, cx);
+        }
         self.refresh(machine, cx);
         cx.notify();
     }
@@ -946,7 +952,8 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
                     if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
                         if let Some(ended) = entry.login.take() {
                             let why = Ended::Failed("The sign-in ended.".into());
-                            emit_ended(&machine, ended.of, Err(why), cx);
+                            emit_ended(&machine, ended.of.clone(), Err(why), cx);
+                            this.check_after(&machine, &ended.of, cx);
                         }
                         this.refresh(&machine, cx);
                         cx.notify();

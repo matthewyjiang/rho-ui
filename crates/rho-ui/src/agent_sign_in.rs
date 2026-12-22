@@ -78,14 +78,10 @@ pub(crate) fn open(
     cx: &mut App,
 ) {
     let view = cx.new(|cx| AgentSignIn::new(auths, machine, runtime, window, cx));
-    window
-        .subscribe(&view, cx, |_, _: &SignedIn, window, cx| {
-            window.close_dialog(cx);
-        })
-        .detach();
+    let signs_in = view.clone();
     let title = format!("Sign in to {}", runtime.name());
     let initial_focus = Cell::new(true);
-    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
+    let dialog = crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             let focus = view.read(cx).first_focus(window, cx);
             focus.focus(window, cx);
@@ -97,6 +93,11 @@ pub(crate) fn open(
             .w(window.rem_size() * WIDTH_REMS)
             .content(move |body, _, _| body.child(content.clone()))
     });
+    window
+        .subscribe(&signs_in, cx, move |_, _: &SignedIn, window, cx| {
+            window.close_dialog_by_id(dialog, cx);
+        })
+        .detach();
 }
 
 impl AgentSignIn {
@@ -134,10 +135,6 @@ impl AgentSignIn {
             _subscriptions: subscriptions,
         };
         this.start(cx);
-        // For its command, unless an earlier check gave it.
-        if auths.read(cx).agent_command(machine, runtime).is_none() {
-            auths.update(cx, |auths, cx| auths.check_agent(machine, runtime, cx));
-        }
         this
     }
 
@@ -152,8 +149,13 @@ impl AgentSignIn {
         self.failed = None;
         self.asked = false;
         let (machine, runtime) = (&self.machine, self.runtime);
-        self.auths
-            .update(cx, |auths, cx| auths.sign_in_agent(machine, runtime, cx));
+        self.auths.update(cx, |auths, cx| {
+            auths.sign_in_agent(machine, runtime, cx);
+            // For its command, unless an earlier check gave it.
+            if auths.agent_command(machine, runtime).is_none() {
+                auths.check_agent(machine, runtime, cx);
+            }
+        });
         cx.notify();
     }
 

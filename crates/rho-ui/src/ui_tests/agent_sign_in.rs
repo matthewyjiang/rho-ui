@@ -96,6 +96,10 @@ fn claude_code_signs_in_from_the_setup() {
         is_visible(window, "agent-sign-in-open") && !is_usable(window, "agent-sign-in-open")
     });
     ui.shot("starting");
+    // Left and come back to while it starts, it starts another.
+    ui.click("onboarding-back");
+    wait_for_row(&mut ui, CLAUDE, Row::Picked);
+    next(&mut ui);
     ui.fake().release(Answers::AgentLogins);
     wait_for_page(&mut ui);
     shoot_sizes(&mut ui, "sign-in");
@@ -223,6 +227,42 @@ fn antigravity_is_asked_once_the_user_continues() {
         is_usable(window, "onboarding-anyway")
     });
     shots(&mut ui, "signed-out");
+}
+
+/// A check that ends once the user has gone to a session elsewhere leaves
+/// them there: the agent is only what the machine's next session starts on.
+#[test]
+fn a_check_that_ends_off_screen_opens_nothing() {
+    let local = FakeDaemon::start(Script::default());
+    keep(&local, &["old"]);
+    let remote = unset_with(RuntimeSignInState::Unknown, RuntimeSignInState::SignedIn);
+    keep(&remote, &["s1"]);
+    let machines = with_workstation(&remote);
+    let mut ui = Harness::open_with(
+        "agent-sign-in-off-screen",
+        local.target(),
+        Some(local),
+        machines,
+    );
+    ui.click("session-workstation-s1");
+    ui.click("new-session");
+    wait_for_row(&mut ui, CLAUDE, Row::Picked);
+    ui.click(ANTIGRAVITY);
+    remote.hold(Answers::AgentSignIns);
+    next(&mut ui);
+    ui.wait_until("Antigravity asked", |_, _, _| {
+        remote.agent_sign_in_asks(Runtime::Antigravity) == 1
+    });
+    ui.click("session-local-old");
+    ui.wait_until("the session", |_, _, app| app.active_session().is_some());
+    let shown = ui.session().id().clone();
+    remote.release(Answers::AgentSignIns);
+    let workstation = MachineId::remote("workstation");
+    ui.wait_until("the setup over", |_, cx, app| {
+        !super::onboarding::onboarding(cx, app, &workstation)
+    });
+    ui.settle();
+    assert_eq!(ui.session().id(), &shown);
 }
 
 /// Opens the panel of the draft or session shown, searched for Claude Code.

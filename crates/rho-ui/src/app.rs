@@ -4106,8 +4106,9 @@ impl RhoApp {
     }
 
     /// Lands in a new session on the agent just chosen for `machine`: the
-    /// draft on screen there, else a new one. Every draft there that
-    /// failed opens again on it, but one that needs rho.
+    /// draft on screen there, else a new one, unless the user has gone from
+    /// its setup to something else since. Every draft there that failed
+    /// opens again on it, but one that needs rho.
     fn start_on_agent(
         &mut self,
         machine: &MachineId,
@@ -4119,14 +4120,20 @@ impl RhoApp {
                 draft.update(cx, DraftView::set_up);
             }
         }
-        let shown = match &self.pane {
+        let only_machine = cx.global::<Settings>().machines.is_empty();
+        let settled = match &self.pane {
             Pane::Draft(view) => {
                 let draft = view.read(cx);
-                !draft.needs_rho() && draft.cwd().machine == *machine
+                if draft.cwd().machine == *machine {
+                    !draft.needs_rho()
+                } else {
+                    !only_machine
+                }
             }
-            Pane::Empty | Pane::Session(_) => false,
+            Pane::Empty => false,
+            Pane::Session(_) => !only_machine,
         };
-        if shown {
+        if settled {
             return;
         }
         // As New session does, unless that starts on another machine.

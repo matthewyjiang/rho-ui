@@ -86,6 +86,26 @@ impl Auths {
         }
     }
 
+    /// Asks again after the agent whose sign-in `of` ended without signing
+    /// it in: it can empty one that expired as it starts a new one. A check
+    /// begun before that says nothing of it.
+    pub(super) fn check_after(
+        &mut self,
+        machine: &MachineId,
+        of: &LoginOf,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let LoginOf::Agent(runtime) = *of else {
+            return;
+        };
+        if asks_freely(runtime) {
+            if let Some(entry) = self.entry_mut(machine) {
+                entry.agents.entry(runtime).or_default().check = None;
+            }
+            self.check_agent(machine, runtime, cx);
+        }
+    }
+
     /// Asks `machine`'s daemon whether `runtime`'s agent is signed in,
     /// unless it is being asked, or can't tell. What was known stays until
     /// it answers.
