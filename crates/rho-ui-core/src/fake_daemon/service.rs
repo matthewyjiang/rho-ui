@@ -86,7 +86,7 @@ use super::{
     host::HostMethods,
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
-    runtimes::{self, Antigravity, RuntimeMethods},
+    runtimes::{self, Antigravity, Leads, RuntimeMethods},
     secrets::StoredSecretCopies,
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
@@ -1172,10 +1172,10 @@ fn open_session(
     session.hook_trust = Some(hook_trust::of(&params.environment));
     session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
+    session.run_on(engine);
     if let Some(agent) = params.agent {
         session.agent = agent;
     }
-    session.run_on(engine);
     if let Some(model) = model.filter(|_| engine == AgentRuntime::Rho) {
         session.settings.model = model;
     }
@@ -1281,6 +1281,9 @@ impl Service for Fake {
         }
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
+        }
+        if state.leads != Leads::OnRho {
+            features.insert(DaemonFeature::AgentRuntimes);
         }
         features.insert(DaemonFeature::StartedSessionReasoning);
         features.insert(DaemonFeature::ReplayWindows);
@@ -1403,6 +1406,7 @@ impl Service for Fake {
             | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
                 query.params.agent.as_deref(),
+                state.leads,
                 state.antigravity,
                 state.claude_missing(&query.params.environment),
             )?,

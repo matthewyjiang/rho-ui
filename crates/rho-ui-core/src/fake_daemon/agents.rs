@@ -5,7 +5,8 @@
 //! `~/.rho/agents`, which a save may change; `researcher`, shared in
 //! `~/.agents/agents`, read-only; the plugin `pstack`'s `architect`, on
 //! rho's runtime, which takes a model override, and its `critic`, on
-//! Claude Code, which takes none; the built-in `explorer`; and rho's four
+//! Claude Code, which takes none; the built-in `explorer` and `lead`, on the
+//! runtimes [`Script::leads`] says; and rho's four
 //! internal agents, as rho reserves them: `advisor`, which needs a model of
 //! its own and may run on Claude Code, `compaction`, `permission-classifier`,
 //! which needs a model of its own, and `session-title`. Discovery skipped
@@ -36,8 +37,10 @@ use rho_protocol::{
     AgentsModelSetResponse, ConfigRevision, ErrorCode, ModelSelection, RpcError, SkippedAgentFile,
 };
 
-use super::{configured::in_workspace, configured::rho_home, FakeDaemon, Script, State};
-use crate::platform;
+use super::{
+    configured::in_workspace, configured::rho_home, runtimes::Leads, FakeDaemon, Script, State,
+};
+use crate::{platform, LEAD_AGENT};
 
 /// Whether the fake daemon serves `rho/agents/*`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +77,7 @@ impl FakeAgents {
     pub(super) fn new(script: &Script) -> Self {
         Self {
             methods: script.agents,
-            user: user_agents(),
+            user: user_agents(script.leads),
             projects: BTreeMap::new(),
             overrides: BTreeMap::new(),
         }
@@ -300,7 +303,7 @@ fn file_agent(
 }
 
 /// The user's and rho's agents when the daemon starts.
-fn user_agents() -> Vec<Agent> {
+fn user_agents(leads: Leads) -> Vec<Agent> {
     let home = platform::home_dir().unwrap_or_else(|| PathBuf::from("/home/user"));
     let mut reviewer = file_agent(
         "reviewer",
@@ -352,12 +355,12 @@ fn user_agents() -> Vec<Agent> {
     critic.info.runtime = AgentRuntime::ClaudeCli;
     vec![reviewer, researcher, architect, critic]
         .into_iter()
-        .chain(rhos_agents())
+        .chain(rhos_agents(leads))
         .collect()
 }
 
 /// Rho's own agents: built in, then internal.
-fn rhos_agents() -> [Agent; 6] {
+fn rhos_agents(leads: Leads) -> [Agent; 7] {
     // Rho's own reviewer, which the user's shadows, as Rho 3.15's does.
     let builtin_reviewer = Agent {
         info: info(
@@ -380,6 +383,19 @@ fn rhos_agents() -> [Agent; 6] {
             "Search wide.",
         )),
     };
+    let lead = Agent {
+        info: info(
+            LEAD_AGENT,
+            AgentOrigin::BuiltIn,
+            AgentAccess::ReadOnly,
+            "Leads a goal to merged pull requests.",
+        )
+        .with_runtimes(leads.runtimes()),
+        text: Some(definition(
+            "Leads a goal to merged pull requests.",
+            "Start one session per pull request.",
+        )),
+    };
     let internal = |id: &str, description: &str, requires: bool, claude: bool| {
         let mut info = info(
             id,
@@ -393,6 +409,7 @@ fn rhos_agents() -> [Agent; 6] {
     };
     [
         explorer,
+        lead,
         builtin_reviewer,
         internal("advisor", "Advises the conversation's model.", true, true),
         internal(

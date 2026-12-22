@@ -38,7 +38,8 @@ impl SavedPath {
 #[serde(default)]
 pub(crate) struct SavedDraft {
     kind: Kind,
-    /// A session's draft's folder; `None` in no project.
+    /// A session's draft's folder, or the one a lead's draft continues in;
+    /// `None` in no project, or for a lead in a folder of its own.
     folder: Option<SavedPath>,
     /// The projects it reaches besides, or a lead's draft picked, each by
     /// its machine.
@@ -99,10 +100,13 @@ impl DraftView {
             let place = workspaces.get(ix).place();
             (place.machine.to_string(), SavedPath::new(&place.path))
         });
-        let folder = picker.current(cx).and_then(Pick::folder);
+        let folder = match self.kind {
+            Kind::Session => (picker.current(cx).and_then(Pick::folder)).map(|at| &*at.path),
+            Kind::Lead => self.continued_folder(),
+        };
         SavedDraft {
             kind: self.kind,
-            folder: folder.map(|folder| SavedPath::new(&folder.path)),
+            folder: folder.map(SavedPath::new),
             projects: projects.collect(),
             runtime: self.runtime,
             runtime_picked: self.runtime_picked,
@@ -130,16 +134,22 @@ impl DraftView {
                 WorkspaceRef::new(&self.workspaces, &place, cx).index()
             })
             .collect();
-        self.picker.update(cx, |picker, cx| match draft.kind {
-            Kind::Session => {
+        match (draft.kind, &draft.folder) {
+            (Kind::Session, _) => {
                 let start = Start {
                     pick: start,
                     added: projects,
                 };
-                picker.set_current(start, window, cx);
+                self.picker
+                    .update(cx, |picker, cx| picker.set_current(start, window, cx));
             }
-            Kind::Lead => picker.set_picks(projects, window, cx),
-        });
+            (Kind::Lead, Some(folder)) => {
+                self.continue_lead(folder.path(), projects, window, cx);
+            }
+            (Kind::Lead, None) => self
+                .picker
+                .update(cx, |picker, cx| picker.set_picks(projects, window, cx)),
+        }
         self.set_runtime(draft.runtime, window, cx);
         self.runtime_picked = draft.runtime_picked;
         self.picked.clone_from(&draft.picked);

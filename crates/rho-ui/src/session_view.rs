@@ -203,8 +203,9 @@ pub(crate) enum SessionEvent {
     SideChat(Option<Rc<Prompt>>),
     /// This side chat's tab closed and its turn has ended: delete it.
     Discard,
-    /// Start a new session on `Runtime` in this one's project, as one
-    /// whose runtime lost its conversation offers.
+    /// Start a new session on `Runtime` in this one's project, or a new
+    /// lead in a lead's folder, as one whose runtime lost its conversation
+    /// offers.
     StartFresh(Runtime),
     /// Follow this session again, as it now does: attached, as the user
     /// follows up a subagent whose run ended ([`SessionView::follow_up`]),
@@ -1301,6 +1302,16 @@ impl SessionView {
     /// Whether the attach failed, so the view shows only why.
     pub(crate) fn failed_to_attach(&self) -> bool {
         matches!(self.loading, Loading::Failed(_))
+    }
+
+    /// The directory the session works in.
+    pub(crate) fn cwd(&self) -> &Place {
+        &self.cwd
+    }
+
+    /// The other directories its tools reach, once it is loaded.
+    pub(crate) fn added_dirs(&self) -> &[PathBuf] {
+        self.session.added_dirs()
     }
 
     /// What the sidebar shows for this session.

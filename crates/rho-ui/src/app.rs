@@ -92,7 +92,7 @@ use crate::{
     cloning,
     composer::ComposerState,
     configured::Configured,
-    draft::{DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
+    draft::{self, DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
     failure,
     forge::Forges,
     kinetic::Kinetic,
@@ -2392,20 +2392,23 @@ impl RhoApp {
             .map_or_else(|| self.new_session_start(cx), Pick::Folder);
         // An empty draft of the kind on screen is reused, so its settings
         // survive, unless it is in no project and a new session starts
-        // elsewhere: in a project, or on another machine. One with a message is left for the sidebar,
+        // elsewhere: in a project, or on another machine; or it continues
+        // another lead. One with a message is left for the sidebar,
         // in place of the new one.
         if let Pane::Draft(view) = &self.pane {
             let draft = view.read(cx);
             let replace_scratch = draft.no_project_root(cx) == Some(Root::Scratch)
                 && fresh != Pick::NoProject(draft.cwd().machine.clone());
-            let wanted = runtime.unwrap_or_else(|| match kind {
-                Kind::Session => {
-                    onboarding::starts_on(fresh.machine(), self.rho_settings.read(cx), cx)
-                }
-                Kind::Lead => Runtime::Rho,
+            let wanted = runtime.unwrap_or_else(|| {
+                draft::starts_on(kind, fresh.machine(), self.rho_settings.read(cx), cx)
             });
             let same_runtime = draft.runtime() == wanted;
-            if draft.kind() == kind && !draft.has_message(cx) && !replace_scratch && same_runtime {
+            if draft.kind() == kind
+                && !draft.has_message(cx)
+                && !replace_scratch
+                && same_runtime
+                && draft.continued_folder().is_none()
+            {
                 let view = view.clone();
                 if let Some(start) = start {
                     view.update(cx, |draft, cx| draft.move_to_project(start, window, cx));
@@ -2450,6 +2453,37 @@ impl RhoApp {
         self.open_draft_session(&view, window, cx);
         self.show(Pane::Draft(view.clone()), window, cx);
         view
+    }
+
+    /// Shows a draft for a lead that goes on from the one in `lost`, whose
+    /// `runtime` lost its conversation: in the same folder, where its brief
+    /// is, with the same projects, on the same runtime.
+    fn continue_lead(
+        &mut self,
+        lost: &Entity<SessionView>,
+        runtime: Runtime,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (cwd, projects) = {
+            let lost = lost.read(cx);
+            (lost.cwd().clone(), lost.added_dirs().to_vec())
+        };
+        let Place { machine, path } = cwd;
+        let projects = projects
+            .into_iter()
+            .map(|dir| {
+                let place = Place::new(machine.clone(), dir);
+                WorkspaceRef::new(&self.workspaces, &place, cx).index()
+            })
+            .collect();
+        let start = Pick::NoProject(machine);
+        let view = self.register_draft(Kind::Lead, Some(runtime), start, None, window, cx);
+        view.update(cx, |draft, cx| {
+            draft.continue_lead(path, projects, window, cx);
+        });
+        self.open_draft_session(&view, window, cx);
+        self.show(Pane::Draft(view), window, cx);
     }
 
     fn register_draft(
@@ -2511,7 +2545,7 @@ impl RhoApp {
                         let (machine, stuck) = {
                             let draft = draft.read(cx);
                             let stuck = Stuck {
-                                needs_rho: draft.needs_rho(),
+                                needs_rho: draft.needs_rho(cx),
                                 mode: draft.own_mode(cx),
                             };
                             (draft.cwd().machine.clone(), stuck)
@@ -4041,6 +4075,11 @@ impl RhoApp {
                 // Only the session on screen shows its title bar, so the
                 // new one starts in its project.
                 SessionEvent::NewSession => this.new_session_here(window, cx),
+                SessionEvent::StartFresh(runtime)
+                    if view.read(cx).agent_kind() == Some(Kind::Lead) =>
+                {
+                    this.continue_lead(view, *runtime, window, cx);
+                }
                 SessionEvent::StartFresh(runtime) => {
                     this.new_draft(Kind::Session, Some(*runtime), None, window, cx);
                 }
@@ -4123,7 +4162,7 @@ impl RhoApp {
     /// Lands in a new session on the agent just chosen for `machine`: the
     /// draft on screen there, else a new one, unless the user has gone from
     /// its setup to something else since. Every draft there that failed
-    /// opens again on it, but one that needs rho.
+    /// opens again on it, but one that can't start on it.
     fn start_on_agent(
         &mut self,
         machine: &MachineId,
@@ -4131,7 +4170,7 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         for draft in self.drafts_on(machine, cx) {
-            if !draft.read(cx).needs_rho() {
+            if draft.read(cx).takes_agent(cx) {
                 draft.update(cx, DraftView::set_up);
             }
         }
@@ -4141,7 +4180,7 @@ impl RhoApp {
         let has_draft = match &self.pane {
             Pane::Draft(view) => {
                 let draft = view.read(cx);
-                !draft.needs_rho() && draft.cwd().machine == *machine
+                draft.takes_agent(cx) && draft.cwd().machine == *machine
             }
             Pane::Empty | Pane::Session(_) => false,
         };

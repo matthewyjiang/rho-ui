@@ -1,6 +1,7 @@
 //! What the view says of a session whose external runtime lost its own
 //! copy of the conversation (`RunState::NotRestored`): a card with Start
-//! fresh for a new session on the same runtime and project.
+//! fresh for a new session on the same runtime and project, or for a lead,
+//! a new one in the same folder with the same projects.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;

@@ -50,7 +50,7 @@ use rho_protocol::{
 };
 
 use super::{DevinOptions, FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
-use crate::Runtime;
+use crate::{Runtime, LEAD_AGENT};
 
 /// Whether the fake daemon runs sessions on other runtimes than rho's own
 /// loop ([`super::Script::runtimes`]).
@@ -81,6 +81,33 @@ impl RuntimeMethods {
         self == Self::ClaudeDelegates
             && engine == AgentRuntime::ClaudeCli
             && capability == SessionCapability::Delegation
+    }
+}
+
+/// Where the fake daemon runs a session that names rho's `lead` agent
+/// ([`super::Script::leads`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leads {
+    /// On rho's own loop or Claude Code, as rho 3.30 does: it names
+    /// `agent_runtimes`, and its `rho/agents/list` lists both for `lead`.
+    OnClaudeCode,
+    /// As rho 3.30 does where the user's own `lead` can't run on Claude
+    /// Code: it lists rho's loop alone, and refuses the pair.
+    OwnOnRho,
+    /// As a daemon before that: it names no such feature, lists no runtimes
+    /// for an agent, and refuses the pair.
+    #[default]
+    OnRho,
+}
+
+impl Leads {
+    /// The runtimes `rho/agents/list` lists for `lead`.
+    pub(super) fn runtimes(self) -> Vec<AgentRuntime> {
+        match self {
+            Self::OnClaudeCode => vec![AgentRuntime::Rho, AgentRuntime::ClaudeCli],
+            Self::OwnOnRho => vec![AgentRuntime::Rho],
+            Self::OnRho => Vec::new(),
+        }
     }
 }
 
@@ -654,17 +681,19 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
 
 /// The runtime a `rho/session/new` that names `asked` and `agent` opens
 /// its session on, as rho picks it: an agent's runtime runs only its
-/// built-in agent, and rho's own loop any agent but those; with no
+/// built-in agent, or Claude Code the `lead` where `leads` says so, and
+/// rho's own loop any agent but those; with no
 /// runtime, the agent's own, rho's for any but a built-in one. Antigravity
 /// or Claude Code, when this machine is missing it, `claude_missing` saying
 /// why, is refused, as rho #2197 does, with why the runtime list says.
 pub(super) fn opened_on(
     asked: Option<AgentRuntime>,
     agent: Option<&str>,
+    leads: Leads,
     antigravity: Antigravity,
     claude_missing: Option<&str>,
 ) -> Result<AgentRuntime, RpcError> {
-    let runtime = picked(asked, agent)?;
+    let runtime = picked(asked, agent, leads)?;
     let missing = match runtime {
         AgentRuntime::ClaudeCli => claude_missing,
         AgentRuntime::Antigravity if antigravity == Antigravity::Missing => {
@@ -682,7 +711,11 @@ pub(super) fn opened_on(
 }
 
 /// The runtime [`opened_on`] picks, whether or not it can run.
-fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRuntime, RpcError> {
+fn picked(
+    asked: Option<AgentRuntime>,
+    agent: Option<&str>,
+    leads: Leads,
+) -> Result<AgentRuntime, RpcError> {
     // The runtime whose built-in agent `agent` is, if it is one.
     let agents_runtime = agent.and_then(|agent| {
         AGENT_RUNTIMES
@@ -697,6 +730,7 @@ fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRunti
             format!("a built-in agent runs only on its own runtime, {own:?}"),
         )),
         (Some(runtime), _) if AGENT_RUNTIMES.contains(&runtime) => match agent {
+            Some(LEAD_AGENT) if leads.runtimes().contains(&runtime) => Ok(runtime),
             Some(agent) if built_in_agent(runtime) != Some(agent) => Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 format!(
