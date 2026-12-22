@@ -342,12 +342,20 @@ fn clippy_web() -> Result<()> {
     .env("CLIPPY_CONF_DIR", config))
 }
 
-/// std's clock calls, which panic in a browser: `web_time` has the ones
-/// that don't. They are only banned for the web build, as `web_time` is
-/// std's own elsewhere, which clippy would flag too.
+/// The std calls rho-ui might make that compile for a browser but panic
+/// there, which freezes the page; ones that only return an error are left
+/// out. They are only banned for the web build: elsewhere they work, and
+/// `web_time`, which has the clocks that don't panic, is std's own.
 const BROWSER_PANICS: &str = r#"
     { path = "std::time::Instant::now", reason = "panics in a browser: use web_time::Instant" },
-    { path = "std::time::SystemTime::now", reason = "panics in a browser: use web_time::SystemTime" },"#;
+    { path = "std::time::SystemTime::now", reason = "panics in a browser: use web_time::SystemTime" },
+    { path = "std::env::vars", reason = "panics in a browser, which has no environment" },
+    { path = "std::env::vars_os", reason = "panics in a browser, which has no environment" },
+    { path = "std::env::split_paths", reason = "panics in a browser, which has no PATH" },
+    { path = "std::env::temp_dir", reason = "panics in a browser, which has no filesystem" },
+    { path = "std::process::id", reason = "panics in a browser, which has no processes" },
+    { path = "std::thread::sleep", reason = "panics in a browser: await a timer" },
+    { path = "std::thread::spawn", reason = "panics in a browser: use GPUI's executors" },"#;
 
 /// A folder holding the workspace's `clippy.toml` with [`BROWSER_PANICS`]
 /// added to its `disallowed-methods`, for clippy on the web build.

@@ -10,15 +10,19 @@
 //! ```
 //!
 //! Welcome is this machine's alone; a remote machine starts at Install or
-//! Provider. Install is there only while rho is missing. Choosing a
-//! provider is passed over when the daemon already lists models, and
-//! signing in when the provider picked is signed in. A server the user
+//! Provider. Install is there only while rho is missing. The provider step
+//! also lists the agents found on the machine, such as Claude Code:
+//! continuing with one ends the onboarding, with no model for rho. Without
+//! any, choosing a provider is passed over when the daemon already lists
+//! models. Signing in is when the provider picked is signed in. A server the user
 //! runs, as a local Ollama, signs in by its address: always asked, since
 //! its models list only once rho has it.
 
 use std::collections::BTreeSet;
 
-use rho_ui_core::{LoginPrompt, ModelRef};
+use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime};
+
+use crate::rho_settings::Model;
 
 /// Which machine an onboarding sets up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,16 +48,6 @@ pub(crate) enum Rho {
     Unknown,
 }
 
-/// Whether the machine's rho has a conversation model, which rho leaves
-/// unchosen until someone picks one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Model {
-    /// Its daemon's settings haven't been read.
-    Unread,
-    Unchosen,
-    Chosen,
-}
-
 /// What is true of the machine now, which the owner reads off the app each
 /// time it moves the machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +63,75 @@ pub(crate) struct Facts {
     /// first among its own. They are read with the model, and kept current
     /// as sign-ins change them.
     pub(crate) models: Vec<ModelRef>,
+    /// The agents found on the machine, in the daemon's order; `None` while
+    /// they are being read.
+    pub(crate) agents: Option<Vec<Agent>>,
+    /// The permission mode new sessions open in there, or the failed draft
+    /// this was opened from, once known.
+    pub(crate) mode: Option<PermissionMode>,
+    /// Whether an earlier onboarding ended with an agent, which new
+    /// sessions there run on while rho has no model.
+    pub(crate) remembered: bool,
+    /// Whether the user opened this onboarding from a draft that failed
+    /// ([`reopen`]), so Back at its first step closes it.
+    pub(crate) reopened: bool,
+}
+
+impl Facts {
+    /// Whether what says where to go past the install has been read.
+    fn is_read(&self) -> bool {
+        self.model != Model::Unread && self.agents.is_some()
+    }
+
+    /// The agents found so far.
+    pub(crate) fn agents(&self) -> &[Agent] {
+        self.agents.as_deref().unwrap_or_default()
+    }
+
+    /// Whether new sessions can run on `runtime`.
+    fn runs(&self, runtime: Runtime) -> bool {
+        self.agents()
+            .iter()
+            .any(|agent| agent.runtime == runtime && agent.takes(self.mode))
+    }
+
+    /// The agent picked for the user: the first that isn't a preview and
+    /// can run new sessions.
+    fn first_agent(&self) -> Option<Picked> {
+        self.agents()
+            .iter()
+            .find(|agent| !agent.preview && agent.takes(self.mode))
+            .map(|agent| Picked::Agent(agent.runtime))
+    }
+}
+
+/// An agent found on the machine that runs sessions in rho's place, on its
+/// own sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Agent {
+    pub(crate) runtime: Runtime,
+    /// Whether rho ships it as a preview.
+    pub(crate) preview: bool,
+    /// The permission modes a session on it takes; `None` when the daemon
+    /// doesn't say.
+    pub(crate) modes: Option<Vec<PermissionMode>>,
+}
+
+impl Agent {
+    /// Whether a session on it opens in `mode`, as far as is known.
+    pub(crate) fn takes(&self, mode: Option<PermissionMode>) -> bool {
+        match (&self.modes, mode) {
+            (Some(modes), Some(mode)) => modes.contains(&mode),
+            _ => true,
+        }
+    }
+}
+
+/// What is picked at the provider step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Picked {
+    Agent(Runtime),
+    Provider(Provider),
 }
 
 /// A provider the user can pick: one entry of rho's provider list.
@@ -142,7 +205,7 @@ pub(crate) enum Step {
     Provider {
         /// Whether the providers past the popular ones show.
         more: bool,
-        picked: Option<Provider>,
+        picked: Option<Picked>,
     },
     SignIn {
         provider: Provider,
@@ -160,8 +223,8 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    /// The provider list, with `picked` picked.
-    fn providers(picked: Option<Provider>) -> Self {
+    /// The agents and providers, with `picked` picked.
+    fn providers(picked: Option<Picked>) -> Self {
         Self::Provider {
             more: false,
             picked,
@@ -330,6 +393,7 @@ pub(crate) enum Event {
     Continue,
     Back,
     ToggleMore,
+    PickAgent(Runtime),
     PickProvider(Provider),
     PickMethod(Method),
     PickModel(ModelRef),
@@ -376,6 +440,9 @@ pub(crate) enum Effect {
     /// rho's `rho/config/changed` follows a save that lands, so the model
     /// becomes [`Model::Chosen`] while the daemon stays connected.
     SaveModel(ModelRef),
+    /// Remember the agent for the machine's new sessions, and open one: the
+    /// onboarding is over.
+    UseAgent(Runtime),
 }
 
 /// The server an [`Effect::SetEndpoint`] reaches: the owner saves the
@@ -441,10 +508,16 @@ impl Journey {
 }
 
 /// The onboarding a machine needs, from what is true of it: none once its
-/// rho has a model, or while its settings are still being read.
+/// rho has a model or an agent is remembered for it, or while its settings
+/// are still being read. A remote one, with no Welcome to wait at, waits
+/// for its agents too.
 pub(crate) fn start(facts: &Facts) -> Option<Journey> {
     let needed = match facts.rho {
-        Rho::Installed => facts.model == Model::Unchosen,
+        Rho::Installed => {
+            facts.model == Model::Unchosen
+                && !facts.remembered
+                && (facts.place == Place::Local || facts.is_read())
+        }
         Rho::Unknown => false,
         Rho::Missing | Rho::Installing | Rho::Failed(_) => true,
     };
@@ -462,6 +535,18 @@ pub(crate) fn start(facts: &Facts) -> Option<Journey> {
     Some(Journey { step, path })
 }
 
+/// The onboarding the user opens again from a draft that failed: at the
+/// provider step, while rho has no model.
+pub(crate) fn reopen(facts: &Facts) -> Option<Journey> {
+    (facts.model == Model::Unchosen).then(|| Journey {
+        step: Step::providers(facts.first_agent()),
+        path: Path {
+            welcome: false,
+            install: false,
+        },
+    })
+}
+
 /// Where the journey goes after Welcome: to the install, as far as it has
 /// come, while rho is missing; else past it.
 fn to_install(facts: &Facts) -> Option<Step> {
@@ -473,12 +558,13 @@ fn to_install(facts: &Facts) -> Option<Step> {
 }
 
 /// Where the journey goes once rho is there: `None`, done, if a model is
-/// chosen; to the model if the daemon lists some; else to the providers.
+/// chosen; to the model if the daemon lists some and no agent was found;
+/// else to the agents and providers.
 fn past_install(facts: &Facts) -> Option<Step> {
     if facts.model == Model::Chosen {
         None
-    } else if facts.models.is_empty() {
-        Some(Step::providers(None))
+    } else if facts.models.is_empty() || !facts.agents().is_empty() {
+        Some(Step::providers(facts.first_agent()))
     } else {
         Some(model_step(Scope::All, facts))
     }
@@ -560,10 +646,10 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             (None, None)
         }
 
-        // On once rho's state is known, and once installed, its settings.
+        // On once rho's state is known, and once installed, its settings
+        // and agents.
         (Step::Welcome, Event::Continue)
-            if facts.rho != Rho::Unknown
-                && (facts.rho != Rho::Installed || facts.model != Model::Unread) =>
+            if facts.rho != Rho::Unknown && (facts.rho != Rho::Installed || facts.is_read()) =>
         {
             (to_install(facts), None)
         }
@@ -575,8 +661,9 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         (Step::Install(Install::Offered | Install::Failed(_)), Event::Continue) => {
             (Some(Step::Install(Install::Running)), Some(Effect::Install))
         }
-        // On once the new rho's settings are read, which says where to.
-        (Step::Install(Install::Installed), Event::Continue) if facts.model != Model::Unread => {
+        // On once the new rho's settings and agents are read, which say
+        // where to.
+        (Step::Install(Install::Installed), Event::Continue) if facts.is_read() => {
             (past_install(facts), None)
         }
         (Step::Install(Install::Offered | Install::Failed(_)), Event::Back)
@@ -587,7 +674,22 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
 
         (Step::Provider { more, .. }, Event::PickProvider(provider)) => to(Step::Provider {
             more,
-            picked: Some(provider),
+            picked: Some(Picked::Provider(provider)),
+        }),
+        (Step::Provider { more, .. }, Event::PickAgent(runtime)) if facts.runs(runtime) => {
+            to(Step::Provider {
+                more,
+                picked: Some(Picked::Agent(runtime)),
+            })
+        }
+        // The mode new sessions open in may have changed, to one the agent
+        // picked doesn't take.
+        (Step::Provider { more, picked }, Event::FactsChanged) => to(Step::Provider {
+            more,
+            picked: picked.filter(|picked| match picked {
+                Picked::Agent(runtime) => facts.runs(*runtime),
+                Picked::Provider(_) => true,
+            }),
         }),
         (Step::Provider { more, picked }, Event::ToggleMore) => to(Step::Provider {
             more: !more,
@@ -595,7 +697,14 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         }),
         (
             Step::Provider {
-                picked: Some(provider),
+                picked: Some(Picked::Agent(runtime)),
+                ..
+            },
+            Event::Continue,
+        ) => (None, Some(Effect::UseAgent(runtime))),
+        (
+            Step::Provider {
+                picked: Some(Picked::Provider(provider)),
                 ..
             },
             Event::Continue,
@@ -607,6 +716,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 to(sign_in(provider, method))
             }
         }
+        (Step::Provider { .. }, Event::Back) if facts.reopened => (None, None),
         (Step::Provider { .. }, Event::Back) if facts.place == Place::Local => to(Step::Welcome),
 
         (
@@ -731,7 +841,10 @@ fn sign_in_next(
             | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_))
             | SignIn::Endpoint(Connect::Idle { .. }),
             Event::Back,
-        ) => (Some(Step::providers(Some(provider))), None),
+        ) => (
+            Some(Step::providers(Some(Picked::Provider(provider)))),
+            None,
+        ),
 
         (SignIn::Endpoint(Connect::Idle { .. }), Event::Continue) => {
             let effect = Effect::SetEndpoint(EndpointSetup {

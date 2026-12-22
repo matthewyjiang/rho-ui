@@ -250,7 +250,7 @@
 //!   turn runs is applied, and answered, when the turn ends, as rho does;
 //!   a change to its own settings is not held.
 //! - rho's own settings are two pages. "General" holds
-//!   `general.auto_compact` (on/off, on by default), `general.permission_mode`
+//!   `general.auto_compact` (on/off, on by default), `behavior.permission_mode`
 //!   (a choice of auto, plan or supervised) and, under "Models", `model`,
 //!   the conversation model, with no default, set to "fake/small" unless
 //!   [`Script::conversation_model`] leaves it unset, and
@@ -265,7 +265,8 @@
 //!   client that listed, as a sign-in does; sessions keep their models.
 //!   With [`ConversationModel::Unchosen`] it lists none until a profile
 //!   signs in through it, and `rho/session/new` on rho's own loop answers
-//!   `ModelRequired` until the model is set.
+//!   `ModelRequired` until the model is set, unless its setup names one,
+//!   which any session on rho's own loop opens on (`setup_models`).
 //! - `rho/provider/list` offers `OpenAI`, popular, signing in to
 //!   [`LOGIN_AUTH`] or [`KEY_AUTH`], then Mistral, with [`OTHER_KEY_AUTH`],
 //!   both signing in to `fake`, and Ollama, whose every way in needs its
@@ -511,7 +512,7 @@ pub use reports::{ProjectHooks, ReportMethod};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
-pub use runtimes::{Antigravity, RuntimeMethods};
+pub use runtimes::{Antigravity, ClaudeCode, RuntimeMethods};
 use secrets::FakeSecrets;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
@@ -789,6 +790,8 @@ pub struct Script {
     /// Whether the daemon runs sessions on Claude Code and Antigravity as
     /// well as rho's own loop, or is from before that.
     pub runtimes: RuntimeMethods,
+    /// Whether the daemon's machine has Claude Code's adapter.
+    pub claude_code: ClaudeCode,
     /// Whether the daemon's machine has agy.
     pub antigravity: Antigravity,
     /// What the daemon knows of Devin's options, and whether it is rho
@@ -4370,7 +4373,7 @@ impl State {
             antigravity: script.antigravity,
             devin: script.devin,
             asked_mode: None,
-            claude_adapter: None,
+            claude_adapter: script.claude_code.adapter(),
             started_runtimes: script.started_runtimes,
             runtime_lists: 0,
             asked_runtime: None,

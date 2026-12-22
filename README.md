@@ -36,7 +36,7 @@ For [guest links](https://matthewyjiang.github.io/rho-ui/guide/guest-links), ins
 
 ## Development
 
-Build and run it from a checkout with Rust and Zig at the versions `mise.toml` pins (`mise install`), and on Linux the system packages in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):
+Build and run it from a checkout with Rust and Zig at the versions `mise.toml` pins (`mise install`), and the build tools and system packages for your OS in GPUI Kit's [installation guide](https://gpui-kit.com/docs/installation/):
 
 ```bash
 cargo run -p rho-ui -- [DIR] [--rho PROGRAM]
@@ -44,4 +44,4 @@ cargo xtask web && cargo run -p rho-ui -- serve   # the browser build
 cargo xtask dist                                  # a release build, web build inside
 ```
 
-[docs/architecture.md](docs/architecture.md) explains the crate layout and how Rho UI talks to the daemon, and [docs/testing.md](docs/testing.md) the tests. [AGENTS.md](AGENTS.md) has the rules for changes. The docs site's source is [docs/](docs/) (`npm run docs:dev` to preview).
+[docs/architecture.md](docs/architecture.md) explains the crate layout and how Rho UI talks to the daemon, and [docs/testing.md](docs/testing.md) the tests. Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for the guidelines, and [AGENTS.md](AGENTS.md) for the full rules for changes. The docs site's source is [docs/](docs/) (`npm run docs:dev` to preview).

@@ -12,6 +12,7 @@ on:
       - "docs/**"
       - "README.md"
       - "AGENTS.md"
+      - "CONTRIBUTING.md"
       - "LICENSE"
       - ".agents/**"
       - "package.json"

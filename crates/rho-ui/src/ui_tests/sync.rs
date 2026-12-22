@@ -143,7 +143,7 @@ fn local_to_copy() -> FakeDaemon {
     local.set_api_key(KEY_AUTH, Some("laptop-key"));
     let docs = json!({"transport": "stdio", "command": "docs-mcp"});
     local.edit_mcp_server("docs", Some((docs, &[(McpSecretKind::Env, "TOKEN", "t1")])));
-    local.edit_agent_setting("general.permission_mode", text("plan"));
+    local.edit_agent_setting("behavior.permission_mode", text("plan"));
     local.edit_agent_setting("tools.shell", text("zsh"));
     let profile = json!({"base_url": "https://acme.test/v1", "api": "responses"});
     local.edit_config_table(ConfigTable::Providers, "acme", Some(profile));
@@ -172,7 +172,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     open_settings_page(&mut ui, "Machines");
     open_sync(&mut ui);
     let rows = [
-        "sync-row-settings-general.permission_mode",
+        "sync-row-settings-behavior.permission_mode",
         "sync-row-settings-tools.shell",
         "sync-row-plugins-deploy",
         "sync-row-plugins-review",
@@ -256,9 +256,9 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     assert!(!has_plugin(&remote, "deploy"));
 
     // The target changes the mode again since the sync.
-    remote.edit_agent_setting("general.permission_mode", text("supervised"));
+    remote.edit_agent_setting("behavior.permission_mode", text("supervised"));
     click_revealed(&mut ui, "sync-revert");
-    let changed = "sync-revert-row-settings-general.permission_mode";
+    let changed = "sync-revert-row-settings-behavior.permission_mode";
     assert_eq!(checked(&mut ui, changed), Some(false));
     reveal(&mut ui, "sync-revert-submit");
     ui.shot("revert");
@@ -273,7 +273,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
         "the stopped pass's rows revert too"
     );
     assert_eq!(
-        remote.agent_setting("general.permission_mode"),
+        remote.agent_setting("behavior.permission_mode"),
         Some(text("supervised")),
         "the newer change stays"
     );

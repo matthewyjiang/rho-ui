@@ -617,6 +617,7 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(settings_view::MachinesView::load(db));
     cx.set_global(settings_view::Places::load(db));
     cx.set_global(machines::KnownDaemons::load(db));
+    cx.set_global(onboarding::SetupAgents::load(db));
     cx.set_global(machines::JoinStore::load(db));
     #[cfg(not(target_family = "wasm"))]
     cx.set_global(machines::ClientId::load(db));

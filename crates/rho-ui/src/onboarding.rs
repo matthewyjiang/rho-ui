@@ -1,6 +1,8 @@
-//! First-run onboarding: signing in to a provider, or giving a server's
-//! address, and choosing rho's conversation model, on this machine or a
-//! remote one, while its rho has none ([`machine`] says where it goes).
+//! First-run onboarding, on this machine or a remote one, while its rho has
+//! no model: continuing with an agent found there, such as Claude Code
+//! ([`agents`] remembers which), or signing in to a provider, or giving a
+//! server's address, and choosing rho's conversation model. [`machine`]
+//! says where it goes.
 //!
 //! [`Onboarding`] owns each machine's journey. It reads the [`Facts`] off
 //! the app's entities, turns what the user does and what [`Auths`] and the
@@ -11,6 +13,7 @@
 //! which [`Auths`] reads as the machine connects, and again on Try again
 //! when that failed.
 
+pub(crate) mod agents;
 pub(crate) mod machine;
 pub(crate) mod view;
 
@@ -24,22 +27,38 @@ use gpui_kit::{
 use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
-use rho_ui_core::{AuthKind, AuthStatus, DaemonError, ModelRef, CONVERSATION_MODEL};
+use rho_ui_core::{
+    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, RuntimeInfo,
+    CONVERSATION_MODEL,
+};
 
 use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
+use crate::previews;
 use crate::rho_install::{last_lines, Change, Installs, Offer};
-use crate::rho_settings::{Loaded, RhoSettings};
+use crate::rho_settings::{Loaded, Model, RhoSettings};
 use crate::sign_in::{key_box, save_key};
+pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Model, Place,
+    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Place,
     Provider, Rho, Scope,
 };
+
+/// What the setup opened from a failed draft must suit.
+#[derive(Clone, Copy)]
+pub(crate) struct Stuck {
+    /// It runs only on rho's own loop, so no agent is offered.
+    pub(crate) needs_rho: bool,
+    /// The permission mode it asks for, if not the machine's own.
+    pub(crate) mode: Option<PermissionMode>,
+}
 
 /// One machine's journey under way, with what it keeps for its steps.
 struct Under {
     machine: MachineId,
     journey: Journey,
+    /// The failed draft the user opened it from, if one.
+    reopened: Option<Stuck>,
     /// The key box, emptied whenever a step leaves it.
     key: Entity<InputState>,
     /// A server's address: rho's own when it first shows, then what the
@@ -55,6 +74,17 @@ struct Under {
 pub(crate) enum OnboardingEvent {
     /// The machine's rho has a model now: open what waited for one.
     SetUp(MachineId),
+    /// The machine's new sessions run on an agent from now on: open one.
+    AgentChosen(MachineId),
+}
+
+/// The agents of one machine, read as its connection starts and as the
+/// user opens its onboarding again.
+struct Found {
+    machine: MachineId,
+    /// `None` while they are being read.
+    agents: Option<Vec<Agent>>,
+    _read: Task<()>,
 }
 
 impl EventEmitter<OnboardingEvent> for Onboarding {}
@@ -66,6 +96,7 @@ pub(crate) struct Onboarding {
     auths: Entity<Auths>,
     installs: Entity<Installs>,
     machines: Entity<Machines>,
+    found: Vec<Found>,
     journeys: Vec<Under>,
     _subscriptions: [Subscription; 5],
 }
@@ -112,9 +143,75 @@ impl Onboarding {
             auths,
             installs,
             machines,
+            found: Vec::new(),
             journeys: Vec::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// `machine` connected to `daemon`: reads its runtimes, for the agents
+    /// found there and the preview marks.
+    pub(crate) fn connected(
+        &mut self,
+        machine: &MachineId,
+        daemon: Daemon,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.find_agents(machine, daemon, None, window, cx);
+    }
+
+    /// Opens `machine`'s onboarding again, as the user asks from the draft
+    /// `stuck` there: once its agents are read afresh, as the one
+    /// remembered may be gone.
+    pub(crate) fn reopen(
+        &mut self,
+        machine: &MachineId,
+        stuck: Stuck,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(daemon) = self.rho_settings.read(cx).daemon(machine) {
+            self.find_agents(machine, daemon, Some(stuck), window, cx);
+        }
+    }
+
+    /// Reads the agents on `machine`, in place of what an earlier read
+    /// found, then moves on whatever waited for them, and opens its
+    /// onboarding again for the draft `reopen`. A list that fails, or an
+    /// older rho's, has none.
+    fn find_agents(
+        &mut self,
+        machine: &MachineId,
+        daemon: Daemon,
+        reopen: Option<Stuck>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let id = machine.clone();
+        let read = cx.spawn_in(window, async move |this, cx| {
+            let listed = daemon.list_runtimes().await;
+            let runtimes = listed.ok().flatten().unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                previews::note(&runtimes, cx);
+                if let Some(found) = this.found.iter_mut().find(|found| found.machine == id) {
+                    found.agents = Some(runtimes.iter().filter_map(agent).collect());
+                }
+                if reopen.is_some() && this.under(&id).is_none() {
+                    if let Some(journey) = machine::reopen(&this.facts_for(&id, reopen, cx)) {
+                        this.begin(id, journey, reopen, window, cx);
+                    }
+                }
+                this.sync(window, cx);
+                cx.notify();
+            });
+        });
+        self.found.retain(|found| found.machine != *machine);
+        self.found.push(Found {
+            machine: machine.clone(),
+            agents: None,
+            _read: read,
+        });
     }
 
     /// `machine`'s journey, while it needs one.
@@ -186,6 +283,14 @@ impl Onboarding {
 
     /// What is true of `machine` now.
     fn facts(&self, machine: &MachineId, cx: &App) -> Facts {
+        let reopened = self.under(machine).and_then(|under| under.reopened);
+        self.facts_for(machine, reopened, cx)
+    }
+
+    /// [`Self::facts`], for an onboarding opened from the failed draft
+    /// `reopened`, if from one: only the agents it can run on, in the mode
+    /// it asks for.
+    fn facts_for(&self, machine: &MachineId, reopened: Option<Stuck>, cx: &App) -> Facts {
         let loaded = self.rho_settings.read(cx).loaded(machine);
         let rho = match (loaded, self.installs.read(cx).offer(machine, cx)) {
             (_, Some(Offer::Changing(Change::Install))) => Rho::Installing,
@@ -204,21 +309,25 @@ impl Onboarding {
                 None => Rho::Unknown,
             },
         };
-        let model = match loaded {
-            None | Some(Loaded::Reading | Loaded::Failed(_)) => Model::Unread,
+        let opens_in = match loaded {
             Some(Loaded::Ready(settings)) => {
-                let key = SettingKey::new(CONVERSATION_MODEL);
-                // A rho before 3.10 always has a model; a file that doesn't
-                // load isn't for the onboarding to fix.
-                let unchosen = settings.spec(&key).is_some()
-                    && settings.value(&key).is_none()
-                    && settings.errors().is_empty();
-                if unchosen {
-                    Model::Unchosen
-                } else {
-                    Model::Chosen
+                match settings.value(&SettingKey::new("behavior.permission_mode")) {
+                    Some(SettingValue::Text(mode)) => PermissionMode::from_slug(mode),
+                    _ => None,
                 }
             }
+            None | Some(Loaded::Reading | Loaded::Failed(_)) => None,
+        };
+        let mode = reopened.and_then(|stuck| stuck.mode).or(opens_in);
+        let agents = match reopened {
+            Some(Stuck {
+                needs_rho: true, ..
+            }) => Some(Vec::new()),
+            Some(_) | None => self
+                .found
+                .iter()
+                .find(|found| found.machine == *machine)
+                .and_then(|found| found.agents.clone()),
         };
         let models = match self.listed(machine, cx) {
             Listing::Ready(models) => models.into_iter().map(|(model, _)| model).collect(),
@@ -240,9 +349,13 @@ impl Onboarding {
             },
             connected: loaded.is_some(),
             rho,
-            model,
+            model: self.rho_settings.read(cx).conversation_model(machine),
             signed_in,
             models,
+            agents,
+            mode,
+            remembered: SetupAgents::of(machine, cx).is_some(),
+            reopened: reopened.is_some(),
         }
     }
 
@@ -351,28 +464,42 @@ impl Onboarding {
             let Some(journey) = machine::start(&self.facts(&machine, cx)) else {
                 continue;
             };
-            let key = key_box("API key", window, cx);
-            let address = cx.new(|cx| InputState::new(window, cx).placeholder("Address"));
-            let enter = [&key, &address].map(|input| {
-                let entered = machine.clone();
-                cx.subscribe_in(input, window, move |this, _, event, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.send(&entered, Event::Continue, window, cx);
-                    }
-                })
-            });
-            self.journeys.push(Under {
-                machine,
-                journey,
-                key,
-                address,
-                task: Task::ready(()),
-                _enter: enter,
-            });
+            self.begin(machine, journey, None, window, cx);
         }
         if self.journeys.len() != before {
             cx.notify();
         }
+    }
+
+    /// Puts `machine` on `journey`, opened from the failed draft
+    /// `reopened`, if from one.
+    fn begin(
+        &mut self,
+        machine: MachineId,
+        journey: Journey,
+        reopened: Option<Stuck>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = key_box("API key", window, cx);
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Address"));
+        let enter = [&key, &address].map(|input| {
+            let entered = machine.clone();
+            cx.subscribe_in(input, window, move |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.send(&entered, Event::Continue, window, cx);
+                }
+            })
+        });
+        self.journeys.push(Under {
+            machine,
+            journey,
+            reopened,
+            key,
+            address,
+            task: Task::ready(()),
+            _enter: enter,
+        });
     }
 
     /// What [`Auths`] answered, for the journey waiting on it.
@@ -499,6 +626,10 @@ impl Onboarding {
             }
             Effect::SetEndpoint(setup) => self.set_endpoint(machine, setup, window, cx),
             Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
+            Effect::UseAgent(agent) => {
+                SetupAgents::set(machine, Some(agent), cx);
+                cx.emit(OnboardingEvent::AgentChosen(machine.clone()));
+            }
         }
     }
 
@@ -615,4 +746,16 @@ impl Onboarding {
             under.task = task;
         }
     }
+}
+
+/// The agent `info` lists, if it can run on its machine.
+fn agent(info: &RuntimeInfo) -> Option<Agent> {
+    if info.unavailable().is_some() {
+        return None;
+    }
+    Some(Agent {
+        runtime: info.runtime().external()?,
+        preview: info.preview(),
+        modes: info.permission_modes().map(<[_]>::to_vec),
+    })
 }

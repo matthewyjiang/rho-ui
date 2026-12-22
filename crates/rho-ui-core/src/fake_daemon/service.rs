@@ -1076,11 +1076,15 @@ struct Asked {
 /// options `asked` names.
 fn open_session(
     state: &mut State,
-    params: SessionNewParams,
+    mut params: SessionNewParams,
     engine: AgentRuntime,
     asked: Asked,
 ) -> Result<SessionNewResponse, RpcError> {
-    if engine == AgentRuntime::Rho && state.config.value(CONVERSATION_MODEL).is_none() {
+    let model = params.setup.model.take().map(|setup| setup.model);
+    if engine == AgentRuntime::Rho
+        && model.is_none()
+        && state.config.value(CONVERSATION_MODEL).is_none()
+    {
         return Err(RpcError::new(
             ErrorCode::ModelRequired,
             "choose a model first: run rho, or open rho-ui",
@@ -1098,7 +1102,7 @@ fn open_session(
     }
     // rho opens a session in the mode asked for, else the config's; the
     // fake's config says Auto unless it names another.
-    let config = match state.config.value("general.permission_mode") {
+    let config = match state.config.value("behavior.permission_mode") {
         Some(SettingValue::Text(mode)) => super::runtime_options::mode_named(&mode),
         _ => None,
     };
@@ -1134,6 +1138,9 @@ fn open_session(
         session.agent = agent;
     }
     session.run_on(engine);
+    if let Some(model) = model.filter(|_| engine == AgentRuntime::Rho) {
+        session.settings.model = model;
+    }
     let options = session.settings.options();
     state.sessions.insert(id.clone(), session);
     Ok(SessionNewResponse {
@@ -1217,7 +1224,7 @@ impl Service for Fake {
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
         }
-        features.insert(DaemonFeature::EntryCursors);
+        features.extend([DaemonFeature::EntryCursors, DaemonFeature::SetupModels]);
         if state.uploads.is_some() {
             features.extend([
                 DaemonFeature::SessionUploads,
@@ -1309,6 +1316,8 @@ impl Service for Fake {
     }
 
     async fn new_session(&self, params: SessionNewParams) -> Result<SessionNewResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::NewSessions).arrive();
+        hold::released(wait).await?;
         open_session(
             &mut self.lock(),
             params,
@@ -1324,6 +1333,8 @@ impl Service for Fake {
         &self,
         query: SessionNewQuery,
     ) -> Result<SessionNewResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::NewSessions).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         state.asked_runtime = query.runtime;
         let asked = Asked {
@@ -1335,6 +1346,7 @@ impl Service for Fake {
                 query.runtime,
                 query.params.agent.as_deref(),
                 state.antigravity,
+                state.claude_missing(&query.params.environment),
             )?,
             // It reads no runtime, and runs rho's own loop.
             RuntimeMethods::Absent => AgentRuntime::Rho,

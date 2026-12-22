@@ -96,6 +96,9 @@ pub enum Answers {
     CommandReads,
     /// A fork waiting to copy its parent.
     Forks,
+    /// `rho/session/new`, opened or refused once released, as over a slow
+    /// link.
+    NewSessions,
     /// A receipt lookup overtaken by later turns.
     Receipts,
     /// `rho/git/clone`, cloned once released, as a big repository is:
@@ -116,7 +119,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 31]);
+pub(super) struct Holds([Hold; 32]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -150,6 +153,7 @@ impl Holds {
             Answers::Usage => 28,
             Answers::PullRequestShows => 29,
             Answers::Cancels => 30,
+            Answers::NewSessions => 31,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };

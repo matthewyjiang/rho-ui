@@ -151,6 +151,7 @@ mod runtime_switch;
 mod runtimes;
 mod secret_ask;
 mod sessions_steps;
+mod setup_agents;
 mod sign_ins;
 mod stale_lists;
 mod started_reasoning;
@@ -693,6 +694,22 @@ impl Harness {
                 ui.cx.advance_clock(Duration::from_millis(500));
                 ui.frame();
                 ui.label(id).as_deref() == Some(want)
+            },
+            |ui| format!("it says {:?}", ui.label(id)),
+        );
+    }
+
+    /// Waits for terminal tab `id` to be named for the test shell, as
+    /// [`Self::wait_for_label`] does. macOS may run `sh` as bash.
+    #[cfg(unix)]
+    fn wait_for_shell_name(&mut self, id: &'static str) {
+        self.poll(
+            WAIT,
+            &format!("{id} to name its shell"),
+            |ui| {
+                ui.cx.advance_clock(Duration::from_millis(500));
+                ui.frame();
+                matches!(ui.label(id).as_deref(), Some("sh" | "bash"))
             },
             |ui| format!("it says {:?}", ui.label(id)),
         );
@@ -8522,19 +8539,17 @@ fn terminal_tabs_split_and_name_their_programs() {
     const SPLIT_DOWN: &str = key("ctrl-shift-e", "cmd-shift-d");
     const CLOSE: &str = key("ctrl-shift-w", "cmd-w");
     let mut ui = Harness::with_terminal("terminal-tabs");
-    // As the daemon names it: a Windows console has no foreground job, and
-    // macOS runs `sh` as bash.
+    // As the daemon names it: a Windows console has no foreground job.
     #[cfg(unix)]
     {
-        #[cfg(target_os = "linux")]
-        ui.wait_for_label("panel-tab-terminal", "sh");
+        ui.wait_for_shell_name("panel-tab-terminal");
         ui.input_method(|input, cx| input.commit_text("sleep 30", cx));
         ui.act(|window, cx| window.press("enter", cx));
         ui.wait_for_label("panel-tab-terminal", "sleep");
         ui.shot("program");
         ui.act(|window, cx| window.press("ctrl-c", cx));
-        #[cfg(target_os = "linux")]
-        ui.wait_for_label("panel-tab-terminal", "sh");
+        // Until then, closing the pane asks the daemon first.
+        ui.wait_for_shell_name("panel-tab-terminal");
     }
 
     // The pane's menu splits it; the new pane runs a shell of its own and
@@ -11201,8 +11216,8 @@ fn rho_settings_write_and_follow_the_daemon() {
     fake.edit_agent_setting("general.auto_compact", SettingValue::Bool(true));
     ui.wait_until("the hand edit on the page", switch_is(true));
     ui.shot("edited");
-    let mode = "setting-general.permission_mode";
-    let plan = "setting-general.permission_mode-plan";
+    let mode = "setting-behavior.permission_mode";
+    let plan = "setting-behavior.permission_mode-plan";
     let mut direct = false;
     ui.act(|window, _| direct = is_visible(window, plan));
     if direct {
@@ -11219,7 +11234,7 @@ fn rho_settings_write_and_follow_the_daemon() {
             || window
                 .try_find(mode)
                 .is_some_and(|field| field.value() == Some("Plan")))
-            && fake.agent_setting("general.permission_mode")
+            && fake.agent_setting("behavior.permission_mode")
                 == Some(SettingValue::Text("plan".into()))
     });
     ui.click(compact);
@@ -11241,7 +11256,7 @@ fn rho_settings_write_and_follow_the_daemon() {
     shot_dialog(&mut ui, "Reset", "reset-one");
     ui.click("confirm-ok");
     ui.wait_until("the permission mode reset", |_, _, _| {
-        fake.agent_setting("general.permission_mode") == Some(SettingValue::Text("auto".into()))
+        fake.agent_setting("behavior.permission_mode") == Some(SettingValue::Text("auto".into()))
     });
     assert_eq!(
         fake.agent_setting("general.auto_compact"),
