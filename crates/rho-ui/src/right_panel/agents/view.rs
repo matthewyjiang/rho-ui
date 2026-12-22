@@ -37,6 +37,8 @@ struct Rows {
     needs_you: Vec<AnyElement>,
     workstreams: Vec<AnyElement>,
     in_progress: Vec<AnyElement>,
+    /// The leads it started, which are no agents of its own.
+    leads: Vec<AnyElement>,
     finished: Vec<AnyElement>,
     /// How many agents and workstreams are finished, workers aside.
     finished_count: usize,
@@ -275,7 +277,26 @@ impl AgentsSurface {
                 rows.push(agent.stage(), item);
             }
         }
+        if !self.board && !self.filters.active() {
+            let leads = list.leads_started_by(&self.session);
+            rows.leads.extend(leads.map(|row| Self::lead_row(row, cx)));
+        }
         rows
+    }
+
+    /// The row of `lead`, which the session started: its title and what it
+    /// does itself, whatever is under it. It opens the lead.
+    fn lead_row(lead: &Row, cx: &Context<'_, Self>) -> AnyElement {
+        let row_id = SharedString::from(format!("agents-item-{}", lead.id));
+        let glyph = glyph_mark(sidebar::LEAD_ICON, cx);
+        let state = lead
+            .status()
+            .map(|status| sidebar::status_mark(&row_id, status, cx.theme()));
+        let id = lead.id.clone();
+        let title = lead.display_title().into();
+        row(&row_id, glyph, title, Vec::new(), state, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
+            .into_any_element()
     }
 
     /// The finished part's header over its `count` rows, which fold away
@@ -461,6 +482,7 @@ impl AgentsSurface {
         if rows.needs_you.is_empty()
             && rows.workstreams.is_empty()
             && rows.in_progress.is_empty()
+            && rows.leads.is_empty()
             && rows.finished.is_empty()
         {
             return message(
@@ -479,6 +501,7 @@ impl AgentsSurface {
             (Part::NeedsYou, rows.needs_you),
             (Part::Workstreams, rows.workstreams),
             (Part::InProgress, rows.in_progress),
+            (Part::Leads, rows.leads),
         ]
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())

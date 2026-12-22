@@ -3839,7 +3839,7 @@ impl RhoApp {
         self.sidebar
             .read(cx)
             .listed()
-            .map(|row| (row.id.clone(), row.parent_id().cloned()))
+            .map(|row| (row.id.clone(), row.folds_under().cloned()))
             .collect()
     }
     /// Why `machine`'s terminals can't run, for UI tests.

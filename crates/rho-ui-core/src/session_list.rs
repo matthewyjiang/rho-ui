@@ -333,9 +333,9 @@ pub struct Row {
     /// of the family leaves its mark alone, and on the active shelf it is
     /// [away](Row::away). As of the last rebuild.
     apart: Option<Shelf>,
-    /// A lead, as the saved list or its open view says; one known only
-    /// from the daemon's jobs, which name no agent, is taken for a plain
-    /// session until either does.
+    /// A lead, as its open view, its job or the saved list says. A job
+    /// names only a started session's agent; one none of them says is
+    /// taken for a plain session until one does.
     pub kind: Kind,
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
@@ -438,9 +438,18 @@ impl Row {
         self.heard.as_ref().is_some_and(|heard| heard.only)
     }
 
-    /// The session that started it.
+    /// The session that started it, whose family it may not be in: see
+    /// [`Self::folds_under`].
     pub fn parent_id(&self) -> Option<&SessionKey> {
         self.parent.as_ref().map(|parent| &parent.id)
+    }
+
+    /// The session it folds under, in that one's family: the one that
+    /// started it. None for a lead another session started, which heads a
+    /// family of its own.
+    pub fn folds_under(&self) -> Option<&SessionKey> {
+        let parent = self.parent.as_ref()?;
+        parent.child.folds(self.kind).then_some(&parent.id)
     }
 
     /// The session it runs a subagent for, whose Agents tab alone lists it.
@@ -774,13 +783,14 @@ impl SessionList {
                 session.agent.as_deref(),
             );
             let asks = self.job_asks(&session.id);
+            let kind = self.kind(&session.id, session.kind);
             self.rows.push(Row {
                 asks,
                 parent_address: session.parent_address,
                 started_by: session.started_by,
                 holder: None,
                 heard: None,
-                kind: live.and_then(|live| live.kind).unwrap_or(session.kind),
+                kind,
                 runtime: live.and_then(|live| live.runtime).or(session.runtime),
                 element_id: format!("session-{}", session.id).into(),
                 title: live.and_then(|live| live.title.clone()).or(session.title),
@@ -852,6 +862,7 @@ impl SessionList {
             self.rows[ix].activity = self.activity(&live.id);
         } else {
             let activity = self.activity(&live.id);
+            let kind = self.kind(&live.id, Kind::Session);
             self.rows.insert(
                 0,
                 Row {
@@ -867,7 +878,7 @@ impl SessionList {
                     id: live.id,
                     title: live.title,
                     placeholder: live.placeholder,
-                    kind: live.kind.unwrap_or(Kind::Session),
+                    kind,
                     runtime: live.runtime,
                     cwd: live.cwd,
                     workspace,
@@ -904,6 +915,15 @@ impl SessionList {
             (Some(activity), _) => activity,
             (None, job) => job.unwrap_or_default(),
         }
+    }
+
+    /// Whether session `id` is a lead: as its open view says, else as its
+    /// job does, else `listed`.
+    fn kind(&self, id: &SessionKey, listed: Kind) -> Kind {
+        let live = self.live.iter().find(|open| open.live.id == *id);
+        live.and_then(|open| open.live.kind)
+            .or_else(|| self.children.get(id)?.kind())
+            .unwrap_or(listed)
     }
 
     /// The requests of session `id` that wait on the person, as its job
@@ -1033,7 +1053,9 @@ impl SessionList {
             let runtime = job.and_then(|job| job.runtime);
             let asks = job.map_or_default(|job| job.asks.clone());
             let started_by = job.and_then(|job| job.started_by.clone());
+            let kind = self.kind(&row.id, row.kind);
             let row = &mut self.rows[ix];
+            row.kind = kind;
             row.asks = asks;
             row.parent = parent;
             row.runtime = row.runtime.or(runtime);
@@ -1572,11 +1594,22 @@ impl SessionList {
     }
 
     /// The rows of `parent`'s children: the subagents it runs and the
-    /// sessions it started itself, not those they started in turn, in the
-    /// list's order, whatever the search and the filter show.
+    /// sessions it started itself, not those they started in turn, nor the
+    /// leads it started ([`Self::leads_started_by`]), in the list's order,
+    /// whatever the search and the filter show.
     pub fn children_of<'a>(&'a self, parent: &'a SessionKey) -> impl Iterator<Item = &'a Row> + 'a {
         self.rows()
-            .filter(move |row| row.parent_id() == Some(parent))
+            .filter(move |row| row.folds_under() == Some(parent))
+    }
+
+    /// The rows of the leads session `starter` started, which are main
+    /// sessions and none of its children.
+    pub fn leads_started_by<'a>(
+        &'a self,
+        starter: &'a SessionKey,
+    ) -> impl Iterator<Item = &'a Row> + 'a {
+        self.rows()
+            .filter(move |row| row.parent_id() == Some(starter) && row.folds_under().is_none())
     }
 
     /// Whether `parent` has a child row ([`Self::children_of`]).

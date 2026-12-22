@@ -1,4 +1,5 @@
-//! The top-most listed starter represents its family. Family activity sets
+//! The top-most listed starter represents its family. A lead tops its own,
+//! whoever started it ([`Row::folds_under`]). Family activity sets
 //! its shelf and rank; the inline summary counts all its descendants, as in
 //! Agents. A delegated subagent never gets its own sidebar row. A subagent
 //! whose parent is missing counts nowhere.
@@ -196,9 +197,12 @@ pub(super) struct Families {
 }
 
 impl Families {
-    /// Works out who started whom among `rows`.
+    /// Works out who folds under whom among `rows`.
     pub(super) fn of(rows: &[Row]) -> Self {
-        let links: Vec<_> = rows.iter().map(|row| (&row.id, row.parent_id())).collect();
+        let links: Vec<_> = rows
+            .iter()
+            .map(|row| (&row.id, row.folds_under()))
+            .collect();
         let parents = parents(&links);
         let starters = starters(&parents);
         let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -268,8 +272,8 @@ impl Families {
 
 impl SessionList {
     /// The main session of session `id`, listed directly in the sidebar:
-    /// the top-most listed one that started it, else itself. `None` if the
-    /// list doesn't hold `id` or hides it ([`Family::Hidden`]).
+    /// the top-most listed one of its family, itself for a lead. `None` if
+    /// the list doesn't hold `id` or hides it ([`Family::Hidden`]).
     pub fn main_session(&self, id: &SessionKey) -> Option<&Row> {
         let ix = self.rows.iter().position(|row| row.id == *id)?;
         let top = Families::of(&self.rows).starter(ix);
@@ -390,7 +394,7 @@ impl SessionList {
     pub fn agents_of<'a>(&'a self, id: &'a SessionKey) -> impl Iterator<Item = &'a Row> + 'a {
         let agents = self.agents.get(id);
         self.rows().filter(move |row| {
-            row.parent_id() == Some(id)
+            row.folds_under() == Some(id)
                 || agents.is_some_and(|group| group.indirect.contains(&row.id))
         })
     }
@@ -858,6 +862,83 @@ mod tests {
         rebuild(&mut list, 15);
         let kept = ["[Leads]", "Lead", "Next", "~", "[Settled 1]"];
         assert_eq!(shown(&list), kept);
+    }
+
+    /// A lead another session started heads a family of its own, from the
+    /// first word of its job on. Neither its starter's counts nor its
+    /// moves take it in, nor its own the starter. A subagent stays its
+    /// parent's whatever agent it runs.
+    #[test]
+    fn a_lead_heads_its_own_family_whoever_started_it() {
+        let lead = |session: SavedSession| SavedSession {
+            kind: Kind::Lead,
+            agent: Some("lead".to_owned()),
+            ..session
+        };
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![
+                started("w1", "Write", 9, "first"),
+                lead(saved("first", Some("First"), 8)),
+                saved("plain", Some("Plain"), 7),
+            ],
+        );
+        // The daemon's jobs come before the list that has the new sessions.
+        let waits = |text: &str, parent: &str| JobSession {
+            parent: Some(id(parent)),
+            ..job(text, JobActivity::Waiting, None)
+        };
+        let children = HashMap::from([
+            (id("second"), Child::started(Some("lead"))),
+            (id("w2"), Child::started(None)),
+            (id("third"), Child::started(Some("lead"))),
+            (id("sub"), Child::subagent("lead")),
+        ]);
+        list.set_children(&here(), children);
+        let jobs = vec![
+            waits("second", "first"),
+            waits("w2", "second"),
+            waits("third", "plain"),
+            waits("sub", "plain"),
+        ];
+        list.set_jobs(&here(), jobs, Instant::now(), 10);
+        rebuild(&mut list, 10);
+        let mut leads: Vec<&str> = list.leads().map(|row| row.id.id.as_str()).collect();
+        leads.sort_unstable();
+        assert_eq!(leads, ["first", "second", "third"]);
+        let main = |text: &str| list.main_session(&id(text)).map(|row| row.id.clone());
+        for (session, top) in [("w1", "first"), ("w2", "second"), ("sub", "plain")] {
+            assert_eq!(main(session), Some(id(top)), "{session}");
+        }
+        assert_eq!(list.only_request(&id("plain")), Some(&id("sub")));
+        let asks = |text: &str| list.lead_tree(&id(text)).expect("a lead").asks.len();
+        let row = list.row(&id("first")).expect("listed");
+        assert!(!matches!(row.family, Family::Top(marks) if marks.asks()));
+        assert_eq!(asks("first"), 0);
+        let children = |text: &str| -> Vec<SessionKey> {
+            let parent = id(text);
+            let rows = list.children_of(&parent);
+            rows.map(|row| row.id.clone()).collect()
+        };
+        assert_eq!(children("first"), [id("w1")]);
+        assert_eq!(children("second"), [id("w2")]);
+
+        list.set_jobs(&here(), Vec::new(), Instant::now(), 11);
+        list.set_saved(
+            &here(),
+            vec![
+                started("w2", "Test", 9, "second"),
+                lead(started("second", "Second", 9, "first")),
+                started("w1", "Write", 9, "first"),
+                lead(saved("first", Some("First"), 8)),
+            ],
+        );
+        assert_eq!(list.family(&id("first")), [id("first"), id("w1")]);
+        assert_eq!(list.family(&id("second")), [id("second"), id("w2")]);
+        mark(&mut list, "first", SessionMark::Done { at: 12 });
+        rebuild(&mut list, 12);
+        assert_eq!(shown(&list), ["[Leads]", "Second", "~", "[Settled 1]"]);
     }
 
     /// Only matches appear. A started session has its own rank and

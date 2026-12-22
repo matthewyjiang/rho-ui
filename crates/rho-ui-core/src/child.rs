@@ -4,7 +4,7 @@
 
 use rho_protocol::{methods::JobKind, ChildInfo, ChildRole as WireRole, JobSummary};
 
-use crate::runtime::Runtime;
+use crate::{runtime::Runtime, Kind};
 
 /// The agent a plain session runs as, which a row doesn't name.
 const DEFAULT_AGENT: &str = "default";
@@ -120,6 +120,21 @@ impl Child {
     /// turn.
     pub fn is_delegated(&self) -> bool {
         self.role == ChildRole::Delegated
+    }
+
+    /// The kind of a started session, by the agent its job says it runs as,
+    /// before the saved list has it. `None` when the job doesn't say, and
+    /// for a subagent, which is no lead whatever agent it runs.
+    pub(crate) fn kind(&self) -> Option<Kind> {
+        let agent = self.agent.as_deref().filter(|_| !self.is_delegated())?;
+        Some(Kind::of(agent))
+    }
+
+    /// Whether a child of `kind` folds under the session that started it.
+    /// A started lead doesn't: it is a main session, over a family of its
+    /// own. This is the one place that decides so.
+    pub(crate) fn folds(&self, kind: Kind) -> bool {
+        self.is_delegated() || kind != Kind::Lead
     }
 
     /// The agent its row names, running on `runtime`: a subagent's

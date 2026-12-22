@@ -8,7 +8,9 @@
 //! passed"). A lead's surface lists its whole
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
-//! the finished workstreams and subagents folded. A
+//! the finished workstreams and subagents folded. A lead the session
+//! started is a main session with a family of its own: it has one plain
+//! row, which no count, filter or board takes in. A
 //! row opens its session, as a sidebar row does, and the pull request
 //! number in it opens the session with that pull request showing. A lead
 //! can also filter individual agents or group them by stage on a board,
@@ -49,12 +51,13 @@ impl Stage {
 }
 
 /// A part of the surface, in the order they show: a [`Stage`]'s agents,
-/// or on a lead's surface its workstreams too.
+/// a lead's workstreams, or the leads the session started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     NeedsYou,
     Workstreams,
     InProgress,
+    Leads,
     Finished,
 }
 
@@ -65,6 +68,7 @@ impl Part {
             Part::NeedsYou => "agents-needs-you",
             Part::Workstreams => "agents-workstreams",
             Part::InProgress => "agents-in-progress",
+            Part::Leads => "agents-leads",
             Part::Finished => "agents-finished",
         }
     }
@@ -74,6 +78,7 @@ impl Part {
             Part::NeedsYou => "Needs you",
             Part::Workstreams => "Workstreams",
             Part::InProgress => "In progress",
+            Part::Leads => "Leads",
             Part::Finished => "Finished",
         }
     }
