@@ -99,7 +99,7 @@ pub(super) struct MachineFields {
     /// The graph's view, with the inspector below it.
     view_scroll: ScrollHandle,
     reveal: bool,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 /// How the Machines page shows the machines.
@@ -311,7 +311,7 @@ impl MachineFields {
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        let label = cx.global::<Settings>().local_label.clone();
+        let label = machines::local_label(cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find machine"));
         let filtered = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -354,6 +354,9 @@ impl MachineFields {
             this.sync_local_clone_folder(window, cx);
             this.sync_machine_fields(window, cx);
         });
+        let server = cx.observe_global_in::<machines::ServerName>(window, |this, window, cx| {
+            this.sync_local_name(window, cx);
+        });
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
         Self {
             inspected: None,
@@ -375,6 +378,7 @@ impl MachineFields {
                 local_name_typed,
                 local_folder_typed,
                 machines,
+                server,
                 view,
             ],
         }
@@ -399,10 +403,10 @@ impl SettingsView {
         }
     }
 
-    /// Shows this machine's name as the settings hold it: [`machines::LOCAL`]
-    /// once the field is emptied.
+    /// Shows this machine's name: the one it goes by unnamed
+    /// ([`machines::local_label`]) once the field is emptied.
     fn sync_local_name(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let label = cx.global::<Settings>().local_label.clone();
+        let label = machines::local_label(cx);
         self.machines.local_name.update(cx, |input, cx| {
             if input.value() != label {
                 input.set_value(label, window, cx);
@@ -966,9 +970,11 @@ impl Field {
     }
 }
 
-/// Sets this machine's name, [`machines::LOCAL`] when emptied.
+/// Sets this machine's name, [`machines::LOCAL`] when emptied or when it is
+/// what the machine is called anyway: a page's server would keep that name
+/// on the desktop too, and after its Rho changed it.
 fn set_local_label(label: &str, cx: &mut App) {
-    let label: SharedString = if label.trim().is_empty() {
+    let label: SharedString = if label.trim().is_empty() || machines::unnamed_label(cx) == label {
         machines::LOCAL.into()
     } else {
         label.to_owned().into()
@@ -1039,7 +1045,8 @@ fn ssh_host_problem(
 }
 
 /// Reaches ssh machine `id` at `host` from now on. Its ID stays, and with
-/// it its sessions, drafts and settings.
+/// it its sessions, drafts and settings, but not the trust in its projects'
+/// hooks.
 ///
 /// # Errors
 ///
@@ -1051,11 +1058,7 @@ fn set_host(id: &MachineId, host: &str, cx: &mut App) -> Result<(), &'static str
     change_machine(
         id,
         |machine| !matches!(&machine.reach, Reach::Ssh { host: was, .. } if was != host),
-        |machine| {
-            if let Reach::Ssh { host: was, .. } = &mut machine.reach {
-                host.clone_into(was);
-            }
-        },
+        |machine| machine.set_host(host),
         cx,
     );
     Ok(())

@@ -255,7 +255,7 @@ fn arm<K: PartialEq>(
 /// How sentences name `machine`.
 pub(crate) fn on(machine: &MachineId) -> String {
     if machine.is_local() {
-        "this machine".to_owned()
+        crate::machines::THIS_MACHINE.to_owned()
     } else {
         machine.to_string()
     }

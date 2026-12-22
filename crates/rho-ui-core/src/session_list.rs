@@ -1203,6 +1203,12 @@ impl SessionList {
         }
     }
 
+    /// Whether an open session's view, not the daemon's jobs, says what
+    /// session `id` does.
+    pub fn is_live(&self, id: &SessionKey) -> bool {
+        self.live.iter().any(|open| open.live.id == *id)
+    }
+
     /// Shows `title` for session `id` until the daemon's list or the open
     /// session says otherwise, as it will once it has the rename.
     pub fn rename(&mut self, id: &SessionKey, title: Arc<str>) {
@@ -1745,8 +1751,9 @@ impl SessionList {
         self.children_of(parent).next().is_some()
     }
 
-    /// How many sessions wait for a person, how many failed since one last
-    /// saw them, and how many are working, whatever the search shows.
+    /// How many sessions wait for a person, how many failed or are Done
+    /// since one last saw them, and how many are working, whatever the
+    /// search shows.
     pub fn busy(&self) -> Busy {
         let mut busy = Busy::default();
         for row in self.rows() {
@@ -1894,6 +1901,9 @@ pub struct Busy {
     pub waiting: usize,
     /// Active sessions whose turn failed since a person last saw them.
     pub failed: usize,
+    /// Active main sessions that are Done, as [`SectionLine::done`] counts
+    /// them, whatever the search shows.
+    pub done: usize,
     /// Sessions whose turn runs, or will once it can.
     pub working: usize,
 }
@@ -1901,9 +1911,11 @@ pub struct Busy {
 impl Busy {
     /// Counts `row`'s session.
     fn add(&mut self, row: &Row) {
-        let failed = row.attention() == Attention::Failed;
-        if failed && row.shelf == Shelf::Active && !row.away() {
-            self.failed += 1;
+        if row.shelf == Shelf::Active {
+            let failed = row.attention() == Attention::Failed;
+            self.failed += usize::from(failed && !row.away());
+            let done = matches!(row.family, Family::Top(marks) if marks.done());
+            self.done += usize::from(done);
         }
         match row.activity {
             Activity::Waiting(_) => self.waiting += 1,
@@ -2634,6 +2646,7 @@ mod tests {
                 waiting: 1,
                 working: 1,
                 failed: 0,
+                done: 0,
             }
         );
     }

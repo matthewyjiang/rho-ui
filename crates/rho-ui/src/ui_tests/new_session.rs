@@ -554,7 +554,8 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     });
 }
 
-/// A clone that fails after the user left its draft says so where they are
+/// A clone whose draft the user left still shows in the sidebar, whose line
+/// opens the project window on it. When it fails, it says so where they are
 /// now, and the notice stays until they dismiss it.
 #[test]
 fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
@@ -589,6 +590,25 @@ fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.click("session-local-s1");
     ui.wait_for_session("s1", |session| session.id().as_str() == "s1");
+    let line: SharedString = format!("clone-local:{url}").into();
+    assert_eq!(
+        ui.label(line.clone()).as_deref(),
+        Some("Cloning nothing-here…")
+    );
+    ui.settle();
+    shots(&mut ui, "runs");
+    ui.toggle_pane("toggle-sidebar");
+    shots(&mut ui, "runs-rail");
+    ui.toggle_pane("rail-clones");
+    let clicked = line.clone();
+    ui.act(|window, cx| window.click(clicked, cx));
+    ui.wait_until("the project window on the clone", |window, _, _| {
+        is_visible(window, "project-picker") && is_visible(window, "project-cloning")
+    });
+    ui.settle();
+    shots(&mut ui, "window-again");
+    close_project_window(&mut ui);
+    assert_eq!(ui.fake().waiting(Answers::Clones), 1, "none started again");
     ui.fake().release(Answers::Clones);
     let notices = |ui: &mut Harness| {
         ui.cx
@@ -610,6 +630,7 @@ fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
         ui.frame();
     }
     assert_eq!(notices(&mut ui), 1, "it stays");
+    assert_eq!(ui.label(line), None, "it runs no more");
     ui.shot("notice");
 }
 

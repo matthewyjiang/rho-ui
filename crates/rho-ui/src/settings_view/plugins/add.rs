@@ -74,7 +74,7 @@ fn typed(text: &str, home: Option<&Path>) -> Result<Option<Typed>, &'static str>
     }
     if let Some(rest) = text.strip_prefix('~') {
         let Some(home) = home else {
-            return Err("This machine's home isn't known yet: type the whole path.");
+            return Err("Its home folder isn't known yet: type the whole path.");
         };
         let rest = rest.trim_start_matches(['/', '\\']);
         let folder = if rest.is_empty() {

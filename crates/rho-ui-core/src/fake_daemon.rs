@@ -16,7 +16,9 @@
 //!   [`runtimes::ANTIGRAVITY_UNAVAILABLE`] says, with no models listed.
 //!   Once a test puts Claude Code's adapter in one folder
 //!   ([`FakeDaemon::install_claude_code`]), Claude Code is available only
-//!   to a request whose environment's PATH names that folder.
+//!   to a request whose environment's PATH names that folder. Once a test
+//!   takes the adapter away ([`FakeDaemon::lose_claude_code`]), the list
+//!   offers `rho/runtime/install`, which does what [`FakeInstall`] says.
 //!   [`FakeDaemon::runtime_lists`] counts the requests. With
 //!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
 //!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
@@ -406,7 +408,9 @@ use tokio::{
     sync::watch,
 };
 
-use crate::{agent_settings::SettingValue, DaemonTarget, SessionId as UiSessionId, SessionMark};
+use crate::{
+    agent_settings::SettingValue, DaemonTarget, HookTrust, SessionId as UiSessionId, SessionMark,
+};
 
 mod auth;
 mod browser;
@@ -430,6 +434,7 @@ mod forge;
 mod git;
 mod history;
 mod hold;
+mod hook_trust;
 mod hooks_files;
 mod host;
 mod limits;
@@ -512,7 +517,8 @@ pub use reports::{ProjectHooks, ReportMethod};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
-pub use runtimes::{Antigravity, ClaudeCode, RuntimeMethods};
+use runtimes::ClaudeAdapter;
+pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
 pub use secrets::StoredSecretCopies;
 use service::Fake;
@@ -2755,6 +2761,9 @@ struct FakeSession {
     publishers: Vec<deferral::Follower>,
     /// How many times clients attached to it.
     attaches: usize,
+    /// Whether it trusts its project's hooks: as the request that opened
+    /// it, or reopened it after a restart, did; `None` until one does.
+    hook_trust: Option<HookTrust>,
     /// How many of those got only the events after their cursor.
     tails: usize,
     /// How many got the events after their last saved entry.
@@ -2871,6 +2880,7 @@ impl FakeSession {
             unreplayed: Vec::new(),
             publishers: Vec::new(),
             attaches: 0,
+            hook_trust: None,
             tails: 0,
             resumes: 0,
             prompts: 0,
@@ -3200,6 +3210,8 @@ impl FakeSession {
     /// restart or an unload: at rest, it has saved every turn, and its
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
+        // The next request to open it says anew.
+        self.hook_trust = None;
         // rho's load saves, and marks the next event live.
         self.mark_next = match self.turn {
             None if !self.subagent => self.save(),
@@ -4161,9 +4173,8 @@ struct State {
     devin: DevinOptions,
     /// The mode the latest `rho/session/new` asked for, if it asked.
     asked_mode: Option<PermissionMode>,
-    /// The one folder its machine has Claude Code's adapter in; `None`
-    /// where every PATH finds it.
-    claude_adapter: Option<PathBuf>,
+    /// Where its machine has Claude Code's adapter.
+    claude_adapter: ClaudeAdapter,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
     /// How many `rho/runtime/list` requests it got, each refusal one.

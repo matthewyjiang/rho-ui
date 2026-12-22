@@ -28,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
     },
     time::Duration,
 };
@@ -96,6 +96,7 @@ mod devices;
 pub(crate) mod export;
 pub(crate) mod guest;
 mod history;
+pub(crate) mod hook_trust;
 mod hooks_config;
 mod jobs;
 mod join;
@@ -131,6 +132,7 @@ pub use cliproxyapi::ProxySetupError;
 pub use config_files::{HooksFileRead, TableRead};
 pub use devices::{DeviceError, PairedDevice};
 pub use history::HistoryError;
+pub use hook_trust::HookTrust;
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
@@ -1000,6 +1002,9 @@ pub struct Daemon {
     /// What every request that carries an environment sends, which rho
     /// makes the session's whole process environment.
     environment: Arc<ClientEnvironment>,
+    /// Whether the sessions it opens trust their projects' hooks, unless
+    /// `environment` says.
+    trusts_hooks: hook_trust::Choice,
     link: Option<Link>,
     /// The WebSocket under a daemon reached over its bridge.
     #[cfg(not(target_family = "wasm"))]
@@ -1020,6 +1025,23 @@ pub struct Daemon {
     /// Why the machine's last guest pack download failed, if it did; held
     /// while one runs (`guest_pack.rs`).
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
+}
+
+/// Which connection something was asked on, kept without holding the
+/// connection open ([`Daemon::connection`]).
+#[derive(Clone, Debug)]
+pub struct Connection(Weak<Client>);
+
+impl Connection {
+    /// Whether `daemon` is this connection, not one made since.
+    pub fn is_of(&self, daemon: &Daemon) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&daemon.client))
+    }
+
+    /// Whether nothing holds the connection any more.
+    pub fn is_gone(&self) -> bool {
+        self.0.strong_count() == 0
+    }
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -1070,11 +1092,16 @@ impl Machine {
                 .find(|(name, _)| *name == "PATH")
                 .map(|(_, path)| path)
         });
+        let environment = ClientEnvironment::of_this_process();
+        // Tests may run in a shell whose session trusts its project's
+        // hooks, which would fix every test's trust.
+        #[cfg(feature = "test-support")]
+        let environment = environment
+            .into_iter()
+            .filter(|(name, _)| *name != hook_trust::TRUST_PROJECT_HOOKS)
+            .collect();
         Ok(Self {
-            environment: crate::host::local_environment(
-                ClientEnvironment::of_this_process(),
-                login_path,
-            ),
+            environment: crate::host::local_environment(environment, login_path),
             home: platform::home_dir(),
             paths: crate::HostPathStyle::native(),
             link: None,
@@ -1294,6 +1321,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         client,
         info: Arc::new(info),
         environment,
+        trusts_hooks: hook_trust::Choice::default(),
         link: machine.link,
         #[cfg(not(target_family = "wasm"))]
         wire: machine.wire,
@@ -1431,6 +1459,11 @@ impl Daemon {
     /// browser watch lives only as long as the connection that made it.
     pub fn is_same_connection(&self, other: &Daemon) -> bool {
         Arc::ptr_eq(&self.client, &other.client)
+    }
+
+    /// Which connection this is, to tell it from another later.
+    pub fn connection(&self) -> Connection {
+        Connection(Arc::downgrade(&self.client))
     }
 
     /// Who answered `rho/hello`.
@@ -1706,6 +1739,26 @@ impl Daemon {
         }
     }
 
+    /// Installs the program `runtime`'s sessions run on the daemon's
+    /// machine, where [`RuntimeInfo::install`] offers it, and waits until
+    /// the install is over, which can take minutes. One under way is
+    /// joined. [`Self::list_runtimes`] then says whether a session can run
+    /// there: the program may still lack something it needs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the install does, saying why in the message's first line,
+    /// then how the installer's output ended. With
+    /// [`DaemonError::Closed`] or [`DaemonError::Stopping`] the connection
+    /// went first: an install the daemon still runs goes on.
+    pub async fn install_runtime(&self, runtime: Runtime) -> Result<(), DaemonError> {
+        let params = rho_protocol::RuntimeInstallParams::new(runtime.to_wire());
+        self.client
+            .request::<methods::RuntimeInstallMethod>(&params)
+            .await?;
+        Ok(())
+    }
+
     /// Opens a new session as [`LEAD_AGENT`] in `cwd`, the lead's own
     /// folder, which must exist, whose tools reach `added_dirs` too: the
     /// projects it may work in, which its first turn knows and its options
@@ -1757,7 +1810,7 @@ impl Daemon {
             .map(|model| SetupModel::new(model.into_wire()));
         let params = SessionNewParams {
             cwd: cwd.to_path_buf(),
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             agent: agent.map(str::to_owned),
             setup,
             parent: None,
@@ -1813,7 +1866,7 @@ impl Daemon {
     pub async fn fork_session(&self, id: &SessionId) -> Result<SessionSetup, DaemonError> {
         let params = SessionForkParams {
             session: id.to_wire(),
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             setup: session_setup(),
         };
         let response = self.client.request::<methods::SessionFork>(&params).await?;
@@ -1849,7 +1902,7 @@ impl Daemon {
         let params = SessionAttachParams {
             session: id.to_wire(),
             after,
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             setup: session_setup(),
         };
         let mut query = SessionAttachQuery::new(params).with_window(window());
@@ -1961,7 +2014,7 @@ impl Daemon {
             session: id.to_wire(),
             content,
             timeout_ms: None,
-            environment: ClientEnvironment::clone(&self.environment),
+            environment: self.session_environment(),
             grant: None,
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
@@ -1991,11 +2044,7 @@ impl Daemon {
         key: &PromptKey,
     ) -> Result<TurnId, DaemonError> {
         let params = self.prompt_params(id, prompt.to_wire(), key);
-        let response = self
-            .client
-            .request::<methods::SessionPrompt>(&params)
-            .await
-            .map_err(message_error)?;
+        let response = self.send_prompt(&params).await.map_err(message_error)?;
         Ok(TurnId::from_wire(&response.turn))
     }
 

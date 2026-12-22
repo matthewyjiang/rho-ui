@@ -55,6 +55,14 @@ pub struct FamilyMarks {
     movable: bool,
 }
 
+impl FamilyMarks {
+    /// Whether the family is Done, as its section's header counts it: a
+    /// lead by its own turn, a session by its family's.
+    pub(super) fn done(&self) -> bool {
+        self.rank.attention == Attention::Done
+    }
+}
+
 /// Whom the end of a row's last turn is news to ([`Row::audience`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Audience {

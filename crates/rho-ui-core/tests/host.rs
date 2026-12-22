@@ -438,7 +438,7 @@ fn a_machine_runs_max_shells_at_once() {
         let open = || shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
         let mut held: Vec<_> = (0..MAX_SHELLS).map(|_| open()).collect();
         running(&fake, MAX_SHELLS).await;
-        let why = "10 terminals open on this machine";
+        let why = "10 terminals are open there already";
         assert_eq!(shells.refusal().as_deref(), Some(why));
         let ended = within(SHELL_WAIT, "the refused shell's end", open().ended.wait()).await;
         assert!(

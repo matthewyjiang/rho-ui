@@ -27,7 +27,7 @@ pub enum ReportError {
     /// The daemon is from before typed reports (`MethodNotFound`): it
     /// serves none until its rho is updated. For the hooks report and a
     /// hooks reload, from before rho 3.8.
-    #[error("this machine's rho is too old to serve it")]
+    #[error("its machine's rho is too old to serve it")]
     Unserved,
     /// Any other failure: an unknown session, an answer of another report
     /// than asked, or the connection is gone.

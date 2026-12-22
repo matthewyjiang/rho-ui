@@ -43,6 +43,7 @@
 mod bypass;
 mod changes;
 mod groups;
+mod install;
 mod model_list;
 mod panel;
 mod providers;
@@ -66,8 +67,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    SharedString, StyleRefinement, Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, ScrollStrategy, SharedString, StyleRefinement, Styled as _, StyledText,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
@@ -81,6 +83,7 @@ use crate::auths::{Auths, Read};
 use crate::composer::FooterFit;
 use crate::confirm::{Confirmation, Stakes};
 use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
+use crate::keys;
 use crate::logos;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
@@ -91,6 +94,8 @@ pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
+pub(crate) use install::bind_keys;
+use install::{InstallChanged, RuntimeInstalls};
 use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
@@ -233,6 +238,13 @@ pub(crate) struct SessionSettings {
     /// Whether the panel opened during that request, whose answer may say
     /// what was so before: they are listed again once it lands.
     list_again: bool,
+    /// The installs of runtimes' programs, every connection's.
+    installs: Entity<RuntimeInstalls>,
+    _installs: Subscription,
+    /// The panel's own focus, which tells whether one of its controls had
+    /// the keyboard ([`Self::keep_keyboard`]).
+    panel_focus: FocusHandle,
+    _focus_lost: Subscription,
     /// Asking for the models of the runtimes that list none yet, since the
     /// panel last opened.
     asked_models: ModelAsk,
@@ -306,12 +318,13 @@ enum ModelAsk {
 }
 
 /// What `rho/runtime/list` and `rho/model/list` answered.
+#[derive(Clone)]
 enum Fetched {
     /// The runtimes, and rho's own models unless their read failed.
     Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
     /// A daemon before rho 3.10.
     Unsupported,
-    Failed,
+    Failed(DaemonError),
 }
 
 impl Fetched {
@@ -319,7 +332,7 @@ impl Fetched {
         match daemon.list_runtimes().await {
             Ok(Some(runtimes)) => Self::Listed(runtimes, daemon.list_models().await.ok()),
             Ok(None) => Self::Unsupported,
-            Err(_) => Self::Failed,
+            Err(error) => Self::Failed(error),
         }
     }
 }
@@ -352,6 +365,8 @@ impl SessionSettings {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let installs = RuntimeInstalls::shared(cx);
+        let changed = cx.subscribe_in(&installs, window, Self::on_install_changed);
         let mut settings = Self {
             daemon,
             session,
@@ -367,6 +382,10 @@ impl SessionSettings {
             listed_names: Rc::from([]),
             runtimes_task: None,
             list_again: false,
+            installs,
+            _installs: changed,
+            panel_focus: cx.focus_handle(),
+            _focus_lost: cx.on_focus_lost(window, Self::keep_keyboard),
             asked_models: ModelAsk::Unasked,
             picking: Picking::Own,
             config: None,
@@ -412,6 +431,36 @@ impl SessionSettings {
         }));
     }
 
+    /// Shows an install on the session's connection as it stands now, and
+    /// once one worked, the runtimes as listed after it: a list asked for
+    /// earlier says what was so before.
+    fn on_install_changed(
+        &mut self,
+        _: &Entity<RuntimeInstalls>,
+        event: &InstallChanged,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !event.on.is_of(&self.daemon) {
+            return;
+        }
+        if let Some(listed) = &event.listed {
+            self.runtimes_task = None;
+            self.show_runtimes(listed.clone(), window, cx);
+            self.ask_models(window, cx);
+        }
+        self.show_catalog(window, cx);
+    }
+
+    /// Has the session's daemon install `runtime`'s program.
+    fn install(&self, runtime: Runtime, cx: &mut App) {
+        if self.allowed == Availability::Enabled {
+            let daemon = self.daemon.clone();
+            self.installs
+                .update(cx, |installs, cx| installs.start(runtime, daemon, cx));
+        }
+    }
+
     /// Shows the runtimes as `fetched` lists them.
     fn show_runtimes(&mut self, fetched: Fetched, window: &mut Window, cx: &mut Context<'_, Self>) {
         let next = match fetched {
@@ -430,8 +479,10 @@ impl SessionSettings {
                 }))
             }
             Fetched::Unsupported => Some(RuntimeList::Unsupported),
-            Fetched::Failed if self.runtimes == RuntimeList::Listing => Some(RuntimeList::Unasked),
-            Fetched::Failed => None,
+            Fetched::Failed(_) if self.runtimes == RuntimeList::Listing => {
+                Some(RuntimeList::Unasked)
+            }
+            Fetched::Failed(_) => None,
         };
         if let Some(next) = next.filter(|next| *next != self.runtimes) {
             self.runtimes = next;
@@ -862,6 +913,7 @@ impl SessionSettings {
             RuntimeList::Listed(listed) => Listing::Listed(Runtimes {
                 listed: listed.runtimes.clone(),
                 rho_models: listed.rho_models.clone(),
+                attempts: self.installs.read(cx).attempts(&self.daemon),
                 engine: self.engine.clone(),
                 others: self.others(),
             }),
@@ -938,6 +990,25 @@ impl SessionSettings {
         }
     }
 
+    /// Hands the search the keyboard as a control of the open panel that
+    /// had it leaves the screen, as a button of the list does scrolled out;
+    /// or the panel, after a tap in a page ([`keys::field_or_view`]).
+    /// The app's own listener, there before this one and so run before it,
+    /// gave it to the session's view, where Escape stops the turn.
+    fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let in_panel = window
+            .focus_lost_restore_target(cx)
+            .is_some_and(|left| self.panel_focus.contains(&left, window));
+        if let Some(picker) = self.models.as_ref().filter(|_| in_panel) {
+            let search = picker.list.focus_handle(cx);
+            let to = keys::field_or_view(search, &self.panel_focus, window, cx);
+            window.focus(&to, cx);
+            // GPUI draws nothing for focus moved as focus is lost, and the
+            // search takes text only once drawn with it.
+            window.defer(cx, |window, _| window.refresh());
+        }
+    }
+
     /// Takes a key typed on another control of the panel: one that types
     /// text goes on the end of the search, which takes the keyboard. A
     /// space stays with the control, which it presses. `true` if the
@@ -978,16 +1049,30 @@ impl SessionSettings {
 
     /// Sends changes to `daemon` from now on, as once the session's
     /// machine connected again.
-    pub(crate) fn set_daemon(&mut self, daemon: Daemon) {
-        // Antigravity's models are asked for once per connection: a session
-        // followed again on the same one keeps what its ask found.
-        if !daemon.is_same_connection(&self.daemon) {
-            self.asked_models = ModelAsk::Unasked;
+    pub(crate) fn set_daemon(
+        &mut self,
+        daemon: Daemon,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A session followed again on the same connection keeps what was
+        // asked for over it.
+        if daemon.is_same_connection(&self.daemon) {
+            self.daemon = daemon;
+            return;
         }
         self.daemon = daemon;
         self.runtimes_task = None;
+        // Antigravity's models are asked for once per connection.
+        self.asked_models = ModelAsk::Unasked;
         if self.runtimes == RuntimeList::Unsupported {
             self.runtimes = RuntimeList::Unasked;
+        }
+        // An install on the old connection is no longer known here.
+        self.show_catalog(window, cx);
+        // An open panel hears what is so now; a closed one asks as it opens.
+        if self.open {
+            self.list_runtimes(window, cx);
         }
     }
 
@@ -1413,6 +1498,7 @@ impl SessionSettings {
                 .is_some(),
             runtime_options: settings.options_view(),
             room: Rc::clone(&settings.room),
+            focus: settings.panel_focus.clone(),
         };
         let fast = options.fast_mode() == Some(true);
         let tooltip = match (settings.name_cut.get(), fast) {
@@ -1805,6 +1891,10 @@ fn new_model_picker(
                 if list.update(cx, |list, cx| list.delegate().toggle_at(*ix, cx)) {
                     return;
                 }
+                if let Some(runtime) = list.read(cx).delegate().install_at(*ix) {
+                    this.install(runtime, cx);
+                    return;
+                }
                 let Some(pick) = list.read(cx).delegate().pick_at(*ix) else {
                     return;
                 };
@@ -1846,18 +1936,52 @@ fn new_model_picker(
 
 /// Lists `catalog` in place of the picker's, if it differs, searched again
 /// for what was typed, with the keyboard on the choice in effect. A search
-/// that leaves that choice out keeps its own first match.
+/// that leaves that choice out keeps its own first match. A row that
+/// installs keeps the keyboard while it shows, and never leaves it on the
+/// model that takes its place; from its buttons, the search takes it.
 fn set_catalog(
     list: &Entity<ListState<ModelList>>,
     catalog: Catalog,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let shown = list.read(cx);
+    let before = shown.delegate().install_row();
+    let selected = before.is_some() && shown.selected_index() == before;
+    let on_button = shown.delegate().install_focused(window, cx);
     let changed = list.update(cx, |list, cx| {
         list.delegate_mut().set_catalog(catalog, window, cx)
     });
+    if !changed {
+        return;
+    }
+    if selected || on_button {
+        let Some(row) = list.read(cx).delegate().install_row() else {
+            select_checked(list, window, cx);
+            if on_button {
+                list.update(cx, |list, cx| list.focus(window, cx));
+            }
+            return;
+        };
+        list.update(cx, |list, cx| {
+            if on_button {
+                list.delegate().keep_install_focus(window, cx);
+            }
+            // Why it failed goes in over the row, and may push it out.
+            if before != Some(row) {
+                list.scroll_to_item(row, ScrollStrategy::Nearest, window, cx);
+            }
+            if selected {
+                list.set_selected_index(Some(row), window, cx);
+                cx.notify();
+            }
+        });
+        if selected {
+            return;
+        }
+    }
     let delegate = list.read(cx).delegate();
-    if changed && (delegate.query.is_empty() || delegate.checked_row().is_some()) {
+    if delegate.query.is_empty() || delegate.checked_row().is_some() {
         select_checked(list, window, cx);
     }
 }

@@ -82,6 +82,7 @@ use super::{
     browser::BrowserCall,
     devices::DeviceMethods,
     hold::{self, Answers},
+    hook_trust,
     host::HostMethods,
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
@@ -490,7 +491,7 @@ type Call = fn(&mut FakeSession, &str);
 /// browser ([`super::browser`]), "move" moves a file, "sessions" works with
 /// another session ([`super::sessions`]), and a prompt starting "paths"
 /// reads and edits files its reply names in many ways ([`PATHS`]), or
-/// names links ([`LINKS`]).
+/// names links ([`LINKS`]), or links one file ([`FILE_LINK`]).
 fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
     match prompt {
         "pictures" => Some((FakeSession::read_image, PICTURES)),
@@ -498,6 +499,7 @@ fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
         "move" => Some((FakeSession::move_file, "Moved.")),
         "sessions" => Some((FakeSession::sessions_calls, "Fix fold jump is done.")),
         paths if paths.starts_with("paths") => Some((FakeSession::read_and_edit, PATHS)),
+        "file link" => Some((FakeSession::read_and_edit, FILE_LINK)),
         links if links.starts_with("links") => Some((FakeSession::read_and_edit, LINKS)),
         _ => None,
     }
@@ -648,6 +650,10 @@ const LINKS: &str = "Fixed in src/fold.rs:42; the numbers are in docs/report.pdf
     - [Kit's menu docs](https://gpui-kit.com/docs/components/menu)\n\
     - [The dev server](http://localhost:5173/) • [GitHub](https://github.com/o/rho) • [GitLab](https://gitlab.com/o/rho)\n\
     - [Merged PR #12](https://github.com/o/rho/pull/12) fixes [#9](https://github.com/o/rho/issues/9) in [a1bc234](https://github.com/o/rho/commit/a1bc234). See the [docs](https://gpui-kit.com/docs).\n";
+
+/// The reply to the prompt "file link": a Markdown link to a file in the
+/// session's folder, whose name has a space.
+const FILE_LINK: &str = "[Notes on the fold fix, and where it landed](docs/my%20notes.md)";
 
 /// The reply to the prompt "pictures": an image in the session's folder,
 /// and one that isn't there.
@@ -1143,6 +1149,7 @@ fn open_session(
     let mut session = FakeSession::new(&cwd.to_string_lossy(), None, 0);
     session.saved = false;
     session.settings = settings;
+    session.hook_trust = Some(hook_trust::of(&params.environment));
     session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
     if let Some(agent) = params.agent {
@@ -1395,7 +1402,8 @@ impl Service for Fake {
                 "a fork or a subagent's session can't be forked",
             ));
         }
-        let fork = parent.fork(params.session.as_str());
+        let mut fork = parent.fork(params.session.as_str());
+        fork.hook_trust = Some(hook_trust::of(&params.environment));
         let options = fork.settings.options();
         state.forks += 1;
         let id = format!("fork-{}", state.forks);
@@ -1447,6 +1455,7 @@ impl Service for Fake {
         let mut state = self.lock();
         let retain_receipts = state.uploads.is_some();
         let session = state.session(&params.session)?;
+        session.refuse_other_hook_trust(&params.environment)?;
         let again = session
             .last_prompt
             .as_ref()
@@ -1782,6 +1791,9 @@ impl Service for Fake {
             ));
         }
         session.attaches += 1;
+        session
+            .hook_trust
+            .get_or_insert(hook_trust::of(&params.environment));
         let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
