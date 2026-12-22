@@ -352,7 +352,8 @@ fn turn_rail_pictures() {
     ui.save_shot("end");
     drop(ui);
 
-    let mut ui = open_turns("rail", 60, (760., 760.));
+    let mut ui = open_turns("rail", 60, (1280., 860.));
+    scale_window(&mut ui, 100, (760., 760.));
     scroll_to_turn(&mut ui, 24);
     scroll_some(&mut ui, 6, -30.);
     ui.save_shot("narrow");
@@ -371,16 +372,20 @@ fn turn_rail_pictures() {
 fn turn_rail_clip() {
     const CLIP: Duration = Duration::from_micros(41_667);
     let turns = 32;
-    let mut ui = open_turns("rail-clip", turns, (692., 560.));
-    scale_window(&mut ui, 75, (692., 560.));
-    let app = ui.app.clone();
-    ui.act(|window, cx| {
-        let search = app.read(cx).sidebar_search(cx);
-        window.focus(&search, cx);
-        window.press("secondary-b", cx);
-    });
-    ui.settle();
-    scroll_to_turn(&mut ui, 9);
+    // A window this small has no room for the sidebar the session opens from.
+    let mut ui = open_turns("rail-clip", turns, (1280., 860.));
+    // For tuning the clip without a rebuild.
+    let knob = |name: &str, usual: f32| {
+        let set = std::env::var(name).ok();
+        set.and_then(|set| set.parse().ok()).unwrap_or(usual)
+    };
+    let window = (knob("RAIL_WIDE", 912.), knob("RAIL_TALL", 560.));
+    scale_window(&mut ui, knob("RAIL_SCALE", 80.) as u16, window);
+    let (slow, fast) = (knob("RAIL_SLOW", 11.), knob("RAIL_FAST", 220.));
+    let notches = ["RAIL_FAR", "RAIL_OVER", "RAIL_NEAR"];
+    let [far, over, near] = std::array::from_fn(|ix| knob(notches[ix], [27., 23., 4.][ix]));
+    ui.save_shot("start");
+    scroll_to_turn(&mut ui, knob("RAIL_START", 9.) as usize);
     for _ in 0..4 {
         ui.settle();
     }
@@ -390,9 +395,9 @@ fn turn_rail_clip() {
     let pane = transcript(&mut ui);
     println!("transcript at {pane:?}");
     let away = point(pane.left() + px(330.), pane.top() + px(250.));
-    let far = notch(&mut ui, 26, turns);
-    let over = notch(&mut ui, 17, turns);
-    let near = notch(&mut ui, 4, turns);
+    let far = notch(&mut ui, far as usize, turns);
+    let over = notch(&mut ui, over as usize, turns);
+    let near = notch(&mut ui, near as usize, turns);
     let mut mouse = away;
     let mut log = String::new();
     let ease = |t: f32| t * t * (3. - 2. * t);
@@ -404,8 +409,8 @@ fn turn_rail_clip() {
             |start: u16, long: u16| f32::from(frame.saturating_sub(start)) / f32::from(long);
         match frame {
             // Slowly down, then fast.
-            8..=66 => wheel(&mut ui, -13. * (since(8, 8).min(1.))),
-            67..=84 => wheel(&mut ui, -150. * ease(1. - (since(67, 17) * 2. - 1.).abs())),
+            8..=66 => wheel(&mut ui, -slow * (since(8, 8).min(1.))),
+            67..=84 => wheel(&mut ui, -fast * ease(1. - (since(67, 17) * 2. - 1.).abs())),
             // Onto the rail, along it, and a click far up.
             90..=101 => mouse = between(away, far, since(90, 11)),
             102..=112 => mouse = between(far, over, since(102, 10)),
