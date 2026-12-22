@@ -4,6 +4,8 @@ title: Families in the session list
 
 A session and the sessions under it form a family, which moves as one in the sidebar. It sits on its starter's shelf, and is active while any session in it is busy.
 
+A [lead](./leads) heads a family of its own, even when another session started it. It has its own row under **Leads**, and settles, snoozes, pins and is deleted apart from the session that started it.
+
 - **Mark the starter, not the children.** Pin, snooze and settle the starter. It offers none of these, nor Delete, while any session in the family is busy.
 - **A child can only be settled on its own**, while the family is active and the child isn't busy.
 - **A child settled separately stays in Agents.** Search still finds it, including when Rho settled it after its last pull request merged or a week of inactivity. Restore, new activity or the end of a snooze brings it back.

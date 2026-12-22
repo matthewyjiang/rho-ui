@@ -2,6 +2,8 @@
 //! list, and the session's projects or added directories; the panel lists
 //! the work surfaces, under a lead's own.
 
+use gpui_kit::Focusable as _;
+
 use super::*;
 use crate::right_panel::Surface;
 
@@ -204,5 +206,60 @@ fn the_header_menu_offers_background_work_while_it_runs() {
                 "Share session…"
             ]
         );
+    });
+}
+
+/// Every tool an empty panel lists opens from the command palette, with
+/// the panel hidden, and one that has a tab already shows that tab. A
+/// terminal opened so has the keyboard.
+#[test]
+fn the_command_palette_opens_the_panels_tools() {
+    // A folder that is there, for the shell to start in.
+    let folder = tempfile::tempdir().expect("a folder");
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_session("plain", folder.path(), "Fix the parser");
+    keep(&daemon, &["plain"]);
+    daemon.open_pull_request(&SessionId::from("plain"), &serve_pictures());
+    let target = daemon.target();
+    let mut ui = Harness::open("palette-tools", target, Some(daemon), Projects::default());
+    show(&mut ui, "plain");
+    let listed: Vec<String> = WORK
+        .iter()
+        .map(|&id| ui.label(id).expect("the tool is listed"))
+        .collect();
+    ui.toggle_panel_key();
+    let pick = |ui: &mut Harness, label: &str| {
+        // Not by its key, which a terminal with the keyboard has.
+        ui.click("show-commands");
+        ui.act(|window, cx| window.input(label, cx));
+        ui.wait_until(&format!("{label} in the palette"), |window, _, _| {
+            let found = window.find_all_by_label(label);
+            let in_palette = ElementId::from("command-list");
+            found.iter().any(|it| it.path().contains(&in_palette))
+        });
+        if label == "Changes" {
+            ui.settle();
+            ui.shot("changes");
+        }
+        ui.act(|window, cx| window.press("enter", cx));
+    };
+    for label in &listed {
+        pick(&mut ui, label);
+        ui.wait_for_panel();
+    }
+    ui.wait_until("each tool's tab", |_, cx, app| {
+        app.panel_tabs(cx).len() == WORK.len()
+    });
+    pick(&mut ui, "Files");
+    ui.settle();
+    let app = ui.app.clone();
+    let tabs = ui.cx.update(|cx| app.read(cx).panel_tabs(cx).len());
+    assert_eq!(tabs, WORK.len(), "Files shows the tab it has");
+
+    pick(&mut ui, "Terminal");
+    ui.wait_for_shell();
+    ui.wait_until("the terminal's keyboard", |window, cx, app| {
+        app.terminal(cx)
+            .is_some_and(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window))
     });
 }

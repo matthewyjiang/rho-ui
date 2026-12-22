@@ -31,7 +31,7 @@ pub(super) struct Quota {
 impl SettingsView {
     pub(super) fn providers_daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
         if self.panel.read(cx).selected_index().page_ix != PROVIDERS_PAGE
-            || self.providers_machine(cx) != *machine
+            || self.machine(cx) != *machine
         {
             return None;
         }

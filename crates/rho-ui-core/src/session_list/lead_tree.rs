@@ -204,7 +204,8 @@ impl SessionList {
             let Some(starter) = &child.starter else {
                 continue;
             };
-            if listed.contains(id) {
+            let kind = self.kind(id, Kind::Session);
+            if listed.contains(id) || !child.folds(kind) {
                 continue;
             }
             let parent = SessionKey::new(id.machine.clone(), starter.clone());
@@ -240,7 +241,7 @@ impl SessionList {
             if row.is_delegated() {
                 continue;
             }
-            if let Some(parent) = row.parent_id() {
+            if let Some(parent) = row.folds_under() {
                 children.entry(parent).or_default().push(ix);
             }
             if let Activity::Waiting(since) = row.activity {
@@ -611,7 +612,7 @@ mod tests {
     use super::*;
     use crate::session_list::{
         tests::{ended, here, id, job, live, mark, rebuild, saved, shown},
-        Item, JobSession, SavedSession,
+        Item, JobSession, SavedSession, Section,
     };
 
     /// Lead "lead", and session `text`, titled by its ID, that `parent`
@@ -903,7 +904,7 @@ mod tests {
             list.set_last_turns(&here(), failed(&["lead"], seen));
             rebuild(&mut list, 10);
             assert_eq!(list.row(&id("lead")).expect("the lead").status(), status);
-            let Some(Item::Leads(line)) = list.items().first() else {
+            let Some(Item::Section(line)) = list.items().first() else {
                 panic!("the leads' header");
             };
             let count = usize::from(status.is_some());
@@ -1067,7 +1068,11 @@ mod tests {
         let remote = crate::MachineId::remote("other");
         let there = SessionKey::new(remote.clone(), id("worker").id);
         list.set_children(&remote, HashMap::from([(there, child.clone())]));
-        list.set_children(&here(), HashMap::from([(id("worker"), child)]));
+        // A lead the orchestrator started is no worker of its.
+        let mut second = crate::Child::started(Some("lead"));
+        second.starter.clone_from(&child.starter);
+        let children = HashMap::from([(id("worker"), child), (id("second"), second)]);
+        list.set_children(&here(), children);
         rebuild(&mut list, 10);
         let set = SessionPullRequests::new(None, vec![linked("repo", 1, PullRequestState::Merged)]);
         let prs = |key: &SessionKey| (key.id.as_str() == "worker").then_some(&set);
@@ -1183,7 +1188,7 @@ mod tests {
             ..job("w2", JobActivity::Waiting, None)
         };
         list.set_jobs(&here(), vec![asking], Instant::now(), 10);
-        list.toggle_leads();
+        list.toggle_section(Section::Leads);
         rebuild(&mut list, 10);
         let folded = "[Leads › 3, 1 waiting, 1 done]";
         assert_eq!(shown(&list), [folded]);

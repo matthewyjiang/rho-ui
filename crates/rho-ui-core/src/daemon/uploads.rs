@@ -10,7 +10,7 @@ use std::{
 use rho_protocol::{
     methods::{self, SessionPromptSentParams, UploadLimit},
     Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptParams,
-    SessionSteerParams, SessionSteerQuery, UploadError,
+    SessionSteerParams, SessionSteerQuery, UploadError, UploadSource as _,
 };
 
 use super::{Daemon, DaemonInfo, PromptKey, SessionId};
@@ -40,9 +40,13 @@ pub enum RemoteSendError {
     /// Missing feature or method.
     #[error("update Rho on the other machine to send files")]
     Unsupported,
-    /// Not a native selection, or changed since selection.
-    #[error("couldn't read the selected file; attach it again")]
-    Source,
+    /// Not native selections, or changed since selection.
+    #[error("couldn't read the selected files; attach them again")]
+    Source {
+        /// Every file that can't be read, in order, counted as
+        /// [`UploadProgress::file`] does.
+        files: Vec<u32>,
+    },
     /// A transfer was cancelled before dispatch.
     #[error("upload cancelled")]
     Cancelled,
@@ -79,7 +83,7 @@ impl From<UploadError> for RemoteSendError {
             UploadError::Unsupported => Self::Unsupported,
             UploadError::Cancelled => Self::Cancelled,
             UploadError::Connection => Self::Interrupted,
-            UploadError::Source { .. } => Self::Source,
+            UploadError::Source { file } => Self::Source { files: vec![file] },
             UploadError::Limit(UploadLimit::Exceeded { name, asked, limit }) => Self::Limit {
                 name: format!("{name:?}"),
                 asked,
@@ -150,17 +154,16 @@ impl Daemon {
             return Err(RemoteSendError::Unsupported);
         }
         let mut sources = Vec::new();
-        for attachment in original.attachments() {
-            if let Attachment::File(file) = attachment {
-                if file.needs_upload() {
-                    sources.push(file.upload().ok_or(RemoteSendError::Source)?);
-                }
+        for file in to_upload(original) {
+            match file.upload() {
+                Some(source) => sources.push(source),
+                None => return Err(unreadable(original, None).await),
             }
         }
         if sources.is_empty() {
-            return Err(RemoteSendError::Source);
+            return Err(RemoteSendError::Source { files: Vec::new() });
         }
-        let files = self
+        let uploaded = self
             .client
             .upload_attachments(id.to_wire(), sources, cancel, |p| {
                 progress(UploadProgress {
@@ -168,8 +171,11 @@ impl Daemon {
                     acknowledged: p.acknowledged,
                 });
             })
-            .await?;
-        let mut files = files.into_iter();
+            .await;
+        let mut files = match uploaded {
+            Err(UploadError::Source { file }) => return Err(unreadable(original, Some(file)).await),
+            uploaded => uploaded?.into_iter(),
+        };
         let (text, mut attachments) = original.clone().into_parts();
         for attachment in &mut attachments {
             if let Attachment::File(file) = attachment {
@@ -286,6 +292,30 @@ impl Daemon {
             .answer
             .map(|answer| TurnId::from_wire(&answer.response.turn)))
     }
+}
+
+/// The files of `original` that go to the other machine, in order.
+fn to_upload(original: &Prompt) -> impl Iterator<Item = &AttachedFile> {
+    (original.attachments().iter()).filter_map(|attachment| match attachment {
+        Attachment::File(file) if file.needs_upload() => Some(file),
+        _ => None,
+    })
+}
+
+/// Every file of `original` that can't be uploaded. A batch stops at its
+/// first, `stopped_at`, so the others are opened again to tell.
+async fn unreadable(original: &Prompt, stopped_at: Option<u32>) -> RemoteSendError {
+    let mut files = Vec::new();
+    for (at, file) in (0..).zip(to_upload(original)) {
+        let readable = match file.upload() {
+            Some(source) => stopped_at != Some(at) && source.open().await.is_ok(),
+            None => false,
+        };
+        if !readable {
+            files.push(at);
+        }
+    }
+    RemoteSendError::Source { files }
 }
 
 fn dispatch_error(error: ClientError) -> RemoteSendError {

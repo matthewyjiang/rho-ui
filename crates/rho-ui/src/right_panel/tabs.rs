@@ -210,19 +210,13 @@ impl TabSet {
         self.kind.unwrap_or(Kind::Session)
     }
 
-    /// The surfaces + and the list offer, in [`Surface::ALL`]'s order, each
-    /// with why the session can't show it right now if it can't
-    /// ([`Self::unavailable_now`]): a lead's own for a lead, then the work
-    /// surfaces ([`Surface::home`]); those that open many, and those
-    /// without a tab; Side chat while the session can start one
+    /// The surfaces an empty panel lists, in [`Surface::ALL`]'s order: a
+    /// lead's own for a lead, then the work surfaces ([`Surface::home`]);
+    /// Side chat while the session can start one
     /// ([`SessionView::side_chat_refusal`]); none whose capability the
     /// session's runtime lacks ([`SessionView::lacks`]). The session
     /// header's ⋯ menu opens the rest ([`Surface::in_menu`]).
-    pub(super) fn openable(
-        &self,
-        workspaces: &Workspaces,
-        cx: &App,
-    ) -> Vec<(Surface, Option<SharedString>)> {
+    fn offered<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = Surface> + 'a {
         let side_chats = self
             .view
             .upgrade()
@@ -230,14 +224,33 @@ impl TabSet {
         let kind = self.panel_kind();
         Surface::ALL
             .into_iter()
-            .filter(|surface| matches!(surface.home(kind), Some(Home::Lead | Home::Work)))
+            .filter(move |surface| matches!(surface.home(kind), Some(Home::Lead | Home::Work)))
             .filter(|surface| self.lacks(*surface, cx).is_none())
-            .filter(|surface| match surface {
-                Surface::SideChat => side_chats,
-                &surface => {
-                    surface.opens_many()
-                        || !self.tabs.iter().any(|tab| tab.key().surface == surface)
-                }
+            .filter(move |surface| *surface != Surface::SideChat || side_chats)
+    }
+
+    /// The surfaces an empty panel lists that the session can show right
+    /// now, with a tab or without: what the command palette offers.
+    pub(super) fn tools(&self, workspaces: &Workspaces, cx: &App) -> Vec<Surface> {
+        self.offered(cx)
+            .filter(|surface| self.unavailable_now(*surface, workspaces, cx).is_none())
+            .collect()
+    }
+
+    /// The surfaces + and the list offer, each with why the session can't
+    /// show it right now if it can't ([`Self::unavailable_now`]): those of
+    /// [`Self::offered`] that open many, and those without a tab.
+    pub(super) fn openable(
+        &self,
+        workspaces: &Workspaces,
+        cx: &App,
+    ) -> Vec<(Surface, Option<SharedString>)> {
+        self.offered(cx)
+            .filter(|&surface| {
+                // Each side chat is a new one, as each terminal is.
+                surface == Surface::SideChat
+                    || surface.opens_many()
+                    || !self.tabs.iter().any(|tab| tab.key().surface == surface)
             })
             .map(|surface| (surface, self.unavailable_now(surface, workspaces, cx)))
             .collect()

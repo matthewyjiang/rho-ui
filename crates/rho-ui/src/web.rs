@@ -77,6 +77,12 @@ pub(crate) fn svg_font(path: &str) -> Option<Cow<'static, [u8]>> {
 /// page's canvas, with the server's machine as this machine.
 pub(crate) fn main() {
     gpui_kit::platform::web_init();
+    // For the page's report when rho-ui stops working (`web/index.html`).
+    let _ = js_sys::Reflect::set(
+        &js_sys::global(),
+        &"rhoUiVersion".into(),
+        &env!("CARGO_PKG_VERSION").into(),
+    );
     let window = web_sys::window().expect("rho-ui runs in a browser window");
     let origin = window.location().origin().expect("the page has an origin");
     // The path, not the presence of a fragment, selects the guest app.

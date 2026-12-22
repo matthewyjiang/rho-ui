@@ -1,9 +1,9 @@
 //! The session list, drawn: one scrolling list of every machine's active
-//! sessions, the leads first under a header of their own that folds them
-//! (remembered across runs; folded, it counts those that want the user and
-//! keeps the lead on screen), pinned sessions first in each
-//! part and the rest ranked as an inbox (see [`crate::session_list`]),
-//! then the Snoozed and Settled shelves, held at
+//! sessions, the leads first and then the others, each part under a header
+//! that folds it when there are leads (remembered across runs; folded, it
+//! counts those that want the user and keeps the row on screen), pinned
+//! sessions first in each part and the rest ranked as an inbox (see
+//! [`crate::session_list`]), then the Snoozed and Settled shelves, held at
 //! the bottom until opened shelves fill the list. Drafts of new sessions
 //! the user left with a message come before them all, saying Draft;
 //! hovering one offers Discard. An active row shows the workspace, the
@@ -25,6 +25,10 @@
 //! any remote machine's repositories couldn't be read, and in one entry,
 //! how rho-ui's and every Rho's updates are doing ([`crate::updates`]),
 //! which also covers a daemon of another version.
+//!
+//! From the search, the arrows move a highlight through the rows, Enter
+//! opens the highlighted one and Shift+F10 its menu; Tab goes to the list,
+//! one stop, which takes the same keys (see [`crate::row_keys`]).
 //!
 //! Drag the open sidebar's right edge to resize it, and double-click the
 //! edge for its default width. The sidebar collapses to a rail of buttons;
@@ -88,9 +92,10 @@ use crate::{
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
+    row_keys::{self, RowCursor},
     session_list::{
-        DraftRow, Family, Fold, Item, JobSession, LeadsLine, LiveSession, Named, RemoteSession,
-        Row, SavedSession, SessionList, StartedBy, Status, SHELF_PAGE,
+        DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, RemoteSession, Row,
+        SavedSession, Section, SectionLine, SessionList, StartedBy, Status, SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
@@ -102,6 +107,9 @@ use crate::{
     window_fit::{Push, Side},
     workspaces::{Workspace, Workspaces},
 };
+
+/// What stands for a lead.
+pub(crate) const LEAD_ICON: Lucide = Lucide::Network;
 
 // A row's parts, in rems so they follow the UI scale.
 /// The workspace and branch lines.
@@ -147,11 +155,13 @@ mod elsewhere;
 pub(crate) use elsewhere::origin_tag;
 mod filter;
 mod inbox;
+mod keys;
 mod lead_card;
 pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
 
 pub(crate) use filter::SavedFilter;
+use keys::RowId;
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
 
@@ -163,7 +173,7 @@ impl SidebarView {
             Item::Draft(_) => ROW_REMS,
             Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
             Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
-            Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
+            Item::Header(_) | Item::Section(_) => HEADER_REMS,
             Item::Lead(ix) => self.lead_height(ix, cx).0,
             Item::Gap => 0.,
         }
@@ -338,6 +348,8 @@ pub(crate) enum SidebarEvent {
     /// Collapse the sidebar to its rail, or open it again; see
     /// [`SidebarView::toggle_collapsed`].
     ToggleCollapsed,
+    /// Give the keyboard to the main pane.
+    Leave,
     /// The open sidebar went back to its default width; lay it out again.
     Resized,
     /// Tell the session's daemon the user saw it. Its row says Done no
@@ -368,17 +380,20 @@ struct Hover {
 struct Renaming {
     id: SessionKey,
     input: Entity<InputState>,
+    /// What had the keyboard before the menu that started it, which gets
+    /// it back once the box is done with.
+    back: FocusHandle,
     _subscription: Subscription,
 }
 
 /// What the sidebar remembers between runs, each part loaded from the
-/// state database: whether it is collapsed, its filter, and whether the
-/// leads are folded. Pinned, settled and snoozed sessions are their
+/// state database: whether it is collapsed, its filter, and which
+/// sections are folded. Pinned, settled and snoozed sessions are their
 /// daemons' to keep (see [`crate::shelf`]), as is which are Done.
 pub(crate) struct SidebarState {
     pub(crate) layout: SidebarLayout,
     pub(crate) filter: SavedFilter,
-    pub(crate) leads: LeadsFold,
+    pub(crate) folds: SectionFolds,
 }
 
 impl SidebarState {
@@ -386,35 +401,42 @@ impl SidebarState {
         Self {
             layout: SidebarLayout::load(db),
             filter: SavedFilter::load(db),
-            leads: LeadsFold::load(db),
+            folds: SectionFolds::load(db),
         }
     }
 }
 
-/// Whether the Leads header folds the active leads, remembered across runs
-/// under [`Key::LeadsFold`] as `open` or `folded`: open until the user
-/// folds it. The list holds it while the app runs.
-pub(crate) struct LeadsFold {
+/// Which sections of the active sessions their headers fold, remembered
+/// across runs, each under a key of its own as `open` or `folded`: open
+/// until the user folds it. The list holds them while the app runs.
+pub(crate) struct SectionFolds {
     db: StateDb,
 }
 
-impl LeadsFold {
+impl SectionFolds {
     fn load(db: &StateDb) -> Self {
         Self { db: db.clone() }
     }
 
-    fn folded(&self) -> bool {
-        self.db.get(Key::LeadsFold).as_deref() == Some("folded")
+    fn key(section: Section) -> Key {
+        match section {
+            Section::Leads => Key::LeadsFold,
+            Section::Sessions => Key::SessionsFold,
+        }
     }
 
-    /// Saves how `list` has the leads.
-    fn save(&self, list: &SessionList) {
-        let value = if list.leads_folded() {
+    fn is_folded(&self, section: Section) -> bool {
+        self.db.get(Self::key(section)).as_deref() == Some("folded")
+    }
+
+    /// Saves how `list` has `section`.
+    fn save(&self, section: Section, list: &SessionList) {
+        let value = if list.is_folded(section) {
             "folded"
         } else {
             "open"
         };
-        self.db.set(Key::LeadsFold, value);
+        self.db.set(Self::key(section), value);
     }
 }
 
@@ -433,7 +455,7 @@ pub(crate) struct SidebarView {
     prs: Entity<PullRequests>,
     layout: SidebarLayout,
     saved_filter: SavedFilter,
-    leads_fold: LeadsFold,
+    folds: SectionFolds,
     /// Whether the window has the focus, as its last change said: the
     /// session on screen counts as seen only while it does.
     focus: Focus,
@@ -448,6 +470,9 @@ pub(crate) struct SidebarView {
     draft_hover: Option<EntityId>,
     renaming: Option<Renaming>,
     search: Entity<InputState>,
+    /// The row the keyboard is at, highlighted while the search or the list
+    /// has the keyboard.
+    cursor: RowCursor<RowId>,
     scroll: VirtualListScrollHandle,
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
@@ -508,10 +533,12 @@ impl SidebarView {
             prs,
         } = models;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let cursor = RowCursor::new(cx);
         let subscriptions = [
             cx.subscribe_in(&search, window, |this, state, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.list.set_query(state.read(cx).value().trim());
+                    this.cursor.clear();
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     this.rebuild(cx);
                 }
@@ -556,8 +583,10 @@ impl SidebarView {
         for (machine, daemon) in KnownDaemons::all(cx) {
             list.set_daemon(&machine, Some(&daemon));
         }
-        if state.leads.folded() {
-            list.toggle_leads();
+        for section in Section::ALL {
+            if state.folds.is_folded(section) {
+                list.toggle_section(section);
+            }
         }
         Self {
             list,
@@ -570,7 +599,7 @@ impl SidebarView {
             prs,
             layout: state.layout,
             saved_filter: state.filter,
-            leads_fold: state.leads,
+            folds: state.folds,
             focus: Focus::Focused,
             replay: None,
             active_draft: None,
@@ -579,6 +608,7 @@ impl SidebarView {
             draft_hover: None,
             renaming: None,
             search,
+            cursor,
             scroll: VirtualListScrollHandle::new(),
             viewport: Pixels::ZERO,
             _subscriptions: subscriptions,
@@ -1032,6 +1062,13 @@ impl SidebarView {
         self.search.read(cx).focus_handle(cx)
     }
 
+    /// Whether the search or the list, which the collapsed sidebar doesn't
+    /// show, has the keyboard.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.search_focus_handle(cx).is_focused(window)
+            || self.cursor.focus_handle().is_focused(window)
+    }
+
     /// Collapses the sidebar to its rail, or opens it again, and remembers
     /// which for the next run. Returns whether it is collapsed now. The
     /// search and scroll stay as they were.
@@ -1048,6 +1085,7 @@ impl SidebarView {
         let watching = self.prs.read(cx).watching();
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         self.list.rebuild(time::now_unix(), &watching, named);
+        self.follow_rows();
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
         let active = self.list.on_active_shelf(named);
@@ -1092,9 +1130,9 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    fn toggle_leads(&mut self, cx: &mut Context<'_, Self>) {
-        self.list.toggle_leads();
-        self.leads_fold.save(&self.list);
+    fn toggle_section(&mut self, section: Section, cx: &mut Context<'_, Self>) {
+        self.list.toggle_section(section);
+        self.folds.save(section, &self.list);
         self.rebuild(cx);
     }
 
@@ -1212,8 +1250,15 @@ impl SidebarView {
         cx.emit(SidebarEvent::Mark { marks });
     }
 
-    /// Turns `id`'s title into a text box holding it, all selected.
-    fn start_rename(&mut self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Turns `id`'s title into a text box holding it, all selected, which
+    /// gives the keyboard to `back` once done.
+    fn start_rename(
+        &mut self,
+        id: &SessionKey,
+        back: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(row) = self.list.row(id) else {
             return;
         };
@@ -1223,16 +1268,29 @@ impl SidebarView {
             input.select_all(window, cx);
             input.focus(window, cx);
         });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_rename(cx),
-            InputEvent::Change | InputEvent::Focus => {}
-        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.leave_rename(window, cx);
+                    this.finish_rename(cx);
+                }
+                InputEvent::Blur => this.finish_rename(cx),
+                InputEvent::Change | InputEvent::Focus => {}
+            });
         self.renaming = Some(Renaming {
             id: id.clone(),
             input,
+            back,
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    /// Gives the keyboard back to what had it before the rename.
+    fn leave_rename(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(renaming) = &self.renaming {
+            window.focus(&renaming.back, cx);
+        }
     }
 
     /// Shows the edited title and asks the app to save it, unless it is
@@ -1283,8 +1341,14 @@ impl SidebarView {
                 .min_w_0()
                 // A click in the box must not also open the session.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                // The buttons and the list take no focus from the box.
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.leave_rename(window, cx);
+                    this.finish_rename(cx);
+                }))
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        this.leave_rename(window, cx);
                         this.cancel_rename(cx);
                         cx.stop_propagation();
                     }
@@ -1329,6 +1393,7 @@ impl SidebarView {
             return Some(
                 Button::new("unpin")
                     .ghost()
+                    .tab_stop(false)
                     .with_size(TOOL)
                     .icon(Icon::new(Lucide::PinOff))
                     .accessibility_label("Unpin")
@@ -1350,6 +1415,7 @@ impl SidebarView {
             let from = row.shelf;
             Button::new(id)
                 .ghost()
+                .tab_stop(false)
                 .with_size(TOOL)
                 .on_click(cx.listener(move |this, _, _, cx| this.shelve(&row_id, from, action, cx)))
         };
@@ -1372,6 +1438,7 @@ impl SidebarView {
                 buttons.push(
                     Button::new("snooze")
                         .ghost()
+                        .tab_stop(false)
                         .with_size(TOOL)
                         .icon(Icon::new(Lucide::AlarmClock))
                         .accessibility_label("Snooze")
@@ -1446,8 +1513,7 @@ impl SidebarView {
                     self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
-                Item::Leads(line) => Self::render_leads_header(line, cx),
-                Item::Sessions => Self::render_sessions_header(cx),
+                Item::Section(line) => self.render_section_header(line, cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(ix) => {
                     let row = self.list.row_at(ix);
@@ -1488,12 +1554,13 @@ impl SidebarView {
         // The draft's view, whose ID the app gave the row.
         let id = EntityId::from(draft.id);
         let state = RowState {
-            active: !self.limits_open && self.active_draft == Some(id),
+            active: self.is_draft_active(id),
             hovered: self.draft_hover == Some(id),
         };
         let right = if state.hovered {
             Button::new("discard-draft")
                 .ghost()
+                .tab_stop(false)
                 .with_size(TOOL)
                 .icon(Icon::new(Lucide::Trash))
                 .accessibility_label("Discard draft")
@@ -1528,6 +1595,7 @@ impl SidebarView {
                 machine.map(|tag| (format!("{}-machine", draft.element_id).into(), tag)),
                 theme,
             ))
+            .map(|this| self.cursor.mark(this, &RowId::Draft(draft.id), cx))
             .size_full()
             .px_2()
             .rounded(theme.radius_lg)
@@ -1563,6 +1631,11 @@ impl SidebarView {
             .into_any_element()
     }
 
+    /// Whether draft `id` is what the main pane shows.
+    fn is_draft_active(&self, id: EntityId) -> bool {
+        !self.limits_open && self.active_draft == Some(id)
+    }
+
     fn row_state(&self, row: &Row) -> RowState {
         RowState {
             active: self.list.represents_on_screen(row),
@@ -1572,6 +1645,7 @@ impl SidebarView {
 
     /// Common highlight, hover tracking, opening and context menu.
     fn row_frame<E>(
+        &self,
         height: Rems,
         row: &Row,
         state: RowState,
@@ -1584,12 +1658,17 @@ impl SidebarView {
     {
         let theme = cx.theme();
         let open_id = row.id.clone();
-        let menu = (view.clone(), MenuRow::new(row));
+        let list = self.cursor.focus_handle().clone();
+        let menu = (view.clone(), MenuRow::new(row), list);
         let (hover_id, hover_view) = (row.id.clone(), view.clone());
         let inner = inner
             // Its accessible name; UI tests read the title from it.
             .aria_label(row.title())
             .aria_selected(state.active)
+            .map(|this| {
+                let id = RowId::Session(row.id.clone());
+                self.cursor.mark(this, &id, cx)
+            })
             .size_full()
             .px_2()
             .rounded(theme.radius_lg)
@@ -1614,8 +1693,8 @@ impl SidebarView {
         } else {
             inner
                 .context_menu(move |popup, window, cx| {
-                    let (view, row) = &menu;
-                    row_menu(popup, view, row, window, cx)
+                    let (view, row, list) = &menu;
+                    row_menu(popup, view, row, list, window, cx)
                 })
                 .into_any_element()
         };
@@ -1640,6 +1719,7 @@ impl SidebarView {
                 Some(
                     Button::new(id)
                         .ghost()
+                        .tab_stop(false)
                         .with_size(TOOL)
                         .icon(action.icon())
                         .accessibility_label(action.label())
@@ -1739,7 +1819,7 @@ impl SidebarView {
             .ml_3()
             .content(move |_, _, cx| card.render(cx));
         let view = cx.weak_entity();
-        let line = Self::row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
+        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
         div()
             .w_full()
             .h(rems(SHELVED_ROW_REMS))
@@ -1749,29 +1829,32 @@ impl SidebarView {
 
     /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
     /// session and those it started counting once; a click opens or folds
-    /// it.
+    /// it, unless a search holds it open.
     fn render_shelf_header(&self, which: Shelf, cx: &Context<'_, Self>) -> AnyElement {
         let id = match which {
             Shelf::Snoozed => "toggle-snoozed",
             Shelf::Settled | Shelf::Active => "toggle-settled",
         };
-        let fold = if self.list.is_open(which) {
-            Fold::Open
-        } else {
-            Fold::Closed
-        };
+        let fold = self.list.shelf_fold(which);
         let count = self.list.count(which);
         let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
         let label = which.label();
-        header_slot(fold_header(id, label, count, Vec::new(), fold, toggle, cx))
+        let header = fold_header(id, label, count, Vec::new(), fold, toggle, cx).aria_label(label);
+        header_slot(self.cursor.mark(header, &RowId::Shelf(which), cx))
     }
 
-    /// "Leads · 3 ⌄": how many leads there are; a click folds their cards or
-    /// opens them, unless a search holds them open, which leaves out the
-    /// chevron. Folded, it says how many want the user, in their rows'
-    /// colors, as a fold line does: "Leads · 3 · 2 need you · 1 done ›".
-    fn render_leads_header(line: LeadsLine, cx: &Context<'_, Self>) -> AnyElement {
+    /// "Leads · 3 ⌄" or "Sessions · 5 ⌄": how many rows the section has; a
+    /// click folds them or opens them, unless a search holds them open,
+    /// which leaves out the chevron. Folded, it says how many want the user,
+    /// in their rows' colors, as a fold line does:
+    /// "Leads · 3 · 2 need you · 1 done ›".
+    fn render_section_header(&self, line: SectionLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
+        let section = line.section;
+        let id = match section {
+            Section::Leads => "leads-header",
+            Section::Sessions => "sessions-header",
+        };
         let parts = [
             (line.waiting, theme.warning, "needs you", "need you"),
             (line.failed, theme.danger, "failed", "failed"),
@@ -1781,34 +1864,21 @@ impl SidebarView {
             Fold::Closed => &parts,
             Fold::Open | Fold::Showing => &[],
         };
-        let (label, mut words) = children::tally("Leads".to_owned(), parts);
+        let (label, mut words) = children::tally(section.label().to_owned(), parts);
         let parts = words.split_off(1);
+        let toggle =
+            move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle_section(section, cx);
         let header = fold_header(
-            "leads-header",
+            id,
             h_flex().children(words),
             line.count,
             parts,
             line.fold,
-            Self::toggle_leads,
+            toggle,
             cx,
         )
         .aria_label(label);
-        header_slot(header)
-    }
-
-    /// The header over the active sessions that follow the leads, laid out
-    /// as a shelf header is, but it neither folds nor counts.
-    fn render_sessions_header(cx: &App) -> AnyElement {
-        header_slot(
-            h_flex()
-                .id("sessions-header")
-                .test_support()
-                .size_full()
-                .px_2()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Sessions"),
-        )
+        header_slot(self.cursor.mark(header, &RowId::Section(section), cx))
     }
 
     /// "Show 25 more" under a shelf that holds back sessions, or as many as
@@ -1819,19 +1889,25 @@ impl SidebarView {
             Shelf::Settled | Shelf::Active => "more-settled",
         };
         let more = self.list.held_back(which).min(SHELF_PAGE);
+        let label = SharedString::from(format!("Show {more} more"));
+        let button = Button::new(id)
+            .ghost()
+            .with_size(TOOL)
+            .tab_stop(false)
+            .size_full()
+            .text_color(cx.theme().muted_foreground)
+            .label(label.clone())
+            .on_click(cx.listener(move |this, _, _, cx| this.show_more(which, cx)));
+        let row = div()
+            .id("more-row")
+            .aria_label(label)
+            .size_full()
+            .child(button);
         div()
             .h(rems(SHELVED_ROW_REMS))
             .px_2()
             .py(rems(GUTTER_REMS))
-            .child(
-                Button::new(id)
-                    .ghost()
-                    .with_size(TOOL)
-                    .size_full()
-                    .text_color(cx.theme().muted_foreground)
-                    .label(format!("Show {more} more"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_more(which, cx))),
-            )
+            .child(self.cursor.mark(row, &RowId::More(which), cx))
             .into_any_element()
     }
 
@@ -1914,6 +1990,8 @@ impl SidebarView {
         .absolute()
         .size_full();
         div()
+            .id("session-list")
+            .aria_label("Sessions")
             .relative()
             .flex_1()
             .min_h_0()
@@ -1928,6 +2006,7 @@ impl SidebarView {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            .map(|list| self.cursor.list(list, Self::row_key, window, cx))
             .into_any_element()
     }
 
@@ -2388,39 +2467,46 @@ impl SidebarView {
     /// footer.
     fn render_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let muted = cx.theme().muted_foreground;
+        self.follow_keyboard(window, cx);
+        let search = Input::new(&self.search)
+            .with_size(FIELD)
+            .prefix(Icon::new(IconName::Search).text_color(muted))
+            // Its fill marks it at rest; Kit's focus ring still draws over
+            // this.
+            .border_color(cx.theme().transparent)
+            .cleanable(true);
+        // Tab goes in the order things are drawn. The search is drawn after
+        // what is beside and under it, so that Tab goes from it to the list.
+        // The header's inset, so the filter lines up under New session.
+        let search_row = h_flex()
+            .flex_row_reverse()
+            .flex_shrink_0()
+            .px(PANE_INSET)
+            .pb_2()
+            .gap(space::SIBLING)
+            .child(filter::button(self, window, cx))
+            .child(row_keys::listen(
+                div().flex_1().min_w_0().child(search),
+                Self::row_key,
+                cx,
+            ));
+        let search_sessions = (!self.list.query().is_empty()).then(|| {
+            div()
+                .flex_shrink_0()
+                .px(PANE_INSET)
+                .pb_2()
+                .child(search_sessions_button(self.list.query(), cx))
+        });
+        let searches = v_flex()
+            .flex_col_reverse()
+            .flex_shrink_0()
+            .children(search_sessions)
+            .children(filter::chips(self, cx))
+            .child(search_row);
         v_flex()
             .size_full()
             .child(Self::render_header(window, cx))
-            .child(
-                // The header's inset, so the filter lines up under New session.
-                h_flex()
-                    .flex_shrink_0()
-                    .px(PANE_INSET)
-                    .pb_2()
-                    .gap(space::SIBLING)
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search)
-                                .with_size(FIELD)
-                                .prefix(Icon::new(IconName::Search).text_color(muted))
-                                // Its fill marks it at rest; Kit's focus
-                                // ring still draws over this.
-                                .border_color(cx.theme().transparent)
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(filter::button(self, window, cx)),
-            )
-            .children(filter::chips(self, cx))
-            .when(!self.list.query().is_empty(), |frame| {
-                frame.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(PANE_INSET)
-                        .pb_2()
-                        .child(search_sessions_button(self.list.query(), cx)),
-                )
-            })
+            .child(searches)
             .child(self.render_list(window, cx))
             .child(self.render_footer(window, cx))
     }
@@ -2457,9 +2543,9 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 /// A header that folds the part of the list under it: `label`, `count`,
 /// any `parts` of that count, and a chevron that says which way `fold` has
 /// it; a click calls `toggle`. A search holding it open ([`Fold::Showing`])
-/// leaves out the chevron and the click. Kit's `Accordion` owns its items,
-/// which here are separate rows of the virtual list, so the header is laid
-/// out by hand.
+/// leaves out the chevron and the click, and tells a screen reader nothing
+/// folds. Kit's `Accordion` owns its items, which here are separate rows of
+/// the virtual list, so the header is laid out by hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,
@@ -2468,7 +2554,7 @@ fn fold_header(
     fold: Fold,
     toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
     cx: &Context<'_, SidebarView>,
-) -> impl StatefulInteractiveElement + IntoElement {
+) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement {
     let theme = cx.theme();
     let hover = theme.sidebar_accent.opacity(0.5);
     let muted = theme.muted_foreground;
@@ -2480,20 +2566,31 @@ fn fold_header(
     h_flex()
         .id(id)
         .test_support()
-        .aria_expanded(fold != Fold::Closed)
         .size_full()
         .px_2()
         .gap_1()
         .rounded(theme.radius)
         .text_sm()
         .text_color(muted)
-        .child(label)
-        .child(format!("· {count}"))
-        .children(parts)
+        .child(
+            // One line high, so in a narrow sidebar the last parts wrap out
+            // of sight whole, and the chevron stays.
+            h_flex()
+                .flex_wrap()
+                .min_w_0()
+                .h(rems(TITLE_REMS))
+                .line_height(rems(TITLE_REMS))
+                .overflow_hidden()
+                .gap_x_1()
+                .child(label)
+                .child(format!("· {count}"))
+                .children(parts),
+        )
         .when_some(chevron, |this, chevron| {
-            this.cursor_pointer()
+            this.aria_expanded(fold == Fold::Open)
+                .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .child(Icon::new(chevron).xsmall())
+                .child(Icon::new(chevron).xsmall().flex_shrink_0())
                 .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
         })
 }
@@ -2512,7 +2609,7 @@ fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {
     Button::new("new-lead")
         .ghost()
         .with_size(CHROME)
-        .icon(Lucide::Network)
+        .icon(LEAD_ICON)
         .accessibility_label("New lead")
         .tooltip("New lead")
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewLead)))
@@ -2929,15 +3026,24 @@ fn row_menu(
     menu: PopupMenu,
     view: &WeakEntity<SidebarView>,
     row: &MenuRow,
+    list: &FocusHandle,
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
     let id = row.id.clone();
+    // The menu takes the keyboard once it is built. It goes back to the
+    // list from anything in it: this menu when opened again over itself, or
+    // a rename's box, both of which go away.
+    let back = window
+        .focused(cx)
+        .filter(|focused| !list.contains(focused, window))
+        .unwrap_or_else(|| list.clone());
+    let delete = delete_item(view, row, back.clone());
     let mut menu = menu.item(
         PopupMenuItem::new("Rename…")
             .icon(Icon::new(Lucide::Pencil))
             .on_click(on_view(view, move |this, window, cx| {
-                this.start_rename(&id, window, cx);
+                this.start_rename(&id, back.clone(), window, cx);
             })),
     );
     if let Some(pin) = row.pin {
@@ -2986,9 +3092,7 @@ fn row_menu(
             move |menu, window, cx| move_menu(menu, &target, &group, window, cx),
         );
     }
-    copy_menu(menu, row, window, cx)
-        .separator()
-        .item(delete_item(view, row))
+    copy_menu(menu, row, window, cx).separator().item(delete)
 }
 
 /// Only the moves, shared with a holder's menu.
@@ -3097,14 +3201,18 @@ fn copy_menu(
 }
 
 /// Delete…, which asks first, and is greyed out while the session is busy,
-/// or for a starter, while any of its family is.
-fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
+/// or for a starter, while any of its family is. The question gives the
+/// keyboard to `back` once answered.
+fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle) -> PopupMenuItem {
     let (view, id, title) = (view.clone(), row.id.clone(), row.title.clone());
     PopupMenuItem::new("Delete…")
         .icon(Icon::new(Lucide::Trash))
         .disabled(row.busy)
         .on_click(move |_, window, cx| {
             let (view, id) = (view.clone(), id.clone());
+            // A dialog gives it back to what has it now: the menu, which is
+            // closing.
+            window.focus(&back, cx);
             Confirmation {
                 icon: Lucide::Trash,
                 stakes: Stakes::Loss,

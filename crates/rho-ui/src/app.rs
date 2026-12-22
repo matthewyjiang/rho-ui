@@ -72,6 +72,7 @@ mod opening;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
 mod side_chat;
+mod unsaved;
 
 use attention::Attention;
 
@@ -98,8 +99,8 @@ use crate::{
     rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
     right_panel::{
-        PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface, TerminalShortcut,
-        MIN_PANE_REMS,
+        OpenSurface, PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface,
+        TerminalShortcut, MIN_PANE_REMS,
     },
     session_list::{DraftRow, LiveSession},
     session_search::{self, OpenHit},
@@ -533,6 +534,8 @@ pub(crate) struct RhoApp {
     connections: Vec<Connection>,
     /// rho's own settings on each connected machine, for Settings.
     rho_settings: Entity<RhoSettings>,
+    /// Why rho-ui's settings aren't saved, as last told the user.
+    told_unsaved: Option<SharedString>,
     /// The auth profiles of each connected machine, for Settings and the
     /// sessions that need a sign-in.
     auths: Entity<Auths>,
@@ -589,7 +592,7 @@ pub(crate) struct RhoApp {
     /// want the user while the window is in the background.
     attention: Attention,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
     _onboarding: [Subscription; 2],
     _window: [Subscription; 6],
 }
@@ -653,16 +656,9 @@ impl RhoApp {
         });
         let [sidebar_subscription, attention_subscription] =
             Self::follow_sidebar(&sidebar, window, cx);
-        let installs_subscription = cx.subscribe_in(
-            &installs,
-            window,
-            |this, _, event: &InstallsEvent, window, cx| match event {
-                InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
-                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
-            },
-        );
+        let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
-        let rho_settings = cx.new(|_| RhoSettings::default());
+        let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
         let auths = cx.new(|_| Auths::default());
         let onboarding = cx.new(|cx| {
             Onboarding::new(
@@ -687,6 +683,7 @@ impl RhoApp {
             machines,
             connections: Vec::new(),
             rho_settings,
+            told_unsaved: None,
             auths,
             worktrees: cx.new(|_| Worktrees::default()),
             configured: cx.new(|_| Configured::default()),
@@ -715,6 +712,7 @@ impl RhoApp {
                 installs_subscription,
                 machines_subscription,
                 attention_subscription,
+                settings_subscription,
             ],
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
@@ -726,6 +724,22 @@ impl RhoApp {
             app.restore = restore::Pending::load(&app, window, cx);
         }
         app
+    }
+
+    /// Connects to a machine whose rho was installed or updated.
+    fn follow_installs(
+        installs: &Entity<Installs>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            installs,
+            window,
+            |this, _, event: &InstallsEvent, window, cx| match event {
+                InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
+                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
+            },
+        )
     }
 
     /// Follows the machines the settings ask for: connects to new ones and
@@ -806,6 +820,9 @@ impl RhoApp {
         // follow the sessions opened on this one.
         for machine in stale {
             self.forget_sessions(&machine, window, cx);
+            // Nor does it take what didn't save on this one.
+            self.rho_settings
+                .update(cx, |settings, cx| settings.forget(&machine, cx));
             self.connect(&machine, window, cx);
         }
         cx.notify();
@@ -979,7 +996,7 @@ impl RhoApp {
     /// the settings.
     fn renew(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) -> Option<u64> {
         self.rho_settings
-            .update(cx, |settings, cx| settings.forget(machine, cx));
+            .update(cx, |settings, cx| settings.disconnected(machine, cx));
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
         self.worktrees
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
@@ -1151,7 +1168,7 @@ impl RhoApp {
         });
         self.set_link(machine, &Link::Lost, window, cx);
         self.rho_settings
-            .update(cx, |settings, cx| settings.forget(machine, cx));
+            .update(cx, |settings, cx| settings.disconnected(machine, cx));
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
         self.worktrees
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
@@ -1507,6 +1524,7 @@ impl RhoApp {
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
             SidebarEvent::ToggleCollapsed => self.toggle_sidebar(window, cx),
+            SidebarEvent::Leave => self.focus_pane(window, cx),
             // Back at its default width, but leaving the pane its room as a
             // drag does.
             SidebarEvent::Resized => {
@@ -1533,6 +1551,7 @@ impl RhoApp {
             auths: self.auths.clone(),
             worktrees: self.worktrees.clone(),
             configured: self.configured.clone(),
+            machine: self.shown_machine(cx),
             project: self.shown_project(cx),
             session: match &self.pane {
                 Pane::Session(view) => Some(view.clone()),
@@ -1554,6 +1573,16 @@ impl RhoApp {
             },
         };
         settings_view::open(app, window, cx);
+    }
+
+    /// The machine of the session or draft on screen, which Settings shows
+    /// first.
+    fn shown_machine(&self, cx: &App) -> Option<MachineId> {
+        match &self.pane {
+            Pane::Session(view) => Some(view.read(cx).key().machine),
+            Pane::Draft(draft) => Some(draft.read(cx).cwd().machine.clone()),
+            Pane::Empty => None,
+        }
     }
 
     /// The folder of the session or draft on screen, as rho reads its
@@ -2372,16 +2401,12 @@ impl RhoApp {
     }
 
     /// Collapses the sidebar to its rail, or opens it again. The keyboard
-    /// stays where it is, unless it was in the sidebar's search, which
-    /// collapsing hides: then it goes to the main pane.
+    /// stays where it is, unless it was in the sidebar's search or list,
+    /// which collapsing hides: then it goes to the main pane.
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let searching = self
-            .sidebar
-            .read(cx)
-            .search_focus_handle(cx)
-            .is_focused(window);
+        let had_keyboard = self.sidebar.read(cx).has_keyboard(window, cx);
         let collapsed = self.sidebar.update(cx, SidebarView::toggle_collapsed);
-        if collapsed && searching {
+        if collapsed && had_keyboard {
             self.focus_pane(window, cx);
         }
         // The sidebar's width is laid out here.
@@ -2414,13 +2439,13 @@ impl RhoApp {
         }
         let sidebar = self.sidebar.read(cx);
         let pushes = window_fit::push(row, sidebar.side(cx), PanelLayout::side(cx));
-        let search_goes = pushes.sidebar == Push::Pushed
+        let sidebar_goes = pushes.sidebar == Push::Pushed
             && !sidebar.is_collapsed()
-            && sidebar.search_focus_handle(cx).is_focused(window);
+            && sidebar.has_keyboard(window, cx);
         let panel_goes = pushes.panel == Push::Pushed
             && PanelLayout::get(cx)
             && self.panel.read(cx).has_keyboard(window, cx);
-        if search_goes || panel_goes {
+        if sidebar_goes || panel_goes {
             self.focus_pane(window, cx);
         }
         self.sidebar
@@ -3011,7 +3036,7 @@ impl RhoApp {
             Pane::Empty | Pane::Draft(_) => false,
         };
         if gone {
-            self.replace_pane(Pane::Empty, window, cx);
+            self.empty_pane(window, cx);
         }
         cx.notify();
     }
@@ -3067,6 +3092,18 @@ impl RhoApp {
     fn show(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.limits = None;
         self.replace_pane(pane, window, cx);
+        self.sidebar.update(cx, SidebarView::restart_cursor);
+    }
+
+    /// Empties the pane, as what it showed is gone. The keyboard stays in
+    /// the sidebar if it is there: its list goes on to the next row.
+    fn empty_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sidebar.read(cx).has_keyboard(window, cx) {
+            self.set_pane(Pane::Empty, cx);
+            self.sync_following(window, cx);
+        } else {
+            self.replace_pane(Pane::Empty, window, cx);
+        }
     }
 
     /// A launch or removal updates the destination of Back without navigating.
@@ -3698,6 +3735,8 @@ impl RhoApp {
 
     /// What the app follows of its window and the global settings.
     fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 6] {
+        // What the settings said at start, once the window can show it.
+        cx.defer_in(window, Self::tell_unsaved);
         [
             // With the system appearance, follow the desktop from light
             // to dark and back.
@@ -3710,6 +3749,7 @@ impl RhoApp {
             // Machines added, removed or changed in the settings.
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
                 this.sync_machines(window, cx);
+                this.tell_unsaved(window, cx);
             }),
             // The UI scale sets the top row's height, which the traffic
             // lights are centered in.
@@ -3927,7 +3967,7 @@ impl RhoApp {
         self.sidebar
             .read(cx)
             .listed()
-            .map(|row| (row.id.clone(), row.parent_id().cloned()))
+            .map(|row| (row.id.clone(), row.folds_under().cloned()))
             .collect()
     }
     /// Why `machine`'s terminals can't run, for UI tests.
@@ -4015,6 +4055,10 @@ impl RhoApp {
     pub(crate) fn terminal_panes(&self, cx: &App) -> usize {
         self.panel.read(cx).terminal_panes(cx)
     }
+    /// Whether the sidebar's search or list has the keyboard, for UI tests.
+    pub(crate) fn sidebar_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.sidebar.read(cx).has_keyboard(window, cx)
+    }
     /// The sidebar's search, for UI tests.
     pub(crate) fn sidebar_search(&self, cx: &App) -> FocusHandle {
         self.sidebar.read(cx).search_focus_handle(cx)
@@ -4078,6 +4122,9 @@ impl Render for RhoApp {
             }))
             .on_action(cx.listener(|this, _: &crate::FilterSessions, window, cx| {
                 this.filter_sessions(window, cx);
+            }))
+            .on_action(cx.listener(|this, open: &OpenSurface, window, cx| {
+                this.open_surface(open.0, window, cx);
             }))
             .when(self.has_back(cx), |root| {
                 root.on_action(cx.listener(|this, _: &crate::GoBack, window, cx| {

@@ -130,6 +130,7 @@ impl SessionView {
 
     /// Takes back the message that waits to go, into the composer.
     fn take_back_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.focus_composer(window, cx);
         #[cfg(not(target_family = "wasm"))]
         if self.preparing() {
             self.cancel_upload(window, cx);

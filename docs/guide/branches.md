@@ -6,6 +6,6 @@ A session's conversation is a tree. Editing a message, asking it again, or conti
 
 **These moves change no files.** Your files stay as the later turns left them. To put files back as well, [rewind](./rewind).
 
-- Editing puts back the message's text, not its attachments.
+- Editing puts the message back in the composer with its attachments, except a file sent by path that is gone.
 - Switching to a branch continues from that branch's newest turn, not from the row you opened.
 - Messages don't offer these moves while a turn runs.

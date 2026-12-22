@@ -24,7 +24,8 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
-    RewindAction, RewindConversation, RewindFile, RewindPreview, TreeNodeId, UntrackedEffectKind,
+    Prompt, RewindAction, RewindConversation, RewindFile, RewindPreview, TreeNodeId,
+    UntrackedEffectKind,
 };
 
 use super::SessionView;
@@ -40,7 +41,7 @@ const WIDTH_REMS: f32 = 34.;
 pub(super) struct Asked {
     /// The prompt whose turn the rewind undoes first, which goes back in
     /// the composer once the conversation is back before it.
-    pub(super) prompt: String,
+    pub(super) prompt: Prompt,
     /// The row before the prompt's: where the conversation goes back to
     /// when every file does.
     pub(super) before: TreeNodeId,
@@ -232,7 +233,7 @@ fn what(shown: &Shown, written: usize, goes_back: Option<bool>) -> String {
         Some(true) => format!(
             "Reverts {} and continues before “{}”. This can't be undone.",
             files(written),
-            snippet(&shown.asked.prompt)
+            snippet(shown.asked.prompt.text())
         ),
         Some(false) => format!(
             "No checkpoint on that turn. Reverts {} from later turns. This can't be undone.",
