@@ -2,7 +2,9 @@
 //! MCP servers, hooks file, prompts and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 
-use rho_ui_core::fake_daemon::{MeshMethods, OtherWriter, KEY_AUTH, LOGIN_AUTH, SAVED_KEY};
+use rho_ui_core::fake_daemon::{
+    Answers, MeshMethods, OtherWriter, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+};
 use rho_ui_core::{agent_settings::SettingValue, ConfigTable, McpSecretKind, PluginInstallSource};
 use serde_json::json;
 
@@ -168,6 +170,30 @@ fn local_to_copy() -> FakeDaemon {
     local
 }
 
+/// Syncs the hooks file alone, which box refuses, and retries it: while the
+/// retry reads box, what is saved for Revert is still the sync before, in
+/// case the app quits, not a row whose old value box may have changed.
+fn a_retry_under_way_keeps_the_last_sync(ui: &mut Harness, remote: &FakeDaemon) {
+    let saved = |ui: &Harness| -> Vec<String> {
+        let sql = "SELECT snapshot FROM sync_snapshots";
+        ui.state.query(sql, [], |row| row.get(0))
+    };
+    let last = saved(ui);
+    assert_eq!(last.len(), 1, "the sync before is saved");
+    click_revealed(ui, "sync-row-hooks-file");
+    click_revealed(ui, "sync-submit");
+    wait_written(ui);
+    reveal(ui, "sync-retry-hooks-file");
+    remote.hold(Answers::AuthLists);
+    ui.click("sync-retry-hooks-file");
+    ui.wait_until("the retry to read box", |_, _, _| {
+        remote.waiting(Answers::AuthLists) > 0
+    });
+    assert_eq!(saved(ui), last);
+    remote.release(Answers::AuthLists);
+    wait_written(ui);
+}
+
 /// Checks that the prompts of a comparison fit a window as narrow as a
 /// phone's.
 fn prompts_fit_a_phone(ui: &mut Harness) {
@@ -273,6 +299,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     wait_written(&mut ui);
     reveal(&mut ui, "sync-retry-plugins-deploy");
     assert!(!has_plugin(&remote, "deploy"));
+    a_retry_under_way_keeps_the_last_sync(&mut ui, &remote);
 
     // The target changes the mode again since the sync.
     remote.edit_agent_setting("behavior.permission_mode", text("supervised"));

@@ -4,8 +4,9 @@
 //! Revert. The diff, the plan and what Revert puts back are
 //! [`rho_ui_core::sync`]'s; this holds which two machines are compared,
 //! which rows the user checked, and the last sync's outcome, and runs the
-//! reads and writes on the machines' daemons. It lives with the app ([`SettingsSync::shared`]), not the
-//! Settings dialog, so closing the dialog never cuts a sync short.
+//! reads and writes on the machines' daemons. It lives with the app
+//! ([`SettingsSync::shared`]), not the Settings dialog, so closing the
+//! dialog never cuts a sync short.
 //!
 //! Before a sync writes, the target's old values of what it changes are
 //! kept in [`SyncSnapshots`], one per target, for the last sync only. A
@@ -19,8 +20,8 @@ use chrono::DateTime;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use rho_ui_core::{
     sync::{
-        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, Planned, RevertReview, RowKey,
-        Snapshot, Written,
+        self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, RevertReview, RowKey, Snapshot,
+        Written,
     },
     AgentSettingsChanged, Daemon, SyncId,
 };
@@ -637,8 +638,12 @@ impl SettingsSync {
     }
 
     /// Writes `job` to `target` as `pass`, then reads the two again. Before
-    /// it writes, what it may write is saved ([`Snapshot::before`]), in case
-    /// rho-ui stops as it writes; once it is done, the snapshot keeps only what landed.
+    /// it writes, what it may write is saved, but for a retried row whose
+    /// old value may be out of date ([`Planned::saves_before_retry`]), in
+    /// case rho-ui stops as it writes; once it is done, the snapshot keeps
+    /// only what landed.
+    ///
+    /// [`Planned::saves_before_retry`]: sync::Planned::saves_before_retry
     fn run(&mut self, pass: Pass, target: MachineId, job: Job, cx: &mut Context<'_, Self>) {
         let retried = match &job {
             Job::Retry(failure) => Some(failure.item.key().clone()),
@@ -666,13 +671,15 @@ impl SettingsSync {
         };
         let kept = SyncSnapshots::get(&computer, cx);
         let sync = Snapshot::writes_under(kept.as_ref(), pass).unwrap_or_else(new_sync);
-        let items: Vec<&Planned> = match &job {
-            Job::Plan(plan) => plan.items().collect(),
-            Job::Retry(failure) => vec![&failure.item],
+        let (total, saved) = match &job {
+            Job::Plan(plan) => (plan.len(), plan.items().collect()),
+            Job::Retry(failure) if failure.item.saves_before_retry() => (1, vec![&failure.item]),
+            Job::Retry(_) => (1, Vec::new()),
         };
-        let total = items.len();
-        let before = Snapshot::before(kept.clone(), pass, items, &sync, time::now_unix());
-        SyncSnapshots::set(&computer, before, cx);
+        if !saved.is_empty() {
+            let before = Snapshot::before(kept.clone(), pass, saved, &sync, time::now_unix());
+            SyncSnapshots::set(&computer, before, cx);
+        }
         self.revert = None;
         let label = self.label(&target, cx);
         let run = Run {

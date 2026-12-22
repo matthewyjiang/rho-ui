@@ -771,15 +771,6 @@ impl Change {
         }
     }
 
-    /// Whether a retry writes it as it stands. Any other is written over
-    /// what the target holds by then, which only the retry reads.
-    fn retries_as_is(&self) -> bool {
-        matches!(
-            self,
-            Self::Plugin { .. } | Self::Prompt { .. } | Self::Key { .. }
-        )
-    }
-
     /// This change, then `later` to the same thing: what this one
     /// overwrote, and what `later` left. A value or file `later` found
     /// holding neither what this one overwrote nor what it wrote was edited
@@ -854,6 +845,21 @@ impl Planned {
     /// The row it writes.
     pub fn key(&self) -> &RowKey {
         &self.key
+    }
+
+    /// Whether [`Snapshot::before`] can save it for a retry: Revert would
+    /// put back what it says, or what the target's journal keeps. Any other
+    /// is retried over what the target holds by then, which only [`retry`]
+    /// reads, so what it says may be out of date.
+    pub fn saves_before_retry(&self) -> bool {
+        match self.change {
+            Change::Plugin { .. }
+            | Change::Prompt { .. }
+            | Change::Key { .. }
+            | Change::Mcp { .. }
+            | Change::Restore { .. } => true,
+            Change::Setting { .. } | Change::Entry { .. } | Change::Hooks { .. } => false,
+        }
     }
 
     /// The row's name for people.
@@ -1037,8 +1043,7 @@ impl Snapshot {
     /// snapshot from before: every row it may write, so Revert finds them
     /// if rho-ui stops as it writes, and those with stored secrets as
     /// unsettled. It is [`Self::stopped`] until [`Self::after`] says how the
-    /// pass went. A retry saves only a row whose old value is known before
-    /// it reads the target.
+    /// pass went.
     pub fn before<'a>(
         kept: Option<Self>,
         pass: Pass,
@@ -1046,13 +1051,8 @@ impl Snapshot {
         sync: &SyncId,
         now: i64,
     ) -> Option<Self> {
-        let items: Vec<&Planned> = items
-            .into_iter()
-            .filter(|item| pass != Pass::Retry || item.change.retries_as_is())
-            .collect();
         let mut next = match pass {
             Pass::Sync => None,
-            Pass::Retry if items.is_empty() => return kept,
             Pass::More | Pass::Retry => kept,
             Pass::Revert => return kept,
         }
