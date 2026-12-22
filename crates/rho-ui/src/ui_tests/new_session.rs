@@ -720,3 +720,47 @@ fn space_in_a_typed_path(ui: &mut Harness, spaced: &Path) {
         assert!(!is_visible(window, "close"), "one × at a time");
     });
 }
+
+/// A project saved on another system, whose folder isn't absolute on this
+/// one, says so on its own row; the machine's other projects are still
+/// read, and the sidebar reports nothing.
+#[test]
+fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
+    let foreign = if cfg!(windows) {
+        "me/project"
+    } else {
+        r"C:\Users\me\project"
+    };
+    let root = tempfile::tempdir().expect("a project");
+    let good = platform::canonicalize(root.path()).expect("the project");
+    std::fs::write(good.join("favicon.svg"), "<svg/>").expect("its icon");
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "ns-unread",
+        daemon.target(),
+        Some(daemon),
+        Projects::of([foreign.into(), good.clone()]),
+    );
+    ui.wait_until("the good project's icon", |_, cx, app| {
+        app.project_icon(&Place::local(good.clone()), cx).is_some()
+    });
+    ui.click("new-session");
+    let mark = format!("project-local:{foreign}-unread");
+    ui.wait_until("the warning", |window, _, _| {
+        is_visible(window, mark.clone())
+    });
+    ui.act(|window, _| {
+        let fine = format!("project-local:{}", good.display());
+        assert!(is_visible(window, fine.clone()), "the good project");
+        assert!(!is_visible(window, format!("{fine}-unread")), "no warning");
+        assert!(!is_visible(window, "repos-error-local"), "no alert");
+    });
+    // Past the window's fade.
+    ui.settle();
+    ui.act(|window, cx| window.hover(mark.clone(), cx));
+    // Past the tooltip's delay.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "tip");
+    scale_window(&mut ui, 100, (720., 600.));
+    ui.shot("narrow");
+}
