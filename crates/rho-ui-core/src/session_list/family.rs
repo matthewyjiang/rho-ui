@@ -4,9 +4,9 @@
 //! Agents. A delegated subagent never gets its own sidebar row. A subagent
 //! whose parent is missing counts nowhere.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::{Kind, SessionKey};
+use crate::{Kind, PromptedBy, SessionKey};
 
 use super::{
     shelf::{self, Shelf},
@@ -45,6 +45,9 @@ pub struct FamilyMarks {
     rank: Rank,
     /// Any session of it is busy, which keeps it active.
     pub busy: bool,
+    /// A session under the starter works, waits or watches a pull request,
+    /// and may yet wake the starter with what comes of it.
+    under_way: bool,
     /// Where it is when none of it is busy: by its starter's mark and its
     /// newest activity, or for an MCP holder by its sessions' shelves.
     pub(super) rest: Shelf,
@@ -52,11 +55,16 @@ pub struct FamilyMarks {
     movable: bool,
 }
 
-impl FamilyMarks {
-    /// Whether any session of the family needs the user.
-    pub fn asks(&self) -> bool {
-        self.rank.attention == Attention::Asks
-    }
+/// Whom the end of a row's last turn is news to ([`Row::audience`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// The user, who waits on it or on the work it ends.
+    Person,
+    /// The user, once the sessions under it are at rest: until then they
+    /// may wake it again.
+    PersonLater,
+    /// The session that started it, which reads the result itself.
+    Starter,
 }
 
 /// What the agents represented by a session are doing.
@@ -170,6 +178,26 @@ impl Row {
         }
     }
 
+    /// Whom the end of its last turn is news to, as of the last rebuild:
+    /// the user, for a turn a person is behind, in whatever session, and
+    /// for a main session's, once no session under it is under way or if
+    /// it failed, as it then waits on the user. From a daemon that doesn't
+    /// say who is behind a turn, or names a kind this core doesn't know,
+    /// every turn of a main session is the user's, and none under one.
+    pub fn audience(&self) -> Audience {
+        match (self.last_turn.prompted_by, self.family) {
+            (_, Family::Hidden) => Audience::Starter,
+            (Some(PromptedBy::Person), _) => Audience::Person,
+            (_, Family::Started { .. }) => Audience::Starter,
+            (Some(PromptedBy::Agent | PromptedBy::Rho), Family::Top(marks))
+                if marks.under_way && !self.last_turn.failed =>
+            {
+                Audience::PersonLater
+            }
+            (_, Family::Top(_)) => Audience::Person,
+        }
+    }
+
     /// Whether it counts, and but for a subagent shows in the list: all
     /// but a subagent whose parent the list doesn't hold.
     pub fn listed(&self) -> bool {
@@ -247,6 +275,9 @@ impl Families {
         let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
             .map(Row::attention);
+        let under_way = members().any(|row| {
+            !row.activity.is_idle() || (row.watching && row.apart_from(rest, now).is_none())
+        });
         let (attention, ranked) = match starter.kind {
             Kind::Session => (pressing.fold(starter.attention(), Ord::min), updated),
             Kind::Lead => {
@@ -264,6 +295,7 @@ impl Families {
                 attention,
             },
             busy,
+            under_way,
             rest,
             movable: starter.saved,
         }
@@ -284,6 +316,17 @@ impl SessionList {
     /// active shelf without that lead, as of the last rebuild.
     pub fn lead_left_out(&self, id: &SessionKey) -> Option<&Row> {
         self.left_out.get(id).map(|&ix| &self.rows[ix])
+    }
+
+    /// The main sessions ([`Self::main_session`]) of the sessions `picks`
+    /// picks, each once.
+    pub fn main_sessions_of(&self, picks: impl Fn(&Row) -> bool) -> Vec<&Row> {
+        let families = Families::of(&self.rows);
+        let tops: BTreeSet<usize> = (self.rows.iter().enumerate())
+            .filter(|(_, row)| row.listed() && picks(row))
+            .map(|(ix, _)| families.starter(ix).unwrap_or(ix))
+            .collect();
+        tops.into_iter().map(|ix| &self.rows[ix]).collect()
     }
 
     /// Puts session `id` on screen, or none.
@@ -489,10 +532,10 @@ mod tests {
     use super::*;
     use crate::{
         session_list::{
-            tests::{ended, here, id, job, mark, rebuild, saved, shown},
+            tests::{ended, here, id, job, mark, rebuild, rebuild_watching, saved, shown},
             Filter, JobSession, SavedSession, Section,
         },
-        Child, JobActivity, MachineId, Place, RunEnd, SessionMark,
+        Child, JobActivity, LastTurn, MachineId, Place, RunEnd, SessionMark,
     };
 
     /// A saved session that session `parent` started.
@@ -921,7 +964,12 @@ mod tests {
         assert_eq!(list.only_request(&id("plain")), Some(&id("sub")));
         let asks = |text: &str| list.lead_tree(&id(text)).expect("a lead").asks.len();
         let row = list.row(&id("first")).expect("listed");
-        assert!(!matches!(row.family, Family::Top(marks) if marks.asks()));
+        let asking = |row: &Row| row.attention() == Attention::Asks;
+        assert!(!asking(row));
+        assert!(list
+            .main_sessions_of(asking)
+            .iter()
+            .all(|main| main.id != id("first")));
         assert_eq!(asks("first"), 0);
         let children = |text: &str| -> Vec<SessionKey> {
             let parent = id(text);
@@ -1057,6 +1105,71 @@ mod tests {
         list.set_filter(filter);
         relist(&mut list);
         assert_eq!(shown(&list), ["Test the parser"]);
+    }
+
+    /// Whom a turn's end is news to: a person's turn to the user, in a child
+    /// too; a lead's that a report woke once nothing under it is under way,
+    /// or it failed; and from a daemon that doesn't say who is behind it, a
+    /// main session's alone.
+    #[test]
+    fn a_turns_end_is_news_to_who_waits_on_it() {
+        use Audience::{Person, PersonLater, Starter};
+        use JobActivity::{Queued, Working};
+        use PromptedBy as By;
+        let failed = LastTurn {
+            failed: true,
+            ..LastTurn::default()
+        };
+        // Who is behind the turn, what the lead's one worker does, whether
+        // it watches a pull request, and whom the end of that turn is news
+        // to: the lead's, and the worker's.
+        let cases = [
+            (None, Some(Working), false, Person, Starter),
+            (Some(By::Unknown), Some(Working), false, Person, Starter),
+            (Some(By::Person), Some(Working), true, Person, Person),
+            (Some(By::Agent), Some(Working), false, PersonLater, Starter),
+            (
+                Some(By::Agent),
+                Some(Queued(None)),
+                false,
+                PersonLater,
+                Starter,
+            ),
+            (Some(By::Agent), None, true, PersonLater, Starter),
+            (Some(By::Rho), Some(Working), false, PersonLater, Starter),
+            (Some(By::Agent), None, false, Person, Starter),
+        ];
+        for (prompted_by, does, watches, lead, worker) in cases {
+            let says = format!("{prompted_by:?}'s, {does:?}, watching: {watches}");
+            let turn = LastTurn {
+                prompted_by,
+                ..LastTurn::default()
+            };
+            let mut list = SessionList::default();
+            list.set_saved(
+                &here(),
+                vec![saved("lead", None, 2), started("w1", "Write", 1, "lead")],
+            );
+            list.set_last_turns(&here(), [(id("lead"), turn), (id("w1"), turn)].into());
+            let jobs = does.map(|does| job("w1", does, None));
+            list.set_jobs(&here(), jobs.into_iter().collect(), Instant::now(), 3);
+            let watching: &[&str] = if watches { &["w1"] } else { &[] };
+            rebuild_watching(&mut list, 3, watching);
+            let audience = |list: &SessionList, text| list.row(&id(text)).map(Row::audience);
+            assert_eq!(audience(&list, "lead"), Some(lead), "the lead: {says}");
+            assert_eq!(audience(&list, "w1"), Some(worker), "the worker: {says}");
+
+            let turns = [(
+                id("lead"),
+                LastTurn {
+                    prompted_by,
+                    ..failed
+                },
+            )];
+            list.set_last_turns(&here(), turns.into());
+            rebuild_watching(&mut list, 3, watching);
+            assert_eq!(audience(&list, "lead"), Some(Person), "failed: {says}");
+        }
     }
 
     /// Subagents rank a family and appear in Agents but never list, even

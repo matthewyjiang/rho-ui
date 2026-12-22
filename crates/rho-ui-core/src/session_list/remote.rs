@@ -21,7 +21,7 @@ use std::{
 };
 
 use super::{Activity, Ended, Family, FamilyMarks, Parent, Row, SessionList, Shelf, UNTITLED};
-use crate::{Child, DaemonId, Kind, MachineId, SessionAddress, SessionKey};
+use crate::{Child, DaemonId, Kind, LastTurn, MachineId, SessionAddress, SessionKey};
 
 /// A session of another machine that a session or an outside agent of the
 /// starting machine started, as that machine's daemon last heard of it
@@ -345,6 +345,7 @@ fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Ro
         saved: false,
         pinned: None,
         ended: Ended::Nothing,
+        last_turn: LastTurn::default(),
         watching: false,
         family: Family::Top(FamilyMarks::default()),
         apart: None,

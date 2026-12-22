@@ -2,12 +2,15 @@
 title: Notifications
 ---
 
-While Rho UI's window doesn't have the focus, a main session, one listed directly in the sidebar, sends a desktop notification when it starts to need you, for a question or an approval, and when its turn ends. Nothing is sent while the window has the focus.
+While Rho UI's window doesn't have the focus, a session sends a desktop notification when it starts to need you, for a question or an approval, and when a turn you wait on ends. Nothing is sent while the window has the focus.
 
-- The sessions an agent starts, such as a lead's orchestrators and workers, don't notify when they finish, even if you prompted one yourself. When one needs you, its main session notifies, and clicking opens the session that asks. A [question its starter can answer](./child-session-questions) waits until it passes to you. A lead that another session started is a main session, so it notifies for itself.
+- You wait on a turn you prompted, steered or answered a request of, in any session, a [child session](./child-sessions) too. A turn that ends with a process or subagent still running notifies once that work is done.
+- A child session's turn that only agents prompted doesn't notify. Its starter reads the result.
+- A main session, one listed directly in the sidebar, also notifies when a turn that only a child session's report or a watched pull request started ends, if no session under it still works, waits or watches a pull request, or if the turn failed.
+- When a child session needs you, its main session notifies, and clicking opens the session that asks. A [question its starter can answer](./child-session-questions) waits until it passes to you. A lead that another session started is a main session, so it notifies for itself.
 - Sessions that notify within two seconds of each other share one notification. Clicking it opens the session, the ones that need you first.
 - Sessions on remote machines notify the same way.
-- The window's title counts the main sessions that need you, failed or are Done, as `(2) Rho`, so a taskbar or window switcher shows it. On macOS the count also shows on the Dock icon, and the icon bounces once with each notification. On Windows the taskbar button flashes, and on X11 the window is marked urgent until you focus it.
+- The window's title counts the main sessions that want you for any of these, or have a child session that does, as `(2) Rho`, so a taskbar or window switcher shows it. On macOS the count also shows on the Dock icon, and the icon bounces once with each notification. On Windows the taskbar button flashes, and on X11 the window is marked urgent until you focus it.
 - **Settings → Notifications** turns them off, or keeps them to sessions that need you.
 
 ## What each OS allows
