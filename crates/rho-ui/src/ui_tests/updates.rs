@@ -153,7 +153,7 @@ fn updates_install_together_and_rho_ui_restarts_last() {
             == Some(UpdatesEntry::Updating {
                 at: 1,
                 of: 3,
-                on: "rho-ui".into(),
+                on: "Rho UI".into(),
             })
     });
     ui.shot("installing");

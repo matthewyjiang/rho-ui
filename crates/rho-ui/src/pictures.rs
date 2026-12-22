@@ -503,7 +503,7 @@ async fn fetch(
         Ok(_) => (
             Load::Failed(
                 format!(
-                    "rho-ui shows up to {} MiB of a pull request's images decoded, and this would pass it.",
+                    "Rho UI shows up to {} MiB of a pull request's images decoded, and this would pass it.",
                     WEB_DECODED >> 20
                 )
                 .into(),
@@ -568,7 +568,7 @@ impl Web {
             Ok(url)
         } else {
             Err(format!(
-                "rho-ui loads the first {WEB_LIMIT} different images of a pull request."
+                "Rho UI loads the first {WEB_LIMIT} different images of a pull request."
             ))
         }
     }
@@ -589,9 +589,9 @@ fn web_address(src: &str) -> Result<String, String> {
             Ok(src.to_owned())
         }
         Some(scheme) => Err(format!(
-            "rho-ui shows images from web links here, not {scheme}: links."
+            "Rho UI shows images from web links here, not {scheme}: links."
         )),
-        None => Err("rho-ui shows images from web links here, not from paths.".to_owned()),
+        None => Err("Rho UI shows images from web links here, not from paths.".to_owned()),
     }
 }
 
@@ -614,7 +614,9 @@ pub(crate) fn file_path(src: &str) -> Result<String, String> {
         }
         None => match scheme(src) {
             Some(scheme) => {
-                return Err(format!("Rho shows images from files, not {scheme}: links."))
+                return Err(format!(
+                    "Rho UI shows images from files, not {scheme}: links."
+                ))
             }
             None => src,
         },
@@ -1089,7 +1091,7 @@ mod tests {
             ("100%+5.png", Ok("100%+5.png")),
             (
                 "https://example.com/a.png",
-                Err("Rho shows images from files, not https: links."),
+                Err("Rho UI shows images from files, not https: links."),
             ),
             ("file://", Err("It names no file.")),
         ];

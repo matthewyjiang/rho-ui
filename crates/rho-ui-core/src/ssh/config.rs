@@ -233,7 +233,7 @@ fn parse(
                     "ProxyJump"
                 };
                 return Err(format!(
-                    "your ssh config reaches {host} through {directive}, which rho-ui doesn't \
+                    "your ssh config reaches {host} through {directive}, which Rho UI doesn't \
                      support yet"
                 ));
             }
@@ -376,11 +376,11 @@ impl Tokens<'_> {
                 '%' => "%".into(),
                 'C' => self.connection_hash().into(),
                 'd' => home
-                    .ok_or("uses %d, and rho-ui found no home directory")?
+                    .ok_or("uses %d, and Rho UI found no home directory")?
                     .to_string_lossy(),
                 'h' => self.hostname.into(),
                 'i' => {
-                    return Err("uses %i, your user ID, which rho-ui doesn't expand yet".to_owned())
+                    return Err("uses %i, your user ID, which Rho UI doesn't expand yet".to_owned())
                 }
                 // ProxyJump's value: none, as rho-ui refuses a host it names.
                 'j' => "".into(),
@@ -497,7 +497,7 @@ mod tests {
                 certificate_files: vec![PathBuf::from("/keys/box-cert.pub")],
                 skipped: vec![Skipped {
                     file: "~/.ssh/id_%i".to_owned(),
-                    why: "uses %i, your user ID, which rho-ui doesn't expand yet".to_owned(),
+                    why: "uses %i, your user ID, which Rho UI doesn't expand yet".to_owned(),
                 }],
                 agent_keys: AgentKeys::Configured,
                 identity_agent: IdentityAgent::Path(PathBuf::from("/run/agent.sock")),

@@ -52,7 +52,7 @@ pub enum PairError {
     #[error("the pairing code was used already, or isn't this bridge's")]
     Unknown,
     /// The bridge has no `/pair` (404): it runs a rho before 3.12.
-    #[error("the bridge needs rho 3.12 to pair by code")]
+    #[error("the bridge needs Rho 3.12 to pair by code")]
     TooOld,
     /// What would refuse a connection there too: the address's host name,
     /// a network `ws://` may not cross, or a certificate the OS refuses.

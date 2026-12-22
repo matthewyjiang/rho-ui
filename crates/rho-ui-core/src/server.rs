@@ -275,7 +275,7 @@ impl ServerLink {
         let url = self.url(wire::SOCKET, &[("path", socket)]);
         let (send, receive) = ws::open(&url, &self.target.token).await.map_err(|error| {
             let why = format!(
-                "couldn't reach the Rho daemon's socket {socket} through {}: {error}",
+                "couldn't reach Rho's socket {socket} through {}: {error}",
                 self.name()
             );
             match error {

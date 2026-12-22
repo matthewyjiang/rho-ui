@@ -345,7 +345,7 @@ fn drop_type(name: &str, config: &mut ThemeConfig) -> Vec<String> {
     ];
     set.into_iter()
         .filter(|(_, was_set)| *was_set)
-        .map(|(key, _)| format!("{name}: \"{key}\" is left out: rho-ui's settings choose that"))
+        .map(|(key, _)| format!("{name}: \"{key}\" is left out: Rho UI's settings choose that"))
         .collect()
 }
 
@@ -524,7 +524,7 @@ mod tests {
                 "Loud: no key is called \"colours\"",
                 "Loud: no color is called \"backgrund\"",
                 "Loud: border: \"#zzz\" isn't a color",
-                "Loud: \"font.size\" is left out: rho-ui's settings choose that",
+                "Loud: \"font.size\" is left out: Rho UI's settings choose that",
             ]
         );
     }

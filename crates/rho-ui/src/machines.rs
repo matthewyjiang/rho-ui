@@ -829,7 +829,8 @@ impl EventEmitter<DaemonAction> for Machines {}
 
 /// What the views say of a daemon that refused rho-ui for its older
 /// protocol ([`MachineStatus::OlderDaemon`]).
-pub(crate) const OLDER_DAEMON: &str = "Daemon is out of date. Restart it to use the installed Rho.";
+pub(crate) const OLDER_DAEMON: &str =
+    "Rho there is out of date. Restart it to use the installed version.";
 
 /// What the views say of a machine whose daemon still refused rho-ui after
 /// a restart ([`MachineStatus::OlderRho`]).
@@ -838,7 +839,7 @@ pub(crate) const OLDER_RHO: &str = "Rho there is too old. Update it to connect."
 /// What the views say of a daemon that refused rho-ui for its newer
 /// protocol ([`MachineStatus::NewerDaemon`]).
 pub(crate) const NEWER_DAEMON: &str =
-    "Daemon is newer than rho-ui. Update or restart rho-ui to connect.";
+    "Rho there is newer than Rho UI. Update or restart Rho UI to connect.";
 
 /// Asks for `action`, which `machines` passes on; see [`DaemonAction`].
 pub(crate) fn ask(machines: &Entity<Machines>, action: DaemonAction, cx: &mut App) {
@@ -856,13 +857,13 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
         }
         Some(MachineStatus::Refused(why)) => Some(format!("Can't reach {label}: {why}")),
         Some(MachineStatus::OlderDaemon { .. }) => Some(format!(
-            "Rho on {label} is older than rho-ui: restart its daemon to connect"
+            "Rho on {label} is older than Rho UI: restart it to connect"
         )),
         Some(MachineStatus::OlderRho) => Some(format!(
-            "Rho on {label} is older than rho-ui: update it there to connect"
+            "Rho on {label} is older than Rho UI: update it there to connect"
         )),
         Some(MachineStatus::NewerDaemon) => Some(format!(
-            "Rho on {label} is newer than rho-ui: update rho-ui to connect"
+            "Rho on {label} is newer than Rho UI: update Rho UI to connect"
         )),
         Some(MachineStatus::NotBack(why)) => {
             Some(format!("Rho on {label} didn't come back: {why}"))

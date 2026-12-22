@@ -292,7 +292,7 @@ async fn hello_at(socket: &Path) -> Result<Option<(Hello, Closed)>, DaemonError>
         }
         Err(error) => {
             return Err(DaemonError::Unreachable(format!(
-                "couldn't reach the Rho daemon at {}: {error}",
+                "couldn't reach Rho at {}: {error}",
                 socket.display()
             )))
         }
@@ -309,11 +309,11 @@ fn unreachable(error: &LocalDaemonError) -> DaemonError {
     DaemonError::Unreachable(error.to_string())
 }
 
-/// The daemon `where_` (as in "the Rho daemon at …") didn't answer the
+/// The daemon `where_` (as in "Rho at …") didn't answer the
 /// hello in time.
 fn late(where_: &str) -> DaemonError {
     DaemonError::Unreachable(format!(
-        "the Rho daemon {where_} didn't answer within {} s",
+        "Rho {where_} didn't answer within {} s",
         daemon::HANDSHAKE_DEADLINE.as_secs()
     ))
 }
@@ -696,7 +696,7 @@ fn read_outcome(
         ),
         _ => {
             return Err(DaemonError::Unreachable(
-                "the daemon updated Rho in a way this rho-ui doesn't know; update rho-ui".into(),
+                "Rho updated itself in a way Rho UI doesn't know; update Rho UI".into(),
             ))
         }
     })

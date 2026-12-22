@@ -118,7 +118,7 @@ impl Preview {
         Some(Self::File {
             name: "Too large to preview".into(),
             detail: format!("{format} image, {width} × {height} px (max {most})").into(),
-            tooltip: format!("rho-ui previews images up to {most}; this one is sent all the same.")
+            tooltip: format!("Rho UI previews images up to {most}; this one is sent all the same.")
                 .into(),
             icon: Lucide::FileImage,
             image: Some(image.clone()),
@@ -281,7 +281,7 @@ impl ImagePreview {
             Sniffed::Image(format) => format,
             Sniffed::OtherImage(mime_type) => {
                 return Err(format!(
-                    "Rho shows PNG, JPEG, GIF and WebP images, and this is {mime_type}."
+                    "Rho UI shows PNG, JPEG, GIF and WebP images, and this is {mime_type}."
                 ))
             }
             Sniffed::NotImage => return Err("It isn't an image.".to_owned()),
@@ -290,7 +290,7 @@ impl ImagePreview {
             .ok_or_else(|| format!("Its {} data doesn't read.", format.name()))?;
         if width.max(height) > MAX_SIDE {
             return Err(format!(
-                "It's {width} × {height} px, and rho-ui shows up to {MAX_SIDE} px a side."
+                "It's {width} × {height} px, and Rho UI shows up to {MAX_SIDE} px a side."
             ));
         }
         Ok(Self::drawn(format, bytes, width, height))

@@ -112,7 +112,7 @@ impl Identities {
                 // the connection, so it would stop every key after it.
                 identities.skipped.push(Skipped {
                     file: path.display().to_string(),
-                    why: format!("rho-ui can't sign with its kind of key, {algorithm}"),
+                    why: format!("Rho UI can't sign with its kind of key, {algorithm}"),
                 });
                 continue;
             }
@@ -142,7 +142,7 @@ impl Identities {
                         Skipped {
                             file: certificate.path.display().to_string(),
                             why:
-                                "rho-ui can't sign in with an RSA certificate from a file; add the \
+                                "Rho UI can't sign in with an RSA certificate from a file; add the \
                               key and its certificate to your key agent"
                                     .to_owned(),
                         }
@@ -166,7 +166,7 @@ impl Identities {
 }
 
 /// Why a `CertificateFile` whose key no key file holds isn't offered.
-const UNPAIRED: &str = "rho-ui offers a certificate file with its key file, and found no key \
+const UNPAIRED: &str = "Rho UI offers a certificate file with its key file, and found no key \
                         file it can use that holds its key";
 
 /// Whether russh signs with keys of `algorithm`: not with FIDO (`sk-`) or
@@ -603,7 +603,7 @@ impl Tried {
         }
         notes.extend(identities.encrypted.iter().map(|file| {
             format!(
-                "{0} needs its passphrase, which rho-ui can't ask for: add it to your key agent \
+                "{0} needs its passphrase, which Rho UI can't ask for: add it to your key agent \
                  with `ssh-add {0}`",
                 file.display()
             )

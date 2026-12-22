@@ -100,7 +100,7 @@ fn changed(journal: &Journal, journaled: &SyncItem) -> Result<RevertState, Strin
     match journal.state(journaled) {
         Ok(Some(SyncItemState::Unchanged)) => Ok(RevertState::Unchanged),
         Ok(Some(SyncItemState::Changed)) => Ok(RevertState::Changed),
-        Ok(Some(_)) => Err("Its journal says something this rho-ui doesn't know".to_owned()),
+        Ok(Some(_)) => Err("Its journal says something Rho UI doesn't know".to_owned()),
         Ok(None) => Err("Its journal no longer has it".to_owned()),
         Err(why) => Err(why.to_owned()),
     }

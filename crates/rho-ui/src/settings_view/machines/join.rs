@@ -119,7 +119,7 @@ fn via_row(via: &MachineId, label: &SharedString, cx: &App) -> AnyElement {
     };
     join_row(
         SharedString::from(format!("join-row-{via}")),
-        (icon, label.clone(), Some("Paired with this app".into())),
+        (icon, label.clone(), Some("Paired with Rho UI".into())),
         status,
         None,
         cx,
@@ -231,7 +231,7 @@ fn said(
             None,
         ),
         JoinStep::Added => (
-            Some(format!("{label} vouched for this app · {name} made its own key").into()),
+            Some(format!("{label} vouched for Rho UI · {name} made its own key").into()),
             status(Lucide::CircleCheck, "Added".to_owned(), theme.success),
             None,
         ),

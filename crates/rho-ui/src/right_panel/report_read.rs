@@ -122,7 +122,7 @@ impl<T: 'static> ReportRead<T> {
             Some(ReportError::Busy) => message(says.busy, None),
             // It reads again once the session is loaded.
             Some(ReportError::NotLoaded) => {
-                message("Waiting for rho to load the session…", spinner())
+                message("Waiting for Rho to load the session…", spinner())
             }
             Some(ReportError::Unserved) => {
                 let update = UpdateRho::new("report", &says.machine).into_any_element();

@@ -548,7 +548,7 @@ fn serves(server: &McpServeServer) -> String {
     match &server.transport {
         McpServeTransport::Http { url, .. } => format!("on {url}"),
         McpServeTransport::Stdio => "over stdio".to_owned(),
-        _ => "on a transport this Rho UI doesn't know".to_owned(),
+        _ => "on a transport Rho UI doesn't know".to_owned(),
     }
 }
 

@@ -2478,7 +2478,7 @@ fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
         Some(installed) => {
             format!("Requests may fail. Running Rho {version}; Rho {installed} is installed.")
         }
-        None => "Requests may fail. Update Rho or rho-ui and restart.".to_owned(),
+        None => "Requests may fail. Update Rho or Rho UI and restart.".to_owned(),
     }
 }
 
@@ -2667,7 +2667,11 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
         .w_full()
         .icon(IconName::Search)
         .label("Search conversations")
-        .tooltip_with_action("Search conversations", &crate::SearchSessions, Some("RhoApp"))
+        .tooltip_with_action(
+            "Search conversations",
+            &crate::SearchSessions,
+            Some("RhoApp"),
+        )
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(SidebarEvent::SearchSessions {
                 query: query.clone(),

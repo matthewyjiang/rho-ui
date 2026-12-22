@@ -105,7 +105,7 @@ pub(super) fn render_band(
         .when(started.mode() == StartedMode::Unknown, |this| {
             this.child(note(
                 "config-started-unreadable",
-                "rho-ui can't read the saved mode. If sessions don't start, choose one.",
+                "Rho UI can't read the saved mode. If sessions don't start, choose one.",
                 theme.warning,
             ))
         })

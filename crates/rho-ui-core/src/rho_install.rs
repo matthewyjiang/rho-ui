@@ -188,7 +188,7 @@ impl RhoInstall {
                 parse_check(&String::from_utf8_lossy(&output))
             }
         };
-        checked.map_err(|why| DaemonError::Unreachable(format!("rho's update check {why}")))
+        checked.map_err(|why| DaemonError::Unreachable(format!("Rho's update check {why}")))
     }
 
     /// Installs the newest rho with its installer, where the program is if
@@ -570,7 +570,7 @@ impl CheckJson {
 /// `update --check`, or, through its daemon, before
 /// `rho/daemon/update/check`.
 fn cant_check(current: &str) -> Update {
-    Update::Unknown(format!("rho {current} can't check for updates"))
+    Update::Unknown(format!("Rho {current} can't check for updates"))
 }
 
 /// What a check here found, `found`, with how a newer rho it found
@@ -626,7 +626,7 @@ fn read_check(code: Option<i32>, version: &str, said: &str) -> Result<RhoCheck, 
     let current = version
         .split_whitespace()
         .nth(1)
-        .ok_or_else(|| format!("found a rho whose --version printed {version:?}"))?
+        .ok_or_else(|| format!("found a Rho whose --version printed {version:?}"))?
         .to_owned();
     let update = match code {
         // clap's exit status for an option it doesn't know: a rho from

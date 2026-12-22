@@ -133,7 +133,7 @@ impl Tested {
             ),
             _ => Self::bad(
                 "Not understood",
-                "Rho said something this rho-ui doesn't know. Update rho-ui.",
+                "Rho said something Rho UI doesn't know. Update Rho UI.",
                 None,
             ),
         }

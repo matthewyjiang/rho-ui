@@ -227,7 +227,7 @@ fn render(
             with(status(icon, text, muted).into_any_element(), button)
         }
         Shown::Older { update: offered } => {
-            let text = "Older than rho-ui".into();
+            let text = "Older than Rho UI".into();
             let shown = status(Some(Lucide::TriangleAlert), text, warning).into_any_element();
             let button =
                 offered.then(|| update("update", "Update", Lucide::ArrowDown, &names.update));

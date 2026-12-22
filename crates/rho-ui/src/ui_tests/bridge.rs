@@ -657,7 +657,7 @@ fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
     );
     ui.act(|window, _| {
         let row = window.find("machine-rho-devbox");
-        assert_eq!(row.label(), Some("Older than rho-ui"));
+        assert_eq!(row.label(), Some("Older than Rho UI"));
     });
     ui.shot("older");
 
@@ -787,7 +787,7 @@ fn an_older_bridge_daemon_with_nothing_newer_offers_no_update() {
     ui.wait_until("older, with nothing to update to", |window, _, _| {
         window
             .try_find("machine-rho-devbox")
-            .is_some_and(|row| row.label() == Some("Older than rho-ui"))
+            .is_some_and(|row| row.label() == Some("Older than Rho UI"))
             && !is_visible(window, "machine-rho-update-devbox")
     });
     assert_eq!(remote.update_checks(), 1);

@@ -200,7 +200,7 @@ impl ShellEnded {
     pub async fn wait(self) -> Result<(), ShellError> {
         self.0.await.unwrap_or_else(|_| {
             Err(ShellError::Stopped(
-                "the task that ran it in rho-ui stopped unexpectedly".to_owned(),
+                "the task that ran it in Rho UI stopped unexpectedly".to_owned(),
             ))
         })
     }

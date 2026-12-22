@@ -433,15 +433,15 @@ impl Connection {
                     russh::Error::ChannelOpenFailure(
                         ChannelOpenFailure::AdministrativelyProhibited,
                     ) => format!(
-                        "{host} refused to forward to the Rho daemon's socket {socket}: check \
+                        "{host} refused to forward to Rho's socket {socket}: check \
                          that sshd_config there allows it (AllowStreamLocalForwarding, \
                          DisableForwarding)"
                     ),
                     russh::Error::ChannelOpenFailure(ChannelOpenFailure::ConnectFailed) => {
-                        format!("nothing listens at the Rho daemon's socket {socket} on {host}")
+                        format!("nothing listens at Rho's socket {socket} on {host}")
                     }
                     other => {
-                        format!("couldn't reach the Rho daemon on {host} at {socket}: {other}")
+                        format!("couldn't reach Rho on {host} at {socket}: {other}")
                     }
                 })
             })

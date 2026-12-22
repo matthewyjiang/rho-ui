@@ -218,7 +218,7 @@ impl ServerTarget {
             let failed = |why: &dyn std::fmt::Display| {
                 let name = server.name();
                 DaemonError::Unreachable(format!(
-                    "couldn't load rho-ui's state through {name}: {why}"
+                    "couldn't load Rho UI's state through {name}: {why}"
                 ))
             };
             let (mut socket, snapshot) = Box::pin(open(&server, None))

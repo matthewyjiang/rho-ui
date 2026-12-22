@@ -337,10 +337,7 @@ pub(crate) mod endpoint {
             .await
             .map_err(failure)?
             .ok_or_else(|| {
-                DaemonError::Unreachable(format!(
-                    "no Rho daemon answers for {} yet",
-                    home.display()
-                ))
+                DaemonError::Unreachable(format!("Rho isn't answering for {} yet", home.display()))
             })
     }
 

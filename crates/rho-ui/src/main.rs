@@ -549,7 +549,7 @@ impl AssetSource for Assets {
 
 #[cfg(not(target_family = "wasm"))]
 const USAGE: &str = "usage: rho-ui [DIR] [--rho PROGRAM]
-       rho-ui serve [--help]   rho-ui in a browser";
+       rho-ui serve [--help]   Rho UI in a browser";
 
 /// Parses `[DIR] [--rho PROGRAM]`. Returns the usage text on bad input.
 #[cfg(not(target_family = "wasm"))]
@@ -591,7 +591,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
             exe.as_deref().and_then(Path::parent),
         ))
     };
-    let daemon = DaemonTarget::rho(&rho).ok_or("can't find the rho home: set RHO_HOME or HOME")?;
+    let daemon = DaemonTarget::rho(&rho).ok_or("can't find Rho's home: set RHO_HOME or HOME")?;
     Ok(LaunchConfig {
         plain,
         tab: None,

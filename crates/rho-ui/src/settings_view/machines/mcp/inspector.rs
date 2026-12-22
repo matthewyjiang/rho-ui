@@ -755,7 +755,7 @@ fn grant_sentence(grant: &Grant) -> String {
     };
     let up_to = grant
         .up_to
-        .map_or("a mode this Rho doesn't know", PermissionMode::label);
+        .map_or("a mode Rho UI doesn't know", PermissionMode::label);
     let folders = match &grant.folders {
         Folders::Any => "in any folder".to_owned(),
         Folders::Only(folders) if folders.is_empty() => "in no folder".to_owned(),

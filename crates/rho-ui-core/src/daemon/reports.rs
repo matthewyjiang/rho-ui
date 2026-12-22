@@ -22,12 +22,12 @@ pub enum ReportError {
     Busy,
     /// The daemon has not loaded the session (`SessionNotLoaded`), as for
     /// one no client follows.
-    #[error("the daemon has not loaded the session")]
+    #[error("Rho has not loaded the session")]
     NotLoaded,
     /// The daemon is from before typed reports (`MethodNotFound`): it
     /// serves none until its rho is updated. For the hooks report and a
     /// hooks reload, from before rho 3.8.
-    #[error("its machine's rho is too old to serve it")]
+    #[error("its machine's Rho is too old to serve it")]
     Unserved,
     /// Any other failure: an unknown session, an answer of another report
     /// than asked, or the connection is gone.
@@ -131,11 +131,7 @@ impl Daemon {
             .await
             .map_err(refusal)?;
         R::from_data(response.report).ok_or_else(|| {
-            DaemonError::Refused(format!(
-                "the daemon answered another report than {:?}",
-                R::KIND
-            ))
-            .into()
+            DaemonError::Refused(format!("Rho answered another report than {:?}", R::KIND)).into()
         })
     }
 

@@ -389,7 +389,7 @@ fn unpaired(error: &rho_ui_core::PairError) -> Note {
         PairError::Unknown => {
             "This pairing string was already used, or isn't this machine's.".into()
         }
-        PairError::TooOld => "The machine's bridge needs rho 3.12.".into(),
+        PairError::TooOld => "The machine's bridge needs Rho 3.12.".into(),
         PairError::Refused(refusal) => {
             refusal_note(refusal).unwrap_or_else(|| refusal.to_string().into())
         }
