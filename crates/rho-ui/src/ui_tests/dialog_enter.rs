@@ -1,6 +1,6 @@
-//! Enter in a dialog is the focused control's: it presses the button that
-//! has the keyboard, and in a field submits that field (`confirm.rs` opens
-//! every dialog so).
+//! How `confirm.rs` opens dialogs. Enter in one is the focused control's: it
+//! presses the button that has the keyboard, and in a field submits that
+//! field. A dialog opened over another dims it.
 
 use super::*;
 
@@ -70,4 +70,45 @@ fn enter_in_settings_submits_the_field_and_settings_stays() {
 
     press(&mut ui, "escape");
     configured::wait_gone(&mut ui, "settings-view");
+}
+
+/// A question over another dialog dims that one with the page. GPUI Kit
+/// 1.1.0 dims only the page, so `confirm::dims_below` makes up for it.
+#[test]
+fn a_question_dims_the_dialog_below_it() {
+    let mut ui = Harness::start("question-dims", Script::default());
+    open_settings(&mut ui);
+    ui.settle();
+    let settings = ui.bounds_of("settings-view");
+    let low = gpui_kit::point(settings.center().x, settings.bottom() - px(20.));
+    let live = brightness(&mut ui, low);
+    ui.act(|window, cx| {
+        crate::confirm::Confirmation {
+            icon: gpui_kit::assets::IconName::Trash,
+            stakes: crate::confirm::Stakes::Loss,
+            title: "Delete it?".into(),
+            consequence: "This can't be undone.".into(),
+            confirm: "Delete".into(),
+        }
+        .ask(window, cx, |_, _| {});
+    });
+    ui.settle();
+    let dimmed = brightness(&mut ui, low);
+    assert!(dimmed < live, "Settings goes from {live} to {dimmed}");
+}
+
+/// How bright the window is at `at`: its pixel's channels, added up.
+fn brightness(ui: &mut Harness, at: gpui_kit::Point<Pixels>) -> u32 {
+    ui.frame();
+    let shot = ui.cx.capture_screenshot(ui.window);
+    let shot = shot.expect("the window renders offscreen");
+    let scale = ui
+        .cx
+        .update_window(ui.window, |_, window, _| window.scale_factor())
+        .expect("window is open");
+    let device = |logical: Pixels| {
+        u32::try_from((logical * scale).round().to_i32()).expect("a place inside the window")
+    };
+    let pixel = shot.get_pixel(device(at.x), device(at.y));
+    pixel.0[..3].iter().map(|&channel| u32::from(channel)).sum()
 }

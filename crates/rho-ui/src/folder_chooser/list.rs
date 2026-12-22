@@ -138,13 +138,21 @@ impl FolderList {
     }
 
     fn refilter(&mut self) {
-        self.rows = self.matching();
-        // A pasted path's line break comes as a space, which only a folder's
-        // name can say is part of it.
-        if self.rows.is_empty() && matches!(self.contents, Contents::Listed(_)) {
-            self.filter.truncate(self.filter.trim_end().len());
-            self.rows = self.matching();
+        // A pasted path's line break comes as a space, which only the
+        // folders' names can say is part of it: it isn't when none goes on
+        // with it, or when one is just what comes before it.
+        if let Contents::Listed(listing) = &self.contents {
+            let is_name = |typed: &str| {
+                let mut names = listing.subfolders.iter().map(|s| &s.name);
+                names.any(|name| folders::matches_name(name, typed))
+            };
+            let typed = self.filter.trim_end();
+            if self.matching().is_empty() || (is_name(typed) && !is_name(&self.filter)) {
+                let typed = typed.len();
+                self.filter.truncate(typed);
+            }
         }
+        self.rows = self.matching();
     }
 
     /// The listing's subfolders whose names start with what is typed.

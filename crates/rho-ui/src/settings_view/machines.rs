@@ -404,11 +404,12 @@ impl SettingsView {
     }
 
     /// Shows this machine's name: the one it goes by unnamed
-    /// ([`machines::local_label`]) once the field is emptied.
+    /// ([`machines::local_label`]) once the field is emptied. The field keeps
+    /// a space typed at its end, as another word may follow.
     fn sync_local_name(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let label = machines::local_label(cx);
         self.machines.local_name.update(cx, |input, cx| {
-            if input.value() != label {
+            if input.value().trim() != label.as_str() {
                 input.set_value(label, window, cx);
             }
         });
@@ -974,7 +975,8 @@ impl Field {
 /// what the machine is called anyway: a page's server would keep that name
 /// on the desktop too, and after its Rho changed it.
 fn set_local_label(label: &str, cx: &mut App) {
-    let label: SharedString = if label.trim().is_empty() || machines::unnamed_label(cx) == label {
+    let label = label.trim();
+    let label: SharedString = if label.is_empty() || machines::unnamed_label(cx) == label {
         machines::LOCAL.into()
     } else {
         label.to_owned().into()

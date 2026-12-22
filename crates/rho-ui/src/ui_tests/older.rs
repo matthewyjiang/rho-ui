@@ -243,6 +243,65 @@ fn a_search_hit_pages_back_to_its_message() {
     ui.shot("found");
 }
 
+/// Scrolling away while a search hit's page is on its way calls the jump
+/// off: the transcript stays where the user went.
+#[test]
+fn scrolling_away_calls_off_a_jump_to_older_history() {
+    let mut ui = open_long_session("paging-away");
+    let app = ui.app.clone();
+    let scroller = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).transcript().scroller().clone()
+    });
+    let wheel = |ui: &mut Harness, by: f32| {
+        ui.act(|window, cx| {
+            let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by)));
+            window.scroll("session-view", delta, cx);
+        });
+        ui.settle();
+    };
+    // Kit tells the view when the transcript leaves the end, and not of a
+    // short scroll after that. It leaves the end first, so that the scroll
+    // below goes untold.
+    wheel(&mut ui, 300.);
+
+    ui.search_sidebar("walk");
+    ui.wait_until("the hand-off", |window, _, _| {
+        is_visible(window, "search-sessions")
+    });
+    ui.click("search-sessions");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("a hit", |window, _, _| {
+        is_visible(window, IndexPath::new(0))
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("a page asked for", |fake| {
+        fake.waiting(Answers::HistoryPages) == 1
+    });
+    ui.settle();
+    // Where the transcript is: the rows from there to the end, which older
+    // history comes before, and how far into the first.
+    let place = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let scroller = scroller.read(cx);
+            let top = scroller.logical_scroll_top();
+            (scroller.item_count() - top.item_ix, top.offset_in_item)
+        })
+    };
+    let waiting = place(&mut ui);
+    wheel(&mut ui, -20.);
+    let away = place(&mut ui);
+    assert_ne!(away, waiting, "scrolled away");
+
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_session("the whole history", |session| session.earlier().is_none());
+    ui.settle();
+    // Scrolled into the row that said older history was left, which goes
+    // with the last page: the next row is then at the top.
+    let after = place(&mut ui);
+    assert_eq!(after, (away.0 - 1, px(0.)), "the transcript stays");
+}
+
 /// A turn so long that the session opens in the middle of its work, its
 /// prompt in older history, runs on once the prompt pages in: its working
 /// stays open under "Working for", not folded as a finished turn's.

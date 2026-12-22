@@ -209,6 +209,12 @@ pub(crate) fn matches_prefix(name: &OsStr, prefix: &str) -> bool {
             .starts_with(&prefix.to_lowercase())
 }
 
+/// Whether a folder named `name` is the one a path typed as `typed` names,
+/// ignoring case as [`matches_prefix`] does.
+pub(crate) fn matches_name(name: &OsStr, typed: &str) -> bool {
+    name.to_string_lossy().to_lowercase() == typed.to_lowercase()
+}
+
 /// Whether a folder named `name` is hidden: its name starts with a dot.
 pub(crate) fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
