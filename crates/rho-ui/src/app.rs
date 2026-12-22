@@ -1471,13 +1471,11 @@ impl RhoApp {
                 });
             }
             SidebarEvent::Agents(id) => {
-                self.open_from_screen(id, window, cx, |this, window, cx| {
-                    this.open_listed(id, window, cx);
-                });
-                // An offline machine can leave the previous session on screen.
-                if matches!(&self.pane, Pane::Session(view) if view.read(cx).key() == *id) {
-                    self.show_panel(&PanelRequest::Surface(Surface::Agents), window, cx);
-                }
+                let agents = PanelRequest::Surface(Surface::Agents);
+                self.open_listed_showing(id, &agents, window, cx);
+            }
+            SidebarEvent::PullRequest { id, pr } => {
+                self.open_listed_showing(id, &PanelRequest::PullRequest(pr.clone()), window, cx);
             }
             SidebarEvent::NewSession => self.new_session(window, cx),
             SidebarEvent::NewLead => self.new_lead(window, cx),
@@ -3332,6 +3330,24 @@ impl RhoApp {
                 window,
                 cx,
             );
+        }
+    }
+
+    /// Opens listed session `id` from the one on screen, with `request`
+    /// showing in its panel.
+    fn open_listed_showing(
+        &mut self,
+        id: &SessionKey,
+        request: &PanelRequest,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.open_from_screen(id, window, cx, |this, window, cx| {
+            this.open_listed(id, window, cx);
+        });
+        // An offline machine can leave the previous session on screen.
+        if matches!(&self.pane, Pane::Session(view) if view.read(cx).key() == *id) {
+            self.show_panel(request, window, cx);
         }
     }
 

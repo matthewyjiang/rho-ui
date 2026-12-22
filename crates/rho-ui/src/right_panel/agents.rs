@@ -9,7 +9,11 @@
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A
-//! row opens its session, as a sidebar row does. A lead can also filter individual agents or group them by stage on a board. It redraws as the sidebar's list and the PRs change.
+//! row opens its session, as a sidebar row does, and the pull request
+//! number in it opens the session with that pull request showing. A lead
+//! can also filter individual agents or group them by stage on a board,
+//! where a waiting agent's card holds its questions. It redraws as the
+//! sidebar's list and the PRs change.
 
 mod parts;
 mod view;
@@ -18,7 +22,7 @@ mod view;
 mod tests;
 
 use gpui_kit::SharedString;
-use rho_ui_core::{Child, PullRequestState, Runtime};
+use rho_ui_core::{Child, PullRequestId, PullRequestState, Runtime};
 
 use crate::{
     machines::SessionKey,
@@ -100,8 +104,9 @@ struct Agent {
 
 /// A started session's pull request: its state, and what the session
 /// comes to by it ("#307 · CI passed").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct AgentPr {
+    id: PullRequestId,
     state: PullRequestState,
     rollup: Rollup,
 }
@@ -110,11 +115,13 @@ impl Agent {
     /// `row`'s agent, if `row` is a child, with its PR from `prs`.
     fn of(row: &Row, prs: &PullRequests) -> Option<Self> {
         let child = row.parent.as_ref()?.child.clone();
-        let pr = sidebar::pr_state(prs, &row.id)
+        let pr = prs
+            .mark(&row.id)
             .filter(|_| !child.is_delegated())
-            .map(|pr| AgentPr {
-                state: pr.state,
-                rollup: row.rollup(Some(pr)),
+            .map(|mark| AgentPr {
+                id: mark.pr.id.clone(),
+                state: mark.pr.state,
+                rollup: row.rollup(sidebar::pr_state(prs, &row.id)),
             });
         Some(Self {
             id: row.id.clone(),
@@ -131,7 +138,7 @@ impl Agent {
     /// finished, unless its PR is still open; anything else is in progress,
     /// a session whose last turn failed among them, as its work isn't done.
     fn stage(&self) -> Stage {
-        let pr_ended = || self.pr.is_some_and(|pr| ended(pr.state));
+        let pr_ended = || self.pr.as_ref().is_some_and(|pr| ended(pr.state));
         match self.status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
             Some(Status::Ended(_)) => Stage::Finished,

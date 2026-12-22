@@ -3,18 +3,19 @@
 
 mod lead;
 
-use super::parts::{header_type, part, part_header, row};
+use super::parts::{ask_row, header_type, part, part_header, question_text, row};
 use super::{Agent, Part, Stage};
 use crate::right_panel::{message, Surface};
-use rho_ui_core::Kind;
+use rho_ui_core::{Kind, PullRequestId};
+use std::collections::HashSet;
 
 use crate::{
     logos,
     machines::SessionKey,
     pr_mark::state_icon,
     pull_requests::PullRequests,
-    session_list::{AskLine, Rollup, Row, SessionList, Stream},
-    sidebar::{self, SidebarView},
+    session_list::{AskLine, Progress, Rollup, Row, SessionList, Stream},
+    sidebar::{self, SidebarEvent, SidebarView},
     work::Disclosure,
 };
 use gpui_kit::assets::IconName as Lucide;
@@ -25,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, Context, ElementId, Entity, FocusHandle,
+    div, rems, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
@@ -142,9 +143,40 @@ impl AgentsSurface {
         self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx));
     }
 
-    fn agent_state(agent: &Agent, row_id: &SharedString, cx: &App) -> Option<AnyElement> {
-        match agent.pr {
-            Some(pr) => Some(sidebar::rollup_line(row_id, pr.rollup, cx.theme())),
+    /// Opens session `id`, as its row does, with its pull request `pr`
+    /// showing in its panel.
+    fn open_pull_request(&self, id: &SessionKey, pr: &PullRequestId, cx: &mut Context<'_, Self>) {
+        let (id, pr) = (id.clone(), pr.clone());
+        self.sidebar
+            .update(cx, |_, cx| cx.emit(SidebarEvent::PullRequest { id, pr }));
+    }
+
+    /// What session `id` comes to, `rollup`, in its row `row_id`. The number
+    /// it says, `pr`'s, opens that pull request.
+    fn rollup(
+        id: &SessionKey,
+        row_id: &SharedString,
+        rollup: Rollup,
+        pr: Option<PullRequestId>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let id = id.clone();
+        let open = pr.map(|pr| {
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_pull_request(&id, &pr, cx))
+        });
+        sidebar::rollup_line(row_id, rollup, open, cx.theme())
+    }
+
+    fn agent_state(
+        agent: &Agent,
+        row_id: &SharedString,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        match &agent.pr {
+            Some(pr) => {
+                let id = Some(pr.id.clone());
+                Some(Self::rollup(&agent.id, row_id, pr.rollup, id, cx))
+            }
             None => agent
                 .status
                 .map(|status| sidebar::status_mark(row_id, status, cx.theme())),
@@ -172,7 +204,9 @@ impl AgentsSurface {
 impl AgentsSurface {
     /// Each part's rows. A lead's surface lists its tree: the requests
     /// under it that wait on the person, its workstreams, and its own
-    /// subagents by stage. Another session's lists its children by stage.
+    /// subagents by stage. On its board, a waiting session's card holds its
+    /// requests, and only a session with no card lists them apart. Another
+    /// session's lists its children by stage.
     fn rows(&self, cx: &Context<'_, Self>) -> Rows {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
@@ -180,15 +214,25 @@ impl AgentsSurface {
         let lead = self.kind == Kind::Lead;
         let tree = lead.then(|| list.lead_tree(&self.session)).flatten();
         if let Some(tree) = &tree {
+            let carded: HashSet<usize> = tree
+                .active
+                .iter()
+                .chain(&tree.done)
+                .filter(|_| self.board)
+                .flat_map(|stream| {
+                    std::iter::once(stream.row).chain(stream.workers.iter().copied())
+                })
+                .collect();
             rows.needs_you.extend(
                 tree.asks
                     .iter()
+                    .filter(|line| !carded.contains(&line.row))
                     .filter(|line| {
                         !self.filters.active()
                             || Agent::of(list.row_at(line.row), prs)
                                 .is_some_and(|agent| self.filters.matches(&agent, prs))
                     })
-                    .map(|&line| Self::render_ask(list, line, cx)),
+                    .map(|&line| self.render_ask(list, line, cx)),
             );
             for stream in tree.active.iter().chain(&tree.done) {
                 let head = list.row_at(stream.row);
@@ -202,7 +246,7 @@ impl AgentsSurface {
                         if let Some(agent) =
                             Agent::of(row, prs).filter(|agent| self.filters.matches(agent, prs))
                         {
-                            rows.push(agent.stage(), Self::card(&agent, parent, cx));
+                            rows.push(agent.stage(), Self::card(&agent, row, parent, cx));
                         }
                     }
                 } else {
@@ -224,7 +268,7 @@ impl AgentsSurface {
                 Agent::of(row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
             {
                 let item = if lead && self.board {
-                    Self::card(&agent, None, cx)
+                    Self::card(&agent, row, None, cx)
                 } else {
                     Self::render_agent(&agent, cx)
                 };
@@ -249,29 +293,16 @@ impl AgentsSurface {
         })
     }
 
-    /// A request under the lead that waits on the person: the question, and
-    /// at its right who asks. It opens the asking session.
-    fn render_ask(list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> AnyElement {
+    /// A request under the lead that waits on the person: the question over
+    /// who asks. It opens the asking session.
+    fn render_ask(&self, list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> AnyElement {
         let asker = list.row_at(line.row);
         let row_id = SharedString::from(format!("agents-ask-{}-{}", asker.id, line.ask));
         let question = sidebar::question(&asker.asks[line.ask]);
-        let lead = div()
-            .text_color(cx.theme().warning)
-            .child(Icon::new(Lucide::CircleAlert).xsmall())
-            .into_any_element();
-        let who = div()
-            .id(SharedString::from(format!("{row_id}-asker")))
-            .test_support()
-            .aria_label(asker.display_title())
-            .min_w_0()
-            .max_w(relative(ASKER_SHARE))
-            .truncate()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(SharedString::from(asker.display_title()))
-            .into_any_element();
         let id = asker.id.clone();
-        row(&row_id, lead, question, Vec::new(), Some(who), cx)
+        ask_row(&row_id, question, asker.display_title().into(), cx)
+            // Among the board's cards, it looks like one.
+            .when(self.board, |row| row.py_2().bg(cx.theme().background))
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
             .into_any_element()
     }
@@ -298,13 +329,19 @@ impl AgentsSurface {
             .filter(|row| matches(row))
             .peekable();
         let head_row = if matches(head) {
-            let rollup = if self.filters.active() {
-                head.rollup(sidebar::pr_state(prs, &head.id))
+            let (rollup, pr) = if self.filters.active() {
+                let pr = prs.mark(&head.id).map(|mark| mark.pr.id.clone());
+                (head.rollup(sidebar::pr_state(prs, &head.id)), pr)
             } else {
-                list.linked_rollup(stream, |id| prs.of(id))
+                let rollup = list.linked_rollup(stream, |id| prs.of(id));
+                let links = prs.of(&head.id).map_or(&[][..], |set| &set.linked);
+                let shown = links
+                    .iter()
+                    .find(|link| rollup.progress == Some(Progress::Pr(link.id.number)));
+                (rollup, shown.map(|link| link.id.clone()))
             };
             let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
-            Self::tree_row(head, glyph, rollup, cx)
+            Self::tree_row(head, glyph, rollup, pr, cx)
         } else if workers.peek().is_some() {
             div()
                 .px_2()
@@ -320,26 +357,29 @@ impl AgentsSurface {
             let (lead, pr) = match prs.mark(&worker.id) {
                 Some(mark) => (
                     state_icon(&mark, theme).into_any_element(),
-                    sidebar::pr_state(prs, &worker.id),
+                    Some(mark.pr.id.clone()),
                 ),
                 None => (glyph_mark(Lucide::Circle, cx), None),
             };
-            let row = Self::tree_row(worker, lead, worker.rollup(pr), cx);
+            let rollup = worker.rollup(sidebar::pr_state(prs, &worker.id));
+            let row = Self::tree_row(worker, lead, rollup, pr, cx);
             div().pl(rems(NEST_REMS)).child(row).into_any_element()
         });
         std::iter::once(head_row).chain(workers).collect()
     }
 
     /// `session`'s row in a lead's tree: `lead`, its title and the runtime
-    /// it runs on, and its `rollup` at its right. It opens the session.
+    /// it runs on, and its `rollup` at its right, whose number is `pr`'s. It
+    /// opens the session.
     fn tree_row(
         session: &Row,
         lead: AnyElement,
         rollup: Rollup,
+        pr: Option<PullRequestId>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", session.id));
-        let state = sidebar::rollup_line(&row_id, rollup, cx.theme());
+        let state = Self::rollup(&session.id, &row_id, rollup, pr, cx);
         let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
@@ -507,9 +547,6 @@ fn glyph_mark(glyph: Lucide, cx: &App) -> AnyElement {
         .child(Icon::new(glyph).xsmall())
         .into_any_element()
 }
-
-/// The most of a needs-you row who asks takes, after the question.
-const ASKER_SHARE: f32 = 0.4;
 
 /// How far a worker's row sits in from its workstream's.
 const NEST_REMS: f32 = 1.25;

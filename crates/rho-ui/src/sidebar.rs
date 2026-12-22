@@ -70,8 +70,8 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, RunEnd, Runtime, SessionId,
-    SessionListing, SessionMark,
+    Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd, Runtime,
+    SessionId, SessionListing, SessionMark,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -302,6 +302,11 @@ pub(crate) enum SidebarEvent {
     },
     /// Show the agents of the given session.
     Agents(SessionKey),
+    /// Open a session with its pull request `pr` showing.
+    PullRequest {
+        id: SessionKey,
+        pr: PullRequestId,
+    },
     NewSession,
     /// Show a draft for a new lead.
     NewLead,

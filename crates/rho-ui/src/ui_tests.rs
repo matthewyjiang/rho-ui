@@ -7917,7 +7917,21 @@ fn a_pull_request_conversation_takes_a_comment() {
     ui.wait_until("the same PR", |window, _, _| {
         shows_pr(window, "Add widgets")
     });
-    ui.act(to_the_end);
+    // Its title comes back before its details, whose page is the one to
+    // scroll.
+    ui.poll(
+        WAIT,
+        "the end of its page",
+        |ui| {
+            ui.act(to_the_end);
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    is_visible(window, "pull-request-comment")
+                })
+                .expect("window is open")
+        },
+        Harness::labels_seen,
+    );
     let fresh = fresh_shows(ui.fake(), &key);
     ui.click("pull-request-comment");
     ui.wait_for_daemon("the comment", |fake| last_action(fake).is_some());

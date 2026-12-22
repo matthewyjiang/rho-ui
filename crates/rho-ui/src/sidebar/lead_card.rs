@@ -8,8 +8,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
+    div, rems, AnyElement, App, ClickEvent, Context, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity, Window,
 };
 use rho_ui_core::{InputRequest, PullRequestState};
 
@@ -237,8 +237,8 @@ fn activity(
         .into_any_element()
 }
 
-/// `request`'s question on one line of plain text. rho titles an approval
-/// with its command in code spans, which read there as stray backticks.
+/// `request`'s question as plain text. rho titles an approval with its
+/// command in code spans, which read there as stray backticks.
 pub(crate) fn question(request: &InputRequest) -> SharedString {
     request.title().replace('`', "").into()
 }
@@ -263,9 +263,34 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 }
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
-/// muted, then what it does, in its color with its icon.
-pub(crate) fn rollup_line(id: &str, rollup: Rollup, theme: &Theme) -> AnyElement {
-    let progress = rollup.progress.map(Progress::label);
+/// muted, then what it does, in its color with its icon. A pull request's
+/// number is a button, `id`'s `-pr`, which does `open_pr`.
+pub(crate) fn rollup_line(
+    id: &str,
+    rollup: Rollup,
+    open_pr: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    theme: &Theme,
+) -> AnyElement {
+    let progress = rollup.progress.map(|progress| {
+        let label = progress.label();
+        match (progress, open_pr) {
+            (Progress::Pr(_), Some(open)) => Button::new(SharedString::from(format!("{id}-pr")))
+                .ghost()
+                .with_size(Size::XSmall)
+                // Its padding hangs outside the line's own spacing.
+                .mx(-space::PART)
+                .text_color(theme.muted_foreground)
+                .accessibility_label(format!("Open {label}"))
+                .label(label)
+                .on_click(move |event, window, cx| {
+                    // The row under it opens the session.
+                    cx.stop_propagation();
+                    open(event, window, cx);
+                })
+                .into_any_element(),
+            _ => div().flex_shrink_0().child(label).into_any_element(),
+        }
+    });
     let (icon, color) = phase_mark(rollup.phase, theme);
     h_flex()
         .id(SharedString::from(format!("{id}-rollup")))
@@ -276,9 +301,7 @@ pub(crate) fn rollup_line(id: &str, rollup: Rollup, theme: &Theme) -> AnyElement
         .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .when_some(progress, |this, progress| {
-            this.child(div().flex_shrink_0().child(progress)).child("·")
-        })
+        .when_some(progress, |this, progress| this.child(progress).child("·"))
         .child(
             h_flex()
                 .min_w_0()
