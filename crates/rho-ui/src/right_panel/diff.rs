@@ -479,7 +479,7 @@ impl Header {
         let menu_path = path.clone();
         let id = SharedString::from(format!("diff-file-{path}"));
         let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
-            cx.focus_handle()
+            cx.focus_handle().tab_stop(true)
         });
         let focus = focus.read(cx).clone();
         let theme = cx.theme();
@@ -489,7 +489,6 @@ impl Header {
             .role(Role::Group)
             .aria_label(name.clone())
             .track_focus(&focus)
-            .tab_index(0)
             .rounded(theme.radius)
             .when(focus.is_focused(window), |this| {
                 this.focus_ring_style(window, cx)

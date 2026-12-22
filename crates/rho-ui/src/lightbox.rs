@@ -336,10 +336,7 @@ impl Lightbox {
         );
         let source: ImageSource = match self.picture.clone() {
             Picture::Image(image) => image.image().into(),
-            Picture::Drawing(drawing) => {
-                self.sharpen(&drawing, shown, window, cx);
-                self.sharp.source(&drawing)
-            }
+            Picture::Drawing(drawing) => self.drawn(&drawing, shown, window, cx),
         };
         div()
             .id("lightbox-picture")
@@ -423,7 +420,12 @@ impl Render for Lightbox {
         let zoomed = matches!(self.zoom, Zoom::Scale(_));
         let laid_out = Rc::clone(&self.stage);
         let theme = cx.theme();
-        let (backdrop, muted) = (theme.muted, theme.muted_foreground);
+        let backdrop = match &self.picture {
+            Picture::Image(_) => theme.muted,
+            // What it is drawn to stand on: its boxes are muted.
+            Picture::Drawing(_) => theme.background,
+        };
+        let muted = theme.muted_foreground;
         v_flex()
             .id("lightbox")
             .test_support()
@@ -518,7 +520,9 @@ impl RenderOnce for Thumbnail {
             caption,
             child,
         } = self;
-        let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
+        let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        });
         let focus = focus.read(cx).clone();
         div()
             .id(id)
@@ -526,7 +530,6 @@ impl RenderOnce for Thumbnail {
             .aria_label(picture.label())
             .test_support()
             .track_focus(&focus)
-            .tab_index(0)
             .rounded(cx.theme().radius)
             .when(focus.is_focused(window), |this| {
                 this.focus_ring_style(window, cx)

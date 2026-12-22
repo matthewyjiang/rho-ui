@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::MouseButton;
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script},

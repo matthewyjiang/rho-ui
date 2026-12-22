@@ -1,8 +1,9 @@
 //! A drawing in the lightbox, such as a diagram: an SVG, drawn again at
 //! each size it is zoomed to, as a picture of it scaled up would blur.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
     size, App, AppContext as _, Context, DevicePixels, Image, ImageSource, ParsedSvg, Pixels,
     RenderImage, SharedString, Size, SvgSize, Task, Window,
@@ -14,14 +15,17 @@ use super::Lightbox;
 /// GPUI caps an SVG's picture at (its `rasterize_tree`'s `MAX_SIZE`).
 const MAX_SIDE: f32 = 8192.;
 
-/// The most pixels a drawing is drawn with, 64 MiB of them, enough for four
-/// 1920 × 1080 screens each way. Past this it is scaled up.
+/// The most pixels a drawing is drawn with, 64 MiB of them. In a debug
+/// build a chart of seven boxes took 0.4 s to draw with this many, off the
+/// UI thread, and 3 ms at 1080 × 60. Past it, the picture is scaled up.
 const MAX_PIXELS: f32 = 16_777_216.;
 
-/// An SVG, and the size it shows at when zoomed to 100%.
+/// An SVG in the theme's colors, and the size it shows at when zoomed to
+/// 100%.
 #[derive(Clone)]
 pub(crate) struct Drawing {
-    pub(crate) svg: Arc<Image>,
+    /// The SVG in a theme: the same image until the theme changes.
+    pub(crate) svg: Rc<dyn Fn(&Theme) -> Arc<Image>>,
     pub(crate) size: Size<Pixels>,
     /// What it is, such as "Mermaid diagram".
     pub(crate) label: SharedString,
@@ -31,22 +35,15 @@ pub(crate) struct Drawing {
 /// while the one before it shows, scaled.
 #[derive(Default)]
 pub(super) struct Sharp {
-    svg: Option<Arc<ParsedSvg>>,
+    /// The SVG last read, to draw at other sizes.
+    parsed: Option<(Arc<Image>, Arc<ParsedSvg>)>,
     picture: Option<Arc<RenderImage>>,
-    /// The size last asked for, drawn or not.
-    asked: Option<Size<DevicePixels>>,
+    /// The SVG and size last asked for, drawn or not.
+    asked: Option<(Arc<Image>, Size<DevicePixels>)>,
     drawing: Option<Task<()>>,
 }
 
 impl Sharp {
-    /// What shows now: `drawing`'s own picture until one is drawn.
-    pub(super) fn source(&self, drawing: &Drawing) -> ImageSource {
-        match &self.picture {
-            Some(picture) => Arc::clone(picture).into(),
-            None => Arc::clone(&drawing.svg).into(),
-        }
-    }
-
     /// Lets go of the picture, which GPUI otherwise keeps for the window.
     pub(super) fn release(&mut self, cx: &mut App) {
         if let Some(picture) = self.picture.take() {
@@ -56,39 +53,56 @@ impl Sharp {
 }
 
 impl Lightbox {
-    /// Draws `drawing` again if it shows at another size than it was last
-    /// drawn at: `shown`, in window pixels.
-    pub(super) fn sharpen(
+    /// The latest picture of `drawing`, which shows at `shown`, in window
+    /// pixels. Draws it again if that is another size than it was last
+    /// drawn at, or the theme changed.
+    pub(super) fn drawn(
         &mut self,
         drawing: &Drawing,
         shown: Size<Pixels>,
         window: &Window,
         cx: &mut Context<'_, Self>,
+    ) -> ImageSource {
+        let svg = (drawing.svg)(cx.theme());
+        self.draw_again(&svg, shown, window, cx);
+        match &self.sharp.picture {
+            Some(picture) => Arc::clone(picture).into(),
+            None => svg.into(),
+        }
+    }
+
+    fn draw_again(
+        &mut self,
+        svg: &Arc<Image>,
+        shown: Size<Pixels>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
     ) {
         let want = picture_size(shown, window.scale_factor());
-        if self.sharp.drawing.is_some() || self.sharp.asked == Some(want) {
+        let asked = Some((Arc::clone(svg), want));
+        if self.sharp.drawing.is_some() || self.sharp.asked == asked {
             return;
         }
-        self.sharp.asked = Some(want);
+        self.sharp.asked = asked;
         let renderer = cx.svg_renderer();
-        let (parsed, source) = (self.sharp.svg.clone(), Arc::clone(&drawing.svg));
+        let (parsed, svg) = (self.sharp.parsed.clone(), Arc::clone(svg));
         let drawn = cx.background_spawn(async move {
-            let svg = match parsed {
-                Some(svg) => svg,
-                None => Arc::new(renderer.parse_svg(source.bytes()).ok()?),
+            let tree = match parsed {
+                Some((of, tree)) if of == svg => tree,
+                _ => Arc::new(renderer.parse_svg(svg.bytes()).ok()?),
             };
             let picture = renderer
-                .render_parsed(&svg, SvgSize::ExactSize(want))
+                .render_parsed(&tree, SvgSize::ExactSize(want))
                 .ok()?;
-            Some((svg, picture))
+            Some(((svg, tree), picture))
         });
         self.sharp.drawing = Some(cx.spawn_in(window, async move |this, cx| {
             let drawn = drawn.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sharp.drawing = None;
                 // One GPUI can't draw keeps the picture it has.
-                if let Some((svg, picture)) = drawn {
-                    this.sharp.svg = Some(svg);
+                if let Some((parsed, picture)) = drawn {
+                    this.sharp.parsed = Some(parsed);
                     if let Some(old) = this.sharp.picture.replace(picture) {
                         cx.drop_image(old, Some(window));
                     }

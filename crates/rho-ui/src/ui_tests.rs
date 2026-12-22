@@ -6479,6 +6479,7 @@ fn a_reply_draws_its_diagram_and_formula_in_the_theme() {
     // The dialog fades in.
     ui.cx.advance_clock(Duration::from_secs(1));
     let column = ui.bounds_of(wide).size.width;
+    // It follows the theme while open.
     shots(&mut ui, "opened");
     ui.act(|window, cx| window.press("1", cx));
     assert!(ui.bounds_of("lightbox-picture").size.width > column);
@@ -6486,6 +6487,12 @@ fn a_reply_draws_its_diagram_and_formula_in_the_theme() {
     ui.act(|window, cx| window.press("+", cx));
     ui.act(|window, cx| window.press("+", cx));
     shots(&mut ui, "zoomed");
+    ui.act(|window, cx| window.press("0", cx));
+    ui.act(|window, _| window.resize(size(px(600.), px(700.))));
+    ui.settle();
+    ui.shot("narrow");
+    ui.act(|window, _| window.resize(size(px(1200.), px(800.))));
+    ui.settle();
     ui.act(|window, cx| window.press("escape", cx));
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the lightbox closed", |window, _, _| {

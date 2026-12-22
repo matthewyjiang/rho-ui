@@ -9,6 +9,7 @@
 //! source, and dollar signs that read as prices as prose.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::component::text::{
@@ -123,16 +124,16 @@ impl<K: PartialEq> Memo<K> {
         Self(Mutex::new(None))
     }
 
-    fn get(&self, key: K, draw: impl FnOnce(&K) -> Option<Drawn>) -> Option<Drawn> {
+    fn get(&self, key: K, draw: impl FnOnce(&K) -> Drawn) -> Drawn {
         let mut memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((drawn_for, drawn)) = memo.as_ref() {
             if *drawn_for == key {
-                return Some(drawn.clone());
+                return drawn.clone();
             }
         }
-        let drawn = draw(&key)?;
+        let drawn = draw(&key);
         *memo = Some((key, drawn.clone()));
-        Some(drawn)
+        drawn
     }
 }
 
@@ -224,6 +225,26 @@ struct Diagram {
     memo: Memo<DiagramStyle>,
 }
 
+impl Diagram {
+    /// The diagram in `theme`'s colors and text size.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a diagram is sized from its own measured geometry"
+    )]
+    fn drawn(&self, theme: &Theme) -> Drawn {
+        self.memo.get(DiagramStyle::new(theme), |style| {
+            // pele draws at its own font size; the diagram scales to the
+            // theme's.
+            let scale = style.font_size / pele::FONT_SIZE;
+            let drawing = &self.drawing;
+            Drawn {
+                size: size(px(drawing.width * scale), px(drawing.height * scale)),
+                image: svg_image(pele::themed(drawing, &style.palette)),
+            }
+        })
+    }
+}
+
 impl MarkdownPlugin for Diagrams {
     fn is_block(&self) -> bool {
         true
@@ -257,10 +278,10 @@ impl MarkdownPlugin for Diagrams {
             Self::Wait => pele::draw(&code.value)?,
             Self::Ready(drawn) => drawn.get(&code.value)?.clone()?,
         };
-        let data = Diagram {
+        let data = Arc::new(Diagram {
             drawing,
             memo: Memo::new(),
-        };
+        });
         Some(
             MarkdownNode::new("mermaid", data)
                 .text(code.value.clone())
@@ -269,39 +290,24 @@ impl MarkdownPlugin for Diagrams {
         )
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a diagram is sized from its own measured geometry"
-    )]
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(data) = node.data::<Diagram>() else {
+        let Some(data) = node.data::<Arc<Diagram>>() else {
             return div().into_any_element();
         };
-        let drawn = data.memo.get(DiagramStyle::new(cx.theme()), |style| {
-            // pele draws at its own font size; the diagram scales to the
-            // theme's.
-            let scale = style.font_size / pele::FONT_SIZE;
-            let drawing = &data.drawing;
-            Some(Drawn {
-                size: size(px(drawing.width * scale), px(drawing.height * scale)),
-                image: svg_image(pele::themed(drawing, &style.palette)),
-            })
-        });
-        match drawn {
-            Some(drawn) => {
-                // Scaled down to the column, a wide one's labels are too
-                // small to read: it opens larger.
-                let drawing = Drawing {
-                    svg: Arc::clone(&drawn.image),
-                    size: drawn.size,
-                    label: LABEL.into(),
-                };
-                block(figure_id("diagram", node), drawn, |figure| {
-                    lightbox::opens("picture", drawing, SharedString::default(), figure)
-                })
-            }
-            None => div().into_any_element(),
-        }
+        let drawn = data.drawn(cx.theme());
+        // Scaled down to the column, a wide one's labels are too small to
+        // read: it opens larger.
+        let drawing = Drawing {
+            svg: Rc::new({
+                let data = Arc::clone(data);
+                move |theme| data.drawn(theme).image
+            }),
+            size: drawn.size,
+            label: LABEL.into(),
+        };
+        block(figure_id("diagram", node), drawn, |figure| {
+            lightbox::opens("picture", drawing, SharedString::default(), figure)
+        })
     }
 }
 
@@ -423,7 +429,7 @@ impl Formula {
         clippy::disallowed_methods,
         reason = "a formula is sized from its own measured geometry"
     )]
-    fn draw(&self, ink: Ink) -> Option<(Drawn, Pixels)> {
+    fn draw(&self, ink: Ink) -> (Drawn, Pixels) {
         let em = ink.em();
         let drawn = self.memo.get(ink, |ink| {
             let mut list = self.list.clone();
@@ -446,12 +452,12 @@ impl Formula {
                 ratex_svg::render_to_svg_with_color_syntax(&list, &options, SvgColorSyntax::Rgb);
             let width = px(narrow(list.width) * em);
             let height = px(narrow(list.total_height()) * em);
-            Some(Drawn {
+            Drawn {
                 image: svg_image(svg),
                 size: size(width, height),
-            })
-        })?;
-        Some((drawn, px(narrow(self.list.height) * em)))
+            }
+        });
+        (drawn, px(narrow(self.list.height) * em))
     }
 }
 
@@ -494,7 +500,7 @@ impl MarkdownPlugin for DisplayMath {
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let ink = Ink::new(theme.foreground, theme.font_size * MATH_SCALE);
-        match node.data::<Formula>().and_then(|formula| formula.draw(ink)) {
+        match node.data::<Formula>().map(|formula| formula.draw(ink)) {
             Some((drawn, _)) => block(figure_id("formula", node), drawn, |figure| {
                 figure.id("picture").test_support()
             }),
@@ -538,7 +544,7 @@ impl MarkdownPlugin for InlineMath {
         _: &mut App,
     ) -> Option<InlineElement> {
         let ink = Ink::new(context.text_style().color, context.font_size() * MATH_SCALE);
-        let (drawn, baseline) = node.data::<Formula>()?.draw(ink)?;
+        let (drawn, baseline) = node.data::<Formula>()?.draw(ink);
         let Size { width, height } = drawn.size;
         let image = img(drawn.image).w(width).h(height);
         Some(InlineElement::new(image).with_baseline(baseline))
@@ -622,7 +628,7 @@ mod tests {
             b: 1.,
             a: 1.,
         });
-        let (drawn, baseline) = formula.draw(Ink::new(blue, px(20.))).expect("draws");
+        let (drawn, baseline) = formula.draw(Ink::new(blue, px(20.)));
         let svg = std::str::from_utf8(drawn.image.bytes()).expect("SVG is text");
         assert!(svg.contains("rgb(0,0,255)"), "the text's color: {svg}");
         assert!(svg.contains("rgb(255,0,0)"), "red stays red: {svg}");
