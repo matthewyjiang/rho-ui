@@ -120,7 +120,7 @@ impl FileDialog {
                 });
             })
             .detach();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
             let (content, closing, leaving) = (view.clone(), view.downgrade(), view.downgrade());
             // A save under way can't be cancelled: it closes the dialog
             // itself, or says why it failed there.

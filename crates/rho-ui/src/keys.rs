@@ -77,6 +77,10 @@ pub(crate) fn leave_paste_to_browser(cx: &mut App) {
         KeyBinding::new(paste, NoAction, Some("Input")),
         KeyBinding::new(shown, Paste, Some("Input")),
     ]);
+    // Kit binds this one too, off a Mac.
+    if !mac_keys(cx) {
+        cx.bind_keys([KeyBinding::new("shift-insert", NoAction, Some("Input"))]);
+    }
 }
 
 /// Says a menu's Paste failed: the browser didn't let the page read the
@@ -245,6 +249,7 @@ mod tests {
             ("cmd-alt-∫", "Input", ["ToggleRightPanel", "-"]),
             ("cmd-v", "Input", ["-", "-"]),
             ("ctrl-v", "Input", ["-", "-"]),
+            ("shift-insert", "Input", ["-", "-"]),
             ("cmd-v", "Terminal", ["-", "-"]),
             ("ctrl-shift-v", "Terminal", ["-", "-"]),
             ("cmd-n", "Input", ["-", "-"]),

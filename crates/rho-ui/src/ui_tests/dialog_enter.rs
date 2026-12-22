@@ -1,6 +1,6 @@
 //! Enter in a dialog is the focused control's: it presses the button that
-//! has the keyboard, and in a field submits that field (`main.rs` unbinds
-//! Kit's dialog-wide Enter; `confirm.rs` is the shared confirmation).
+//! has the keyboard, and in a field submits that field (`confirm.rs` opens
+//! every dialog so).
 
 use super::*;
 

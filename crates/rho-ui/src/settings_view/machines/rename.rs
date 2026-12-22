@@ -100,7 +100,7 @@ fn open(
         }),
     });
     let first = std::cell::Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             input.focus_handle(cx).focus(window, cx);
         }

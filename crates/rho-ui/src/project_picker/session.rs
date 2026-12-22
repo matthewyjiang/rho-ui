@@ -115,7 +115,7 @@ impl ProjectPicker {
         self.window_open = true;
         let picker = cx.entity();
         let first = Cell::new(true);
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 picker.update(cx, |picker, cx| picker.focus(window, cx));
             }
