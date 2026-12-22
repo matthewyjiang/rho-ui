@@ -19,7 +19,7 @@ use std::{sync::Arc, time::Duration};
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 use tokio::sync::watch;
 
-pub use self::state::{SharedNews, SharedState, StateDone, StateWriter};
+pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER};
 pub(crate) use self::stream::WsStream;
 use self::ws::{Frame, Unopened};
 use crate::{

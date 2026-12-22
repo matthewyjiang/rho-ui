@@ -18,10 +18,10 @@ use gpui_kit::{px, App, Global, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
 #[cfg(not(target_family = "wasm"))]
-use rho_ui_core::server::settings::with_changes;
+use rho_ui_core::server::settings::{with_changes, without_late_trust};
 use rho_ui_core::server::wire::SettingsFile;
 #[cfg(target_family = "wasm")]
-use rho_ui_core::server::{wire::StateWrite, StateWriter};
+use rho_ui_core::server::{wire::StateWrite, StateWriter, NO_SERVER};
 use rho_ui_core::{BridgeAddress, LocalNetwork};
 
 use crate::{
@@ -463,19 +463,24 @@ impl Settings {
             Saved::File(path) => {
                 let written = write_changes(path, &self.written, &text);
                 self.unsaved = written.err().map(Into::into);
-                if self.unsaved.is_none() {
-                    self.written = text;
-                }
+                self.written = if self.unsaved.is_none() {
+                    text
+                } else {
+                    without_late_trust(&self.written, &text)
+                };
             }
             #[cfg(target_family = "wasm")]
             Saved::Server(writer) => {
                 let was = std::mem::replace(&mut self.written, text.clone());
-                writer.write(StateWrite::Settings {
+                let sent = writer.write(StateWrite::Settings {
                     was: Some(was),
                     text,
                     // The writer numbers them.
                     number: 0,
                 });
+                if !sent {
+                    self.unsaved = Some(NO_SERVER.into());
+                }
             }
         }
     }
@@ -746,12 +751,13 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
 /// Says why it isn't saved.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    let _lock = lock(path);
     let file = match read(path) {
         SettingsFile::Missing => String::new(),
         SettingsFile::Text { text } => text,
         SettingsFile::Unreadable { why } => return Err(why),
     };
-    write(path, &with_changes(&file, was, now))
+    write_file(path, &with_changes(&file, was, now))
 }
 
 /// Writes `text` over the settings file at `path`.
@@ -761,6 +767,24 @@ pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Res
 /// Says why it isn't saved.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let _lock = lock(path);
+    write_file(path, text)
+}
+
+/// Keeps other apps from writing the settings file at `path` until the lock
+/// is dropped, so none writes over what it didn't read. Where the system
+/// can't lock, there is none. Another file has it, as each write replaces
+/// the settings file.
+#[cfg(not(target_family = "wasm"))]
+fn lock(path: &std::path::Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(path.parent()?);
+    let lock = std::fs::File::create(path.with_extension("lock")).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_file(path: &std::path::Path, text: &str) -> Result<(), String> {
     crate::store::write_atomic(path, text)
         .map_err(|error| format!("couldn't write {}: {error}", path.display()))
 }

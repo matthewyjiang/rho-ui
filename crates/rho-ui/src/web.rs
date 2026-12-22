@@ -170,7 +170,9 @@ async fn shared_state(
         }
     };
     let writer = shared.writer.clone();
-    let forward = move |sql| writer.write(StateWrite::Sql { sql });
+    let forward = move |sql| {
+        writer.write(StateWrite::Sql { sql });
+    };
     let db = StateDb::from_image(&shared.database, forward).unwrap_or_else(|error| {
         log::error!("rho-ui: the state database didn't load: {error}; nothing will be remembered");
         StateDb::in_memory()

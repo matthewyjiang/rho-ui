@@ -1,15 +1,24 @@
 //! The settings file's text when more than one app changes it: the desktop
 //! app and every open page keep a copy, and each writes only what changed
 //! in its own.
+//!
+//! One setting is guarded: that a machine's Rho trusts projects' hooks
+//! ([`TRUST`]), which lets a project run programs. Once a person turned it
+//! off, no app's old copy or late change may turn it on again.
 
 use std::collections::{HashMap, HashSet};
+
+/// What the key of the guarded setting ends with, `local.` or `machine.ID.`
+/// before it. The setting is off where it has no line.
+const TRUST: &str = ".trust_project_hooks";
 
 /// The settings file `file` with only what an app changed in its own copy,
 /// from `was` to `now`: `key = value` lines, of which the last with a key
 /// counts. Every other line stays, also one this version can't read. A
 /// machine (`machine.ID.` lines) is there whole or not at all: one the app
 /// removed goes with all its lines, and a change to one removed from the
-/// file meanwhile doesn't bring it back. What didn't change isn't written
+/// file meanwhile doesn't bring it back, and one it added takes nothing
+/// over from another of the same ID. What didn't change isn't written
 /// even to a file that lost it, as one deleted to start over: an old copy
 /// never turns a setting on again.
 pub fn with_changes(file: &str, was: &str, now: &str) -> String {
@@ -20,7 +29,9 @@ pub fn with_changes(file: &str, was: &str, now: &str) -> String {
     lines.retain(|line| {
         let key = key(line);
         let gone = old.contains_key(key) && !new.contains_key(key);
-        let machine_gone = machine(key).is_some_and(|id| had.contains(id) && !has.contains(id));
+        // Removed, or added, and so in the file only if another app added
+        // one of that ID.
+        let machine_gone = machine(key).is_some_and(|id| had.contains(id) != has.contains(id));
         !gone && !machine_gone
     });
     for line in now.lines() {
@@ -61,13 +72,36 @@ fn by_key(text: &str) -> HashMap<&str, &str> {
     text.lines().map(|line| (key(line), line)).collect()
 }
 
+/// The machines `lines` name. The guarded setting alone names none.
 fn machines<'a>(lines: &HashMap<&'a str, &'a str>) -> HashSet<&'a str> {
-    lines.keys().filter_map(|key| machine(key)).collect()
+    let keys = lines.keys().filter(|key| !key.ends_with(TRUST));
+    keys.filter_map(|key| machine(key)).collect()
+}
+
+/// `was` as if it had what `now` turned on of the guarded setting, so that
+/// [`with_changes`] doesn't: for a change that didn't save at once, as a
+/// person may have turned it off elsewhere by the time it does.
+pub fn without_late_trust(was: &str, now: &str) -> String {
+    let old = by_key(was);
+    let late = now
+        .lines()
+        .filter(|line| key(line).ends_with(TRUST) && old.get(key(line)) != Some(line));
+    was.lines()
+        .chain(late)
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+/// `text` without the guarded setting, for a server that writes it over the
+/// whole file, whatever was turned off there meanwhile.
+pub(super) fn without_trust(text: &str) -> String {
+    let lines = text.lines().filter(|line| !key(line).ends_with(TRUST));
+    lines.flat_map(|line| [line, "\n"]).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::with_changes;
+    use super::{with_changes, without_late_trust};
 
     /// As an app that knows every setting writes them, with one machine.
     const LOADED: &str =
@@ -128,6 +162,37 @@ mod tests {
         assert_eq!(
             with_changes("ui_scale = 100\n", LOADED, &renamed),
             "ui_scale = 100\n"
+        );
+    }
+
+    /// A machine two apps added under one ID is the one added last, whole:
+    /// trust in the other isn't trust in it.
+    #[test]
+    fn an_added_machine_takes_over_nothing_from_another_of_its_id() {
+        let other = "machine.a.ssh = a\nmachine.a.trust_project_hooks = true\nui_scale = 90\n";
+        let added = format!("{LOADED}machine.a.bridge = ws://b\n");
+        assert_eq!(
+            with_changes(other, LOADED, &added),
+            "ui_scale = 90\nmachine.a.bridge = ws://b\n"
+        );
+    }
+
+    #[test]
+    fn a_late_change_turns_no_trust_on() {
+        let added = format!(
+            "{LOADED}local.trust_project_hooks = true\nmachine.a.ssh = a\n\
+             machine.a.trust_project_hooks = true\n"
+        );
+        let late = without_late_trust(LOADED, &added);
+        assert_eq!(
+            with_changes(LOADED, &late, &added),
+            format!("{LOADED}machine.a.ssh = a\n"),
+            "all but trust"
+        );
+        assert_eq!(
+            with_changes(&added, &added, LOADED),
+            LOADED,
+            "and off is off however late"
         );
     }
 }
