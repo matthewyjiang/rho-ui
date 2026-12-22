@@ -83,7 +83,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
-    attachments::shares_files,
     auths::Auths,
     composer::{self, Composer, ComposerMode, ComposerState},
     folders::ReadError,
@@ -99,7 +98,7 @@ use crate::{
     sign_in::SignInSlot,
     title_bar::TitleBar,
     unsent::Message,
-    workspaces::{WorkspaceRef, Workspaces},
+    workspaces::{reads_here, WorkspaceRef, Workspaces},
 };
 
 /// The question over a session's draft's composer, in rems: 26 px at a
@@ -752,7 +751,7 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
-        if !shares_files(&self.cwd.machine)
+        if !reads_here(&self.cwd.machine)
             && self
                 .queued
                 .as_ref()

@@ -29,7 +29,7 @@ use rho_ui_core::{
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
-use crate::{attachments::shares_files, forge::CliPaths, machine_icon::MachineIcon};
+use crate::{forge::CliPaths, machine_icon::MachineIcon, workspaces::reads_here};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
@@ -973,7 +973,7 @@ impl Machines {
     /// The label of `id` when files attached here upload to it, as its agent
     /// can't read them here; see [`crate::composer::ComposerState`].
     pub(crate) fn upload_label(&self, id: &MachineId) -> Option<SharedString> {
-        (!shares_files(id)).then(|| self.label(id))
+        (!reads_here(id)).then(|| self.label(id))
     }
 
     pub(crate) fn status(&self, id: &MachineId) -> Option<&MachineStatus> {

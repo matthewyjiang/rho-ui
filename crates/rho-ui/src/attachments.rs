@@ -18,7 +18,7 @@ use rho_ui_core::{Attachment, Image, ImageFormat};
 
 use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
 
-use crate::{machines::MachineId, pictures::MAX_SIDE};
+use crate::pictures::MAX_SIDE;
 
 /// A file to attach that hasn't been read yet: its path, or in a browser,
 /// which gives a page none, the file itself.
@@ -39,12 +39,6 @@ pub(crate) fn picked_name(picked: &Picked) -> String {
 /// Whether files come from a browser, which gives a page none of their
 /// paths.
 pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
-
-/// Whether a file attached here is on `machine` too, so its agent can read
-/// it by its path: not in a browser, whose computer is another one.
-pub(crate) fn shares_files(machine: &MachineId) -> bool {
-    machine.is_local() && !IN_PAGE
-}
 
 /// The most one image may take decoded in a browser, where the page ends
 /// for good at 4 GiB and GPUI keeps every frame of a GIF or WebP: four times
@@ -75,6 +69,8 @@ pub(crate) enum Preview {
         tooltip: SharedString,
         /// What kind of file it is, by its name.
         icon: Lucide,
+        /// The image it stands for, as one too large to preview.
+        image: Option<Image>,
     },
 }
 
@@ -95,6 +91,7 @@ impl Preview {
                 },
                 tooltip: file.place().into(),
                 icon: file_icon(file.name()),
+                image: None,
             }),
         }
     }
@@ -119,6 +116,7 @@ impl Preview {
             tooltip: format!("rho-ui previews images up to {most}; this one is sent all the same.")
                 .into(),
             icon: Lucide::FileImage,
+            image: Some(image.clone()),
         })
     }
 
@@ -129,6 +127,7 @@ impl Preview {
             detail: "Can’t be previewed".into(),
             tooltip: "Can’t be previewed".into(),
             icon: Lucide::FileImage,
+            image: None,
         }
     }
 
@@ -176,6 +175,7 @@ impl Preview {
                 detail,
                 tooltip,
                 icon,
+                image: _,
             } => Card::new()
                 .tooltip(tooltip.clone())
                 .media(AttachmentMedia::new().child(Icon::new(*icon)))
@@ -198,6 +198,16 @@ impl Preview {
         }
     }
 
+    /// Whether it was made from `image`. Cheap when it was: clones of an
+    /// image share its bytes, which compare by address first.
+    pub(crate) fn shows(&self, image: &Image) -> bool {
+        let source = match self {
+            Self::Image(preview) => &preview.source,
+            Self::File { image, .. } => image,
+        };
+        source.as_ref() == Some(image)
+    }
+
     /// Frees the decoded image GPUI keeps for drawing an image, which it
     /// would otherwise keep for good. GPUI keys it by the image's bytes, so
     /// anything else that shows the same image decodes it again.
@@ -213,7 +223,7 @@ impl Preview {
 #[derive(Clone, Debug)]
 pub(crate) struct ImagePreview {
     /// The image it was made from, sharing its bytes, to tell whether it
-    /// still shows the same one; see [`Self::shows`]. `None` for a file's
+    /// still shows the same one; see [`Preview::shows`]. `None` for a file's
     /// picture, whose bytes it doesn't keep twice.
     source: Option<Image>,
     image: Arc<gpui_kit::Image>,
@@ -280,12 +290,6 @@ impl ImagePreview {
             ));
         }
         Ok(Self::drawn(format, bytes, width, height))
-    }
-
-    /// Whether it was made from `image`. Cheap when it was: clones of an
-    /// image share its bytes, which compare by address first.
-    pub(crate) fn shows(&self, image: &Image) -> bool {
-        self.source.as_ref() == Some(image)
     }
 
     /// The image, for GPUI to draw.
