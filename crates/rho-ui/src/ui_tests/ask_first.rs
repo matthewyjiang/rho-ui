@@ -293,8 +293,9 @@ fn a_terminal_running_a_program_asks_before_it_closes() {
     assert!(!asking(&mut ui));
     assert_eq!(ui.terminal_panes(), 1, "Cancel keeps it");
 
-    // Behind another terminal, it is asked about no more. That one's shell
-    // running means the daemon answered what was asked before.
+    // The other terminal's shell running means the daemon answered what was
+    // asked before about this one. Nothing moves the clock until this one
+    // closes, so it isn't asked about again and keeps its old name.
     let open_another = |ui: &mut Harness| {
         ui.click("panel-surfaces");
         click_menu_item(ui, "Terminal");

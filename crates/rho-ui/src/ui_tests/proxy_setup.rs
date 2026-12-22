@@ -477,12 +477,10 @@ fn store_and_cancel() {
     assert!(tx
         .send(Some(Profile::Installed(model(), Some("current".into()))))
         .is_ok());
-    ui.settle();
-    ui.act(|w, _| {
-        assert!(
-            is_usable(w, "cp-sign-out"),
-            "matching store read did not recover sign-out"
-        );
+    // The store may read as changed before the change itself is answered,
+    // and Sign out waits for that too.
+    ui.wait_until("sign-out back with the matching store", |w, _, _| {
+        is_usable(w, "cp-sign-out")
     });
     ui.click("providers-store-file");
     let Intent::Reload(tx) = inbox.take(&mut ui) else {
