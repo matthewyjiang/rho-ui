@@ -82,7 +82,7 @@ impl RhoApp {
             self.open_listed(&back.to, window, cx);
             self.set_opened_from(&back.to, from, cx);
         } else if let Some(view) = self.opened(&back.to).map(|open| open.view.clone()) {
-            // A subagent's parent the list doesn't hold.
+            // A subagent's parent the list doesn't hold, or only heard of.
             self.show(Pane::Session(view), window, cx);
         }
     }
