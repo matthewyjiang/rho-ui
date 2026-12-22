@@ -87,7 +87,7 @@ fn id(kind: &str, ix: usize) -> SharedString {
 }
 
 /// Taps the middle of element `id` with a finger.
-fn tap(ui: &mut Harness, id: SharedString) {
+fn tap(ui: &mut Harness, id: &SharedString) {
     for phase in [TouchPhase::Started, TouchPhase::Ended] {
         ui.act(|window, cx| {
             let position = window.find(id.clone()).bounds().center();
@@ -189,21 +189,21 @@ fn a_finger_sees_a_messages_actions_before_they_act() {
     let moves = SharedString::from(format!("user-{u0}-moves"));
     ui.act(|window, _| assert!(!is_visible(window, moves.clone())));
 
-    tap(&mut ui, edit.clone());
+    tap(&mut ui, &edit);
     ui.act(|window, _| assert!(is_visible(window, moves.clone()), "the tap shows Edit"));
     ui.shot("tapped");
 
-    tap(&mut ui, id("reply", reply));
+    tap(&mut ui, &id("reply", reply));
     ui.act(|window, _| assert!(!is_visible(window, moves.clone()), "hidden again"));
 
     // Nor does a tap act on what a mouse has since hidden.
-    tap(&mut ui, id("user", u0));
+    tap(&mut ui, &id("user", u0));
     ui.act(|window, _| assert!(is_visible(window, moves.clone()), "the message shows it"));
     hover(&mut ui, id("reply", reply));
     ui.act(|window, _| assert!(!is_visible(window, moves.clone()), "the mouse is elsewhere"));
-    tap(&mut ui, edit.clone());
+    tap(&mut ui, &edit);
     ui.act(|window, _| assert!(is_visible(window, moves), "it shows first"));
-    tap(&mut ui, edit);
+    tap(&mut ui, &edit);
     wait_for_changes(&mut ui, &[select("start")]);
 }
 
