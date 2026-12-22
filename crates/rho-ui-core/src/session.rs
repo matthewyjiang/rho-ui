@@ -1325,12 +1325,20 @@ enum Known {
     Keep,
 }
 
+/// What arrived for a session before its attach answered.
+#[derive(Clone, Debug, Default)]
+struct Early {
+    /// The settings the latest change was answered with. The attach's
+    /// answer may hold those from before it.
+    options: Option<SessionOptions>,
+    events: Vec<SessionUpdate>,
+}
+
 /// How far the session's attachment has come.
 #[derive(Clone, Debug)]
 enum Sync {
-    /// The attach has not answered. The events that arrive are kept until
-    /// it does.
-    Attaching(Vec<SessionUpdate>),
+    /// The attach has not answered. What arrives is kept until it does.
+    Attaching(Early),
     /// The attach answered, and this many events of its replay are still
     /// to come.
     Replaying(u64),
@@ -1388,7 +1396,7 @@ impl Session {
             opening: TurnOpening::Opened,
             workspace: None,
             detached: false,
-            sync: Sync::Attaching(Vec::new()),
+            sync: Sync::Attaching(Early::default()),
             stream: None,
             seq: Seq(0),
             saved: None,
@@ -1408,8 +1416,8 @@ impl Session {
         session
     }
 
-    /// Records the attach response, then applies the events held for it.
-    /// The transcript may have grown. Nothing in it changed before this,
+    /// Records the attach response, then applies the settings and events held
+    /// for it. The transcript may have grown. Nothing in it changed before this,
     /// unless the daemon replays the whole conversation, or what came after
     /// a saved entry, to a session that was attached before
     /// ([`Continuity::Replaced`]).
@@ -1477,8 +1485,11 @@ impl Session {
         if caught_up {
             self.settle_remembered();
         }
-        if let Sync::Attaching(held) = held {
-            for update in held {
+        if let Sync::Attaching(early) = held {
+            if early.options.is_some() {
+                self.options = early.options;
+            }
+            for update in early.events {
                 self.apply_event(update);
             }
         }
@@ -1502,7 +1513,7 @@ impl Session {
             .cloned();
         self.remembered_running.extend(running);
         // What an attach that never answered held is replayed anew.
-        self.sync = Sync::Attaching(Vec::new());
+        self.sync = Sync::Attaching(Early::default());
         self.cursor()
     }
 
@@ -1657,6 +1668,9 @@ impl Session {
 
     /// Replaces the settings after [`crate::Daemon::set_option`].
     pub fn set_options(&mut self, options: SessionOptions) {
+        if let Sync::Attaching(early) = &mut self.sync {
+            early.options = Some(options.clone());
+        }
         self.options = Some(options);
     }
 
@@ -2081,8 +2095,8 @@ impl Session {
     /// `None`.
     pub fn apply(&mut self, update: SessionUpdate) -> Option<usize> {
         match &mut self.sync {
-            Sync::Attaching(held) => {
-                held.push(update);
+            Sync::Attaching(early) => {
+                early.events.push(update);
                 None
             }
             Sync::Replaying(_) | Sync::Live | Sync::Older => self.apply_event(update),
