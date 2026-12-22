@@ -273,14 +273,16 @@ fn a_failed_download_changes_nothing() {
     type Failed = fn(&GuestPackError) -> bool;
     let unreleased: Failed = |error| *error == GuestPackError::Unreleased("0.27.0".to_owned());
     let download: Failed = |error| matches!(error, GuestPackError::Download(_));
-    let pages: [(&str, Page, Failed); 6] = [
+    let pages: [(&str, &'static str, Page, Failed); 6] = [
         (
             "no such release",
+            STALL_SECS,
             Page::start(|_| Answer::NotFound),
             unreleased,
         ),
         (
             "a release without a pack",
+            STALL_SECS,
             Page::start(|path| match path {
                 SUMS => Answer::Body(format!("{}  other.zip\n", "0".repeat(64)).into_bytes()),
                 _ => Answer::NotFound,
@@ -289,6 +291,7 @@ fn a_failed_download_changes_nothing() {
         ),
         (
             "two sums for the pack",
+            STALL_SECS,
             Page::start(|path| match path {
                 SUMS => Answer::Body(sums(b"new pack").repeat(2)),
                 _ => Answer::Body(b"new pack".to_vec()),
@@ -297,6 +300,7 @@ fn a_failed_download_changes_nothing() {
         ),
         (
             "another file's sum",
+            STALL_SECS,
             Page::start(|path| match path {
                 SUMS => Answer::Body(sums(b"new pack")),
                 _ => Answer::Body(b"changed".to_vec()),
@@ -305,6 +309,7 @@ fn a_failed_download_changes_nothing() {
         ),
         (
             "a download cut short",
+            STALL_SECS,
             Page::start(|path| match path {
                 ZIP => Answer::Cut,
                 _ => Answer::Body(sums(b"new pack")),
@@ -313,6 +318,7 @@ fn a_failed_download_changes_nothing() {
         ),
         (
             "a download that stands still",
+            "1",
             Page::start(|path| match path {
                 ZIP => Answer::Mute,
                 _ => Answer::Body(sums(b"new pack")),
@@ -320,12 +326,7 @@ fn a_failed_download_changes_nothing() {
             download,
         ),
     ];
-    for (what, page, failed) in pages {
-        let stall_secs = if what == "a download that stands still" {
-            "1"
-        } else {
-            STALL_SECS
-        };
+    for (what, stall_secs, page, failed) in pages {
         for &way in WAYS {
             let (_folder, home) = rho_home();
             std::fs::create_dir(home.join("guest")).expect("the guest folder");
@@ -576,7 +577,7 @@ fn sharing_gets_the_pack_a_machine_needs() {
         expect: Expect,
     }
     let own = || GuestPackSource::Release(semver::Version::new(0, 27, 0));
-    let release = |there, expect| Case {
+    let own_release = |there, expect| Case {
         source: own(),
         there,
         released: expect != Expect::FallsBack,
@@ -584,14 +585,14 @@ fn sharing_gets_the_pack_a_machine_needs() {
     };
     let from_source = |there, expect| Case {
         source: GuestPackSource::Newest,
-        ..release(there, expect)
+        ..own_release(there, expect)
     };
     let cases = [
-        release(None, Expect::Downloads),
-        release(Some((Some("0.26.0"), OLD)), Expect::Downloads),
-        release(Some((Some("0.26.0"), OLD)), Expect::FallsBack),
-        release(Some((Some("0.28.0"), OLD)), Expect::Keeps),
-        release(Some((Some("0.28.0"), REFUSED_PACK)), Expect::Downloads),
+        own_release(None, Expect::Downloads),
+        own_release(Some((Some("0.26.0"), OLD)), Expect::Downloads),
+        own_release(Some((Some("0.26.0"), OLD)), Expect::FallsBack),
+        own_release(Some((Some("0.28.0"), OLD)), Expect::Keeps),
+        own_release(Some((Some("0.28.0"), REFUSED_PACK)), Expect::Downloads),
         from_source(None, Expect::Downloads),
     ];
     for case in cases {
@@ -649,8 +650,35 @@ fn sharing_without_a_usable_pack_says_why() {
     }
 }
 
-/// Share opened twice at once downloads once, and opened again uses that
-/// pack; an active link shows at
+/// Share opened while it downloads waits for that download, and shares how
+/// it went rather than try again.
+#[cfg(all(unix, ssh))]
+#[test]
+fn sharing_twice_at_once_downloads_once() {
+    let (open, opened) = std::sync::mpsc::channel();
+    let opened = Mutex::new(opened);
+    let page = Page::start(move |_| {
+        let opened = opened.lock().expect("the channel");
+        // Until both have asked for a download.
+        let _: Vec<()> = opened.iter().take(2).collect();
+        Answer::NotFound
+    });
+    let remote = Remote::start(&page);
+    let source = GuestPackSource::Newest;
+    let ask = || open.send(()).expect("the page listens");
+    smol::block_on(async {
+        let (daemon, _events) = remote.connect().await;
+        let (one, other) = futures::join!(
+            daemon.prepare_guest(&source, ask),
+            daemon.prepare_guest(&source, ask)
+        );
+        assert!(matches!(one, Err(GuestPackError::Download(_))), "{one:?}");
+        assert_eq!(one, other);
+    });
+    assert_eq!(page.asked(), 1);
+}
+
+/// Opened again, Share uses the pack it downloaded. An active link shows at
 /// once, though the pack is gone since.
 #[cfg(all(unix, ssh))]
 #[test]
@@ -660,12 +688,7 @@ fn sharing_again_downloads_nothing() {
     let source = GuestPackSource::Release(semver::Version::new(0, 27, 0));
     smol::block_on(async {
         let (daemon, _events) = remote.connect().await;
-        let (one, other) = futures::join!(
-            daemon.prepare_guest(&source, || ()),
-            daemon.prepare_guest(&source, || ())
-        );
-        assert!(one.is_ok() && other.is_ok());
-        assert_eq!(page.asked(), 2, "one release's sums and pack");
+        assert!(daemon.prepare_guest(&source, || ()).await.is_ok());
         let again = || daemon.prepare_guest(&source, || panic!("a second download"));
         assert!(again().await.is_ok());
         daemon

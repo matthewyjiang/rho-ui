@@ -123,18 +123,23 @@ impl Daemon {
             return Ok(status);
         }
         downloading();
-        let _turn = self.guest_installs.lock().await;
-        // Share opened before may have just installed it.
-        let status = self.guest_status().await?;
-        if !place.needs_pack(source, &status).await {
-            return Ok(status);
-        }
-        let installed = place.install(source).await;
+        // Share opened while it downloads takes how that went for its own.
+        let failure = if let Some(mut failure) = self.guest_install.try_lock() {
+            // One may have just ended.
+            let status = self.guest_status().await?;
+            if !place.needs_pack(source, &status).await {
+                return Ok(status);
+            }
+            *failure = place.install(source).await.err();
+            failure.clone()
+        } else {
+            self.guest_install.lock().await.clone()
+        };
         let status = self.guest_status().await?;
         match (&status.active, &status.pack_error) {
-            (None, Some(error)) => Err(installed
-                .err()
-                .unwrap_or_else(|| GuestPackError::Refused(error.clone()))),
+            (None, Some(error)) => {
+                Err(failure.unwrap_or_else(|| GuestPackError::Refused(error.clone())))
+            }
             _ => Ok(status),
         }
     }

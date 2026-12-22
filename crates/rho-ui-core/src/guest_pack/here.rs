@@ -115,7 +115,7 @@ impl Releases {
         fs::write(&record, format!("{version}\n")).map_err(|error| unsaved(&error))?;
         // Without a record between the two, a stop there downloads the pack
         // again. Two releases installing in the same instant can swap
-        // records: harmless, as either pack works.
+        // records: accepted, as either pack is a checked one.
         match fs::remove_file(guest.join(RECORD)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(unsaved(&error)),
             _ => {}

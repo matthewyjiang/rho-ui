@@ -66,7 +66,7 @@ got=$(digest <"$stage/$pack")
 [ "${got%% *}" = "$sum" ] || finish mismatch
 
 # Without a record between the two, a stop there downloads the pack again.
-# Two releases installing in the same instant can swap records: harmless, as
+# Two releases installing in the same instant can swap records: accepted, as
 # either pack works.
 printf '%s\n' "$version" >"$stage/$record" || finish folder "couldn't write $stage/$record"
 must rm -f "$guest/$record"

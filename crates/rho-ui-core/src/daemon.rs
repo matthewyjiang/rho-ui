@@ -994,10 +994,10 @@ pub struct Daemon {
     job_changes: JobChanges,
     /// Where the frames of this connection's browser watches go.
     browser_watches: SharedRoutes,
-    /// Held while the machine's guest pack downloads, so Share opened again
-    /// meanwhile waits for it (`guest_pack.rs`).
+    /// Why the machine's last guest pack download failed, if it did; held
+    /// while one runs (`guest_pack.rs`).
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) guest_installs: Arc<futures::lock::Mutex<()>>,
+    pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -1279,7 +1279,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
         #[cfg(not(target_family = "wasm"))]
-        guest_installs: Arc::default(),
+        guest_install: Arc::default(),
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
