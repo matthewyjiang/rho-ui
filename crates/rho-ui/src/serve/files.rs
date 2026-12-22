@@ -2,9 +2,10 @@
 //! and fonts), and at `/assets/` GPUI Kit's icons, which the page fetches
 //! as it draws each, from this binary's own.
 //!
-//! The browser keeps them, but asks about each on every load
+//! The browser keeps them, but asks about each on every load and reload
 //! (`Cache-Control: no-cache`) by its tag, a hash of its bytes: one that
-//! hasn't changed isn't sent again, and one that has always is.
+//! hasn't changed isn't sent again, and one that has always is. Only its
+//! Back button shows the page as it kept it, without asking.
 
 use std::{
     borrow::Cow,

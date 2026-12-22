@@ -224,8 +224,8 @@ fn only_a_page_holding_the_token_reaches_the_server() {
 }
 
 /// A browser that has the page asks about it on every load, and is sent it
-/// again only once it has changed: a reload costs next to nothing, and a
-/// page never runs from an older build's files.
+/// again only once it has changed: a reload costs next to nothing, and
+/// never runs an older build's files.
 #[test]
 fn a_file_is_sent_again_only_once_it_changed() {
     let home = tempfile::tempdir().expect("a home");
