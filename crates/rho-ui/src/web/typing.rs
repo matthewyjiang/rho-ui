@@ -1,6 +1,6 @@
 //! Puts right what GPUI's web platform does with a key that also types in
-//! the hidden text box it takes text from. Delete this once
-//! `gpui-pre-web` handles these itself.
+//! the hidden text box it takes text from. Delete this, and `keys.rs`'s
+//! `browser_types`, once `gpui-pre-web` handles these itself.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -51,8 +51,9 @@ fn enter(mut keystroke: Keystroke, window: &Window, cx: &mut App) {
 
 /// Keeps from the app the keys an input method takes, such as the Enter
 /// that picks a word, which would send the message as it stands; and keeps
-/// `shift` to whether a keyboard's Shift is down. An on-screen keyboard
-/// has no key for it, and may set it to start a sentence.
+/// `shift` to whether a keyboard's Shift is held with the last key. An
+/// on-screen keyboard has no key for it, and may set it to start a
+/// sentence.
 fn listen(shift: Rc<Cell<bool>>) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
@@ -65,7 +66,9 @@ fn listen(shift: Rc<Cell<bool>>) {
             // which only its code then tells. Android's keyboards give
             // every key that code, and no name.
             let took = event.key_code() == TAKEN_BY_INPUT_METHOD && key != "Unidentified";
-            if event.is_composing() || took {
+            // A shortcut is the app's still, whatever is being composed.
+            let shortcut = event.meta_key() || (event.ctrl_key() && !took);
+            if (event.is_composing() || took) && !shortcut {
                 event.stop_propagation();
             }
         });

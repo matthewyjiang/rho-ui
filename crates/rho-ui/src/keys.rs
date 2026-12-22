@@ -1,19 +1,16 @@
-//! What the app does with a key by the computer the keyboard is on, which
-//! for the web build is the browser's.
+//! Letters the browser has to type in the web build. With `web/typing.rs`,
+//! it makes up for GPUI's web platform; delete the two together.
 
 use gpui_kit::{App, Keystroke, OperatingSystem, PlatformTarget};
 
 /// Whether the browser has to type `keystroke`: it types a character
 /// outside ASCII, such as `ö`, whose text GPUI's web platform leaves out.
 /// Unless the key is taken, the text then comes as an input method's does.
-/// Delete this once GPUI gives it.
 pub(crate) fn browser_types(keystroke: &Keystroke, cx: &App) -> bool {
     let platform = cx.platform_info();
     if platform.target != PlatformTarget::Web || keystroke.key_char.is_some() {
         return false;
     }
-    let mut key = keystroke.key.chars();
-    let one = key.next().is_some_and(|first| !first.is_ascii()) && key.next().is_none();
     let held = keystroke.modifiers;
     // Option types characters on a Mac, and AltGr, held as Ctrl and Alt,
     // elsewhere.
@@ -21,7 +18,8 @@ pub(crate) fn browser_types(keystroke: &Keystroke, cx: &App) -> bool {
         OperatingSystem::Mac | OperatingSystem::Ios => !held.control,
         _ => held.control == held.alt,
     };
-    one && types && !held.platform
+    // A key that types nothing has an ASCII name, such as `left`.
+    !keystroke.key.is_ascii() && types && !held.platform
 }
 
 #[cfg(test)]
@@ -30,8 +28,9 @@ mod tests {
 
     use super::*;
 
-    /// A letter the browser must type is one the terminal and the browser
-    /// panel would otherwise drop, and any other key is still theirs.
+    /// A character the browser must type is one the browser panel would
+    /// otherwise drop, and the terminal too, or send with Esc before it, if
+    /// typed with Option or AltGr. Any other key is still theirs.
     #[test]
     fn the_browser_types_what_gpui_has_no_text_for() {
         let text_system = crate::ui_tests::text_system();
@@ -42,6 +41,8 @@ mod tests {
         for (os, target, keys, expected) in [
             (linux, web, "ö", true),
             (linux, web, "shift-ж", true),
+            // GPUI lowercases a Turkish İ to an i and a dot.
+            (linux, web, "shift-i\u{307}", true),
             (linux, web, "ctrl-alt-€", true),
             (linux, web, "ctrl-ж", false),
             (linux, web, "alt-ж", false),

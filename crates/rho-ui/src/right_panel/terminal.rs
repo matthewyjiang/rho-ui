@@ -53,9 +53,9 @@ use gpui_kit::{
     ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityId,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformTarget,
+    Point, Render, RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
 };
 use libghostty_vt::{
     color::Rgb,
@@ -543,7 +543,13 @@ impl TerminalView {
         } else {
             key::Action::Press
         };
-        let bytes = self.keys.encode(&self.terminal, keystroke, action);
+        let mut encoded = keystroke.clone();
+        if keystroke.key == "enter" && cx.platform_info().target == PlatformTarget::Web {
+            // The text `web/typing.rs` gives a page's Enter would hide its
+            // Shift from a program that asks for modifiers.
+            encoded.key_char = None;
+        }
+        let bytes = self.keys.encode(&self.terminal, &encoded, action);
         self.send(&bytes);
         if keystroke.key == "enter" {
             // A command may start, or the one running end.
