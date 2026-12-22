@@ -3,16 +3,22 @@
 
 use rho_ui_core::{
     agent_settings::SettingValue,
-    fake_daemon::{FakeDaemon, Script, StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY},
+    fake_daemon::{
+        Answers, FakeDaemon, GlobalFiles, OtherWriter, Script, StoredSecretCopies, KEY_AUTH,
+        LOGIN_AUTH, SAVED_KEY,
+    },
     sync::{
-        self, Diff, Journal, LeftBecause, Machines, Offer, Pass, RevertReview, RowKey, RowState,
-        Side, Snapshot, Written,
+        self, Action, Diff, GroupKind, Journal, LeftBecause, Machines, Offer, Pass, RevertReview,
+        RowKey, RowState, Side, Snapshot, Written,
     },
     ConfigTable, Daemon, DaemonEvents, McpSecretKind, PluginInstallSource, SyncId,
 };
 use serde_json::json;
 use smol::block_on;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, future::Future};
+use support::{poll_until, within, WAIT};
+
+mod support;
 
 async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents) {
     Daemon::connect(fake.target())
@@ -457,7 +463,7 @@ fn a_secret_only_the_journal_holds_outlives_later_syncs() {
             .partition(|key: &RowKey| key.id == "docs");
         target.strand_next_mcp_set();
         let plan = diff.plan(&servers);
-        let before = Snapshot::before(None, Pass::Sync, &plan, &sync_id(), 0);
+        let before = Snapshot::before(None, Pass::Sync, plan.items(), &sync_id(), 0);
         assert!(
             before.is_some_and(|it| it.is_unfinished()),
             "if rho-ui stops as it writes"
@@ -524,6 +530,548 @@ fn sign_ins_the_sync_cant_copy_say_why() {
             [(KEY_AUTH, true, None), (LOGIN_AUTH, true, Some(&sign_in))]
         );
         assert_eq!(target.api_key(KEY_AUTH).as_deref(), Some(SAVED_KEY));
+    });
+}
+
+/// A machine with the global files `files`, by name: `AGENTS.md` for its
+/// instructions, and the rest templates.
+fn with_prompts(files: &[(&str, &[u8])]) -> FakeDaemon {
+    let fake = FakeDaemon::start(Script {
+        global_files: GlobalFiles::Empty,
+        ..Script::default()
+    });
+    for (file, bytes) in files {
+        edit(&fake, file, Some(bytes));
+    }
+    fake
+}
+
+/// Writes `fake`'s global file `file` by hand, or deletes it.
+fn edit(fake: &FakeDaemon, file: &str, bytes: Option<&[u8]>) {
+    if file == "AGENTS.md" {
+        fake.edit_instructions_file(bytes);
+    } else {
+        fake.edit_prompt_file(file, bytes);
+    }
+}
+
+/// `fake`'s global files, by name, as [`with_prompts`] takes them.
+fn prompts(fake: &FakeDaemon) -> Vec<(String, String)> {
+    let mut files: Vec<(String, Vec<u8>)> = fake.prompt_files().into_iter().collect();
+    files.extend(
+        fake.instructions_file()
+            .map(|bytes| ("AGENTS.md".to_owned(), bytes)),
+    );
+    files.sort();
+    files
+        .into_iter()
+        .map(|(file, bytes)| (file, String::from_utf8_lossy(&bytes).into_owned()))
+        .collect()
+}
+
+/// `files` as [`prompts`] gives them.
+fn held(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(file, text)| ((*file).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+/// The row of the prompts group with id `id`.
+fn prompt_key(id: &str) -> RowKey {
+    RowKey {
+        kind: GroupKind::Prompts,
+        id: id.to_owned(),
+    }
+}
+
+/// The prompts rows of `diff`: each one's id, what syncing it does, and
+/// whether it starts checked; `None` for one that can't be copied.
+fn prompt_rows(diff: &Diff) -> Vec<(&str, Action, Option<bool>)> {
+    diff.rows()
+        .filter(|row| row.key.kind == GroupKind::Prompts)
+        .map(|row| {
+            let starts = match row.state() {
+                RowState::Checked => Some(true),
+                RowState::Unchecked => Some(false),
+                RowState::CantCopy(_) => None,
+            };
+            (row.key.id.as_str(), row.action, starts)
+        })
+        .collect()
+}
+
+/// Checks every row of `diff` that can be copied, and syncs them.
+async fn sync_diff(diff: &Diff, source: &Daemon, target: &Daemon) -> Written {
+    let every = diff.rows().map(|row| row.key.clone()).collect();
+    sync::apply(machines(source, target), diff.plan(&every), &sync_id()).await
+}
+
+/// What reverting `written` finds on `target`, the snapshot of it saved and
+/// loaded again, as over a restart of the app.
+async fn review(written: &Written, target: &Daemon) -> RevertReview {
+    let kept = Snapshot::after(None, Pass::Sync, written, &sync_id(), 0).expect("it wrote");
+    let saved = serde_json::to_string(&kept).expect("a snapshot saves");
+    let kept = serde_json::from_str(&saved).expect("a snapshot loads");
+    sync::review_revert(&kept, &read("box", target).await, &Journal::none())
+}
+
+fn failed_ids(written: &Written) -> Vec<&str> {
+    let ids = written.failed.iter().map(|f| f.item.key().id.as_str());
+    ids.collect()
+}
+
+/// Only a prompt the target has nothing for starts checked. Templates match
+/// by name, ignoring case, by the file each machine's rho uses, and what
+/// Revert couldn't put back can't be written over or removed.
+#[test]
+fn a_prompt_that_would_replace_or_remove_one_starts_unchecked() {
+    type Files<'a> = &'a [(&'a str, &'a [u8])];
+    type Rows<'a> = &'a [(&'a str, Action, Option<bool>)];
+    let (add, change, remove) = (Action::Add, Action::Change, Action::Remove);
+    let review = "template:review";
+    let cases: [(&str, Files<'_>, Files<'_>, Rows<'_>); 14] = [
+        (
+            "instructions only here",
+            &[("AGENTS.md", b"a")],
+            &[],
+            &[("instructions", add, Some(true))],
+        ),
+        (
+            "instructions differ",
+            &[("AGENTS.md", b"a")],
+            &[("AGENTS.md", b"b")],
+            &[("instructions", change, Some(false))],
+        ),
+        (
+            "instructions only there",
+            &[],
+            &[("AGENTS.md", b"b")],
+            &[("instructions", remove, Some(false))],
+        ),
+        (
+            "instructions there aren't text",
+            &[("AGENTS.md", b"a")],
+            &[("AGENTS.md", b"\xff")],
+            &[("instructions", add, None)],
+        ),
+        (
+            "a template only here",
+            &[("review.md", b"a")],
+            &[],
+            &[(review, add, Some(true))],
+        ),
+        (
+            "templates differ",
+            &[("review.md", b"a")],
+            &[("Review.txt", b"b")],
+            &[(review, change, Some(false))],
+        ),
+        (
+            "the same but for the file's name",
+            &[("review.md", b"a")],
+            &[("Review.txt", b"a")],
+            &[],
+        ),
+        (
+            "a template only there",
+            &[],
+            &[("review.md", b"b")],
+            &[(review, remove, Some(false))],
+        ),
+        (
+            "files rho skips here",
+            &[("review.md", b"  "), ("my notes.md", b"a")],
+            &[],
+            &[],
+        ),
+        (
+            "a file rho skips here, but uses there",
+            &[("review.md", b"  ")],
+            &[("review.md", b"b")],
+            &[],
+        ),
+        (
+            "two of a name here, the one rho uses alike",
+            &[("review.md", b"a"), ("review.txt", b"b")],
+            &[("review.md", b"b")],
+            &[],
+        ),
+        (
+            "two of a name there, the one rho uses changed",
+            &[("review.md", b"a")],
+            &[("review.md", b"a"), ("review.txt", b"b")],
+            &[(review, change, Some(false))],
+        ),
+        (
+            "two of a name only there",
+            &[],
+            &[("review.md", b"a"), ("review.txt", b"b")],
+            &[(review, remove, None)],
+        ),
+        (
+            "a file rho skips there",
+            &[("review.md", b"a")],
+            &[("review.md", b"")],
+            &[(review, change, None)],
+        ),
+    ];
+    block_on(async {
+        for (case, here, there, expected) in cases {
+            let (laptop, target) = (with_prompts(here), with_prompts(there));
+            let (from, _from_events) = connect(&laptop).await;
+            let (to, _to_events) = connect(&target).await;
+            assert_eq!(prompt_rows(&diffed(&from, &to).await), expected, "{case}");
+        }
+    });
+}
+
+/// Prompts can't go to a rho too old to take them, which says so, and one
+/// too old to read them offers none.
+#[test]
+fn prompts_need_a_rho_that_has_them_on_both_sides() {
+    block_on(async {
+        let old = FakeDaemon::start(Script {
+            global_files: GlobalFiles::Unserved,
+            ..Script::default()
+        });
+        let laptop = with_prompts(&[("AGENTS.md", b"a"), ("review.md", b"a")]);
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&old).await;
+        assert_eq!(
+            prompt_rows(&diffed(&from, &to).await),
+            [
+                ("instructions", Action::Add, None),
+                ("template:review", Action::Add, None)
+            ],
+            "an older rho there"
+        );
+        assert_eq!(prompt_rows(&diffed(&to, &from).await), [], "and here");
+    });
+}
+
+/// Each prompt is written on its own: one the target changed since the read
+/// fails alone and is left as it is, by Retry too, and the rest land. Revert
+/// then puts back what was replaced or removed, and deletes what was added,
+/// but leaves a file changed since the sync until the user checks it.
+#[test]
+fn prompts_sync_one_by_one_and_revert() {
+    let laptop = with_prompts(&[
+        ("AGENTS.md", b"laptop"),
+        ("added.md", b"laptop"),
+        ("changed.md", b"laptop"),
+        ("replaced.md", b"laptop"),
+    ]);
+    let target = with_prompts(&[
+        ("AGENTS.md", b"box"),
+        ("changed.md", b"box"),
+        ("gone.md", b"box"),
+        ("moved.md", b"box"),
+        ("removed.md", b"box"),
+        ("replaced.txt", b"box"),
+    ]);
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        edit(&target, "changed.md", Some(b"by hand"));
+        edit(&target, "gone.md", Some(b"by hand"));
+        edit(&target, "moved.md", None);
+        edit(&target, "moved.txt", Some(b"box"));
+        let written = sync_diff(&diff, &from, &to).await;
+        assert!(!written.stale);
+        assert_eq!(
+            failed_ids(&written),
+            ["template:changed", "template:gone", "template:moved"]
+        );
+        for failure in &written.failed {
+            let again = sync::retry(machines(&from, &to), failure, &sync_id()).await;
+            assert_eq!(again.failed.len(), 1);
+            assert!(!again.wrote());
+        }
+        let synced = [
+            ("AGENTS.md", "laptop"),
+            ("added.md", "laptop"),
+            ("changed.md", "by hand"),
+            ("gone.md", "by hand"),
+            ("moved.txt", "box"),
+            ("replaced.txt", "laptop"),
+        ];
+        assert_eq!(prompts(&target), held(&synced));
+
+        edit(&target, "AGENTS.md", Some(b"since"));
+        let found = review(&written, &to).await;
+        let changed: Vec<&str> = found.changed().map(|row| row.key.id.as_str()).collect();
+        assert_eq!(changed, ["instructions"]);
+        for row in found.changed() {
+            assert_ne!(row.now, row.synced);
+            assert_ne!(row.now, row.before);
+        }
+        // Changed again between the review and the revert.
+        edit(&target, "added.md", Some(b"since"));
+        let plan = found.plan(&BTreeSet::new());
+        let reverted = sync::apply(reverting(&to), plan, &sync_id()).await;
+        assert_eq!(failed_ids(&reverted), ["template:added"]);
+        let left = [
+            ("AGENTS.md", "since"),
+            ("added.md", "since"),
+            ("changed.md", "by hand"),
+            ("gone.md", "by hand"),
+            ("moved.txt", "box"),
+            ("removed.md", "box"),
+            ("replaced.txt", "box"),
+        ];
+        assert_eq!(prompts(&target), held(&left));
+
+        let anyway = BTreeSet::from([prompt_key("instructions"), prompt_key("template:added")]);
+        let plan = review(&written, &to).await.plan(&anyway);
+        let reverted = sync::apply(reverting(&to), plan, &sync_id()).await;
+        assert_eq!(failed_ids(&reverted), Vec::<&str>::new());
+        let before = [
+            ("AGENTS.md", "box"),
+            ("changed.md", "by hand"),
+            ("gone.md", "by hand"),
+            ("moved.txt", "box"),
+            ("removed.md", "box"),
+            ("replaced.txt", "box"),
+        ];
+        assert_eq!(prompts(&target), held(&before));
+    });
+}
+
+/// Revert acts on the file the sync wrote. One the target put beside it
+/// since, which its rho uses instead, stays as it is, and one that took its
+/// place is the user's to check, even with the same text.
+#[test]
+fn a_revert_finds_the_file_the_sync_wrote() {
+    let laptop = with_prompts(&[("review.md", b"laptop"), ("moved.md", b"laptop")]);
+    let target = with_prompts(&[("review.md", b"box")]);
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let written = sync_all(&from, &to, &sync_id()).await;
+        edit(&target, "review.txt", Some(b"since"));
+        edit(&target, "moved.md", None);
+        edit(&target, "moved.txt", Some(b"laptop"));
+        let found = review(&written, &to).await;
+        let changed: Vec<&str> = found.changed().map(|row| row.key.id.as_str()).collect();
+        assert_eq!(changed, ["template:moved"]);
+        let plan = found.plan(&BTreeSet::new());
+        sync::apply(reverting(&to), plan, &sync_id()).await;
+        let left = [
+            ("moved.txt", "laptop"),
+            ("review.md", "box"),
+            ("review.txt", "since"),
+        ];
+        assert_eq!(prompts(&target), held(&left));
+    });
+}
+
+/// Runs `write`, one of `target`'s instructions. The daemon makes it, leaving
+/// `lands`, but stops before it answers.
+async fn unanswered(
+    target: &FakeDaemon,
+    write: impl Future<Output = Written>,
+    lands: &str,
+) -> Written {
+    target.hold(Answers::GlobalFileWrites);
+    let stopped = async {
+        poll_until(WAIT, "the write", || {
+            target.waiting(Answers::GlobalFileWrites) == 1
+        })
+        .await;
+        edit(target, "AGENTS.md", Some(lands.as_bytes()));
+        target.stop();
+    };
+    let (written, ()) = futures::join!(write, stopped);
+    assert_eq!(failed_ids(&written), ["instructions"], "it got no answer");
+    written
+}
+
+/// A write that landed though its answer was lost can still be reverted,
+/// and a revert whose answer was lost can be run again.
+#[test]
+fn a_prompt_whose_write_got_no_answer_can_be_reverted() {
+    let laptop = with_prompts(&[("AGENTS.md", b"laptop")]);
+    let target = with_prompts(&[("AGENTS.md", b"box")]);
+    let id = sync_id();
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        let written = unanswered(&target, sync_diff(&diff, &from, &to), "laptop").await;
+        let kept = Snapshot::after(None, Pass::Sync, &written, &id, 0);
+
+        let (to, _to_events) = connect(&target).await;
+        // Retry finds it landed, and Revert still has what it overwrote.
+        let retried = sync::retry(machines(&from, &to), &written.failed[0], &id).await;
+        assert!(retried.failed.is_empty(), "{retried:?}");
+        let again = Snapshot::after(kept.clone(), Pass::Retry, &retried, &id, 0);
+        assert_eq!(again, kept);
+
+        let plan = review(&written, &to).await.plan(&BTreeSet::new());
+        let revert = sync::apply(reverting(&to), plan, &id);
+        let reverted = unanswered(&target, revert, "box").await;
+        let after = Snapshot::after(kept.clone(), Pass::Revert, &reverted, &id, 1);
+        assert!(after.is_some());
+        assert_eq!(after, kept);
+    });
+}
+
+/// A prompt refused while another rho held its lock is written by Retry,
+/// and Revert puts back what that overwrote.
+#[test]
+fn a_retry_writes_a_prompt_another_rho_was_editing() {
+    let laptop = with_prompts(&[("AGENTS.md", b"laptop"), ("new.md", b"laptop")]);
+    let target = with_prompts(&[("AGENTS.md", b"box")]);
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        target.set_other_writer(OtherWriter::Editing);
+        let written = sync_all(&from, &to, &sync_id()).await;
+        assert_eq!(failed_ids(&written), ["instructions", "template:new"]);
+        target.set_other_writer(OtherWriter::None);
+        let mut kept = None;
+        for failure in &written.failed {
+            let retried = sync::retry(machines(&from, &to), failure, &sync_id()).await;
+            assert!(retried.failed.is_empty(), "{retried:?}");
+            kept = Snapshot::after(kept.take(), Pass::More, &retried, &sync_id(), 0);
+        }
+        assert_eq!(prompts(&target), prompts(&laptop));
+        let kept = kept.expect("both landed");
+        let now = read("box", &to).await;
+        let plan = sync::review_revert(&kept, &now, &Journal::none()).plan(&BTreeSet::new());
+        sync::apply(reverting(&to), plan, &sync_id()).await;
+        assert_eq!(prompts(&target), held(&[("AGENTS.md", "box")]));
+    });
+}
+
+/// A sync over a connection already gone wrote nothing, so the last sync
+/// stays the one to revert.
+#[test]
+fn a_sync_over_a_dead_connection_keeps_the_last_one() {
+    let laptop = with_prompts(&[("AGENTS.md", b"laptop"), ("new.md", b"laptop")]);
+    let target = with_prompts(&[("AGENTS.md", b"box")]);
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, mut to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        target.stop();
+        within(WAIT, "the close", async {
+            while to_events.recv().await.is_some() {}
+        })
+        .await;
+        let written = sync_diff(&diff, &from, &to).await;
+        assert_eq!(failed_ids(&written), ["instructions", "template:new"]);
+        assert!(!written.wrote());
+    });
+}
+
+/// A row of a revert tells what the sync wrote, what the target has now and
+/// what it had before apart, wherever each differs from the others.
+#[test]
+fn a_revert_row_tells_three_versions_apart() {
+    let before = "Be brief.\nUse tabs.\nTest.\n";
+    let after = "Be brief.\nUse spaces.\nTest.\n";
+    for since in [
+        "Be nice.\nUse spaces.\nTest.\n",
+        "Be brief.\nUse both.\nTest.\n",
+        "Be brief.\nUse spaces.\nTest it.\n",
+        "Be brief.\nUse tabs.\nTest it.\n",
+        "Be brief.\n",
+    ] {
+        let laptop = with_prompts(&[("AGENTS.md", after.as_bytes())]);
+        let target = with_prompts(&[("AGENTS.md", before.as_bytes())]);
+        block_on(async {
+            let (from, _from_events) = connect(&laptop).await;
+            let (to, _to_events) = connect(&target).await;
+            let written = sync_all(&from, &to, &sync_id()).await;
+            edit(&target, "AGENTS.md", Some(since.as_bytes()));
+            let found = review(&written, &to).await;
+            let row = found.changed().next().expect("it changed since");
+            let shown = BTreeSet::from([&row.synced, &row.now, &row.before]);
+            assert_eq!(shown.len(), 3, "{since:?}: {shown:?}");
+        });
+    }
+}
+
+/// A file or value edited by hand after the app quit during a sync, which
+/// the next one continues, is what Revert puts back, not the older text the
+/// first pass saved.
+#[test]
+fn a_revert_keeps_a_hand_edit_made_between_two_passes() {
+    const ALIASES: ConfigTable = ConfigTable::ModelAliases;
+    for file in ["AGENTS.md", "review.md", "hooks.toml", "alias"] {
+        let write = |fake: &FakeDaemon, text: &str| match file {
+            "alias" => fake.edit_config_table(ALIASES, "fast", Some(json!(text))),
+            "hooks.toml" => fake.edit_hooks_file(Some(text)),
+            _ => edit(fake, file, Some(text.as_bytes())),
+        };
+        let text = |fake: &FakeDaemon| match file {
+            "AGENTS.md" => fake.instructions_file(),
+            "hooks.toml" => fake.hooks_file().map(String::into_bytes),
+            "alias" => fake
+                .config_table_entry(ALIASES, "fast")
+                .and_then(|alias| Some(alias.as_str()?.as_bytes().to_vec())),
+            _ => fake.prompt_files().remove(file),
+        };
+        let (laptop, target) = (with_prompts(&[]), with_prompts(&[]));
+        write(&laptop, "version = 1\n# first\n");
+        write(&target, "version = 1\n# old\n");
+        block_on(async {
+            let (from, _from_events) = connect(&laptop).await;
+            let (to, _to_events) = connect(&target).await;
+            let diff = diffed(&from, &to).await;
+            let every = diff.rows().map(|row| row.key.clone()).collect();
+            let plan = diff.plan(&every);
+            // The app quit before it wrote.
+            let kept = Snapshot::before(None, Pass::Sync, plan.items(), &sync_id(), 0);
+            assert!(kept.as_ref().is_some_and(Snapshot::is_unfinished));
+
+            write(&target, "version = 1\n# by hand\n");
+            write(&laptop, "version = 1\n# second\n");
+            let written = sync_all(&from, &to, &sync_id()).await;
+            assert_eq!(failed_ids(&written), Vec::<&str>::new());
+            assert_eq!(text(&target), text(&laptop));
+            let kept =
+                Snapshot::after(kept, Pass::More, &written, &sync_id(), 1).expect("it wrote");
+            let now = read("box", &to).await;
+            let plan = sync::review_revert(&kept, &now, &Journal::none()).plan(&BTreeSet::new());
+            sync::apply(reverting(&to), plan, &sync_id()).await;
+            let left = text(&target);
+            assert_eq!(
+                left.as_deref(),
+                Some(&b"version = 1\n# by hand\n"[..]),
+                "{file}"
+            );
+        });
+    }
+}
+
+/// The machines read again, as after a sync that stopped part way, keep the
+/// user's checks, but one given to a prompt lapses once the row would
+/// replace something else than it showed.
+#[test]
+fn a_check_to_replace_a_prompt_holds_for_what_it_showed() {
+    let laptop = with_prompts(&[
+        ("AGENTS.md", b"laptop"),
+        ("new.md", b"laptop"),
+        ("review.md", b"laptop"),
+    ]);
+    let target = with_prompts(&[("AGENTS.md", b"box"), ("review.md", b"box")]);
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let was = diffed(&from, &to).await;
+        let checked: BTreeSet<RowKey> = was.rows().map(|row| row.key.clone()).collect();
+        assert_eq!(checked.len(), 3);
+        edit(&target, "new.md", Some(b"since"));
+        edit(&target, "review.md", Some(b"since"));
+        let now = diffed(&from, &to).await;
+        assert_eq!(
+            now.still_checked(&was, &checked),
+            BTreeSet::from([prompt_key("instructions")])
+        );
     });
 }
 

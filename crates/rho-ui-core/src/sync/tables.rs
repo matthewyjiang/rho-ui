@@ -201,6 +201,7 @@ pub(super) async fn write(
             Change::Setting { .. }
             | Change::Plugin { .. }
             | Change::Hooks { .. }
+            | Change::Prompt { .. }
             | Change::Key { .. }
             | Change::Mcp { .. }
             | Change::Restore { .. } => None,

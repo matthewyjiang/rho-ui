@@ -10,6 +10,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use rho_protocol::{Plugin, PluginInstallSource, PluginScope, PluginSource, PluginTarget};
 use serde::{Deserialize, Serialize};
 
+use super::apply::{Left, Unwritten};
 use super::{Action, Change, Copy, GroupKind, Planned, RevertRow, Row, RowKey};
 use crate::{Daemon, Enablement, IfExists, PluginError};
 
@@ -288,7 +289,7 @@ pub(super) async fn write(
     let plugin = || PluginTarget::new(name.to_owned(), PluginScope::User);
     let failed = |error: PluginError| Unwritten {
         reason: error.to_string(),
-        rest: None,
+        left: Left::All,
     };
     match (before, after) {
         (_, None) => target
@@ -305,7 +306,7 @@ pub(super) async fn write(
             let Some(source) = after.install_source() else {
                 return Err(Unwritten {
                     reason: "No install can name where this plugin came from".to_owned(),
-                    rest: None,
+                    left: Left::All,
                 });
             };
             let if_exists = match before {
@@ -324,16 +325,10 @@ pub(super) async fn write(
                 .await;
             disabled.map(drop).map_err(|error| Unwritten {
                 reason: error.to_string(),
-                rest: Some(Box::new(left_to_disable(name, after))),
+                left: Left::Part(Box::new(left_to_disable(name, after))),
             })
         }
     }
-}
-
-/// Why a plugin's write didn't land, and what of it is left when part did.
-pub(super) struct Unwritten {
-    pub(super) reason: String,
-    pub(super) rest: Option<Box<Change>>,
 }
 
 /// What is left of installing `after` as plugin `name` once the install
