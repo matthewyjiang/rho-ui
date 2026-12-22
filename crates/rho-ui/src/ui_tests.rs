@@ -131,6 +131,7 @@ mod models;
 mod motion;
 mod narrow_window;
 mod new_session;
+mod no_cap;
 mod older;
 mod onboarding;
 mod origins;

@@ -2,10 +2,10 @@
 //! what a plan writes over rho-protocol, and in what order.
 
 use rho_ui_core::{
-    agent_settings::SettingValue,
+    agent_settings::{no_cap, SettingValue},
     fake_daemon::{
-        Answers, FakeDaemon, GlobalFiles, OtherWriter, Script, StoredSecretCopies, KEY_AUTH,
-        LOGIN_AUTH, SAVED_KEY,
+        AgentCap, Answers, FakeDaemon, GlobalFiles, OtherWriter, Script, StoredSecretCopies,
+        KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
     },
     sync::{
         self, Action, Diff, GroupKind, Journal, LeftBecause, Machines, Offer, Pass, RevertReview,
@@ -139,6 +139,34 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
         );
         assert!(has_lint());
     });
+}
+
+/// A cap turned off isn't copied to an older rho, which would then open no
+/// session; a rho that says it takes no cap gets it.
+#[test]
+fn a_cap_syncs_only_to_a_rho_that_takes_it() {
+    const CAP: &str = "behavior.agent_concurrency";
+    let cases = [
+        (AgentCap::Unlimited, true, no_cap()),
+        (AgentCap::Numbers, false, SettingValue::Integer(10)),
+    ];
+    for (agent_cap, copies, kept) in cases {
+        let laptop = FakeDaemon::start(Script::default());
+        let target = FakeDaemon::start(Script {
+            agent_cap,
+            ..Script::default()
+        });
+        laptop.edit_agent_setting(CAP, no_cap());
+        block_on(async {
+            let (from, _from_events) = connect(&laptop).await;
+            let (to, _to_events) = connect(&target).await;
+            let diff = diffed(&from, &to).await;
+            let row = diff.rows().next().expect("the cap differs");
+            assert_eq!(row.is_copyable(), copies, "{agent_cap:?}");
+            sync_all(&from, &to, &sync_id()).await;
+        });
+        assert_eq!(target.agent_setting(CAP), Some(kept), "{agent_cap:?}");
+    }
 }
 
 /// A retried row overwrites what the target holds when it is retried, not
