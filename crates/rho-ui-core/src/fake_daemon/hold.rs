@@ -106,11 +106,14 @@ pub enum Answers {
     Limits,
     /// A snapshot of usage history.
     Usage,
+    /// `rho/session/pull_request/show`, read as it is asked but answered
+    /// once released, as a slow read from the forge is.
+    PullRequestShows,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 29]);
+pub(super) struct Holds([Hold; 30]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -142,6 +145,7 @@ impl Holds {
             Answers::Receipts => 26,
             Answers::Limits => 27,
             Answers::Usage => 28,
+            Answers::PullRequestShows => 29,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
         };

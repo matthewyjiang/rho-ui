@@ -48,7 +48,8 @@ fn back(ui: &mut Harness) {
 }
 
 /// Leaving a PR keeps the comment typed on it. A merge refused once the
-/// user went back is a notification, and its reason waits on the PR.
+/// user went back is a notification, and its reason waits on the PR. A
+/// comment posted while leaving has its own PR read again.
 #[test]
 fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     let gh = StubGh::new();
@@ -121,9 +122,19 @@ fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     );
     ui.click(WIDGET);
     ui.wait_until("why it wasn't merged", |window, _, _| {
-        is_visible(window, "pull-request-action-note")
+        is_visible(window, "pull-request-action-failed")
     });
     assert_eq!(comment(&mut ui).as_deref(), Some("A long careful review"));
+
+    // Posted as the user goes back, it is read back all the same.
+    let fresh = fresh_shows(ui.fake(), &key);
+    ui.act(|window, cx| {
+        window.click("pull-request-comment", cx);
+        window.click("pr-back", cx);
+    });
+    ui.wait_for_daemon("the PR read after its comment", |fake| {
+        fresh_shows(fake, &key) > fresh
+    });
 }
 
 /// A link whose summary couldn't be read offers Retry, which has the

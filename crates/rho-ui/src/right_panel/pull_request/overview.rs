@@ -303,21 +303,19 @@ impl PullRequestSurface {
     }
 
     /// Has the daemon read linked PR `id`, whose summary it couldn't, again.
-    fn retry(&mut self, id: PullRequestId, cx: &mut Context<'_, Self>) {
+    fn retry(&mut self, id: PullRequestId, window: &Window, cx: &mut Context<'_, Self>) {
         self.pr_mut(&id).retrying = true;
         let shown = Shown {
             session: self.session.clone(),
             which: Which::Linked(id.clone()),
         };
         let read = self.prs.update(cx, |prs, cx| prs.read_again(shown, cx));
-        cx.spawn(async move |this, cx| {
-            read.await;
-            let _ = this.update(cx, |this, cx| {
-                this.pr_mut(&id).retrying = false;
-                cx.notify();
-            });
-        })
-        .detach();
+        let failed = format!("Couldn't read {}", full_name(&id));
+        let of = id.clone();
+        let land = move |this: &mut Self, _, _: &mut Window, _: &mut Context<'_, Self>| {
+            this.pr_mut(&of).retrying = false;
+        };
+        Self::follow(id, failed, read, land, window, cx);
         cx.notify();
     }
 }
@@ -397,7 +395,7 @@ fn card(
     let unread = pr.trouble.clone().filter(|_| pr.summary.is_none());
     let retry = pr
         .link
-        .filter(|link| link.summary.is_none())
+        .filter(|_| unread.is_some())
         .and_then(|link| link.trouble.as_ref())
         .is_some_and(retry_helps)
         .then(|| {
@@ -408,7 +406,9 @@ fn card(
                 .with_size(TOOL)
                 .label("Retry")
                 .loading(retrying)
-                .on_click(cx.listener(move |this, _, _, cx| this.retry(id.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.retry(id.clone(), window, cx)),
+                )
         });
     let open = Button::new(SharedString::from(format!("pr-{}/{id}", id.host)))
         .ghost()

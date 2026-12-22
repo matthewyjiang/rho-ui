@@ -63,9 +63,7 @@ impl PullRequests {
         }
         let refused = self
             .show_refused
-            .as_ref()
-            .filter(|(of, _)| of == shown)
-            .map(|(_, why)| why)
+            .get(shown)
             .or(entry.failed.as_ref())
             .cloned();
         let looking = Reading {

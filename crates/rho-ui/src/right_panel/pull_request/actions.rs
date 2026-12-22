@@ -9,15 +9,14 @@ use gpui_kit::component::{
     menu::PopupMenuItem,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window,
 };
 
 use rho_ui_core::{
-    PullRequestCheck, PullRequestCheckStatus, PullRequestDetail, PullRequestId,
-    PullRequestMergeMethod, PullRequestMergeable, PullRequestState,
+    PullRequestCheckStatus, PullRequestDetail, PullRequestId, PullRequestMergeMethod,
+    PullRequestMergeable, PullRequestRollup, PullRequestState,
 };
 
 use super::{header::full_name, PrState, PullRequestSurface};
@@ -118,7 +117,10 @@ impl PullRequestSurface {
                         this.act(ForgePullRequestAction::Ready, window, cx);
                     })),
             ),
-            (PullRequestState::Open, Acting::Confirming { method, head }) => {
+            // One asked of a commit since replaced is asked again.
+            (PullRequestState::Open, Acting::Confirming { method, head })
+                if *head == detail.summary.head_oid =>
+            {
                 confirm(*method, head, detail, cx)
             }
             (PullRequestState::Open, _) => h_flex()
@@ -139,31 +141,32 @@ impl PullRequestSurface {
             _ => return None,
         };
         let theme = cx.theme();
-        let note = match (acting, refused) {
-            (Acting::Failed(why), _) => Some((why.clone(), theme.danger)),
-            (_, Some(why)) => Some((why, theme.muted_foreground)),
-            _ if detail.mergeable == PullRequestMergeable::Conflicting
-                && detail.summary.state == PullRequestState::Open =>
-            {
-                let why = format!("It conflicts with {}.", detail.base);
-                Some((why.into(), theme.muted_foreground))
-            }
-            _ => None,
+        let conflicts = detail.mergeable == PullRequestMergeable::Conflicting
+            && detail.summary.state == PullRequestState::Open;
+        // Why they are off now, under what the last one failed for, which
+        // may be long past.
+        let off = refused
+            .or_else(|| conflicts.then(|| format!("It conflicts with {}.", detail.base).into()));
+        let failed = match acting {
+            Acting::Failed(why) => Some(why.clone()),
+            Acting::Idle | Acting::Confirming { .. } | Acting::Running(_) => None,
+        };
+        let note = |id: &'static str, why: SharedString, color| {
+            div()
+                .id(id)
+                .test_support()
+                .text_xs()
+                .text_color(color)
+                .child(why)
         };
         Some(
             v_flex()
                 .gap(space::SIBLING)
                 .child(buttons)
-                .when_some(note, |this, (why, color)| {
-                    this.child(
-                        div()
-                            .id("pull-request-action-note")
-                            .test_support()
-                            .text_xs()
-                            .text_color(color)
-                            .child(why),
-                    )
-                })
+                .children(failed.map(|why| note("pull-request-action-failed", why, theme.danger)))
+                .children(
+                    off.map(|why| note("pull-request-action-off", why, theme.muted_foreground)),
+                )
                 .into_any_element(),
         )
     }
@@ -258,11 +261,18 @@ fn merge_words(method: PullRequestMergeMethod) -> Option<MergeWords> {
     Some(MergeWords { label, verb })
 }
 
-/// What merging over `checks` as they stand would go over, as the
+/// Which checks merging the PR as last read would go over, as the
 /// confirmation says it: " with 1 failed and 2 running checks", or
-/// nothing. One that waits to start counts as running.
-fn goes_over(checks: &[PullRequestCheck]) -> String {
+/// nothing. One that waits to start counts as running. rho reads only
+/// some of a long list, so unless all passed the rest count as unread.
+fn goes_over(detail: &PullRequestDetail) -> String {
     use PullRequestCheckStatus::{Cancelled, Failed, Pending, Running};
+    let checks = &detail.checks;
+    let total = usize::try_from(detail.checks_total).unwrap_or(usize::MAX);
+    let unread = match detail.summary.rollup {
+        PullRequestRollup::Passing => 0,
+        _ => total.saturating_sub(checks.len()),
+    };
     let count = |test: fn(PullRequestCheckStatus) -> bool| {
         checks.iter().filter(|check| test(check.status)).count()
     };
@@ -273,6 +283,7 @@ fn goes_over(checks: &[PullRequestCheck]) -> String {
             count(|status| matches!(status, Running | Pending)),
             "running",
         ),
+        (unread, "unread"),
     ];
     let said: Vec<(usize, String)> = counts
         .into_iter()
@@ -300,7 +311,7 @@ fn confirm(
     cx: &Context<'_, PullRequestSurface>,
 ) -> gpui_kit::Div {
     let verb = merge_words(method).map_or("Merge", |words| words.verb);
-    let over = goes_over(&detail.checks);
+    let over = goes_over(detail);
     h_flex()
         .gap(space::SIBLING)
         .child(
@@ -343,35 +354,61 @@ fn confirm(
 
 #[cfg(test)]
 mod tests {
+    use rho_ui_core::{PullRequestCheck, PullRequestSummary};
+
     use super::*;
 
     /// A merge's confirmation counts the checks that failed, were
-    /// cancelled or haven't ended, and says nothing of the rest.
+    /// cancelled or haven't ended, and those past the ones read unless all
+    /// passed. It says nothing of the rest.
     #[test]
     fn a_merge_says_which_checks_it_goes_over() {
         use PullRequestCheckStatus::{
             Cancelled, Failed, Neutral, Passed, Pending, Running, Skipped,
         };
-        let cases: [(&[PullRequestCheckStatus], &str); 6] = [
-            (&[], ""),
-            (&[Passed, Neutral, Skipped], ""),
-            (&[Failed, Passed], " with 1 failed check"),
-            (&[Running, Pending], " with 2 running checks"),
+        use PullRequestRollup::{Failing, Passing};
+        let cases: [(&[PullRequestCheckStatus], u32, PullRequestRollup, &str); 8] = [
+            (&[], 0, PullRequestRollup::None, ""),
+            (&[Passed, Neutral, Skipped], 0, Passing, ""),
+            (&[Failed, Passed], 0, Failing, " with 1 failed check"),
+            (
+                &[Running, Pending],
+                0,
+                PullRequestRollup::Pending,
+                " with 2 running checks",
+            ),
             (
                 &[Failed, Failed, Running],
+                0,
+                Failing,
                 " with 2 failed and 1 running check",
             ),
             (
                 &[Failed, Running, Pending, Cancelled],
+                0,
+                Failing,
                 " with 1 failed, 1 cancelled and 2 running checks",
             ),
+            (&[Passed], 30, Passing, ""),
+            (&[Passed], 30, Failing, " with 30 unread checks"),
         ];
-        for (statuses, want) in cases {
-            let checks: Vec<_> = statuses
+        for (statuses, unread, rollup, want) in cases {
+            let summary = PullRequestSummary::new(
+                PullRequestId::new("github.com", "acme", "widgets", 12),
+                "",
+                "",
+                PullRequestState::Open,
+                rollup,
+                "",
+                "",
+            );
+            let mut detail = PullRequestDetail::new(summary, 0);
+            detail.checks = statuses
                 .iter()
                 .map(|&status| PullRequestCheck::new("ci", None, status, None, None))
                 .collect();
-            assert_eq!(goes_over(&checks), want, "{statuses:?}");
+            detail.checks_total = u32::try_from(statuses.len()).expect("a few") + unread;
+            assert_eq!(goes_over(&detail), want, "{statuses:?} and {unread} unread");
         }
     }
 }

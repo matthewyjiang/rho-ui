@@ -166,10 +166,11 @@ impl PullRequestSurface {
     /// Forgets the refusal of the last unlink once the daemon's link to
     /// the PR changed since.
     pub(super) fn forget_stale_refusal(&mut self, cx: &App) {
-        let Some(id) = self.linked().cloned() else {
+        let Some(id) = self.selected.as_ref().map(|pr| pr.id().clone()) else {
             return;
         };
-        let now = self.link_to(&id, cx);
+        // A PR shown as the branch's has no Unlink to refuse.
+        let now = self.linked().and_then(|id| self.link_to(id, cx));
         let stale = self.pr().is_some_and(|pr| match &pr.unlinking {
             Unlinking::Refused { link, .. } => now != link.as_deref(),
             Unlinking::Idle | Unlinking::Asking => false,

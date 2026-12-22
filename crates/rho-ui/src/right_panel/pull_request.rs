@@ -240,11 +240,11 @@ impl PullRequestSurface {
             let seen = this.update_in(cx, |this, window, cx| {
                 land(this, result, window, cx);
                 cx.notify();
+                // Not while its machine is away, which hides the PR.
                 this.visibility == Visibility::Shown
                     && this
-                        .selected
-                        .as_ref()
-                        .is_some_and(|selected| pull_requests::same(selected.id(), &id))
+                        .shown_pr(cx)
+                        .is_some_and(|shown| pull_requests::same(&shown, &id))
             });
             if let Some(why) = why.filter(|_| !seen.unwrap_or(false)) {
                 let _ = cx.update(|window, cx| {

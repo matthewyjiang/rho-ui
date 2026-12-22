@@ -68,7 +68,7 @@ const GITHUB: &str = "github.com";
 const GONE: &str = "rho-ui is closing.";
 
 /// Which of a session's pull requests the Pull request surface shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Which {
     /// The one of the branch its workspace has checked out.
     Branch,
@@ -77,7 +77,7 @@ pub(crate) enum Which {
 }
 
 /// What the Pull request surface on screen shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Shown {
     pub(crate) session: SessionKey,
     pub(crate) which: Which,
@@ -589,9 +589,9 @@ pub(crate) struct PullRequests {
     show: Cadence<Shown>,
     /// What the next `show` asks.
     next: PullRequestRead,
-    /// Why the daemon refused the last `show`, and what it showed, until a
-    /// `show` is answered.
-    show_refused: Option<(Shown, SharedString)>,
+    /// Why the daemon refused the last `show` of each, until one is
+    /// answered.
+    show_refused: HashMap<Shown, SharedString>,
     focus: Focus,
     avatars: Avatars,
     _forges_changed: gpui_kit::Subscription,
@@ -615,7 +615,7 @@ impl PullRequests {
             shown_by: None,
             show: Cadence::new(),
             next: PullRequestRead::Cached,
-            show_refused: None,
+            show_refused: HashMap::new(),
             focus: Focus::Focused,
             avatars: Avatars::default(),
             _forges_changed: forges_changed,
@@ -803,7 +803,7 @@ impl PullRequests {
         self.show_now(cx);
     }
 
-    /// Refresh, or an action done: [`Self::show_fresh`], and pictures that
+    /// Refresh: [`Self::show_fresh`], and pictures that
     /// didn't load are asked for again, and so is the check of a `gh` that
     /// can't comment.
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
@@ -1087,7 +1087,8 @@ impl PullRequests {
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
         let on_screen = self.on_screen().cloned();
-        let (poster, shown) = match self.poster(cx).and_then(|poster| Ok((poster, on_screen?))) {
+        let (poster, mut shown) = match self.poster(cx).and_then(|poster| Ok((poster, on_screen?)))
+        {
             Ok(acts) => acts,
             Err(why) => return Task::ready(Err(why)),
         };
@@ -1096,36 +1097,55 @@ impl PullRequests {
         cx.spawn(async move |this, cx| {
             let acted = async {
                 let host = host.map_err(|why| why.to_string())?;
-                host.act_on_pull_request(&poster.program, id, action)
+                host.act_on_pull_request(&poster.program, id.clone(), action)
                     .await
                     .map_err(|why| why.to_string())
             };
             acted.await.map_err(SharedString::from)?;
+            let read = this.update(cx, |this, cx| {
+                // Its branch may have moved on, and left it to its link.
+                if let Some(target) = this.target(&shown.session, &id) {
+                    shown.which = target.which();
+                }
+                this.read_again(shown, cx)
+            });
+            let Ok(read) = read else { return Ok(()) };
             if comments {
-                let _ = this.update(cx, PullRequests::refresh);
-            } else if let Ok(read) = this.update(cx, |this, cx| this.read_again(shown, cx)) {
-                read.await;
+                read.detach();
+            } else {
+                // Why it couldn't be read shows on the PR.
+                let _ = read.await;
             }
             Ok(())
         })
     }
 
     /// Has the daemon read the PR `shown` names from its forge now, on
-    /// screen or not. Ends once the answer lands, or at once when there is
-    /// no one to ask.
-    pub(crate) fn read_again(&self, shown: Shown, cx: &Context<'_, Self>) -> Task<()> {
-        let Ok(entry) = self.served(&shown.session.machine) else {
-            return Task::ready(());
+    /// screen or not. Ends once the answer lands, with why if the daemon
+    /// refused.
+    pub(crate) fn read_again(
+        &self,
+        shown: Shown,
+        cx: &Context<'_, Self>,
+    ) -> Task<Result<(), SharedString>> {
+        let entry = match self.served(&shown.session.machine) {
+            Ok(entry) => entry,
+            Err(why) => return Task::ready(Err(why)),
         };
         let Some(target) = entry.show_target(&shown) else {
-            return Task::ready(());
+            // Unlinked since.
+            return Task::ready(Ok(()));
         };
         let (daemon, asked) = (entry.daemon.clone(), entry.asked());
         cx.spawn(async move |this, cx| {
             let answer = daemon
                 .show_pull_request(&shown.session.id, target, PullRequestRead::Fresh)
                 .await;
-            let _ = this.update(cx, |this, cx| this.showed(&shown, asked, answer, cx));
+            this.update(cx, |this, cx| {
+                this.showed(&shown, asked, answer, cx);
+                this.show_refused.get(&shown).cloned().map_or(Ok(()), Err)
+            })
+            .unwrap_or_else(|_| Err(GONE.into()))
         })
     }
 
@@ -1255,19 +1275,14 @@ impl PullRequests {
                 }
                 None
             }
-            Err(why) => Some((shown.clone(), why)),
+            Err(why) => Some(why),
         };
         let mut changed = stored || entry.health() != before;
-        // An answer about one PR says nothing of another's refusal.
-        let of_another = refused.is_none()
-            && self
-                .show_refused
-                .as_ref()
-                .is_some_and(|(refused, _)| refused != shown);
-        if self.show_refused != refused && !of_another {
-            self.show_refused = refused;
-            changed = true;
-        }
+        let was_refused = match refused {
+            Some(why) => self.show_refused.insert(shown.clone(), why.clone()) != Some(why),
+            None => self.show_refused.remove(shown).is_some(),
+        };
+        changed |= was_refused;
         let detail = read.and_then(|id| self.machines.get(machine)?.details.get(&id));
         if let Some(detail) = detail {
             self.avatars.queue(detail, machine);
