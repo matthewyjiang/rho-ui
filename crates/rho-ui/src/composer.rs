@@ -1334,13 +1334,13 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let outdated = (composer.delivery.is_none()).then(|| composer.update_warning());
-        let outdated = outdated.flatten();
-        let update = (outdated
-            .is_some()
-            .then_some(self.machine.as_ref())
-            .flatten())
-        .map(|machine| UpdateRho::new("composer", machine));
+        let outdated = match composer.delivery {
+            Some(_) => None,
+            None => composer.update_warning(),
+        };
+        let update = (self.machine.as_ref())
+            .filter(|_| outdated.is_some())
+            .map(|machine| UpdateRho::new("composer", machine));
         let delivery = composer.delivery.clone().or(outdated);
         if let (None, Some(why)) = (&delivery, self.refused) {
             let why = alert(why.into());

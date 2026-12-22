@@ -16,32 +16,16 @@ impl Global for AppUpdates {}
 
 /// What updates Rho on a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Remedy {
+pub(super) enum Remedy {
     /// The Updates dialog, which offers it or says how it is going.
     Dialog,
+    /// Its daemon, which can't tell whether a newer Rho is out, so the
+    /// dialog has no row for it.
+    Daemon,
     /// This command, in a terminal there.
     ByHand(SharedString),
-    /// Not known yet: a check of Rho there is under way.
-    Checking,
-}
-
-impl Remedy {
-    pub(crate) fn of(machine: &MachineId, cx: &App) -> Self {
-        cx.global::<AppUpdates>().0.read(cx).remedy(machine, cx)
-    }
-}
-
-/// The button `id`, which opens the Updates dialog on `machine`: for where
-/// its [`Remedy`] is [`Remedy::Dialog`].
-pub(crate) fn update_button(id: impl Into<SharedString>, machine: &MachineId, cx: &App) -> Button {
-    let name = control_name("Update…", machine, cx);
-    let machine = machine.clone();
-    Button::new(id.into())
-        .outline()
-        .small()
-        .label("Update…")
-        .accessibility_label(name)
-        .on_click(move |_, window, cx| dialog::open_on(&machine, window, cx))
+    /// Nothing to offer: it is updated, or a check of it is under way.
+    Nothing,
 }
 
 fn control_name(action: &str, machine: &MachineId, cx: &App) -> SharedString {
@@ -51,8 +35,8 @@ fn control_name(action: &str, machine: &MachineId, cx: &App) -> SharedString {
 
 /// Goes with a message that asks to update Rho on a machine: Update…,
 /// which opens the Updates dialog on it, or where Rho UI can't update it,
-/// the command that does. It redraws the view it is in as the updates
-/// change.
+/// the command that does; nothing once it is updated. It redraws the view
+/// it is in as the updates change.
 #[derive(IntoElement)]
 pub(crate) struct UpdateRho {
     id: SharedString,
@@ -78,13 +62,31 @@ impl RenderOnce for UpdateRho {
             let updates = cx.global::<AppUpdates>().0.clone();
             cx.observe(&updates, |_, _, cx| cx.notify())
         });
-        match Remedy::of(&machine, cx) {
-            // A row of its own, so a column doesn't stretch the button.
-            Remedy::Dialog => div()
-                .flex()
-                .flex_shrink_0()
-                .child(update_button(id, &machine, cx))
-                .into_any_element(),
+        let updates = cx.global::<AppUpdates>().0.clone();
+        let button = |label: &'static str, cx: &App| {
+            Button::new(id.clone())
+                .outline()
+                .small()
+                .label(label)
+                .accessibility_label(control_name(label, &machine, cx))
+        };
+        // A row of its own, so a column doesn't stretch the button.
+        let row = |button: Button| div().flex().flex_shrink_0().child(button);
+        let remedy = updates.read(cx).remedy(&machine, cx);
+        match remedy {
+            Remedy::Dialog => {
+                let button = button("Update…", cx);
+                row(button.on_click(move |_, window, cx| dialog::open_on(&machine, window, cx)))
+                    .into_any_element()
+            }
+            Remedy::Daemon => {
+                let button = button("Update", cx);
+                let installs = updates.read(cx).installs.clone();
+                row(button.on_click(move |_, _, cx| {
+                    installs.update(cx, |installs, cx| installs.update(&machine, cx));
+                }))
+                .into_any_element()
+            }
             Remedy::ByHand(command) => {
                 let copy = control_name("Copy", &machine, cx);
                 render_by_hand(&machine, &command, copy, cx)
@@ -92,7 +94,7 @@ impl RenderOnce for UpdateRho {
                     .test_support()
                     .into_any_element()
             }
-            Remedy::Checking => div().into_any_element(),
+            Remedy::Nothing => div().into_any_element(),
         }
     }
 }

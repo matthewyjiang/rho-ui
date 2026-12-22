@@ -37,7 +37,8 @@ use crate::{
 };
 
 pub(crate) use dialog::{open, tasks};
-pub(crate) use update_rho::{update_button, AppUpdates, Remedy, UpdateRho};
+use update_rho::Remedy;
+pub(crate) use update_rho::{AppUpdates, UpdateRho};
 
 /// How long rho-ui counts down before it restarts into its own update, so
 /// the restart never comes as a surprise: the length the user chose on the
@@ -518,12 +519,12 @@ impl Updates {
     }
 
     /// What updates Rho on `machine`: the dialog where its row offers an
-    /// update or follows one, else a command there.
+    /// update or follows one, its daemon where that updates Rho but can't
+    /// tell whether a newer one is out, else a command there.
     fn remedy(&self, machine: &MachineId, cx: &App) -> Remedy {
         let rows = self.rows(cx).into_iter();
         let mut of_machine = rows.filter(|row| row.item == Item::Rho(machine.clone()));
         match of_machine.next().map(|row| row.state) {
-            Some(RowState::InTerminal { command }) => Remedy::ByHand(command),
             Some(
                 RowState::Available
                 | RowState::Installing
@@ -536,16 +537,29 @@ impl Updates {
                     fix: OlderFix::Update | OlderFix::Restart,
                 },
             ) => Remedy::Dialog,
-            _ if self.installs.read(cx).checking(machine) => Remedy::Checking,
+            Some(RowState::Done | RowState::Newer) => Remedy::Nothing,
             Some(
-                RowState::Older {
+                RowState::InTerminal { .. }
+                | RowState::Older {
                     fix: OlderFix::ByHand,
                 }
-                | RowState::Done
-                | RowState::Newer
                 | RowState::Unreachable,
             )
-            | None => Remedy::ByHand("rho update".into()),
+            | None => {
+                let installs = self.installs.read(cx);
+                let status = self.machines.read(cx).status(machine);
+                let runs_newest = matches!(
+                    status,
+                    Some(MachineStatus::Ready { version, .. })
+                        if installs.newest(machine) == Some(version.as_ref())
+                );
+                match installs.offer(machine, cx) {
+                    Some(Offer::InTerminal { command, .. }) => Remedy::ByHand(command),
+                    _ if runs_newest || installs.checking(machine) => Remedy::Nothing,
+                    _ if installs.offers_daemon_update(machine, cx) => Remedy::Daemon,
+                    _ => Remedy::ByHand("rho update".into()),
+                }
+            }
         }
     }
 

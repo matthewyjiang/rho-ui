@@ -41,14 +41,13 @@ use rho_ui_core::{
 };
 
 use super::model_picker::ModelPickers;
-use super::{machine_picker, reverting, SettingsView, CONTROL_REMS};
+use super::{machine_picker, reverting, unreachable_item, SettingsView, CONTROL_REMS};
 use crate::{
     brand,
     confirm::{Confirmation, Stakes},
     design::space,
-    machines::{unreachable_note, MachineId, MachineStatus, Machines},
+    machines::{MachineId, Machines},
     rho_settings::{Loaded, Problem, RhoSettings, Tried},
-    updates::UpdateRho,
     words::listed,
 };
 
@@ -199,8 +198,6 @@ enum Note {
     /// A problem rho works around: one in the file, or models it
     /// couldn't list.
     Warning(String),
-    /// What updates Rho on the machine, where that is why.
-    Update(MachineId),
 }
 
 impl SettingsView {
@@ -356,25 +353,22 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
         let page = rho_page().tools(machine_picker(machines, &machine, view));
-        let unreachable = unreachable_note(machines, &machine);
+        if let Some(item) = unreachable_item(machines, &machine) {
+            return page.groups([Section::new().item(item)]);
+        }
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = Vec::new();
-        let settings = match (unreachable, rho_settings.loaded(&machine)) {
-            (Some(why), _) => Err(why),
-            (None, Some(Loaded::Ready(settings))) => Ok(settings),
-            (None, Some(Loaded::Failed(why))) => {
+        let settings = match rho_settings.loaded(&machine) {
+            Some(Loaded::Ready(settings)) => Ok(settings),
+            Some(Loaded::Failed(why)) => {
                 Err(format!("Couldn't read Rho's settings on {label}: {why}"))
             }
-            (None, Some(Loaded::Reading) | None) => {
-                Err(format!("Reading Rho's settings on {label}…"))
-            }
+            Some(Loaded::Reading) | None => Err(format!("Reading Rho's settings on {label}…")),
         };
         let settings = match settings {
             Ok(settings) => settings,
             Err(why) => {
-                let outdated = machines.status(&machine) == Some(&MachineStatus::OlderRho);
                 notes.push(Note::Status(why));
-                notes.extend(outdated.then_some(Note::Update(machine)));
                 return page.groups(header_group(notes));
             }
         };
@@ -773,11 +767,8 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
                         (SharedString::from(text.clone()), theme.muted_foreground)
                     }
                     Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
-                    Note::Update(machine) => {
-                        return UpdateRho::new("rho-settings", machine).into_any_element()
-                    }
                 };
-                div().text_color(color).child(text).into_any_element()
+                div().text_color(color).child(text)
             }))
     })))
 }

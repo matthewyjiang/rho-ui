@@ -9,11 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, SharedString, Styled as _};
 use rho_ui_core::{McpProbeError, McpProbeOutcome};
 
-use crate::{
-    machines::MachineId,
-    settings_view::configured::form::alerted,
-    updates::{update_button, Remedy, UpdateRho},
-};
+use crate::{machines::MachineId, settings_view::configured::form::alerted, updates::UpdateRho};
 
 /// How many tools a result names before it says how many more.
 const TOOLS_NAMED: usize = 4;
@@ -200,18 +196,11 @@ impl Tested {
 
     /// Its notification, for a test of `server` from its row: one that
     /// went wrong stays until dismissed, as it may carry output to read.
-    pub(super) fn notification(&self, server: &str, cx: &App) -> Notification {
+    pub(super) fn notification(&self, server: &str) -> Notification {
         let title = format!("{server}: {}", self.title);
-        let offered =
-            (self.outdated.clone()).filter(|machine| Remedy::of(machine, cx) == Remedy::Dialog);
         let text = match &self.tail {
             Some(tail) => format!("{}\n{tail}", self.text),
-            None => match self.outdated.as_ref().map(|it| Remedy::of(it, cx)) {
-                Some(Remedy::ByHand(command)) => {
-                    format!("{} Run {command} in a terminal there.", self.text)
-                }
-                _ => self.text.to_string(),
-            },
+            None => self.text.to_string(),
         };
         let notification = match self.tone {
             Tone::Good => Notification::success(text),
@@ -222,9 +211,11 @@ impl Tested {
             .title(title)
             .id1::<Self>(server.to_owned())
             .autohide(self.tone == Tone::Good)
-            .when_some(offered, |notification, machine| {
-                notification
-                    .action(move |_, _, cx| update_button("mcp-tested-update", &machine, cx))
+            .when_some(self.outdated.clone(), |notification, machine| {
+                notification.content(move |_, _, _| {
+                    let update = UpdateRho::new("mcp-tested", &machine);
+                    div().pt_2().child(update).into_any_element()
+                })
             })
     }
 }

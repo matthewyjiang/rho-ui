@@ -6,7 +6,7 @@
 
 use rho_ui_core::{
     fake_bridge::FakeBridge,
-    fake_daemon::{FakeCheck, FakeUpdate},
+    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate},
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
@@ -592,6 +592,39 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
     wait_for_rho(&mut ui, NEWER, &format!("{NEWER}, up to date"));
     assert_eq!(remote.updates(), 2);
     ui.shot("updated");
+}
+
+/// A message that a bridge machine's Rho is too old updates it through its
+/// daemon even where that can't tell whether a newer Rho is out, so the
+/// Updates dialog has no row for it.
+#[test]
+fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
+    const UPDATE: &str = "configured-too-old-update";
+    let remote = FakeDaemon::start(Script {
+        host: HostMethods::Served,
+        configured: ConfiguredMethods::Unserved,
+        ..Script::default()
+    });
+    remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
+    let Rig {
+        mut ui,
+        remote,
+        bridge: _bridge,
+        keychain: _keychain,
+    } = open(
+        "bridge-too-old",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        Opens::Devbox("machine-rho-update-devbox"),
+        remote,
+    );
+    open_settings_page(&mut ui, "MCP & hooks");
+    ui.wait_until("Update", |window, _, _| is_usable(window, UPDATE));
+    ui.click(UPDATE);
+    ui.wait_until("updated, with nothing more to do", |window, _, _| {
+        is_visible(window, "configured-too-old") && !is_visible(window, UPDATE)
+    });
+    assert_eq!(remote.updates(), 1);
 }
 
 /// A bridge daemon that refused rho-ui's hello for being older still

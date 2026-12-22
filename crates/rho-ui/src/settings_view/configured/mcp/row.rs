@@ -62,7 +62,7 @@ impl Target {
         );
         let Some(task) = task else {
             let tested = Tested::unreachable(&place);
-            window.push_notification(tested.notification(&identity, cx), cx);
+            window.push_notification(tested.notification(&identity), cx);
             return;
         };
         window.push_notification(Tested::running(&identity), cx);
@@ -71,7 +71,7 @@ impl Target {
                 let answer = task.await;
                 let tested = Tested::of(&answer, &machine, &place);
                 let _ = cx.update(|window, cx| {
-                    window.push_notification(tested.notification(&identity, cx), cx);
+                    window.push_notification(tested.notification(&identity), cx);
                 });
             })
             .detach();

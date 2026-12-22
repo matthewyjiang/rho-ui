@@ -43,11 +43,7 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    show(
-        |cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx),
-        window,
-        cx,
-    );
+    show(updates.clone(), machines.clone(), None, window, cx);
 }
 
 /// Opens the dialog on `machine`, for a message that asks to update Rho
@@ -57,23 +53,18 @@ pub(super) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
     let machines = updates.read(cx).machines.clone();
     let asked = Item::Rho(machine.clone());
     updates.update(cx, |updates, cx| updates.include(&asked, cx));
-    show(
-        |cx| UpdatesDialog {
-            asked: Some(asked),
-            ..UpdatesDialog::new(updates, machines, cx)
-        },
-        window,
-        cx,
-    );
+    show(updates, machines, Some(asked), window, cx);
 }
 
 fn show(
-    dialog: impl FnOnce(&mut Context<'_, UpdatesDialog>) -> UpdatesDialog,
+    updates: Entity<Updates>,
+    machines: Entity<Machines>,
+    asked: Option<Item>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(dialog);
-    let installs = view.read(cx).updates.read(cx).installs.clone();
+    let installs = updates.read(cx).installs.clone();
+    let view = cx.new(|cx| UpdatesDialog::new(updates, machines, asked, cx));
     installs.update(cx, Installs::check_bridges);
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();
@@ -97,13 +88,14 @@ impl UpdatesDialog {
     fn new(
         updates: Entity<Updates>,
         machines: Entity<Machines>,
+        asked: Option<Item>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         Self {
             updates,
             machines,
-            asked: None,
+            asked,
             _subscription: subscription,
         }
     }
@@ -175,10 +167,14 @@ impl Render for UpdatesDialog {
                 ))
                 .into_any_element()
         });
-        let lists: Vec<_> = [list(&group, header), list(&rest, None)]
-            .into_iter()
-            .flatten()
-            .collect();
+        let asked_in_rest = rest
+            .iter()
+            .any(|row| Some(&row.item) == self.asked.as_ref());
+        let mut lists = [list(&group, header), list(&rest, None)];
+        if asked_in_rest {
+            lists.reverse();
+        }
+        let lists: Vec<_> = lists.into_iter().flatten().collect();
         let footer = self.render_footer(phase, &rows, chosen);
         v_flex()
             .id("updates-dialog")

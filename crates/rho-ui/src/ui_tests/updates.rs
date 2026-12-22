@@ -491,6 +491,48 @@ fn a_message_that_rho_is_too_old_opens_its_update() {
     ui.wait_until("its row gone from what is out", move |_, cx, app| {
         row_state(app, &local, cx) != Some(RowState::Available)
     });
+    ui.wait_until("nothing more to do beside the message", |window, _, _| {
+        is_visible(window, "configured-too-old") && !is_visible(window, UPDATE)
+    });
+}
+
+/// A machine whose Rho is too old to connect, where `rho update` can't
+/// update it, shows the command that does, not `rho update`.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_machine_too_old_to_connect_shows_the_command_that_updates_it() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let daemon = FakeDaemon::start(Script::default());
+    let cost = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    daemon.speak_older_protocol(cost, &dir.path().join("never"));
+    let machines = Machines {
+        rho: Some(write_scoop_rho(dir.path())),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("update-too-old", daemon.target(), Some(daemon), machines);
+    ui.wait_until("the older daemon", |window, _, _| {
+        is_visible(window, "updates-entry")
+    });
+    open_updates(&mut ui);
+    ui.click("update-restart-older-local");
+    click_label(&mut ui, "Restart");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the installed Rho found older too", |_, cx, app| {
+        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::OlderRho)
+    });
+    close_dialogs(&mut ui);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.wait_until("the command", |window, _, _| {
+        is_visible(window, "copy-rho-update-local")
+    });
+    ui.shot("command");
+    ui.click("copy-rho-update-local");
+    let copied = (ui.cx).update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(SCOOP_COMMAND));
 }
 
 /// An update this machine's daemon finds it can't run unattended, as while

@@ -191,7 +191,7 @@ impl Join {
                 h_flex()
                     .justify_between()
                     .gap_3()
-                    .child(checkbox)
+                    .child(div().flex_1().min_w_0().child(checkbox))
                     .children(update)
                     .into_any_element()
             })
