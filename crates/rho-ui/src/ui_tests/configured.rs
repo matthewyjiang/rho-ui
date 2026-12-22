@@ -161,7 +161,8 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     );
     ui.shot("untrusted");
 
-    // The page's title names both; a search for one leaves out the other.
+    // The page's title names both, but a search for hooks leaves out the
+    // servers.
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input("hooks", cx));
     ui.wait_until("the hooks alone", |window, _, _| {
