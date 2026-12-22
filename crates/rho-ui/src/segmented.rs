@@ -11,7 +11,8 @@
 //! segmented `ToggleGroup` joins its toggles: gpui-component 0.12.0's
 //! `button/toggle.rs`, its size table (`Toggle::render`, lines 185-190),
 //! its outline (196-219) and its joins
-//! (`ToggleGroup::render`, 356-397). Selected and hovered fills match the sidebar.
+//! (`ToggleGroup::render`, 356-397). Selected and hovered fills match the
+//! sidebar, and every label keeps the color of the text around the group.
 //! Kit's styled `Radio` is a dot and a
 //! label, and its `ToggleGroup` takes no keyboard (its test
 //! `legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback`).
@@ -115,8 +116,8 @@ pub(crate) fn group(
 /// is the group's `current`. A click, an arrow key landing on it, or Space
 /// picks it, through `pick`, which is told how; `pick` is `None` while the
 /// group takes no change, which dims it. It does nothing while
-/// it is the choice. While the group's selection moves, its fill and label fade between the two
-/// ([`motion::selection`]).
+/// it is the choice. While the group's selection moves, its fill fades between
+/// the two ([`motion::selection`]).
 pub(crate) fn item<T: PartialEq>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -165,7 +166,6 @@ struct Look {
 fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {
     let theme = cx.theme();
     let selected = theme.sidebar_accent;
-    let label = theme.sidebar_accent_foreground;
     radio
         .flex()
         .items_center()
@@ -179,7 +179,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .border_1()
         .border_color(theme.border)
         .bg(theme.tokens.background)
-        .when(look.checked, |this| this.bg(selected).text_color(label))
+        .when(look.checked, |this| this.bg(selected))
         // Registered always, as Kit's toggle does: GPUI refreshes a hover
         // only while one is set.
         .hover(|this| {
@@ -193,7 +193,6 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
             let fill = |color| theme.popover.blend(color);
             let (rest, lit) = (fill(theme.tokens.background.color), fill(selected));
             this.bg(rest.blend(lit.opacity(shown)))
-                .text_color(theme.popover_foreground.blend(label.opacity(shown)))
         })
         // Mark the bottom edge even when the muted fill is hard to distinguish.
         .when(look.checked, |this| {
