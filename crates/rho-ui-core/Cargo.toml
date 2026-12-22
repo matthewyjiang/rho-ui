@@ -167,12 +167,13 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 secret-service = { version = "5.2", default-features = false, features = ["crypto-rust"], optional = true }
 
-# In a browser: its WebSocket and timer.
+# In a browser: its WebSocket and timer, and a plain request, which tells a
+# server that refuses a WebSocket from one that is away (`server/ws.rs`).
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BinaryType", "Blob", "CloseEvent", "Event", "File", "MessageEvent", "WebSocket", "Window"] }
+web-sys = { version = "0.3", features = ["BinaryType", "Blob", "CloseEvent", "Event", "File", "MessageEvent", "RequestCache", "RequestInit", "Response", "WebSocket", "Window"] }
 
 # `build.rs` names the cfgs `ssh`, `local`, `keychain` and `lan_trust`.
 # Already in the lock.

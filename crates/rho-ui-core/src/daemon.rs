@@ -206,17 +206,11 @@ impl DaemonTarget {
         }
     }
 
-    /// Whether the connection crosses the network to another machine, over
-    /// ssh or its WebSocket bridge, so it may drop or stall by itself, as
-    /// when a laptop sleeps or a plane's wifi goes.
+    /// Whether the connection crosses the network, over ssh, a WebSocket
+    /// bridge or `rho-ui serve`, so it may drop or stall by itself, as when
+    /// a laptop sleeps or a plane's wifi goes.
     pub fn is_network(&self) -> bool {
-        match self {
-            #[cfg(ssh)]
-            Self::Ssh(_) => true,
-            #[cfg(not(target_family = "wasm"))]
-            Self::Bridge(_) => true,
-            _ => false,
-        }
+        !self.is_direct()
     }
 }
 
@@ -838,8 +832,7 @@ pub enum DaemonEvent {
     /// last event, after every [`Self::Detached`]. Only from a daemon that
     /// [`DaemonInfo::says_how_it_ends`].
     Stopping(DaemonEnding),
-    /// Nothing has come over the ssh link or the bridge's WebSocket for a
-    /// while, though the host was asked to answer: what the daemon sends
+    /// Nothing has come over the ssh link or the WebSocket for a while, though the host was asked to answer: what the daemon sends
     /// is held up, maybe for long. Connecting again opens a fresh link
     /// beside this one, which [`Daemon::close`] then lets go of.
     Stalled {
@@ -860,8 +853,8 @@ pub struct DaemonEvents {
     /// Where each browser watch's frames go: they are no event of their
     /// own either.
     browser_watches: SharedRoutes,
-    /// Whether the ssh link or the bridge's WebSocket stalled, for a daemon
-    /// reached over one, until it is gone.
+    /// Whether the ssh link or the WebSocket stalled, for a daemon reached
+    /// over one, until it is gone.
     stalls: Option<watch::Receiver<Option<Duration>>>,
 }
 
@@ -1248,7 +1241,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,
         #[cfg(not(target_family = "wasm"))]
         DaemonTarget::Bridge(target) => bridge::connect(&target, hello).await?,
-        DaemonTarget::Server(target) => server::connect(&target, hello, start).await?,
+        DaemonTarget::Server(target) => Box::pin(server::connect(&target, hello, start)).await?,
     };
     let info = DaemonInfo {
         features: client.daemon_features().clone(),
@@ -1437,8 +1430,7 @@ impl Daemon {
         self.shells.as_ref()
     }
 
-    /// Closes the ssh link or the bridge's WebSocket under this
-    /// connection, as when a fresh one replaced it after it stalled
+    /// Closes the ssh link or the WebSocket under this connection, as when a fresh one replaced it after it stalled
     /// ([`DaemonEvent::Stalled`]): requests still waiting on it fail as
     /// [`DaemonError::Closed`], and its events end. An ssh link's scripts
     /// end too. Does nothing for a daemon reached another way.

@@ -20,6 +20,7 @@
 
 mod auth;
 mod files;
+mod pulse;
 mod qr;
 mod script;
 mod socket;
@@ -33,7 +34,7 @@ use std::{
     sync::Arc,
 };
 
-use axum::{routing::get, Router};
+use axum::{extract::Query, routing::get, Router};
 use rho_ui_core::{server::wire, DaemonError, SshLink, SshTarget};
 use serde::Deserialize;
 
@@ -116,10 +117,11 @@ fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) ->
     Router::new()
         .route(wire::SCRIPT, get(script::open))
         .route(wire::SOCKET, get(socket::open))
+        .route(wire::PULSE, get(pulse::open))
         .route(
             wire::STATE,
-            get(move |upgrade| {
-                let opened = state::open(&shared, upgrade);
+            get(move |Query(resumed), upgrade| {
+                let opened = state::open(&shared, &resumed, upgrade);
                 async move { opened }
             }),
         )

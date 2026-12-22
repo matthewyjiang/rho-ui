@@ -3271,8 +3271,12 @@ impl SessionView {
         };
         let label = format!("{title}: {text}");
         let button = match &self.link {
-            Link::Following | Link::Waiting(_) | Link::Reconnecting => None,
-            Link::Lost => {
+            Link::Following | Link::Reconnecting => None,
+            // The link is back, and the session is being followed again.
+            Link::Waiting(_) if self.machines.read(cx).outage(&self.key().machine).is_none() => {
+                None
+            }
+            Link::Waiting(_) | Link::Lost => {
                 let connect = DaemonAction::Connect(self.key().machine);
                 let machines = self.machines.clone();
                 let (label, icon) = machines.read(cx).connect_label(&self.key().machine);

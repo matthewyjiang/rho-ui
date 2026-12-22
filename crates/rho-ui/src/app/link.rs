@@ -1,5 +1,5 @@
-//! An ssh link or a bridge's WebSocket that stalls or drops by itself, as
-//! on a plane's wifi or when a laptop sleeps: rho-ui dials the machine
+//! An ssh link, or the WebSocket of a bridge or `rho-ui serve`, that stalls
+//! or drops by itself, as on a plane's wifi or when a laptop sleeps: rho-ui dials the machine
 //! again, never starting a daemon, for as long as the network is what
 //! fails, by rho-ui-core's rules ([`REDIAL_WAIT`], [`Redial`]), and the
 //! connection that gets through takes over ([`RhoApp::take_over`]). A
@@ -71,14 +71,39 @@ impl RhoApp {
                             this.failed(&id, &error, window, cx);
                         }
                     }
-                    // Nothing dials it any more: the views stop saying so.
-                    Down::Stalled => this.end_outage(&id, cx),
+                    // Nothing dials it any more, so the views offer to.
+                    Down::Stalled | Down::Silent => {
+                        this.link_down(&id, Down::Silent, Duration::ZERO, cx);
+                    }
                 }
             });
             return;
         });
         if let Some(connection) = self.connection_mut(machine) {
             connection.redial = Some(task);
+        }
+    }
+
+    /// The user's Reconnect. While `machine`'s link is redialed, it tries
+    /// at once, in place of the try or the wait under way, and goes on
+    /// trying as before if that fails. A stalled link that nothing redials
+    /// is cut first, so what waits on it goes again over the new one.
+    pub(super) fn connect_now(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let redialing = self
+            .connection(machine)
+            .is_some_and(|connection| connection.redial.is_some());
+        match self.machines.read(cx).outage(machine) {
+            Some(outage) if redialing => self.redial(machine, outage.down(), window, cx),
+            Some(_) => {
+                self.cut_stalled(machine, cx);
+                self.connect(machine, window, cx);
+            }
+            None => self.connect(machine, window, cx),
         }
     }
 
@@ -96,8 +121,7 @@ impl RhoApp {
         Some(epoch)
     }
 
-    /// `machine`'s ssh link dropped: its sessions wait, and it is dialed
-    /// again.
+    /// `machine`'s link dropped: its sessions wait, and it is dialed again.
     pub(super) fn link_dropped(
         &mut self,
         machine: &MachineId,
@@ -115,7 +139,7 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// Nothing has moved over `machine`'s ssh link, connection `epoch`,
+    /// Nothing has moved over `machine`'s link, connection `epoch`,
     /// for `quiet`: its sessions wait, and a fresh connection opens beside
     /// it, unless the old one speaks first ([`Self::flowing`]).
     pub(super) fn stalled(

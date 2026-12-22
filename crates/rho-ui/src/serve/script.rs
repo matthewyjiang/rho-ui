@@ -78,7 +78,7 @@ async fn run_there(
 ) -> Option<ScriptEnd> {
     let link = match super::ssh(host).await {
         Ok(link) => link,
-        Err(error) => return Some(not_started(error.to_string())),
+        Err(error) => return Some((&error).into()),
     };
     let (stdout, end) = link.relay_script(input).await?;
     for chunk in stdout.chunks(CHUNK) {
@@ -97,6 +97,7 @@ fn not_started(why: String) -> ScriptEnd {
     ScriptEnd {
         ending: Ending::NotStarted(why),
         stderr: String::new(),
+        offline: false,
     }
 }
 
@@ -159,6 +160,7 @@ async fn finish(
     Some(ScriptEnd {
         ending,
         stderr: String::from_utf8_lossy(&said).into_owned(),
+        offline: false,
     })
 }
 
