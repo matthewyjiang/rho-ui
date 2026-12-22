@@ -84,11 +84,13 @@ fn unreadable(ui: &mut Harness, denied: &Locked) {
     ui.click("folder-up");
 }
 
-/// Pastes `path` with a line break, a space in the path bar, at its end: it
-/// is no part of the folder's name, though the name of `longer`, beside it,
-/// goes on with a space and a `c`. Leaves the path bar empty.
+/// Pastes `path`, its name in capitals, with a line break, a space in the
+/// path bar, at its end: it is no part of the folder's name, though the name
+/// of `longer`, beside it, goes on with a space and a `c`. Leaves the path
+/// bar empty.
 fn paste_a_path(ui: &mut Harness, path: &Path, longer: &Path) {
-    let pasted = format!("{}\n", path.display());
+    let name = path.file_name().expect("a name").to_ascii_uppercase();
+    let pasted = format!("{}\n", path.with_file_name(name).display());
     ui.act(|window, cx| {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(pasted));
         window.press("secondary-v", cx);
