@@ -88,7 +88,7 @@ fn quoted(line: &str, column: usize) -> String {
 mod tests {
     use super::Excerpt;
 
-    /// Two versions of a text never read the same, wherever they differ.
+    /// Two versions of a text read apart, wherever they differ.
     #[test]
     fn two_versions_read_apart() {
         let long = "word ".repeat(40);

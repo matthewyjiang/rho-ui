@@ -4,8 +4,8 @@
 use rho_ui_core::{
     agent_settings::SettingValue,
     fake_daemon::{
-        Answers, FakeDaemon, GlobalFiles, Script, StoredSecretCopies, KEY_AUTH, LOGIN_AUTH,
-        SAVED_KEY,
+        Answers, FakeDaemon, GlobalFiles, OtherWriter, Script, StoredSecretCopies, KEY_AUTH,
+        LOGIN_AUTH, SAVED_KEY,
     },
     sync::{
         self, Action, Diff, GroupKind, Journal, LeftBecause, Machines, Offer, Pass, RevertReview,
@@ -903,12 +903,46 @@ fn a_prompt_whose_write_got_no_answer_can_be_reverted() {
         let kept = Snapshot::after(None, Pass::Sync, &written, &id, 0);
 
         let (to, _to_events) = connect(&target).await;
+        // Retry finds it landed, and Revert still has what it overwrote.
+        let retried = sync::retry(machines(&from, &to), &written.failed[0], &id).await;
+        assert!(retried.failed.is_empty(), "{retried:?}");
+        let again = Snapshot::after(kept.clone(), Pass::Retry, &retried, &id, 0);
+        assert_eq!(again, kept);
+
         let plan = review(&written, &to).await.plan(&BTreeSet::new());
         let revert = sync::apply(reverting(&to), plan, &id);
         let reverted = unanswered(&target, revert, "box").await;
         let after = Snapshot::after(kept.clone(), Pass::Revert, &reverted, &id, 1);
         assert!(after.is_some());
         assert_eq!(after, kept);
+    });
+}
+
+/// A prompt refused while another rho held its lock is written by Retry,
+/// and Revert puts back what that overwrote.
+#[test]
+fn a_retry_writes_a_prompt_another_rho_was_editing() {
+    let laptop = with_prompts(&[("AGENTS.md", b"laptop"), ("new.md", b"laptop")]);
+    let target = with_prompts(&[("AGENTS.md", b"box")]);
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        target.set_other_writer(OtherWriter::Editing);
+        let written = sync_all(&diffed(&from, &to).await, &from, &to).await;
+        assert_eq!(failed_ids(&written), ["instructions", "template:new"]);
+        target.set_other_writer(OtherWriter::None);
+        let mut kept = None;
+        for failure in &written.failed {
+            let retried = sync::retry(machines(&from, &to), failure, &sync_id()).await;
+            assert!(retried.failed.is_empty(), "{retried:?}");
+            kept = Snapshot::after(kept.take(), Pass::More, &retried, &sync_id(), 0);
+        }
+        assert_eq!(prompts(&target), prompts(&laptop));
+        let kept = kept.expect("both landed");
+        let now = read("box", &to).await;
+        let plan = sync::review_revert(&kept, &now, &Journal::none()).plan(&BTreeSet::new());
+        sync::apply(reverting(&to), plan, &sync_id()).await;
+        assert_eq!(prompts(&target), held(&[("AGENTS.md", "box")]));
     });
 }
 

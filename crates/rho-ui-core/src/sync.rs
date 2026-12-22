@@ -100,6 +100,13 @@ impl GroupKind {
         }
     }
 
+    /// Whether a row that would replace something waits for the user's
+    /// check, and for another once what it showed changed: these are files
+    /// the user wrote.
+    fn asks_to_replace(self) -> bool {
+        self == Self::Prompts
+    }
+
     /// A short name for element IDs.
     pub fn id(self) -> &'static str {
         match self {
@@ -214,7 +221,7 @@ impl Row {
     pub fn state(&self) -> RowState {
         let asks = match self.action {
             Action::Add => false,
-            Action::Change => self.key.kind == GroupKind::Prompts,
+            Action::Change => self.key.kind.asks_to_replace(),
             Action::Remove => true,
         };
         match &self.copy {
@@ -582,7 +589,7 @@ impl Diff {
                     None => starts,
                     Some(old) => {
                         let withdrawn = !starts && old.state() == RowState::Checked;
-                        let holds = row.key.kind != GroupKind::Prompts || starts || old == *row;
+                        let holds = !row.key.kind.asks_to_replace() || starts || old == *row;
                         holds && !withdrawn && checked.contains(&row.key)
                     }
                 }
@@ -857,7 +864,8 @@ enum Order {
 
 /// The rows to write to the target: first each place's rows, place by
 /// place, a store's all at once against the revision they were read at;
-/// then, unless a store was stale, the unguarded ones, each on its own. A
+/// then, unless a store was stale, the unguarded ones, which no store
+/// guards, each on its own: a prompt against its own file's revision. A
 /// row the target already holds as it would write needs no write at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {

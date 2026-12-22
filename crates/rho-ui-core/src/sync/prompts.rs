@@ -12,12 +12,12 @@
 //! what Revert could then not put back can't be copied over or removed.
 
 use rho_protocol::{
-    ConfigRevision, PromptTemplateFile, PromptTemplateOverride, PromptTemplateSource,
-    PromptTemplateStatus, PromptTemplatesListResponse,
+    ConfigRevision, PromptTemplateFile, PromptTemplateSource, PromptTemplateStatus,
+    PromptTemplatesListResponse,
 };
 use serde::{Deserialize, Serialize};
 
-use super::apply::Unwritten;
+use super::apply::{Left, Unwritten};
 use super::excerpt::Excerpt;
 use super::{
     Action, Change, Copy, GroupKind, Part, Planned, RevertRow, RevertState, Row, RowKey, Side,
@@ -45,18 +45,8 @@ pub(super) struct Template {
     at: PromptTemplateFile,
     /// `None` when it isn't text.
     text: Option<String>,
-    standing: Standing,
-}
-
-/// How a template file stands among the folder's files of its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Standing {
-    /// rho uses it, unless `config.toml` or a project overrides them all.
-    First,
-    /// rho uses another file of its name.
-    Beaten,
     /// rho can't use it.
-    Skipped,
+    skipped: bool,
 }
 
 impl Template {
@@ -69,20 +59,15 @@ impl Template {
                 let PromptTemplateSource::File { file, revision, .. } = template.source else {
                     return None;
                 };
-                let standing = match template.status {
-                    PromptTemplateStatus::Overridden {
-                        by: PromptTemplateOverride::File { .. },
-                    } => Standing::Beaten,
-                    PromptTemplateStatus::Used | PromptTemplateStatus::Overridden { .. } => {
-                        Standing::First
-                    }
-                    _ => Standing::Skipped,
-                };
+                let skipped = !matches!(
+                    template.status,
+                    PromptTemplateStatus::Used | PromptTemplateStatus::Overridden { .. }
+                );
                 Some(Self {
                     name: template.name,
                     at: PromptTemplateFile::new(file, revision),
                     text: template.text,
-                    standing,
+                    skipped,
                 })
             })
             .collect()
@@ -134,14 +119,14 @@ impl PromptFile {
     }
 }
 
-/// The file of `templates` that rho uses for `name`, and its text. When
-/// `config.toml` overrides every file of the name, that is the last, which
-/// would win without it.
+/// The file of `templates` that rho uses for `name`, unless `config.toml`
+/// has one, and its text: the last it doesn't skip, in the order it lists
+/// them.
 fn used<'a>(templates: &'a [Template], name: &str) -> Option<(&'a Template, &'a str)> {
     templates
         .iter()
         .rev()
-        .filter(|template| template.standing == Standing::First && template.is(name))
+        .filter(|template| !template.skipped && template.is(name))
         .find_map(|template| Some((template, template.text.as_deref()?)))
 }
 
@@ -296,22 +281,20 @@ fn row(id: String, label: String, [source, target]: [Option<&str>; 2], copy: Cop
     }
 }
 
-/// Writes `after` over `file`, or deletes it, on the machine `label`:
-/// `change`, whole. A write the daemon got but didn't answer may have landed,
+/// Writes `after` over `file`, or deletes it, on the machine `label`. A write the daemon got but didn't answer may have landed,
 /// so it counts as landed too, which keeps what it overwrote for Revert.
 pub(super) async fn write(
     target: &Daemon,
     label: &str,
     file: &PromptFile,
     after: Option<&String>,
-    change: &Change,
 ) -> Result<(), Unwritten> {
     // Over a connection already gone nothing lands, and a sync that wrote
     // nothing must not replace the last one's snapshot.
     if let Err(error) = target.status().await {
         return Err(Unwritten {
             reason: error.to_string(),
-            rest: None,
+            left: Left::All,
         });
     }
     let wrote = match (file, after) {
@@ -335,12 +318,15 @@ pub(super) async fn write(
             reason: format!(
                 "It changed on {label} since it was read, or another Rho is editing it."
             ),
-            rest: None,
+            left: Left::All,
         },
-        DaemonError::Refused(reason) => Unwritten { reason, rest: None },
+        DaemonError::Refused(reason) => Unwritten {
+            reason,
+            left: Left::All,
+        },
         other => Unwritten {
             reason: other.to_string(),
-            rest: Some(Box::new(change.clone())),
+            left: Left::Unknown,
         },
     })
 }
@@ -418,20 +404,29 @@ pub(super) fn revert_row(
     // What the target changed since, then what reverting would change.
     let since = show_apart([[after, now.as_ref()], [after, before]], missing);
     let reverted = show_apart([[before, now.as_ref()], [before, after]], missing);
-    let values = [before, after, now.as_ref()];
     // The same text in another file isn't what the sync left.
     let elsewhere = now.is_some() && found.written() != file.written();
-    let back = Change::Prompt {
-        file: found,
-        before: now.clone(),
-        after: before.cloned(),
-    };
-    let mut row = RevertRow::of(item, values, since, back);
-    row.before = reverted(before);
-    if elsewhere && now.as_ref() != before {
-        row.state = RevertState::Changed;
+    let unchanged = now.as_ref() == before || (now.as_ref() == after && !elsewhere);
+    RevertRow {
+        key: item.key.clone(),
+        label: item.label.clone(),
+        synced: since(after),
+        now: since(now.as_ref()),
+        before: reverted(before),
+        state: if unchanged {
+            RevertState::Unchanged
+        } else {
+            RevertState::Changed
+        },
+        item: Some(Planned {
+            change: Change::Prompt {
+                file: found,
+                before: now,
+                after: before.cloned(),
+            },
+            ..item.clone()
+        }),
     }
-    row
 }
 
 /// How a revert's row shows a version of a file, or `missing` for none: by

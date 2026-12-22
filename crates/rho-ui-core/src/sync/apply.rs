@@ -92,8 +92,8 @@ pub async fn apply(machines: Machines<'_>, plan: Plan, sync: &SyncId) -> Written
                 before,
                 after,
             } => plugins::write(target, name, before.as_ref(), after.as_ref()).await,
-            change @ Change::Prompt { file, after, .. } => {
-                prompts::write(target, label, file, after.as_ref(), change).await
+            Change::Prompt { file, after, .. } => {
+                prompts::write(target, label, file, after.as_ref()).await
             }
             // A plan keeps every other kind with its store.
             Change::Setting { .. }
@@ -105,29 +105,38 @@ pub async fn apply(machines: Machines<'_>, plan: Plan, sync: &SyncId) -> Written
         };
         match wrote {
             Ok(()) => written.landed.push(item),
-            Err(Unwritten { reason, rest }) => {
-                let left = match rest {
-                    Some(change) => {
-                        written.landed.push(item.clone());
-                        Planned {
-                            change: *change,
-                            ..item
-                        }
-                    }
-                    None => item,
+            Err(Unwritten { reason, left }) => {
+                if !matches!(left, Left::All) {
+                    written.landed.push(item.clone());
+                }
+                let item = match left {
+                    Left::All | Left::Unknown => item,
+                    Left::Part(change) => Planned {
+                        change: *change,
+                        ..item
+                    },
                 };
-                written.failed.push(Failure { item: left, reason });
+                written.failed.push(Failure { item, reason });
             }
         }
     }
     written
 }
 
-/// Why an unguarded row's write didn't land, and what of it is left when
-/// part did, or it may have.
+/// Why an unguarded row's write didn't land, and what of it is left.
 pub(super) struct Unwritten {
     pub(super) reason: String,
-    pub(super) rest: Option<Box<Change>>,
+    pub(super) left: Left,
+}
+
+/// What is left to write of a row that didn't land whole.
+pub(super) enum Left {
+    /// All of it: nothing was written.
+    All,
+    /// All or nothing: the daemon didn't say.
+    Unknown,
+    /// This, as the rest landed.
+    Part(Box<Change>),
 }
 
 /// A store changed on the target since it was read.
