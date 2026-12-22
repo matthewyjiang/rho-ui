@@ -9,7 +9,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     setting::{RenderOptions, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, AxisExt as _,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, AnyElement, App, InteractiveElement as _, IntoElement,
@@ -173,7 +173,7 @@ impl DetailedRow {
     /// the row gives instead.
     fn open(self: &Rc<Self>, window: &mut Window, cx: &mut App) {
         let row = Rc::clone(self);
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
             let row = Rc::clone(&row);
             dialog
                 .entrance(DialogEntrance::Fade)

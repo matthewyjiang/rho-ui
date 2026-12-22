@@ -72,11 +72,13 @@ impl RhoApp {
             view.update(cx, |view, cx| view.retire(window, cx));
         }
         let mut shown = None;
+        let mut moved = Vec::new();
         for view in &family {
             let Some(composer) = view.update(cx, |view, cx| view.recover_composer(window, cx))
             else {
                 continue;
             };
+            moved.push(view.read(cx).key());
             let draft = self.recover_upload(
                 composer,
                 super::Pick::NoProject(MachineId::local()),
@@ -88,6 +90,10 @@ impl RhoApp {
             }
         }
         self.forget_session(&id, window, cx);
+        // Once dropped: a save while a session is open keeps its message.
+        for typed_in in &moved {
+            self.forget_unsent(typed_in);
+        }
         self.panel.update(cx, |panel, _| panel.retire(&family));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));

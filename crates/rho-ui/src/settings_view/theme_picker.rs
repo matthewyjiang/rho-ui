@@ -59,7 +59,7 @@ pub(super) fn open(mode: ThemeMode, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ThemePicker::new(mode, window, cx));
     themes::preview(Rc::clone(&view.read(cx).saved.config), cx);
     let first = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             let state = view.read(cx).state.clone();
             state.update(cx, |state, cx| state.focus(window, cx));

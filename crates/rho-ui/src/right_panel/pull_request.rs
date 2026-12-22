@@ -20,7 +20,10 @@ mod scroll;
 
 pub(crate) use self::scroll::bind_pull_request_keys;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
@@ -34,7 +37,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Context, Div, Entity,
+    div, relative, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
@@ -49,13 +52,13 @@ use self::{
     link::{link_button, LinkForm, Unlinking},
     scroll::PageScroll,
 };
-use super::{message_with_action, Visibility};
+use super::{links::TabLinks, message_with_action, Visibility};
 use crate::design::space;
 use crate::failure;
 use crate::{
     design::IconLine,
     machines::SessionKey,
-    pictures::{self, PictureRead, Pictures},
+    pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
     time,
     updates::UpdateRho,
@@ -69,6 +72,7 @@ pub(super) struct PullRequestSurface {
     prs: Entity<PullRequests>,
     /// Its session.
     session: SessionKey,
+    links: TabLinks,
     sidebar: Entity<super::SidebarView>,
     overview: Option<overview::Overview>,
     /// Pin the identity even for a branch, which can change under us.
@@ -115,6 +119,7 @@ impl PullRequestSurface {
         workspaces: Entity<Workspaces>,
         sidebar: Entity<super::SidebarView>,
         session: SessionKey,
+        links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let pictures = cx.new(|_| Pictures::web(session.machine.clone(), workspaces));
@@ -142,6 +147,7 @@ impl PullRequestSurface {
         Self {
             prs,
             session,
+            links,
             sidebar,
             overview: None,
             selected: None,
@@ -370,14 +376,39 @@ impl PullRequestSurface {
         }
     }
 
+    /// Opens a link in the PR's text as one in the session's messages does,
+    /// but one to the PR on screen, as to a comment of it, in the browser:
+    /// the panel shows that PR already.
+    fn on_link(&self) -> LinkHandler {
+        let links = self.links.clone();
+        let prs = self.prs.clone();
+        let session = self.session.clone();
+        let shown = self.selected.as_ref().map(|shown| shown.id().clone());
+        Arc::new(
+            move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let linked = prs.read(cx).at_url(&session, url);
+                let on_screen = linked
+                    .zip(shown.as_ref())
+                    .is_some_and(|(linked, shown)| pull_requests::same(&linked, shown));
+                if on_screen && web_link::opens(event) {
+                    web_link::open(url, event, window, cx);
+                } else {
+                    links.open(url, event, window, cx);
+                }
+            },
+        )
+    }
+
     /// `key`'s Markdown, as [`Self::texts`] holds it, with its diagrams,
     /// formulas and images drawn.
     fn text(&self, key: &str) -> Option<AnyElement> {
         let (_, state) = self.texts.get(key)?;
         // Every text is entry 0: an image shown twice is fetched once.
+        let on_link = self.on_link();
         let pictures = || pictures::Plugin {
             pictures: self.pictures.clone(),
             entry: 0,
+            on_link: Arc::clone(&on_link),
         };
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(gpui_kit::Overflow::Scroll);
@@ -395,8 +426,10 @@ impl PullRequestSurface {
                     .plugin(pictures())
                     .plugin(pictures::Inline(pictures())),
             )
-            // Its links are anyone's: only web ones open.
-            .on_link_click(web_link::open);
+            .on_link_click({
+                let on_link = Arc::clone(&on_link);
+                move |url, event, window, cx| on_link(url, event, window, cx)
+            });
         Some(div().text_sm().child(view).into_any_element())
     }
 

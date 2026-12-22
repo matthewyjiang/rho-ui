@@ -144,11 +144,67 @@ fn is_websocket(headers: &HeaderMap) -> bool {
 }
 
 /// Whether the request's `Origin` is the server it was sent to, as a page
-/// this server served sends; one with no `Origin` is no browser's.
+/// this server served sends; one with no `Origin` is no browser's. Behind a
+/// proxy that serves it over https, the page's origin is `https://` at the
+/// `Host` the proxy passes on, whose port, if it names https's own, a
+/// browser leaves out.
 fn same_origin(headers: &HeaderMap) -> bool {
     let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
-    match (header(header::ORIGIN), header(header::HOST)) {
-        (Some(origin), Some(host)) => origin.strip_prefix("http://") == Some(host),
+    let (Some(origin), Some(host)) = (header(header::ORIGIN), header(header::HOST)) else {
+        return false;
+    };
+    match origin.split_once("://") {
+        Some(("http", site)) => site == host,
+        Some(("https", site)) => site == host.strip_suffix(":443").unwrap_or(host),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    use super::same_origin;
+
+    /// Only the page this server served may open a WebSocket, straight from
+    /// it or through an https proxy that passes its `Host` on, as Tailscale
+    /// Serve and Caddy do.
+    #[test]
+    fn only_this_servers_own_page_is_of_its_origin() {
+        let cases = [
+            ("http://127.0.0.1:8765", "127.0.0.1:8765", true),
+            ("http://[::1]:8765", "[::1]:8765", true),
+            ("https://box.tail1234.ts.net", "box.tail1234.ts.net", true),
+            ("https://box.example", "box.example:443", true),
+            // The same `Host` straight from the page, on http's own port.
+            ("http://box.example", "box.example", true),
+            ("https://box.example:8443", "box.example:8443", true),
+            ("https://[fd7a::1]", "[fd7a::1]:443", true),
+            // Another site, port or scheme.
+            ("https://evil.example", "box.example", false),
+            ("https://box.example.evil.example", "box.example", false),
+            ("https://box.example", "box.example:8443", false),
+            ("https://box.example:8443", "box.example", false),
+            ("https://127.0.0.1", "127.0.0.1:8765", false),
+            ("http://box.example", "box.example:443", false),
+            ("http://127.0.0.1:1", "127.0.0.1:8765", false),
+            ("ftp://box.example", "box.example", false),
+            ("box.example", "box.example", false),
+            ("null", "box.example", false),
+            ("", "", false),
+            // A proxy that names itself in place of the browser's `Host`.
+            ("https://box.example", "127.0.0.1:8765", false),
+        ];
+        for (origin, host, ours) in cases {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            // Says nothing: a page's own request can carry it.
+            headers.insert("x-forwarded-host", HeaderValue::from_static("evil.example"));
+            headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+            assert_eq!(same_origin(&headers), ours, "{origin:?} to {host:?}");
+            headers.remove(header::ORIGIN);
+            assert!(!same_origin(&headers), "no origin to {host:?}");
+        }
     }
 }
