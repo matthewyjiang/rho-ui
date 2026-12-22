@@ -70,7 +70,7 @@ fn pick_mode_above(ui: &mut Harness, ups: usize) {
 }
 
 /// Types `folder` into Add folder's field on box, opening it unless open
-/// from the last, and adds it.
+/// from the last, and adds it with Enter.
 fn add_folder(ui: &mut Harness, folder: &str) {
     ui.settle();
     let mut open = false;
@@ -83,7 +83,7 @@ fn add_folder(ui: &mut Harness, folder: &str) {
     });
     ui.click("grant-folder-path-box");
     ui.act(|window, cx| window.input(folder, cx));
-    ui.click("grant-folder-confirm-box");
+    ui.act(|window, cx| window.press("enter", cx));
 }
 
 /// The update `change` makes to what this machine, `local`, may do.

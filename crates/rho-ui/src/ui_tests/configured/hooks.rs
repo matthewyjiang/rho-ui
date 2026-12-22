@@ -44,7 +44,7 @@ fn a_hook_is_added_to_the_projects_file() {
     shot_dialog(&mut ui, "Add hook", "hooks-add-project");
 
     retype(&mut ui, "hooks-command", "./lint.sh --changed");
-    ui.click("hooks-save");
+    ui.act(|window, cx| window.press("enter", cx));
     wait_gone(&mut ui, "hooks-form");
     ui.wait_until("the read after the save", |window, _, _| {
         window.find("hooks-add").disabled() != Some(true)
