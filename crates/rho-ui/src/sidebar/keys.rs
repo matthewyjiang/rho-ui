@@ -43,7 +43,7 @@ impl SidebarView {
         }
     }
 
-    fn row_ids(&self) -> Vec<RowId> {
+    pub(super) fn row_ids(&self) -> Vec<RowId> {
         let items = self.list.items().iter();
         items.filter_map(|&item| self.row_id(item)).collect()
     }
@@ -147,20 +147,25 @@ impl SidebarView {
         let Some(row) = self.cursor.at().cloned() else {
             return;
         };
+        let ix = self.cursor.index().unwrap_or_default();
+        self.act_on(&row, cx);
+        if matches!(row, RowId::More(_)) {
+            // On to the first row it shows, not down with the button.
+            self.cursor.go_to(ix, &self.row_ids());
+            self.reveal_highlight();
+        }
+    }
+
+    /// Does what a click on `row` does.
+    pub(super) fn act_on(&mut self, row: &RowId, cx: &mut Context<'_, Self>) {
         match row {
-            RowId::Draft(id) => cx.emit(SidebarEvent::OpenDraft(EntityId::from(id))),
+            RowId::Draft(id) => cx.emit(SidebarEvent::OpenDraft(EntityId::from(*id))),
             RowId::Session(id) => {
-                self.open(&id, cx);
+                self.open(id, cx);
             }
-            RowId::Section(section) => self.toggle_section(section, cx),
-            RowId::Shelf(which) => self.toggle(which, cx),
-            RowId::More(which) => {
-                // On to the first row it shows, not down with the button.
-                let ix = self.cursor.index().unwrap_or_default();
-                self.show_more(which, cx);
-                self.cursor.go_to(ix, &self.row_ids());
-                self.reveal_highlight();
-            }
+            RowId::Section(section) => self.toggle_section(*section, cx),
+            RowId::Shelf(which) => self.toggle(*which, cx),
+            RowId::More(which) => self.show_more(*which, cx),
         }
     }
 }

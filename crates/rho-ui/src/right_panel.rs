@@ -53,7 +53,7 @@ mod tab_mark;
 mod tabs;
 mod terminal;
 
-use std::{cmp::Ordering, collections::HashMap};
+use std::{cmp::Ordering, collections::HashMap, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -98,7 +98,7 @@ use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::terminal::add_symbols_font;
-use self::terminal::{Closed, Closing, TerminalTab};
+use self::terminal::{Closed, Closing, OpenLink, TerminalTab};
 pub(crate) use self::terminal::{Direction, PaneCommand};
 #[cfg(test)]
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
@@ -1198,7 +1198,13 @@ impl RightPanel {
                 }
             }
             Surface::Terminal => {
-                let tab = cx.new(|cx| TerminalTab::new(workspaces, place, window, cx));
+                let open_link: OpenLink = {
+                    let (panel, session) = (cx.weak_entity(), session.clone());
+                    Rc::new(move |url, cx| {
+                        let _ = panel.update(cx, |this, cx| this.open_link(&session, url, cx));
+                    })
+                };
+                let tab = cx.new(|cx| TerminalTab::new(workspaces, place, open_link, window, cx));
                 let session = session.clone();
                 let subscriptions = [
                     cx.observe(&tab, |_, _, cx| cx.notify()),
@@ -1223,7 +1229,7 @@ impl RightPanel {
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Context => {
-                let context = cx.new(|_| ContextSurface::new());
+                let context = cx.new(|_| ContextSurface::new(place.machine.clone()));
                 if let Some(set) = self.sets.get(session) {
                     read_context(&set.view, &context, cx);
                 }
@@ -1322,6 +1328,13 @@ impl RightPanel {
         // Another tab may show in a closed one's place.
         self.sync_shown(cx);
         cx.notify();
+    }
+
+    /// Opens web page `url` as a click on it in `session`'s messages does.
+    fn open_link(&self, session: &SessionKey, url: String, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.sets.get(session).and_then(|set| set.view.upgrade()) {
+            view.update(cx, |view, cx| view.open_url(url, cx));
+        }
     }
 
     /// Shows the tab `key` of the session on screen.
@@ -1456,6 +1469,14 @@ impl RightPanel {
             }
         }
         true
+    }
+
+    /// Tells the terminal tab on screen that modifiers were pressed or let go
+    /// of, wherever the keyboard is.
+    pub(crate) fn follow_modifiers(&self, cx: &mut App) {
+        if let Some(Tab::Terminal { view, .. }) = self.active_tab() {
+            view.clone().update(cx, |tab, cx| tab.follow_modifiers(cx));
+        }
     }
 
     /// Shows the terminal tab after or before the one on screen, counting

@@ -703,6 +703,8 @@ pub struct SessionList {
     /// The active leads under their header, by row, drawn or folded, as of
     /// the last rebuild.
     leads: Vec<usize>,
+    /// See [`Self::lead_left_out`]; the lead by row.
+    left_out: HashMap<SessionKey, usize>,
     /// How many times each shelf's Show more was pressed since it opened.
     more: [usize; 3],
     query: String,
@@ -1413,6 +1415,17 @@ impl SessionList {
         });
         self.lead_trees.clear();
         self.leads = leads.iter().map(|&(ix, _)| ix).collect();
+        self.left_out.clear();
+        if !self.query.is_empty() {
+            for &(ix, _) in &sessions {
+                let top = families
+                    .starter(ix)
+                    .filter(|top| self.rows[*top].kind == Kind::Lead && !self.leads.contains(top));
+                if let Some(top) = top {
+                    self.left_out.insert(self.rows[ix].id.clone(), top);
+                }
+            }
+        }
         let headed = !leads.is_empty();
         for (section, rows) in [(Section::Leads, &leads), (Section::Sessions, &sessions)] {
             let line = self.section_line(section, rows);

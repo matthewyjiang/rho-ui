@@ -1,8 +1,8 @@
 //! A background process's output, as the right panel's Background surface
 //! shows it in place of its lists: the process and how it is doing, as its
 //! row says, over its lines in a virtual list that follows the newest line
-//! while it is scrolled to the bottom. A line written to stderr is marked
-//! so.
+//! while it is scrolled to the bottom. Copy takes them all. A line written
+//! to stderr is marked so.
 
 use std::rc::Rc;
 
@@ -10,6 +10,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
     message_scroller::{MessageScroller, MessageScrollerState},
@@ -89,6 +90,7 @@ impl RenderOnce for OutputView {
         let muted = theme.muted_foreground;
         let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
         let on_back = self.on_back;
+        let copy = (lines > 0).then(|| copy_button(self.processes.clone()));
         // Laid out as the Files surface's header over an open file.
         let header = h_flex()
             .id("process-output-header")
@@ -134,6 +136,7 @@ impl RenderOnce for OutputView {
                             .child(row.status),
                     ),
             )
+            .children(copy)
             .children(stop);
         let note = |text: SharedString, color: gpui_kit::Hsla| {
             div().px_4().pt_2().text_xs().text_color(color).child(text)
@@ -161,6 +164,25 @@ impl RenderOnce for OutputView {
             .child(body)
             .into_any_element()
     }
+}
+
+/// Copies the output `processes` follows.
+fn copy_button(processes: Entity<Processes>) -> Clipboard {
+    Clipboard::new("process-output-copy")
+        .with_size(TOOL)
+        .accessibility_label("Copy output")
+        .tooltip("Copy output")
+        .value_fn(move |_, cx| output_text(&processes, cx))
+}
+
+/// The output shown, a line each, without what marks stderr.
+fn output_text(processes: &Entity<Processes>, cx: &App) -> SharedString {
+    let processes = processes.read(cx);
+    let lines = processes
+        .followed()
+        .map_or(&[][..], |followed| followed.log.lines());
+    let lines: Vec<&str> = lines.iter().map(OutputLine::text).collect();
+    lines.join("\n").into()
 }
 
 /// The output's `count` lines in a virtual list that follows the newest

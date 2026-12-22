@@ -22,7 +22,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use crate::design::floating_button;
+use crate::{design::floating_button, keys::mac_keys};
 
 actions!(
     pull_request,
@@ -55,11 +55,13 @@ pub(crate) fn bind_pull_request_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("home", ScrollToTop, context),
         KeyBinding::new("end", ScrollToEnd, context),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-home", ScrollToTop, context),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-end", ScrollToEnd, context),
     ]);
+    if !mac_keys(cx) {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-home", ScrollToTop, context),
+            KeyBinding::new("ctrl-end", ScrollToEnd, context),
+        ]);
+    }
 }
 
 /// The page's scroll and keyboard, for the surface `view`, which each

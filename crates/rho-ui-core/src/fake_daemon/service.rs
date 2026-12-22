@@ -2505,7 +2505,14 @@ impl Service for Fake {
         &self,
         params: RuntimeListParams,
     ) -> Result<RuntimeListResponse, RpcError> {
-        self.lock().list_runtimes(&params.environment)
+        let (listed, wait) = {
+            let mut state = self.lock();
+            let listed = state.list_runtimes(&params.environment);
+            let wait = state.answer_holds.of(Answers::RuntimeLists).arrive();
+            (listed, wait)
+        };
+        hold::released(wait).await?;
+        listed
     }
 
     async fn list_jobs(&self) -> JobListResponse {
@@ -2577,6 +2584,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         worktree_stale: false,
         child: child(session),
         seen: session.seen,
+        prompted_by: None,
         // rho follows a subagent's run only while it is under way.
         live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),

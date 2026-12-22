@@ -66,6 +66,10 @@ Rho UI keeps one ssh connection to each machine, for its daemon, reads and termi
 
 What a machine's daemon sends comes compressed, from Rho 3.11 on there, over ssh or its bridge. [In a browser](./browser), so does what the daemon on `rho-ui serve`'s machine sends. In principle, compressed sizes can give away text a session's tools read to someone who can both watch the network and put text in front of those tools, such as a web page one fetches. Where that matters, start Rho UI with `RHO_PROTOCOL_COMPRESSION=off`: it then compresses nothing on the link. A browser can't be told that, so for one, run the machine's daemon with it instead.
 
+**A machine Rho UI can't reach when it opens**, as before the VPN is up, is tried again by itself, at first after a second and then less and less often, up to 3 minutes apart. **Reconnect** tries at once. What trying again can't fix waits for **Reconnect**: a refused key or token, an unknown host key, or Rho missing there.
+
+**A machine whose SSH host changes** keeps its name, drafts and settings: edit **SSH host** in **Settings → Machines**. Its open sessions close, and its list then shows the sessions on the new host.
+
 Open sessions stay open while their machine's connection comes and goes:
 
 - **When the link stalls or drops**, as on a plane's wifi or when a laptop sleeps, Rho UI notices within about 5 seconds of nothing arriving, and connects again by itself for as long as the network is down; **Reconnect** tries at once. A link that only stalled stays meanwhile: whichever comes back first carries on. Open sessions say they are reconnecting; a message you send then waits, and goes once the machine is back. It runs once. A session picks up where it left off only if the daemon still holds it, which Rho does for a minute or two after the last client lets it go; one away longer replays whole. So past a minute, a laptop's sleep included, a session says it reloads rather than picks up. Over emulated plane wifi, a link dark for a few seconds carried on 1 to 4 seconds after it came back; one dark for longer took 9 to 17 seconds over ssh, most of it signing in again, and about 4.5 seconds over a bridge.

@@ -145,17 +145,24 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
 /// The line under a field saying why what it holds won't do, in the
 /// danger color, as element `id`, which assistive technology and UI tests
 /// read `text` from: a settings dialog's field, a secret's box, the New
-/// session page's machine.
+/// session page's machine. A long one wraps.
 pub(crate) fn problem_line(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement {
     h_flex()
         .id(id)
         .test_support()
         .aria_label(text.clone())
+        .items_start()
         .gap(space::PART)
         .text_xs()
         .text_color(cx.theme().danger)
-        .child(Icon::new(IconName::CircleAlert).xsmall())
-        .child(text)
+        // 12 px in the first line's 16: centred on it.
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .xsmall()
+                .flex_shrink_0()
+                .mt_0p5(),
+        )
+        .child(div().min_w_0().child(text))
 }
 
 /// A round button that floats over what scrolls under it: the

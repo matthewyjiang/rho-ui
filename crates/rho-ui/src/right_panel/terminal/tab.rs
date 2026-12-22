@@ -4,6 +4,8 @@
 //! do the same from the keyboard. The tab is named for the program in the
 //! pane that last had a click or the keyboard.
 
+use std::rc::Rc;
+
 use futures::future::join_all;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -19,7 +21,7 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 
-use super::{ShellExited, TerminalPane, TerminalView};
+use super::{OpenLink, ShellExited, TerminalPane, TerminalView};
 use crate::{
     confirm::{Confirmation, Stakes},
     machines::Place,
@@ -144,6 +146,7 @@ pub(crate) struct TerminalTab {
     workspaces: Entity<Workspaces>,
     /// The session's folder, where each pane's shell starts.
     place: Place,
+    open_link: OpenLink,
     layout: Layout,
     panes: Vec<Pane>,
     /// The pane that last had a click or the keyboard: the one the tab is
@@ -161,10 +164,12 @@ pub(crate) struct TerminalTab {
 impl EventEmitter<Closed> for TerminalTab {}
 
 impl TerminalTab {
-    /// A tab of one pane, with a terminal in `place`, its session's folder.
+    /// A tab of one pane, with a terminal in `place`, its session's folder,
+    /// whose links go to `open_link`.
     pub(crate) fn new(
         workspaces: Entity<Workspaces>,
         place: Place,
+        open_link: OpenLink,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -172,6 +177,7 @@ impl TerminalTab {
         let mut this = Self {
             workspaces,
             place,
+            open_link,
             layout: Layout::Pane(first),
             panes: Vec::new(),
             active: first,
@@ -186,7 +192,8 @@ impl TerminalTab {
 
     fn new_pane(&self, id: PaneId, window: &Window, cx: &mut Context<'_, Self>) -> Pane {
         let (workspaces, place) = (self.workspaces.clone(), self.place.clone());
-        let view = cx.new(|_| TerminalPane::new(workspaces, place));
+        let open_link = Rc::clone(&self.open_link);
+        let view = cx.new(|cx| TerminalPane::new(workspaces, place, open_link, cx));
         let subscriptions = [
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.subscribe_in(&view, window, move |tab, _, _: &ShellExited, window, cx| {
@@ -239,10 +246,20 @@ impl TerminalTab {
         focused.or_else(hovered).map(|pane| pane.id)
     }
 
-    /// Whether pane `id`'s terminal has the keyboard.
+    /// Has the terminals show or hide the link under the pointer, as
+    /// modifiers are pressed or let go of.
+    pub(crate) fn follow_modifiers(&self, cx: &mut App) {
+        for pane in &self.panes {
+            if let Some(view) = self.terminal(pane.id, cx) {
+                view.update(cx, |view, cx| view.follow_modifiers(cx));
+            }
+        }
+    }
+
+    /// Whether pane `id` has the keyboard.
     fn has_keyboard(&self, id: PaneId, window: &Window, cx: &App) -> bool {
-        self.terminal(id, cx)
-            .is_some_and(|view| view.read(cx).focus.is_focused(window))
+        self.pane(id)
+            .is_some_and(|pane| pane.view.read(cx).has_keyboard(window))
     }
 
     /// Puts the keyboard in the active pane, starting its shell first if
@@ -430,6 +447,9 @@ impl TerminalTab {
         let selected = terminal
             .as_ref()
             .is_some_and(|view| view.read(cx).selected_text().is_some());
+        let read_only = terminal
+            .as_ref()
+            .is_none_or(|view| view.read(cx).is_stopped());
         let full = tab.upgrade().is_some_and(|tab| tab.read(cx).full(cx));
         let command = |label: &'static str, icon: Icon, command: PaneCommand| {
             let tab = tab.clone();
@@ -455,10 +475,11 @@ impl TerminalTab {
         .item(
             PopupMenuItem::new("Paste")
                 .icon(Icon::new(Lucide::ClipboardPaste))
-                .on_click(move |_, _, cx| {
+                .disabled(read_only)
+                .on_click(move |_, window, cx| {
                     if let Some(view) = &terminal {
                         view.update(cx, |view, cx| {
-                            view.paste_clipboard(cx);
+                            view.paste_clipboard(window, cx);
                             cx.notify();
                         });
                     }

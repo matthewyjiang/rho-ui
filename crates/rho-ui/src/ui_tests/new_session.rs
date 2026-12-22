@@ -536,6 +536,67 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     });
 }
 
+/// A clone that fails after the user left its draft says so where they are
+/// now, and the notice stays until they dismiss it.
+#[test]
+fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
+    use gpui_kit::component::WindowExt as _;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut settings = Settings::default();
+    settings.local_clone_folder = dir.path().join("clones").display().to_string();
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open_with(
+        "ns-failed-clone",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            projects: Projects::of(["/w/a"]),
+            settings,
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("the sidebar", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("new-session");
+    open_project_window(&mut ui);
+    let url = format!("file://{}/nothing-here", dir.path().display());
+    ui.act(|window, cx| window.input(&url, cx));
+    ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
+    ui.fake().hold(Answers::Clones);
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.press("escape", cx);
+    });
+    ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
+    ui.click("session-local-s1");
+    ui.wait_for_session("s1", |session| session.id().as_str() == "s1");
+    ui.fake().release(Answers::Clones);
+    let notices = |ui: &mut Harness| {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| window.notifications(cx).len())
+            .expect("the window is open")
+    };
+    ui.poll(
+        WAIT,
+        "the notice",
+        |ui| {
+            ui.frame();
+            notices(ui) == 1
+        },
+        Harness::labels_seen,
+    );
+    // Kit's own notices go after 5 s.
+    for _ in 0..20 {
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.frame();
+    }
+    assert_eq!(notices(&mut ui), 1, "it stays");
+    ui.shot("notice");
+}
+
 /// Space checks projects in the window, and their checkboxes show: the
 /// first checked is where the session starts, the others join it, and one
 /// on another machine can't. Start in opens the session reaching them all,

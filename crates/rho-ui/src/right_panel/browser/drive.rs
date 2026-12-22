@@ -8,7 +8,9 @@
 //!
 //! With the frame focused and the person driving, every key goes to the
 //! page but Esc, which gives the keyboard back to rho-ui, and paste, which
-//! types the user's clipboard: the headless browser's is its own. Tab and
+//! types the user's clipboard: the headless browser's is its own. In a
+//! page, the browser rho-ui runs in keeps a few of its own too
+//! (`keys::browser_keeps`). Tab and
 //! the app's Ctrl shortcuts off macOS are the page's (`main.rs` binds them
 //! to nothing in the frame's key context).
 
@@ -30,7 +32,10 @@ use rho_ui_core::{
 };
 
 use super::BrowserSurface;
-use crate::{keys::browser_types, right_panel::followed};
+use crate::{
+    keys::{browser_keeps, browser_types, loses_key_up, Panel},
+    right_panel::followed,
+};
 
 /// The frame's key context, in which `main.rs` leaves the page the keys
 /// the app binds elsewhere.
@@ -834,6 +839,10 @@ impl BrowserSurface {
         if !self.driving(cx) || browser_types(&event.keystroke, cx) {
             return;
         }
+        // Its paste comes back as text, to the input handler.
+        if browser_keeps(&event.keystroke, Panel::Browser, cx) {
+            return;
+        }
         if hands_keyboard_back(&event.keystroke) {
             window.blur(cx);
             cx.stop_propagation();
@@ -842,10 +851,13 @@ impl BrowserSurface {
         if event.keystroke.key_char.is_some() {
             self.driving.marked = None;
         }
-        if !self.driving.keys_down.contains(&event.keystroke.key) {
+        self.send(key_down(&event.keystroke), cx);
+        if loses_key_up(&event.keystroke, cx) {
+            // Else the page would think the key held from then on.
+            self.send(key(BrowserKeyAction::Up, &event.keystroke, None), cx);
+        } else if !self.driving.keys_down.contains(&event.keystroke.key) {
             self.driving.keys_down.push(event.keystroke.key.clone());
         }
-        self.send(key_down(&event.keystroke), cx);
         // The page types it: the platform mustn't type it again.
         cx.stop_propagation();
     }

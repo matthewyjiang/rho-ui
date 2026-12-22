@@ -15,7 +15,7 @@ The bar says "hidden output not searched" when either applies.
 
 ## Search every session
 
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> finds the saved sessions on every connected machine whose messages or tool output hold all the words you type. It opens the one you pick at its match.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> finds the saved sessions on every connected machine whose messages or tool output hold all the words you type. It opens the one you pick at its match. A machine that isn't connected isn't searched.
 
 Each machine's Rho searches its own sessions by whole words and their endings: "walk" finds "walks" and "walking". The last word also matches the start of a word, up to where its ending begins, so "deplo" finds "deployment" but "deploym" doesn't. Find matches exact text, so search can list a session in which Find then finds nothing.
 

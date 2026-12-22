@@ -224,6 +224,17 @@ fn changes_keep_the_readers_place() {
     assert_eq!(headers(&mut ui), before);
 }
 
+/// Writes `text` to `path` once Windows lets it: not while git, reading the
+/// changes after a turn, has the file mapped.
+fn rewrite(ui: &mut Harness, path: &std::path::Path, text: &str) {
+    ui.poll(
+        WAIT,
+        "the file, free to write",
+        |_| std::fs::write(path, text).is_ok(),
+        Harness::labels_seen,
+    );
+}
+
 /// A turn that changes the file open in Files leaves its reader at the line
 /// they were at, in text whose lines wrap and in Markdown, where the line
 /// can be partway through a block, even if turns ended while another tab
@@ -258,7 +269,7 @@ fn an_open_file_keeps_the_readers_place() {
     ui.shot("text-before");
     let long = "// a line that the turn put above the reader's, long enough to wrap\n";
     let edited = insert(&steps("after"), "fn step_3()", &long.repeat(9));
-    std::fs::write(repo.join("z.rs"), &edited).unwrap();
+    rewrite(&mut ui, &repo.join("z.rs"), &edited);
     ui.send("background");
     text(&mut ui, &edited);
     ui.shot("text-after");
@@ -275,7 +286,7 @@ fn an_open_file_keeps_the_readers_place() {
     // More blocks above, and more of the reader's own.
     let edited = insert(&guide(), "## Part 3\n", "## New\n\nA part.\n\n");
     let edited = insert(&edited, "- Step 2 of", &"- A new step\n".repeat(40));
-    std::fs::write(repo.join("guide.md"), &edited).unwrap();
+    rewrite(&mut ui, &repo.join("guide.md"), &edited);
     ui.send("background");
     text(&mut ui, &edited);
     ui.shot("markdown-after");
@@ -287,7 +298,7 @@ fn an_open_file_keeps_the_readers_place() {
     let mut edited = edited;
     for step in ["- Step 1 of", "- Step 3 of"] {
         edited = insert(&edited, step, &"- One more step\n".repeat(40));
-        std::fs::write(repo.join("guide.md"), &edited).unwrap();
+        rewrite(&mut ui, &repo.join("guide.md"), &edited);
         ui.send("background");
         text(&mut ui, &edited);
     }

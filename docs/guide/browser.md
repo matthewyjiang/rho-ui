@@ -29,5 +29,15 @@ Then open the printed URL on your machine.
 ## What differs from the desktop
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
-- The composer has no attach button.
+- The composer has no attach button, but takes a pasted image.
+- Scrolling follows your browser and system, so Settings has no **Smooth scrolling**.
 - On a Linux server without a desktop, `rho-ui` still needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries installed to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora.
+
+## Keyboard
+
+[Shortcuts](./keys) follow the computer the browser runs on, not the server: <kbd>Cmd</kbd> on a Mac or iPad, <kbd>Ctrl</kbd> elsewhere. The browser keeps these:
+
+- <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> with <kbd>K</kbd>, <kbd>P</kbd>, <kbd>L</kbd> or <kbd>Q</kbd>, and the shortcut for going back from a child session.
+- In a tab, the shortcuts for a new session, for a new terminal tab, for closing a pane and for changing tabs, and on a Mac <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>Left</kbd> and <kbd>Right</kbd>. Installed as an app from the browser's menu, the page has these too.
+
+On an address that is neither `https` nor localhost, a browser lets a page paste only with the keyboard, so a menu's **Paste** can't.
