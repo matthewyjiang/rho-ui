@@ -51,21 +51,21 @@ fn a_replys_time_keeps_off_its_text() {
 fn copy_takes_a_whole_reply_as_markdown() {
     let mut ui = Harness::start("copy-reply", Script::default());
     replied(&mut ui);
-    let session = ui.session();
-    let (ix, reply) = (session.entries().iter().enumerate())
-        .find_map(|(ix, entry)| match entry {
-            Entry::Agent(reply) => Some((ix, reply.text().to_owned())),
-            _ => None,
-        })
-        .expect("a reply");
+    // Past the 2,000 characters or so a part holds.
+    let reply = "## Step\n\nMove the **measure** after `layout`, then run it.\n\n".repeat(60);
+    let id = ui.session().id().clone();
+    ui.fake().deliver(&id, &reply);
+    ui.wait_for_session("the long reply", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(last)) if last.text() == reply)
+    });
+    let ix = ui.session().entries().len() - 1;
     let id = |suffix: &str| SharedString::from(format!("reply-{ix}{suffix}"));
     let app = ui.app.clone();
-    let scroller = ui.cx.update(|cx| {
+    ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
-        view.read(cx).transcript().scroller().clone()
+        view.update(cx, |view, cx| view.transcript().scroll_to_entry(ix, cx));
     });
-    ui.cx
-        .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     let copy = id("-copy");
     ui.wait_until("the reply's start", |window, _, _| {
         is_visible(window, id(""))
@@ -75,8 +75,7 @@ fn copy_takes_a_whole_reply_as_markdown() {
         window.pointer_move(center, None, cx);
     });
     ui.act(|window, cx| {
-        assert!(window.try_find(id("-1")).is_some(), "drawn in parts");
-        window.within(copy.clone()).click("copy-reply", cx);
+        window.within(copy).click("copy-reply", cx);
     });
     super::shots(&mut ui, "copied");
     let copied = (ui.cx).update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));

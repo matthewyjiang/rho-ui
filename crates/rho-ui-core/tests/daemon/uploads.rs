@@ -160,6 +160,34 @@ fn uploaded_steer_requires_the_attached_turn_and_attachment_support() {
     });
 }
 
+/// The first file that can't be read stops the batch, but one after it is
+/// named too, and one that can be read is not.
+#[test]
+fn a_failed_upload_names_every_file_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["gone", "kept", "changed"].map(|name| dir.path().join(name));
+    for path in &paths {
+        fs::write(path, b"one").unwrap();
+    }
+    let original = Prompt::new(
+        String::new(),
+        paths.iter().map(|path| picked(path)).collect(),
+    );
+    fs::remove_file(&paths[0]).unwrap();
+    fs::write(&paths[2], b"another").unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    fake.enable_uploads();
+    block_on(async {
+        let (d, _events) = connect(&fake).await;
+        let s = new_session(&d).await;
+        assert!(matches!(
+            d.prepare_remote(s.id(), &original, UploadAction::Prompt, pending(), |_| {})
+                .await,
+            Err(RemoteSendError::Source { files }) if files == [0, 2]
+        ));
+    });
+}
+
 /// A replacement, growth after the last acknowledgement or cancellation
 /// must fail the whole batch, including a sibling that already arrived.
 #[test]
@@ -194,23 +222,6 @@ fn upload_fails_closed_after_selection_and_through_eof() {
             Err(RemoteSendError::Source { files }) if files == [1]
         ));
         assert_eq!(first, 3);
-        // The first stops the batch; one after it is named too.
-        let gone = dir.path().join("gone");
-        fs::write(&gone, b"gone").unwrap();
-        let several = Prompt::new(
-            String::new(),
-            vec![
-                picked(&gone),
-                picked(&other),
-                original.attachments()[1].clone(),
-            ],
-        );
-        fs::remove_file(&gone).unwrap();
-        assert!(matches!(
-            d.prepare_remote(id, &several, UploadAction::Prompt, pending(), |_| {})
-                .await,
-            Err(RemoteSendError::Source { files }) if files == [0, 2]
-        ));
         let (cancelled, cancel) = futures::channel::oneshot::channel::<()>();
         let mut send = Some(cancelled);
         assert!(matches!(

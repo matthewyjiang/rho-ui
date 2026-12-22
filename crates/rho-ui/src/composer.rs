@@ -66,7 +66,6 @@ use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
     usage::UsageRing,
-    words::listed,
 };
 
 /// Grows from one line to this many before it scrolls: enough for a short
@@ -585,7 +584,7 @@ impl ComposerState {
                 } else {
                     "the original files again, not shortcuts or links"
                 };
-                let failed = listed(&failed);
+                let failed = crate::words::listed(&failed);
                 Some(format!(
                     "Couldn’t upload {failed} to {target}. Attach {again}."
                 ))
