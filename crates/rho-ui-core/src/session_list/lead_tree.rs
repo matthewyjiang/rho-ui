@@ -204,7 +204,7 @@ impl SessionList {
             let Some(starter) = &child.starter else {
                 continue;
             };
-            let kind = child.kind().unwrap_or(Kind::Session);
+            let kind = self.kind(id, Kind::Session);
             if listed.contains(id) || !child.folds(kind) {
                 continue;
             }

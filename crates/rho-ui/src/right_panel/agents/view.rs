@@ -37,7 +37,7 @@ struct Rows {
     needs_you: Vec<AnyElement>,
     workstreams: Vec<AnyElement>,
     in_progress: Vec<AnyElement>,
-    /// The leads it started, which are no agents of its own.
+    /// The leads a lead started, which are no agents of its own.
     leads: Vec<AnyElement>,
     finished: Vec<AnyElement>,
     /// How many agents and workstreams are finished, workers aside.
@@ -277,14 +277,14 @@ impl AgentsSurface {
                 rows.push(agent.stage(), item);
             }
         }
-        if !self.board && !self.filters.active() {
+        if lead && !self.board && !self.filters.active() {
             let leads = list.leads_started_by(&self.session);
             rows.leads.extend(leads.map(|row| Self::lead_row(row, cx)));
         }
         rows
     }
 
-    /// The row of `lead`, which the session started: its title and what it
+    /// The row of `lead`, which this lead started: its title and what it
     /// does itself, whatever is under it. It opens the lead.
     fn lead_row(lead: &Row, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", lead.id));
