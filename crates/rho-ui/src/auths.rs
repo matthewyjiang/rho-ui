@@ -880,11 +880,10 @@ impl Auths {
             LoginOutcome::Cancelled => Err(Ended::Cancelled),
             _ => Err(Ended::Failed("The sign-in ended.".into())),
         };
-        let failed = result.is_err();
-        emit_ended(machine, ended.of.clone(), result, cx);
-        if failed {
+        if result.is_err() {
             self.check_after(machine, &ended.of, cx);
         }
+        emit_ended(machine, ended.of, result, cx);
         self.refresh(machine, cx);
         cx.notify();
     }
@@ -952,8 +951,8 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
                     if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
                         if let Some(ended) = entry.login.take() {
                             let why = Ended::Failed("The sign-in ended.".into());
-                            emit_ended(&machine, ended.of.clone(), Err(why), cx);
                             this.check_after(&machine, &ended.of, cx);
+                            emit_ended(&machine, ended.of, Err(why), cx);
                         }
                         this.refresh(&machine, cx);
                         cx.notify();

@@ -4105,6 +4105,16 @@ impl RhoApp {
         ]
     }
 
+    /// The machine whose setup the pane shows, while it needs one: a
+    /// draft's before the draft, and this one in the empty pane.
+    fn pane_machine(&self, cx: &App) -> Option<MachineId> {
+        match &self.pane {
+            Pane::Draft(view) => Some(view.read(cx).cwd().machine.clone()),
+            Pane::Empty => Some(MachineId::local()),
+            Pane::Session(_) => None,
+        }
+    }
+
     /// Lands in a new session on the agent just chosen for `machine`: the
     /// draft on screen there, else a new one, unless the user has gone from
     /// its setup to something else since. Every draft there that failed
@@ -4120,20 +4130,17 @@ impl RhoApp {
                 draft.update(cx, DraftView::set_up);
             }
         }
-        let only_machine = cx.global::<Settings>().machines.is_empty();
-        let settled = match &self.pane {
+        // The only machine's covers the window.
+        let on_screen = cx.global::<Settings>().machines.is_empty()
+            || self.pane_machine(cx).as_ref() == Some(machine);
+        let has_draft = match &self.pane {
             Pane::Draft(view) => {
                 let draft = view.read(cx);
-                if draft.cwd().machine == *machine {
-                    !draft.needs_rho()
-                } else {
-                    !only_machine
-                }
+                !draft.needs_rho() && draft.cwd().machine == *machine
             }
-            Pane::Empty => false,
-            Pane::Session(_) => !only_machine,
+            Pane::Empty | Pane::Session(_) => false,
         };
-        if settled {
+        if has_draft || !on_screen {
             return;
         }
         // As New session does, unless that starts on another machine.
@@ -4275,19 +4282,11 @@ impl RhoApp {
                 .children(strip)
                 .into_any_element()
         };
-        // This machine sets up in the empty pane, and a draft's machine
-        // before the draft: a remote one named by its chip.
-        let onboarding = match &self.pane {
-            Pane::Draft(view) => {
-                let machine = &view.read(cx).request().0.machine;
-                let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(machine));
-                onboarding::view::render(&self.onboarding, machine, chip, window, cx)
-            }
-            Pane::Empty => {
-                onboarding::view::render(&self.onboarding, &MachineId::local(), None, window, cx)
-            }
-            Pane::Session(_) => None,
-        };
+        // A remote machine's setup is named by its chip.
+        let onboarding = self.pane_machine(cx).and_then(|machine| {
+            let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(&machine));
+            onboarding::view::render(&self.onboarding, &machine, chip, window, cx)
+        });
         match (&self.pane, onboarding) {
             (_, Some(onboarding)) => untitled(onboarding),
             (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
