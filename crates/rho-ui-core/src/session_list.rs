@@ -781,8 +781,9 @@ impl SessionList {
     /// `saved`. Unsaved sessions the daemon now lists become saved rows;
     /// live titles and activity carry over. One it doesn't list that is
     /// neither open nor running goes, Done or not: the app asks for the
-    /// list when a turn ends, so one missing from it is a session the
-    /// daemon never lists, as a fork.
+    /// list once a turn ends, so one still missing is a session the daemon
+    /// never lists, as a fork. A list already being read as the turn ended
+    /// may land first, without the session: the next one brings it back.
     pub fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
@@ -1094,8 +1095,8 @@ impl SessionList {
             self.rows[ix].activity = activity;
         }
         // A row whose turn just ended stays, Done, though the daemon's list
-        // may not have it yet: that list is asked for when the jobs change,
-        // so it can land after the turn's end, and says it Done.
+        // may not have it yet: one is asked for when the jobs change, or
+        // once the list being read then has landed, and says it Done.
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         self.rows.retain(|row| {
