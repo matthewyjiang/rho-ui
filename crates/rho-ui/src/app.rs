@@ -1507,6 +1507,7 @@ impl RhoApp {
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
             SidebarEvent::ToggleCollapsed => self.toggle_sidebar(window, cx),
+            SidebarEvent::Leave => self.focus_pane(window, cx),
             // Back at its default width, but leaving the pane its room as a
             // drag does.
             SidebarEvent::Resized => {

@@ -4,16 +4,17 @@
 //! can take the same keys, so the user needn't leave it.
 //!
 //! A view keeps a [`RowCursor`] over its rows' keys and gives it the rows
-//! again whenever they change ([`RowCursor::follow`]). It draws
-//! [`RowCursor::highlight`] in the row the cursor is at, and hears the keys
-//! through [`RowCursor::list`] on the list and [`listen`] on a search box.
+//! again whenever they change ([`RowCursor::follow`]). As it renders, it
+//! calls [`RowCursor::follow_keyboard`] and passes every row through
+//! [`RowCursor::mark`]. It hears the keys through [`RowCursor::list`]
+//! on the list and [`listen`] on a search box.
 //! Kit's `List` does this only for rows it draws itself, all one height.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{menu::ShowContextMenu, ActiveTheme as _};
 use gpui_kit::{
-    div, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement as _, Styled as _, Window,
+    div, App, Context, FocusHandle, InteractiveElement, KeyBinding, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window,
 };
 
 /// A key a list of rows takes, and the action it is bound to.
@@ -73,6 +74,10 @@ pub(crate) struct RowCursor<K> {
     /// The highlight's, never focused: an action sent to it reaches the
     /// row around it.
     row: FocusHandle,
+    /// Whether the list had the keyboard as it was last drawn.
+    in_list: bool,
+    /// Whether the list or its search box did, which shows the highlight.
+    shown: bool,
 }
 
 struct At<K> {
@@ -82,14 +87,15 @@ struct At<K> {
 }
 
 impl<K: Clone + PartialEq> RowCursor<K> {
-    /// A cursor in no row yet, of a list whose place in the Tab order is
-    /// `tab_index`: 0, unless something drawn before it should come after.
-    pub(crate) fn new(tab_index: isize, cx: &App) -> Self {
+    /// A cursor in no row yet.
+    pub(crate) fn new(cx: &App) -> Self {
         Self {
             at: None,
-            // GPUI takes both from the handle, not the element it is on.
-            list: cx.focus_handle().tab_stop(true).tab_index(tab_index),
+            // GPUI takes this from the handle, not the element it is on.
+            list: cx.focus_handle().tab_stop(true),
             row: cx.focus_handle(),
+            in_list: false,
+            shown: false,
         }
     }
 
@@ -142,19 +148,40 @@ impl<K: Clone + PartialEq> RowCursor<K> {
         self.go_to(ix, rows);
     }
 
-    /// Makes `element` the list: a Tab stop that hands `act` the keys. A
-    /// click in it leaves the keyboard where it was, as on Kit's Button.
-    /// The rows' own buttons should be no Tab stops.
-    pub(crate) fn list<E: InteractiveElement, V: 'static>(
+    /// Notes, as the list is drawn, whether it or its `search` box has the
+    /// keyboard. True when the list has just got it, or has it with no row
+    /// highlighted: the view then goes to a row and scrolls to it.
+    pub(crate) fn follow_keyboard(
+        &mut self,
+        search: Option<&FocusHandle>,
+        window: &Window,
+    ) -> bool {
+        let had = self.in_list;
+        self.in_list = self.list.is_focused(window);
+        self.shown = self.in_list || search.is_some_and(|search| search.is_focused(window));
+        self.in_list && (!had || self.at.is_none())
+    }
+
+    /// Makes `element`, which has an accessible name, the list: a Tab stop
+    /// that hands `act` the keys. A click in it leaves the keyboard where it
+    /// was, as on Kit's Button, but takes it from a text box in a row. The
+    /// rows' own buttons should be no Tab stops.
+    pub(crate) fn list<E: StatefulInteractiveElement, V: 'static>(
         &self,
         element: E,
         act: fn(&mut V, RowKey, &mut Window, &mut Context<'_, V>),
         window: &Window,
         cx: &Context<'_, V>,
     ) -> E {
+        let handle = self.list.clone();
         let list = element
+            .role(Role::ListBox)
             .track_focus(&self.list)
-            .on_any_mouse_down(|_, window, _| window.prevent_default());
+            .on_any_mouse_down(move |_, window, cx| {
+                if handle.is_focused(window) || !handle.contains_focused(window, cx) {
+                    window.prevent_default();
+                }
+            });
         // Not for a text box in a row, which has Enter and Escape of its own.
         if self.list.is_focused(window) {
             listen(list, act, cx)
@@ -163,11 +190,18 @@ impl<K: Clone + PartialEq> RowCursor<K> {
         }
     }
 
-    /// The highlight, for the row the cursor is at to draw over itself: an
-    /// outline, as a background says which row is open or hovered. The row
-    /// must be `relative()`.
-    pub(crate) fn highlight(&self, cx: &App) -> impl IntoElement {
-        div()
+    /// Makes `row`, which has an ID and an accessible name, the row `key`,
+    /// highlighted if the keyboard is at it: with an outline, as a
+    /// background says which row is open or hovered.
+    pub(crate) fn mark<E>(&self, row: E, key: &K, cx: &App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled,
+    {
+        let row = row.relative().role(Role::ListBoxOption);
+        if !self.shown || self.at() != Some(key) {
+            return row;
+        }
+        let highlight = div()
             .id("row-highlight")
             .test_support()
             .absolute()
@@ -176,10 +210,11 @@ impl<K: Clone + PartialEq> RowCursor<K> {
             .border_1()
             .border_color(cx.theme().ring)
             // Without a size, so no click focuses it.
-            .child(div().absolute().size_0().track_focus(&self.row))
+            .child(div().absolute().size_0().track_focus(&self.row));
+        row.aria_active_descendant().child(highlight)
     }
 
-    /// Opens the context menu of the row that drew the highlight, if it has
+    /// Opens the context menu of the highlighted row, if it is drawn and has
     /// one.
     pub(crate) fn open_menu(&self, window: &mut Window, cx: &mut App) {
         self.row.dispatch_action(&ShowContextMenu, window, cx);

@@ -128,6 +128,31 @@ fn the_highlight_follows_its_session() {
     assert!(!open, "Enter saved the title and opened nothing");
     assert_eq!(highlighted(&mut ui).as_ref(), Some(&row));
 
+    // A click elsewhere in the list saves a title too. This menu is opened
+    // twice, the second time over itself.
+    press(&mut ui, "shift-f10");
+    press(&mut ui, "shift-f10");
+    press(&mut ui, "down");
+    press(&mut ui, "enter");
+    ui.act(|window, cx| window.input("Again", cx));
+    // Only the active window's boxes hear that they lost the keyboard.
+    ui.act(|window, _| window.activate_window());
+    let below = ["a", "b", "c"]
+        .map(|id| ui.bounds_of(SharedString::from(format!("session-local-{id}"))))
+        .into_iter()
+        .map(|row| gpui_kit::point(row.center().x, row.bottom() + px(30.)))
+        .reduce(|a, b| if a.y > b.y { a } else { b })
+        .expect("three rows");
+    ui.act(|window, cx| {
+        window.pointer_move(below, None, cx);
+        window.pointer_down(below, MouseButton::Left, cx);
+        window.pointer_up(below, MouseButton::Left, cx);
+    });
+    ui.wait_for_daemon("the second title", |fake| {
+        fake.title(&id).as_deref() == Some("Again")
+    });
+    assert_eq!(highlighted(&mut ui).as_ref(), Some(&row));
+
     press(&mut ui, "shift-f10");
     press(&mut ui, "up");
     press(&mut ui, "enter");
@@ -146,7 +171,8 @@ fn the_highlight_follows_its_session() {
 }
 
 /// Tab goes from the search to the list, then past every row and button
-/// in it. The shelves' headers fold from there, and Show more goes on to
+/// in it, on to the footer. Escape leaves it for the pane, which has no
+/// prompt here. The shelves' headers fold from there, and Show more goes on to
 /// the first session it shows. Collapsing the sidebar takes the keyboard
 /// out of it.
 #[test]
@@ -163,6 +189,10 @@ fn the_list_is_one_tab_stop() {
     press(&mut ui, "secondary-p");
     press(&mut ui, "tab");
     assert_eq!(highlighted(&mut ui).as_deref(), Some("toggle-settled"));
+    press(&mut ui, "escape");
+    assert_eq!(highlighted(&mut ui), None, "Escape leaves the list");
+    press(&mut ui, "secondary-p");
+    press(&mut ui, "tab");
     press(&mut ui, "enter");
     for _ in 0..26 {
         press(&mut ui, "down");
@@ -178,6 +208,14 @@ fn the_list_is_one_tab_stop() {
     ui.shot("more");
     press(&mut ui, "tab");
     assert_eq!(highlighted(&mut ui), None, "one Tab leaves the list");
+    press(&mut ui, "enter");
+    ui.wait_until("the footer's first button to open", |window, _, _| {
+        window.try_find_by_label("Appearance").is_some()
+    });
+    press(&mut ui, "escape");
+    press(&mut ui, "secondary-p");
+    press(&mut ui, "tab");
+    press(&mut ui, "tab");
     press(&mut ui, "shift-tab");
     assert_eq!(
         highlighted(&mut ui).as_deref(),
@@ -194,4 +232,39 @@ fn the_list_is_one_tab_stop() {
         app.read(cx).sidebar_has_keyboard(window, cx)
     });
     assert!(!kept.expect("window is open"), "collapsing hides the list");
+}
+
+/// The list starts at the row drawn as open, which for a subagent is its
+/// parent's. Escape leaves it although the subagent takes no message.
+#[test]
+fn the_list_starts_at_the_open_row() {
+    let mut ui = Harness::start("list-open-row", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    // Pinned, another session lists before the parent.
+    press(&mut ui, "secondary-p");
+    for key in ["down", "shift-f10", "down", "down", "enter"] {
+        press(&mut ui, key);
+    }
+    ui.settle();
+    let pinned = highlighted(&mut ui).expect("the pinned row");
+    press(&mut ui, "escape");
+    ui.open_draft();
+    ui.send("subagent");
+    ui.wait_for_session("its subagent running", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    let parent = format!("session-local-{}", ui.session().id());
+    ui.click("background-0");
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str() == "sub-1" && !session.is_replaying()
+    });
+    let mut top = |row: &str| ui.bounds_of(SharedString::from(row.to_owned())).top();
+    assert!(top(&pinned) < top(&parent));
+    press(&mut ui, "secondary-p");
+    press(&mut ui, "tab");
+    assert_eq!(highlighted(&mut ui), Some(parent));
+    press(&mut ui, "escape");
+    assert_eq!(highlighted(&mut ui), None);
 }
