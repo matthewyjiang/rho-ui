@@ -438,6 +438,13 @@ fn lead_filters_follow_workers_between_layouts() {
     tab_to(&mut ui, "agents-item-local-lexer");
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_session("the worker", |session| session.id().as_str() == "lexer");
+    // The number in its card is its own stop, which opens the PR.
+    ui.click("title-back");
+    ui.wait_for_session("the lead again", |session| session.id().as_str() == "new-2");
+    tab_to(&mut ui, "agents-item-local-lexer-pr");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_session("the worker", |session| session.id().as_str() == "lexer");
+    ui.wait_for_label("pull-request-title", "lexer");
 }
 
 fn tab_to(ui: &mut Harness, id: &'static str) {

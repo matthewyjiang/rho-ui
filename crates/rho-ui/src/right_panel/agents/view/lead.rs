@@ -41,7 +41,7 @@ impl Filters {
                         || (agent.pr.is_none()
                             && prs.of(&agent.id).is_none_or(|set| set.linked.is_empty()))
                 }
-                PrFilter::State(state) => agent.pr.is_some_and(|pr| pr.state == state),
+                PrFilter::State(state) => agent.pr.as_ref().is_some_and(|pr| pr.state == state),
             }
     }
 
@@ -133,10 +133,21 @@ impl AgentsSurface {
             )
     }
 
-    pub(super) fn card(agent: &Agent, parent: Option<&Row>, cx: &Context<'_, Self>) -> AnyElement {
+    /// `agent`'s card, from its `row`: its title, its workstream's under a
+    /// `parent`, what it asks the person, and its state. It opens the agent.
+    pub(super) fn card(
+        agent: &Agent,
+        row: &Row,
+        parent: Option<&Row>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         let row_id: SharedString = format!("agents-item-{}", agent.id).into();
         let id = agent.id.clone();
         let state = Self::agent_state(agent, &row_id, cx);
+        let asks = row.asks.iter().enumerate().map(|(ix, ask)| {
+            question_text(format!("{row_id}-ask-{ix}").into(), sidebar::question(ask))
+        });
+        let asks: Vec<_> = asks.collect();
         Button::new(row_id)
             .ghost()
             .h_auto()
@@ -159,6 +170,7 @@ impl AgentsSurface {
                             .text_color(cx.theme().muted_foreground)
                             .child(SharedString::from(row.display_title()))
                     }))
+                    .children(asks)
                     .children(state),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))

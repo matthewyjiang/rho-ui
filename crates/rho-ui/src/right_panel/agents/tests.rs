@@ -1,4 +1,4 @@
-use rho_ui_core::RunEnd;
+use rho_ui_core::{PullRequestId, RunEnd};
 use web_time::Instant;
 
 use super::*;
@@ -17,7 +17,11 @@ fn started(id: &str, status: Option<Status>, pr: Option<PullRequestState>) -> Ag
         status,
         child: Child::started(None),
         runtime: None,
-        pr: pr.map(|state| AgentPr { state, rollup }),
+        pr: pr.map(|state| AgentPr {
+            id: PullRequestId::new("github.com", "owner", "repo", 1),
+            state,
+            rollup,
+        }),
     }
 }
 

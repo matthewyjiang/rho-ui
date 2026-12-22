@@ -587,6 +587,130 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
     });
 }
 
+/// Opens lead `id`'s Agents tab from its sidebar row's menu.
+fn open_agents(ui: &mut Harness, id: &'static str) {
+    let row: &'static str = Box::leak(format!("session-local-{id}").into_boxed_str());
+    ui.act(|window, cx| window.right_click(row, cx));
+    click_menu_item(ui, "Open Agents");
+    ui.wait_for_panel();
+    ui.wait_for_session("the lead", |session| session.id().as_str() == id);
+}
+
+/// A worker's PR number opens the worker with that PR showing, not just the
+/// worker as the rest of its row does, and Back returns to the lead's tree.
+/// A workstream of one worker says its number from its links, which opens
+/// the same way.
+#[test]
+fn a_pull_requests_number_opens_it_and_back_returns_to_the_lead() {
+    let mut tree = open("lead-pr", WIDE_REMS);
+    let ui = &mut tree.ui;
+    for (lead, worker, number, title) in [
+        (
+            "lead-ui",
+            "w-icons",
+            "agents-item-local-w-icons-pr",
+            "Provider icons in the picker",
+        ),
+        (
+            "lead-phone",
+            "s-fold",
+            "agents-item-local-s-fold-pr",
+            "Fix the fold jump on resize",
+        ),
+    ] {
+        open_agents(ui, lead);
+        ui.wait_until("the worker's number", |window, _, _| {
+            is_visible(window, number)
+        });
+        ui.act(|window, cx| window.hover(number, cx));
+        ui.shot(&format!("{lead}-hover"));
+        ui.click(number);
+        ui.wait_for_session(worker, |session| session.id().as_str() == worker);
+        ui.wait_for_label("pull-request-title", title);
+        ui.settle();
+        ui.shot(&format!("{lead}-opened"));
+        ui.click("title-back");
+        ui.wait_for_session("the lead again", |session| session.id().as_str() == lead);
+        ui.wait_until("its tree", |window, _, _| is_visible(window, number));
+    }
+}
+
+/// On the board a waiting session is one card, which holds its question. A
+/// session too deep in the tree for a card still lists its question. In
+/// either layout a long question wraps, up to three lines.
+#[test]
+fn a_waiting_session_is_on_the_board_once() {
+    let mut tree = open("lead-asks", WIDE_REMS);
+    let ui = &mut tree.ui;
+    let fake = ui.fake();
+    fake.start_session("w-cards", "deep", "Check the contrast", Started::Idle);
+    fake.pose(
+        "deep",
+        Pose::Question(
+            "The muted text on the selected card is under 4.5 to 1 in three of the light \
+             themes. Should I darken the text everywhere, lighten the selected card in those \
+             three themes only, or leave both and list the themes as known exceptions in the \
+             guide until the next palette change?",
+        ),
+    );
+    fake.start_session("lead-ui", "s-tag", "Tag the release", Started::Idle);
+    fake.pose(
+        "s-tag",
+        Pose::Approval(
+            "git tag -s v0.10.0 -m 'rho-ui 0.10.0' && git push origin v0.10.0 && gh release \
+             create v0.10.0 --verify-tag --title 'rho-ui 0.10.0' --notes-file notes.md \
+             --latest --discussion-category Announcements && gh run watch --exit-status",
+        ),
+    );
+    open_agents(ui, "lead-ui");
+    let deep = "agents-ask-local-deep-0";
+    let sessions = ["w-fold", "o-sidebar", "w-keys", "s-tag"];
+    advance_until(ui, Duration::from_secs(1), "every question", |ui| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                is_visible(window, deep)
+                    && sessions
+                        .iter()
+                        .all(|id| is_visible(window, format!("agents-ask-local-{id}-0")))
+            })
+            .expect("window is open")
+    });
+    let short = ui
+        .bounds_of("agents-ask-local-o-sidebar-0-question")
+        .size
+        .height;
+    let long = ui.bounds_of("agents-ask-local-deep-0-question").size.height;
+    assert_eq!(long, short * 3., "three lines");
+    shots(ui, "list");
+    ui.act(|window, cx| window.hover("agents-ask-local-deep-0-question", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("tooltip");
+
+    ui.click("agents-layout");
+    ui.settle();
+    ui.act(|window, _| {
+        for id in sessions {
+            assert!(
+                !is_visible(window, format!("agents-ask-local-{id}-0")),
+                "{id}'s question on its own"
+            );
+            assert!(
+                is_visible(window, format!("agents-item-local-{id}-ask-0")),
+                "{id}'s question in its card"
+            );
+        }
+        assert!(is_visible(window, deep), "it has no card");
+    });
+    shots(ui, "board");
+    scale_window(ui, 100, (960., 1000.));
+    ui.shot("board-narrow");
+    scale_window(ui, 100, (1280., 1600.));
+    ui.click("agents-item-local-w-fold-ask-0");
+    ui.wait_for_session("the asking worker", |session| {
+        session.id().as_str() == "w-fold" && session.waits_on_person()
+    });
+}
+
 /// The Leads header folds the rows away, still saying how many leads
 /// need the user; a search shows them anyway. The app opens with the
 /// leads as the user left them.
