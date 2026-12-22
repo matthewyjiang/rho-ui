@@ -103,8 +103,8 @@ impl Forges {
     }
 
     /// How `machine` signs in to `host` to fetch its pictures: with its
-    /// `gh` that works, unless the forge refused that one's token. An adapter signs
-    /// nothing. While a list runs, no sign-in so far may become one.
+    /// working `gh`, unless the forge refused that one's token. An adapter
+    /// signs nothing. While a list runs, no sign-in so far may become one.
     pub(crate) fn signing(&self, machine: &MachineId, host: &str) -> Signing {
         let Some(listing) = self.listing(machine) else {
             return Signing::Checking;

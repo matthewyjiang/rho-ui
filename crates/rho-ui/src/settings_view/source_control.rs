@@ -288,10 +288,10 @@ fn account_items(forge: &ListedForge) -> Vec<SettingItem> {
 /// whether signing in is `gh`'s.
 fn account_item(forge: &ListedForge, ix: usize, account: &GhAccount, gh: bool) -> SettingItem {
     let several = forge.accounts.len() > 1;
-    let who: SharedString = if account.login.is_empty() {
-        "Not signed in".into()
-    } else {
-        format!("@{}", account.login).into()
+    let who: SharedString = match (account.login.as_str(), &account.auth) {
+        ("", GhAuth::Refused { .. }) => "Not signed in".into(),
+        ("", _) => "Unnamed account".into(),
+        (login, _) => format!("@{login}").into(),
     };
     // A token from a variable outlasts a new sign-in, as gh prefers the
     // variable; it has to change where it is set.

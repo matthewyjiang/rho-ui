@@ -11,7 +11,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};
+use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail, PullRequestRollup};
 
 use super::{header::web_url, row, PullRequestSurface};
 use crate::{design::space, pull_requests::site_name};
@@ -24,10 +24,14 @@ pub(super) fn checks(
 ) -> AnyElement {
     let theme = cx.theme();
     if detail.checks.is_empty() {
+        let none = match detail.summary.rollup {
+            PullRequestRollup::Unknown => "Checks unknown.",
+            _ => "No checks.",
+        };
         return div()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child("No checks.")
+            .child(none)
             .into_any_element();
     }
     let rows = detail

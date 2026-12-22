@@ -308,7 +308,10 @@ fn goes_over(detail: &PullRequestDetail) -> String {
         .map(|(count, word)| (count, format!("{count} {word}")))
         .collect();
     let Some(((last, last_words), before)) = said.split_last() else {
-        return String::new();
+        return match detail.summary.rollup {
+            PullRequestRollup::Unknown => " with unknown checks".to_owned(),
+            _ => String::new(),
+        };
     };
     let noun = if *last == 1 { "check" } else { "checks" };
     let before: Vec<&str> = before.iter().map(|(_, words)| words.as_str()).collect();
@@ -384,8 +387,9 @@ mod tests {
             Cancelled, Failed, Neutral, Passed, Pending, Running, Skipped,
         };
         use PullRequestRollup::{Failing, Passing};
-        let cases: [(&[PullRequestCheckStatus], u32, PullRequestRollup, &str); 8] = [
+        let cases: [(&[PullRequestCheckStatus], u32, PullRequestRollup, &str); 9] = [
             (&[], 0, PullRequestRollup::None, ""),
+            (&[], 0, PullRequestRollup::Unknown, " with unknown checks"),
             (&[Passed, Neutral, Skipped], 0, Passing, ""),
             (&[Failed, Passed], 0, Failing, " with 1 failed check"),
             (

@@ -246,8 +246,13 @@ pub(super) fn size_and_review(
             Some(("Changes requested", Lucide::CircleX, theme.danger))
         }
         PullRequestReview::Approved => Some(("Approved", Lucide::CircleCheck, theme.success)),
-        // None asked or given, or a review a newer rho sends.
-        _ => None,
+        PullRequestReview::None => None,
+        // The forge couldn't tell, or a review a newer rho sends.
+        _ => Some((
+            "Review unknown",
+            Lucide::CircleQuestionMark,
+            theme.muted_foreground,
+        )),
     };
     let files = match detail.changed_files {
         1 => "1 file".to_owned(),
