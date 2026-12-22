@@ -79,7 +79,7 @@ async fn share(shared: Arc<Shared>, mut socket: WebSocket) {
     let settings = match &shared.settings {
         Some(path) => settings::read(path),
         None => SettingsFile::Unreadable {
-            why: "there is no config folder (set HOME)".to_owned(),
+            why: "found no config folder (set HOME)".to_owned(),
         },
     };
     // A file that couldn't be read is never written over, as the desktop

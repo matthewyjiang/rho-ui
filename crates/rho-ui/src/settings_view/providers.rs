@@ -7,9 +7,9 @@
 //! keeps sign-ins in can be changed unless `RHO_CREDENTIAL_STORE` chooses
 //! it.
 //!
-//! Every machine's Rho has its own sign-ins. With more than one machine, a
-//! picker heads the page; this machine shows first. Opening the page, or
-//! picking a machine, reads its sign-ins again, as a sign-in made in a
+//! Every machine's Rho has its own sign-ins: the page shows those of the
+//! machine picked for all of Settings. Opening Settings, or picking a
+//! machine, reads its sign-ins again, as a sign-in made in a
 //! terminal reaches rho-ui no other way.
 
 mod limits;
@@ -39,9 +39,9 @@ use rho_ui_core::{
 };
 
 use super::{
-    machine_picker,
+    machine_picker, reverting,
     rho::choices::{self, Choice},
-    status_mark, value, Mark, PickedMachine, SettingsView, Tone, CONTROL_REMS,
+    status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     auths::{Auths, Login, Profiles},
@@ -52,13 +52,11 @@ use crate::{
     sign_in,
 };
 
-/// The page's own state: which machine it shows, and the profiles being
-/// added there.
+/// The page's own state: the profiles being added.
 pub(super) struct ProvidersFields {
     /// Every machine's sign-ins, which MCP & hooks signs servers in with
     /// too.
     pub(super) auths: Entity<Auths>,
-    machine: PickedMachine,
     adding: Vec<Adding>,
     /// The machine whose profiles `adding` are.
     adding_on: Option<MachineId>,
@@ -115,14 +113,12 @@ impl KeyInput {
 }
 
 impl ProvidersFields {
-    /// Reads this machine's sign-ins afresh.
     pub(super) fn new(
         machines: &Entity<Machines>,
         auths: Entity<Auths>,
         panel: &Entity<super::SettingsState>,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        auths.update(cx, |auths, cx| auths.refresh(&MachineId::local(), cx));
         let subscriptions = [
             cx.observe(panel, |_, _, cx| cx.notify()),
             cx.observe(&auths, |_, _, cx| cx.notify()),
@@ -131,7 +127,6 @@ impl ProvidersFields {
         ];
         Self {
             auths,
-            machine: PickedMachine::new(),
             adding: Vec::new(),
             adding_on: None,
             model_refreshes: BTreeMap::new(),
@@ -145,21 +140,6 @@ impl ProvidersFields {
 }
 
 impl SettingsView {
-    /// The machine the page shows.
-    fn providers_machine(&self, cx: &App) -> MachineId {
-        self.providers.machine.shown(self.machine_list.read(cx))
-    }
-
-    /// Shows `machine`'s sign-ins, read afresh.
-    fn pick_providers_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
-        self.providers
-            .auths
-            .update(cx, |auths, cx| auths.refresh(&machine, cx));
-        if self.providers.machine.pick(machine) {
-            cx.notify();
-        }
-    }
-
     /// Keeps the profiles being added those of `machine` that are still
     /// signed out, with any whose login is under way, as one started from
     /// a session is.
@@ -232,7 +212,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Destination {
-        let machine = self.providers_machine(cx);
+        let machine = self.machine(cx);
         self.sync_quota(&machine, cx);
 
         self.sync_wizard(&machine, cx);
@@ -244,7 +224,6 @@ impl SettingsView {
             machines,
             &machine,
             view.clone(),
-            Self::pick_providers_machine,
         ));
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
@@ -470,6 +449,10 @@ impl SettingsView {
             } else {
                 let controls =
                     sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx);
+                let controls = match &key {
+                    Some(key) => reverting(key, |_| SharedString::default(), controls),
+                    None => div().child(controls),
+                };
                 // Cancel ends a login; only then can the row go.
                 let remove = (!logging_in).then(|| {
                     let busy = auths.read(cx).is_busy(&machine, &profile.auth);
@@ -490,7 +473,7 @@ impl SettingsView {
                 });
                 h_flex()
                     .gap(space::SIBLING)
-                    .child(div().flex_1().min_w_0().child(controls))
+                    .child(controls.flex_1().min_w_0())
                     .children(remove)
                     .into_any_element()
             };

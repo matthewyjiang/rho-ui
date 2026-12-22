@@ -115,11 +115,20 @@ pub enum Answers {
     /// `rho/session/pull_request/show`, read as it is asked but answered
     /// once released, as a slow read from the forge is.
     PullRequestShows,
+    /// `rho/config/get`, read and answered once released, as over a slow
+    /// link: changes of the settings read before still arrive meanwhile.
+    ConfigReads,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
-#[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 32]);
+#[derive(Debug)]
+pub(super) struct Holds([Hold; 33]);
+
+impl Default for Holds {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| Hold::default()))
+    }
+}
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -156,6 +165,7 @@ impl Holds {
             Answers::NewSessions => 31,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
+            Answers::ConfigReads => 32,
         };
         &self.0[index]
     }

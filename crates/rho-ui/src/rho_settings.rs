@@ -4,12 +4,15 @@
 //! Settings shows them at once and follows a change made in rho's terminal
 //! UI or by hand, and a sign-in that reaches more models. [`crate::settings_view`]
 //! draws them; changes made there are written back through here, one write
-//! at a time per machine.
+//! at a time per machine. A change that doesn't save leaves a [`Problem`]
+//! for its setting, which outlasts the connection.
+
+use std::collections::HashSet;
 
 use futures::channel::oneshot;
-use gpui_kit::{Context, SharedString, Task};
+use gpui_kit::{Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
-    agent_settings::{SettingChange, SettingKey},
+    agent_settings::{SettingChange, SettingKey, SettingValue},
     AgentSettings, AgentSettingsChanged, Daemon, DaemonError, CONVERSATION_MODEL,
 };
 
@@ -41,29 +44,101 @@ struct MachineSettings {
     loaded: Loaded,
     /// Changes made while a write was in flight, sent together once it
     /// returns.
-    queued: Vec<SettingChange>,
-    /// Who waits to hear how the queued changes' write went.
-    waiting: Vec<Answer>,
-    /// Who waits to hear how the write in flight goes.
-    answering: Vec<Answer>,
+    queued: Vec<Write>,
+    /// The changes the write in flight makes; empty while none is.
+    in_flight: Vec<Write>,
+    /// Whether they show changes that didn't save, until they are read
+    /// again: their revision is old too, so writes wait.
+    stale: bool,
     /// Who waits for the first read to end, landed or not.
     readers: Vec<oneshot::Sender<()>>,
-    writing: bool,
-    /// Why the user's last change didn't land as made, until the next one.
-    problem: Option<SharedString>,
     read_task: Task<()>,
     write_task: Task<()>,
 }
 
+/// One change on its way to a daemon.
+struct Write {
+    change: SettingChange,
+    /// Who waits to hear how it went, who then says so instead of a
+    /// [`Problem`].
+    answer: Option<Answer>,
+}
+
 /// How a write went: why it didn't land, if it didn't.
 type Answer = oneshot::Sender<Result<(), SharedString>>;
+
+/// Why the user's last change to a setting didn't land as made, until the
+/// next one.
+pub(crate) struct Problem {
+    machine: MachineId,
+    key: SettingKey,
+    pub(crate) why: SharedString,
+    tried: Tried,
+}
+
+/// What the user tried to make of a setting.
+pub(crate) enum Tried {
+    /// Text the setting doesn't take.
+    Text(SharedString),
+    /// A number past the setting's bounds, which was clamped to them and
+    /// saved as this.
+    Clamped(SettingValue),
+    /// A change that wasn't saved.
+    Change(SettingChange),
+}
+
+impl Problem {
+    /// What the user typed that isn't saved, which the setting's box keeps.
+    pub(crate) fn typed(&self) -> Option<SharedString> {
+        match &self.tried {
+            Tried::Text(text) => Some(text.clone()),
+            Tried::Change(SettingChange::Set { value, .. }) => match value {
+                SettingValue::Text(text) => Some(text.clone().into()),
+                SettingValue::Integer(number) => Some(number.to_string().into()),
+                _ => None,
+            },
+            Tried::Change(SettingChange::Reset { .. }) | Tried::Clamped(_) => None,
+        }
+    }
+
+    /// The change that wasn't saved, if that is what went wrong.
+    pub(crate) fn unsaved(&self) -> Option<&SettingChange> {
+        match &self.tried {
+            Tried::Change(change) => Some(change),
+            Tried::Text(_) | Tried::Clamped(_) => None,
+        }
+    }
+
+    /// Whether `settings` have moved on from it: they hold what the user
+    /// wanted after all, as when a write landed and its connection dropped
+    /// before the answer, or no longer hold the number it was clamped to.
+    fn is_moot(&self, settings: &AgentSettings) -> bool {
+        match &self.tried {
+            Tried::Change(SettingChange::Set { key, value }) => settings.value(key) == Some(value),
+            Tried::Change(SettingChange::Reset { key }) => !settings.is_set(key),
+            Tried::Clamped(kept) => settings.value(&self.key) != Some(kept),
+            Tried::Text(_) => false,
+        }
+    }
+}
+
+/// `machine`'s connection dropped before it answered changes to the
+/// settings called `labels`.
+pub(crate) struct ChangesLost {
+    pub(crate) machine: MachineId,
+    pub(crate) labels: Vec<SharedString>,
+}
 
 /// Every connected machine's rho settings. A machine that isn't connected
 /// has none: [`crate::machines::Machines`] says why.
 #[derive(Default)]
 pub(crate) struct RhoSettings {
     machines: Vec<MachineSettings>,
+    /// At most one per setting of a machine, connected or not.
+    problems: Vec<Problem>,
 }
+
+impl EventEmitter<ChangesLost> for RhoSettings {}
 
 impl RhoSettings {
     fn entry(&self, machine: &MachineId) -> Option<&MachineSettings> {
@@ -121,22 +196,67 @@ impl RhoSettings {
         self.entry(machine).map(|entry| entry.daemon.clone())
     }
 
-    /// Why the last change on `machine` didn't land as made.
-    pub(crate) fn problem(&self, machine: &MachineId) -> Option<&SharedString> {
-        self.entry(machine)?.problem.as_ref()
+    /// Why the last change to setting `key` of `machine` didn't land as
+    /// made.
+    pub(crate) fn problem(&self, machine: &MachineId, key: &SettingKey) -> Option<&Problem> {
+        self.problems
+            .iter()
+            .find(|problem| problem.machine == *machine && problem.key == *key)
     }
 
-    /// Says why the user's last change on `machine` didn't land as made,
-    /// as one the page refused or clamped, until the next change.
+    /// Says `why` the user's change to setting `key` of `machine` didn't
+    /// land as made, until the next one.
     pub(crate) fn set_problem(
         &mut self,
         machine: &MachineId,
-        problem: SharedString,
+        key: SettingKey,
+        why: SharedString,
+        tried: Tried,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(entry) = self.entry_mut(machine) {
-            entry.problem = Some(problem);
+        self.drop_problem(machine, &key);
+        self.problems.push(Problem {
+            machine: machine.clone(),
+            key,
+            why,
+            tried,
+        });
+        cx.notify();
+    }
+
+    /// Gives up on what the user typed for setting `key` of `machine` that
+    /// isn't saved, if anything.
+    pub(crate) fn give_up(
+        &mut self,
+        machine: &MachineId,
+        key: &SettingKey,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .problem(machine, key)
+            .is_some_and(|problem| problem.typed().is_some())
+        {
+            self.drop_problem(machine, key);
             cx.notify();
+        }
+    }
+
+    fn drop_problem(&mut self, machine: &MachineId, key: &SettingKey) {
+        self.problems
+            .retain(|problem| problem.machine != *machine || problem.key != *key);
+    }
+
+    /// Drops the problems `machine`'s settings have moved on from. Not
+    /// while they show changes the daemon hasn't taken, which prove nothing.
+    fn drop_moot(&mut self, machine: &MachineId) {
+        let entry = self
+            .machines
+            .iter()
+            .find(|entry| entry.id == *machine)
+            .filter(|entry| !entry.stale && entry.queued.is_empty() && entry.in_flight.is_empty());
+        if let Some(Loaded::Ready(settings)) = entry.map(|entry| &entry.loaded) {
+            self.problems
+                .retain(|problem| problem.machine != *machine || !problem.is_moot(settings));
         }
     }
 
@@ -148,31 +268,37 @@ impl RhoSettings {
         daemon: Daemon,
         cx: &mut Context<'_, Self>,
     ) {
-        self.forget(machine, cx);
+        self.disconnected(machine, cx);
         self.machines.push(MachineSettings {
             id: machine.clone(),
             daemon,
             loaded: Loaded::Reading,
             queued: Vec::new(),
-            waiting: Vec::new(),
-            answering: Vec::new(),
+            in_flight: Vec::new(),
+            stale: false,
             readers: Vec::new(),
-            writing: false,
-            problem: None,
             read_task: Task::ready(()),
             write_task: Task::ready(()),
         });
         self.read(machine, cx);
     }
 
-    /// `machine`'s connection is gone, or the machine is: drops its
-    /// settings and any write on its way.
-    pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    /// `machine`'s connection is gone: drops its settings, and says which
+    /// changes were still on their way.
+    pub(crate) fn disconnected(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.lose_writes(machine, cx);
         let before = self.machines.len();
         self.machines.retain(|entry| entry.id != *machine);
         if self.machines.len() != before {
             cx.notify();
         }
+    }
+
+    /// `machine` is gone from the settings: drops all that is known of it.
+    pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.machines.retain(|entry| entry.id != *machine);
+        self.problems.retain(|problem| problem.machine != *machine);
+        cx.notify();
     }
 
     /// Reads `machine`'s settings afresh. What is shown stays until they
@@ -186,16 +312,29 @@ impl RhoSettings {
         entry.read_task = cx.spawn(async move |this, cx| {
             let read = daemon.agent_settings().await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(entry) = this.entry_mut(&id) {
-                    entry.loaded = match read {
-                        Ok(settings) => Loaded::Ready(settings),
-                        Err(error) => Loaded::Failed(error.to_string().into()),
-                    };
-                    for reader in entry.readers.drain(..) {
-                        let _ = reader.send(());
-                    }
-                    cx.notify();
+                if let Err(DaemonError::Closed | DaemonError::Stopping(_)) = &read {
+                    this.lose_writes(&id, cx);
                 }
+                let Some(entry) = this.entry_mut(&id) else {
+                    return;
+                };
+                entry.stale = false;
+                entry.loaded = match read {
+                    Ok(mut settings) => {
+                        // Still on their way, so still shown.
+                        for write in entry.queued.iter().filter(|write| write.answer.is_none()) {
+                            settings.change(&write.change);
+                        }
+                        Loaded::Ready(settings)
+                    }
+                    Err(error) => Loaded::Failed(error.to_string().into()),
+                };
+                for reader in entry.readers.drain(..) {
+                    let _ = reader.send(());
+                }
+                this.drop_moot(&id);
+                this.write_next(&id, cx);
+                cx.notify();
             });
         });
     }
@@ -213,6 +352,7 @@ impl RhoSettings {
         }) = self.entry_mut(machine)
         {
             settings.apply(changed);
+            self.drop_moot(machine);
             cx.notify();
         }
     }
@@ -232,12 +372,14 @@ impl RhoSettings {
             return;
         };
         settings.change(&change);
-        entry.problem = None;
-        // A later change to a setting replaces one still waiting.
-        entry.queued.retain(|queued| queued.key() != change.key());
-        entry.queued.push(change);
-        self.write_next(machine, cx);
-        cx.notify();
+        self.queue(
+            machine,
+            Write {
+                change,
+                answer: None,
+            },
+            cx,
+        );
     }
 
     /// Writes `change` on `machine` as [`Self::change`] does, after any
@@ -250,45 +392,72 @@ impl RhoSettings {
         change: SettingChange,
         cx: &mut Context<'_, Self>,
     ) -> Option<oneshot::Receiver<Result<(), SharedString>>> {
-        let entry = self.entry_mut(machine)?;
-        if !matches!(entry.loaded, Loaded::Ready(_)) {
+        if !matches!(self.loaded(machine)?, Loaded::Ready(_)) {
             return None;
         }
         let (answer, answered) = oneshot::channel();
-        entry.waiting.push(answer);
-        entry.problem = None;
-        entry.queued.retain(|queued| queued.key() != change.key());
-        entry.queued.push(change);
-        self.write_next(machine, cx);
+        self.queue(
+            machine,
+            Write {
+                change,
+                answer: Some(answer),
+            },
+            cx,
+        );
         Some(answered)
     }
 
-    /// Sends `machine`'s waiting changes, unless a write is in flight.
+    /// Sends `write` to `machine` once the write before it, if any,
+    /// returns. It replaces one to the same setting still waiting.
+    fn queue(&mut self, machine: &MachineId, write: Write, cx: &mut Context<'_, Self>) {
+        self.drop_problem(machine, write.change.key());
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        if let Some(ix) = entry
+            .queued
+            .iter()
+            .position(|queued| queued.change.key() == write.change.key())
+        {
+            if let Some(answer) = entry.queued.remove(ix).answer {
+                let _ = answer.send(Err("Not saved: it was changed again first.".into()));
+            }
+        }
+        entry.queued.push(write);
+        self.write_next(machine, cx);
+        cx.notify();
+    }
+
+    /// Sends `machine`'s waiting changes, unless a write is in flight or its
+    /// settings are being read again.
     fn write_next(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
-        let Loaded::Ready(settings) = &entry.loaded else {
+        let settings = match &entry.loaded {
+            Loaded::Ready(settings) => settings,
+            Loaded::Reading => return,
             // Settings that don't read take no write.
-            if !matches!(entry.loaded, Loaded::Reading) {
-                entry.queued.clear();
-                for answer in entry.waiting.drain(..) {
-                    let _ = answer.send(Err("Rho's settings didn't load.".into()));
-                }
+            Loaded::Failed(_) => {
+                let queued = std::mem::take(&mut entry.queued);
+                self.refuse(machine, queued, &"Rho's settings didn't load".into(), cx);
+                return;
             }
-            return;
         };
-        if entry.writing || entry.queued.is_empty() {
+        if entry.stale || !entry.in_flight.is_empty() || entry.queued.is_empty() {
             return;
         }
         // The revision read last, not the one this app's last write made:
         // the daemon takes it while only this app wrote since.
         let revision = settings.revision().clone();
-        let changes = std::mem::take(&mut entry.queued);
-        entry.answering = std::mem::take(&mut entry.waiting);
+        entry.in_flight = std::mem::take(&mut entry.queued);
+        let changes = entry
+            .in_flight
+            .iter()
+            .map(|write| write.change.clone())
+            .collect();
         let daemon = entry.daemon.clone();
         let id = machine.clone();
-        entry.writing = true;
         entry.write_task = cx.spawn(async move |this, cx| {
             let written = daemon.set_agent_settings(revision, changes).await;
             let _ = this.update(cx, |this, cx| this.written(&id, written, cx));
@@ -296,39 +465,92 @@ impl RhoSettings {
     }
 
     /// A write to `machine` returned. A refused one is undone by reading
-    /// the settings again, and the page says why.
+    /// the settings again, and each of its settings says why, as do those
+    /// of the changes waiting behind it, made on settings that didn't hold.
     fn written(
         &mut self,
         machine: &MachineId,
         written: Result<(), DaemonError>,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(entry) = self.entry_mut(machine) else {
-            return;
-        };
-        entry.writing = false;
-        let answering = std::mem::take(&mut entry.answering);
-        match written {
+        let error = match written {
             Ok(()) => {
-                for answer in answering {
+                let Some(entry) = self.entry_mut(machine) else {
+                    return;
+                };
+                for answer in entry.in_flight.drain(..).filter_map(|write| write.answer) {
                     let _ = answer.send(Ok(()));
                 }
                 self.write_next(machine, cx);
+                return;
             }
-            Err(error) => {
-                entry.queued.clear();
-                let problem: SharedString = match error {
-                    DaemonError::Conflict(_) => {
-                        "Settings changed elsewhere; please try again.".into()
-                    }
-                    other => format!("Your change didn't land: {other}").into(),
-                };
-                for answer in answering.into_iter().chain(entry.waiting.drain(..)) {
-                    let _ = answer.send(Err(problem.clone()));
-                }
-                entry.problem = Some(problem);
-                self.read(machine, cx);
-                cx.notify();
+            Err(DaemonError::Closed | DaemonError::Stopping(_)) => {
+                self.lose_writes(machine, cx);
+                return;
+            }
+            Err(error) => error,
+        };
+        let why = match error {
+            DaemonError::Conflict(_) => "settings changed elsewhere. Try again".into(),
+            other => other.to_string().into(),
+        };
+        let refused = self.take_writes(machine);
+        self.refuse(machine, refused, &why, cx);
+        self.read(machine, cx);
+    }
+
+    /// Takes every change on its way to `machine`, whose settings still
+    /// show them.
+    fn take_writes(&mut self, machine: &MachineId) -> Vec<Write> {
+        self.entry_mut(machine).map_or_default(|entry| {
+            let mut writes = std::mem::take(&mut entry.in_flight);
+            writes.append(&mut entry.queued);
+            entry.stale |= !writes.is_empty();
+            writes
+        })
+    }
+
+    /// `machine`'s connection dropped with changes on their way: says which
+    /// ones, as its settings no longer show.
+    fn lose_writes(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let lost = self.take_writes(machine);
+        let mut labels: Vec<SharedString> = match self.loaded(machine) {
+            Some(Loaded::Ready(settings)) => lost
+                .iter()
+                .filter(|write| write.answer.is_none())
+                .filter_map(|write| settings.spec(write.change.key()))
+                .map(|spec| spec.label.clone().into())
+                .collect(),
+            _ => Vec::new(),
+        };
+        // One in flight and one waiting can be of the same setting.
+        let mut named = HashSet::new();
+        labels.retain(|label| named.insert(label.clone()));
+        self.refuse(machine, lost, &"the connection dropped".into(), cx);
+        if !labels.is_empty() {
+            cx.emit(ChangesLost {
+                machine: machine.clone(),
+                labels,
+            });
+        }
+    }
+
+    /// Says `why` `writes` to `machine` didn't land: to who waits on one,
+    /// else beside its setting.
+    fn refuse(
+        &mut self,
+        machine: &MachineId,
+        writes: Vec<Write>,
+        why: &SharedString,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let why = SharedString::from(format!("Not saved: {}.", why.trim_end_matches('.')));
+        for Write { change, answer } in writes {
+            if let Some(answer) = answer {
+                let _ = answer.send(Err(why.clone()));
+            } else {
+                let key = change.key().clone();
+                self.set_problem(machine, key, why.clone(), Tried::Change(change), cx);
             }
         }
     }

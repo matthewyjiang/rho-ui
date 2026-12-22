@@ -3,13 +3,13 @@
 
 use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-    setting::SettingField,
+    setting::{RenderOptions, SettingField},
     AxisExt as _, IndexPath, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    rems, App, AppContext as _, ClickEvent, Entity, IntoElement as _, SharedString, Styled as _,
-    Subscription, Window,
+    rems, AnyElement, App, AppContext as _, ClickEvent, Entity, IntoElement as _, SharedString,
+    Styled as _, Subscription, Window,
 };
 
 use super::super::CONTROL_REMS;
@@ -70,7 +70,7 @@ pub(in crate::settings_view) fn layout(items: &[Choice], window: &Window, cx: &A
     }
 }
 
-/// `None` for an action picker (Add provider) that never keeps a selection.
+/// [`control`] as a whole field.
 pub(in crate::settings_view) fn field(
     id: SharedString,
     label: SharedString,
@@ -79,8 +79,20 @@ pub(in crate::settings_view) fn field(
     selection: Option<(SharedString, Layout)>,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> SettingField<SharedString> {
+    SettingField::render(control(id, label, machine, items, selection, pick))
+}
+
+/// `None` for an action picker (Add provider) that never keeps a selection.
+pub(super) fn control(
+    id: SharedString,
+    label: SharedString,
+    machine: &crate::machines::MachineId,
+    items: Vec<Choice>,
+    selection: Option<(SharedString, Layout)>,
+    pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
+) -> impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement {
     let key = SharedString::from(format!("{id}-picker-{machine}"));
-    SettingField::render(move |options, window, cx| {
+    move |options, window, cx| {
         let width = rems(if options.layout().is_vertical() {
             PICKER_REMS
         } else {
@@ -158,5 +170,5 @@ pub(in crate::settings_view) fn field(
             .w(width)
             .menu_width(rems(PICKER_REMS))
             .into_any_element()
-    })
+    }
 }

@@ -9,8 +9,8 @@
 //!
 //! A project's plugins and hooks file apply only to sessions in it, so the
 //! page reads them for one project: the one of the session or draft on
-//! screen when Settings opened, on its machine, which the page then shows
-//! first; else none, which lists the user's own alone. A picker offers the
+//! screen when Settings opened, on its machine; else none, which lists the
+//! user's own alone. A picker offers the
 //! machine's other projects. Opening Settings, or picking a machine or a
 //! project, reads afresh; the refresh beside the title reads again.
 
@@ -40,8 +40,8 @@ use gpui_kit::{
 };
 
 use super::{
-    detailed::DetailedRow, machine_picker, status_mark, value, Mark, PickedMachine, SettingsView,
-    Tone, CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, status_mark, value, Mark, SettingsView, Tone,
+    CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -114,13 +114,12 @@ impl Shown<'_> {
     }
 }
 
-/// The page's own state: which machine it shows, and which project on
-/// each. Plugins shows the same.
+/// The page's own state: which project it shows on each machine. Plugins
+/// shows the same.
 pub(super) struct ConfiguredFields {
     pub(super) configured: Entity<Configured>,
     pub(super) projects: Entity<Projects>,
     pub(super) workspaces: Entity<Workspaces>,
-    machine: PickedMachine,
     /// The project on screen when Settings opened, which its machine shows
     /// until another is picked there.
     shown: Option<Place>,
@@ -135,8 +134,6 @@ pub(super) struct ConfiguredFields {
 }
 
 impl ConfiguredFields {
-    /// Shows `shown`'s machine, or this one without it, and reads it
-    /// afresh.
     pub(super) fn new(
         machines: &Entity<Machines>,
         configured: Entity<Configured>,
@@ -146,9 +143,6 @@ impl ConfiguredFields {
         workspaces: Entity<Workspaces>,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        let machine = shown.as_ref().map_or_else(PickedMachine::new, |place| {
-            PickedMachine(place.machine.clone())
-        });
         let mut subscriptions = vec![
             cx.observe(&configured, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -173,17 +167,20 @@ impl ConfiguredFields {
             configured,
             projects,
             workspaces,
-            machine,
             shown,
             picked: Vec::new(),
             session_mcp: None,
         };
         fields.follow_mark(mark, cx);
-        let (machine, workspace) = fields.target(machines.read(cx));
-        fields.configured.update(cx, |configured, cx| {
-            configured.read(&machine, workspace, cx);
-        });
         fields
+    }
+
+    /// Reads `machine` afresh, for its project.
+    pub(super) fn read(&self, machine: &MachineId, cx: &mut App) {
+        let workspace = self.workspace(machine);
+        self.configured.update(cx, |configured, cx| {
+            configured.read(machine, workspace, cx);
+        });
     }
 
     /// Shows how `mark` sees each server, and redraws as it changes.
@@ -210,40 +207,19 @@ impl ConfiguredFields {
                 .map(|place| place.path.clone()),
         }
     }
-
-    /// The machine shown, and its project.
-    fn target(&self, machines: &Machines) -> (MachineId, Option<PathBuf>) {
-        let machine = self.machine.shown(machines);
-        let workspace = self.workspace(&machine);
-        (machine, workspace)
-    }
 }
 
 impl SettingsView {
     /// The machine the page shows, and the project it reads there.
     pub(super) fn configured_target(&self, cx: &App) -> Spot {
-        let (machine, workspace) = self.configured.target(self.machine_list.read(cx));
-        Spot { machine, workspace }
-    }
-
-    /// Shows `machine`, read afresh for its project.
-    pub(super) fn pick_configured_machine(
-        &mut self,
-        machine: MachineId,
-        cx: &mut Context<'_, Self>,
-    ) {
+        let machine = self.machine(cx);
         let workspace = self.configured.workspace(&machine);
-        self.configured.configured.update(cx, |configured, cx| {
-            configured.read(&machine, workspace, cx);
-        });
-        if self.configured.machine.pick(machine) {
-            cx.notify();
-        }
+        Spot { machine, workspace }
     }
 
     /// Reads the machine shown for `workspace`, and keeps it picked there.
     fn pick_configured_project(&mut self, workspace: Option<PathBuf>, cx: &mut Context<'_, Self>) {
-        let machine = self.configured_target(cx).machine;
+        let machine = self.machine(cx);
         let fields = &mut self.configured;
         fields.picked.retain(|(on, _)| *on != machine);
         fields.picked.push((machine.clone(), workspace.clone()));
@@ -264,12 +240,7 @@ impl SettingsView {
         let spot = self.configured_target(cx);
         let machines = self.machine_list.read(cx);
 
-        let scope = machine_picker(
-            machines,
-            &spot.machine,
-            view.clone(),
-            Self::pick_configured_machine,
-        );
+        let scope = machine_picker(machines, &spot.machine, view.clone());
         let mut items = Vec::new();
         if let Some(why) = unreachable_note(machines, &spot.machine) {
             items.push(SettingItem::new("Status", value(why, Tone::Muted)));

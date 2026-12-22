@@ -72,6 +72,7 @@ mod opening;
 #[cfg(not(target_family = "wasm"))]
 mod restore;
 mod side_chat;
+mod unsaved;
 
 use attention::Attention;
 
@@ -533,6 +534,8 @@ pub(crate) struct RhoApp {
     connections: Vec<Connection>,
     /// rho's own settings on each connected machine, for Settings.
     rho_settings: Entity<RhoSettings>,
+    /// Why rho-ui's settings aren't saved, as last told the user.
+    told_unsaved: Option<SharedString>,
     /// The auth profiles of each connected machine, for Settings and the
     /// sessions that need a sign-in.
     auths: Entity<Auths>,
@@ -589,7 +592,7 @@ pub(crate) struct RhoApp {
     /// want the user while the window is in the background.
     attention: Attention,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
     _onboarding: [Subscription; 2],
     _window: [Subscription; 6],
 }
@@ -653,16 +656,9 @@ impl RhoApp {
         });
         let [sidebar_subscription, attention_subscription] =
             Self::follow_sidebar(&sidebar, window, cx);
-        let installs_subscription = cx.subscribe_in(
-            &installs,
-            window,
-            |this, _, event: &InstallsEvent, window, cx| match event {
-                InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
-                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
-            },
-        );
+        let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
-        let rho_settings = cx.new(|_| RhoSettings::default());
+        let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
         let auths = cx.new(|_| Auths::default());
         let onboarding = cx.new(|cx| {
             Onboarding::new(
@@ -687,6 +683,7 @@ impl RhoApp {
             machines,
             connections: Vec::new(),
             rho_settings,
+            told_unsaved: None,
             auths,
             worktrees: cx.new(|_| Worktrees::default()),
             configured: cx.new(|_| Configured::default()),
@@ -715,6 +712,7 @@ impl RhoApp {
                 installs_subscription,
                 machines_subscription,
                 attention_subscription,
+                settings_subscription,
             ],
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
@@ -726,6 +724,22 @@ impl RhoApp {
             app.restore = restore::Pending::load(&app, window, cx);
         }
         app
+    }
+
+    /// Connects to a machine whose rho was installed or updated.
+    fn follow_installs(
+        installs: &Entity<Installs>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            installs,
+            window,
+            |this, _, event: &InstallsEvent, window, cx| match event {
+                InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
+                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
+            },
+        )
     }
 
     /// Follows the machines the settings ask for: connects to new ones and
@@ -806,6 +820,9 @@ impl RhoApp {
         // follow the sessions opened on this one.
         for machine in stale {
             self.forget_sessions(&machine, window, cx);
+            // Nor does it take what didn't save on this one.
+            self.rho_settings
+                .update(cx, |settings, cx| settings.forget(&machine, cx));
             self.connect(&machine, window, cx);
         }
         cx.notify();
@@ -979,7 +996,7 @@ impl RhoApp {
     /// the settings.
     fn renew(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) -> Option<u64> {
         self.rho_settings
-            .update(cx, |settings, cx| settings.forget(machine, cx));
+            .update(cx, |settings, cx| settings.disconnected(machine, cx));
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
         self.worktrees
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
@@ -1151,7 +1168,7 @@ impl RhoApp {
         });
         self.set_link(machine, &Link::Lost, window, cx);
         self.rho_settings
-            .update(cx, |settings, cx| settings.forget(machine, cx));
+            .update(cx, |settings, cx| settings.disconnected(machine, cx));
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
         self.worktrees
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
@@ -1534,6 +1551,7 @@ impl RhoApp {
             auths: self.auths.clone(),
             worktrees: self.worktrees.clone(),
             configured: self.configured.clone(),
+            machine: self.shown_machine(cx),
             project: self.shown_project(cx),
             session: match &self.pane {
                 Pane::Session(view) => Some(view.clone()),
@@ -1555,6 +1573,16 @@ impl RhoApp {
             },
         };
         settings_view::open(app, window, cx);
+    }
+
+    /// The machine of the session or draft on screen, which Settings shows
+    /// first.
+    fn shown_machine(&self, cx: &App) -> Option<MachineId> {
+        match &self.pane {
+            Pane::Session(view) => Some(view.read(cx).key().machine),
+            Pane::Draft(draft) => Some(draft.read(cx).cwd().machine.clone()),
+            Pane::Empty => None,
+        }
     }
 
     /// The folder of the session or draft on screen, as rho reads its
@@ -3707,6 +3735,8 @@ impl RhoApp {
 
     /// What the app follows of its window and the global settings.
     fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 6] {
+        // What the settings said at start, once the window can show it.
+        cx.defer_in(window, Self::tell_unsaved);
         [
             // With the system appearance, follow the desktop from light
             // to dark and back.
@@ -3719,6 +3749,7 @@ impl RhoApp {
             // Machines added, removed or changed in the settings.
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
                 this.sync_machines(window, cx);
+                this.tell_unsaved(window, cx);
             }),
             // The UI scale sets the top row's height, which the traffic
             // lights are centered in.

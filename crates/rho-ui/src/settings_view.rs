@@ -42,6 +42,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     group_box::GroupBoxVariant,
     h_flex,
+    input::{Escape, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
@@ -160,6 +161,8 @@ pub(crate) struct AppState {
     pub(crate) worktrees: Entity<Worktrees>,
     /// The MCP servers and hooks each machine's rho configures.
     pub(crate) configured: Entity<Configured>,
+    /// The machine of the session or draft on screen, which shows first.
+    pub(crate) machine: Option<MachineId>,
     /// The project of the session or draft on screen, whose MCP servers
     /// and hooks show first.
     pub(crate) project: Option<Place>,
@@ -254,6 +257,8 @@ struct SettingsView {
     code_font: FontSelect,
     /// Every machine, which the machine-scoped pages pick from.
     machine_list: Entity<Machines>,
+    /// The machine every one of those pages shows.
+    picked: PickedMachine,
     machines: MachineFields,
     rho: RhoFields,
     source_control: SourceControlFields,
@@ -277,6 +282,7 @@ impl SettingsView {
             auths,
             worktrees,
             configured,
+            machine,
             project,
             session,
             projects,
@@ -287,6 +293,7 @@ impl SettingsView {
             updates,
             new_session,
         } = app;
+        let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
         let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         let fonts: Vec<Choice> = font_families(cx)
@@ -329,6 +336,7 @@ impl SettingsView {
             worktrees: WorktreesFields::new(&machines, worktrees, sidebar, cx),
             rho: RhoFields::new(&machines, rho_settings, window, cx),
             machine_list: machines,
+            picked,
             installs,
             updates,
             _subscriptions: [
@@ -341,7 +349,30 @@ impl SettingsView {
         view.sync_machine_fields(window, cx);
         view.sync_rho_controls(window, cx);
         view.sync_agent_pickers(window, cx);
+        view.read_machine(&view.machine(cx), cx);
         view
+    }
+
+    /// The machine the pages show.
+    fn machine(&self, cx: &App) -> MachineId {
+        self.picked.shown(self.machine_list.read(cx))
+    }
+
+    /// Shows `machine` on every page about one, read afresh.
+    fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
+        self.read_machine(&machine, cx);
+        self.picked = PickedMachine(machine);
+        cx.notify();
+    }
+
+    /// Reads what the pages show of `machine` afresh.
+    fn read_machine(&self, machine: &MachineId, cx: &mut App) {
+        self.providers
+            .auths
+            .update(cx, |auths, cx| auths.refresh(machine, cx));
+        self.source_control.check(machine, cx);
+        self.worktrees.check(machine, cx);
+        self.configured.read(machine, cx);
     }
 
     fn select(&self, role: FontRole) -> &FontSelect {
@@ -431,16 +462,13 @@ fn page_header() -> StyleRefinement {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-/// The machine a page shows, for pages that differ by machine: the one
-/// picked, while it is still on the list, else this one.
+/// The machine every page that differs by machine shows: the one picked,
+/// while it is still on the list, else this one. One for them all, so what
+/// is signed out, removed or reset is on the machine last picked, whichever
+/// page that was on.
 struct PickedMachine(MachineId);
 
 impl PickedMachine {
-    /// This machine, until the user picks another.
-    fn new() -> Self {
-        Self(MachineId::local())
-    }
-
     fn shown(&self, machines: &Machines) -> MachineId {
         if machines.get(&self.0).is_some() {
             self.0.clone()
@@ -448,28 +476,18 @@ impl PickedMachine {
             MachineId::local()
         }
     }
-
-    /// Picks `machine`; returns whether that changed the pick.
-    fn pick(&mut self, machine: MachineId) -> bool {
-        if self.0 == machine {
-            return false;
-        }
-        self.0 = machine;
-        true
-    }
 }
 
-/// The picker of the machine a page shows, among `machines`, set to
-/// `shown`; `pick` shows another.
+/// The picker of the machine the pages show, among `machines`, set to
+/// `shown`.
 fn machine_picker(
     machines: &Machines,
     shown: &MachineId,
     view: WeakEntity<SettingsView>,
-    pick: fn(&mut SettingsView, MachineId, &mut Context<'_, SettingsView>),
 ) -> impl Fn(&mut Window, &mut App) -> Div {
     let dropdown = MachineDropdown::new("Machine", machines, shown, move |machine, window, cx| {
         let _ = view.update(cx, |this, cx| {
-            pick(this, machine, cx);
+            this.pick_machine(machine, cx);
             window.focus(&this.panel.focus_handle(cx), cx);
         });
     });
@@ -589,6 +607,27 @@ impl MachineDropdown {
                 )
             })
     }
+}
+
+/// `field`, whose box `state` shows `saved` again on Escape if it holds
+/// something else; with nothing half typed, Escape goes on to close
+/// Settings.
+fn reverting(
+    state: &Entity<InputState>,
+    saved: impl Fn(&mut App) -> SharedString + 'static,
+    field: impl IntoElement,
+) -> Div {
+    let state = state.clone();
+    div()
+        .on_action(move |_: &Escape, window, cx| {
+            let saved = saved(cx);
+            if state.read(cx).value() == saved {
+                cx.propagate();
+            } else {
+                state.update(cx, |state, cx| state.set_value(saved, window, cx));
+            }
+        })
+        .child(field)
 }
 
 /// How a value reads: muted when it stands in for one not known yet.

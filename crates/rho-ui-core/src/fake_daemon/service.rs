@@ -2685,6 +2685,8 @@ impl SettingsService for Fake {
     }
 
     async fn get_config(&self, params: ConfigGetParams) -> Result<ConfigWatch, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::ConfigReads).arrive();
+        hold::released(wait).await?;
         self.lock().config.watch(&params.namespace)
     }
 
