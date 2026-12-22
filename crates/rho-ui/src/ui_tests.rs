@@ -142,6 +142,7 @@ mod pr_overview;
 mod pr_scroll;
 mod pr_under_way;
 mod project_icons;
+mod prompts;
 mod provider_mark;
 mod proxy_setup;
 mod quota;

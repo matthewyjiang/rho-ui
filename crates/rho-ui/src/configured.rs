@@ -1,9 +1,10 @@
 //! What each connected machine's rho configuration sets up for its
-//! sessions, for Settings → MCP & hooks, Plugins and Agents: the MCP
+//! sessions, for Settings → MCP & hooks, Plugins, Prompts and Agents: the MCP
 //! servers of its `config.toml` and plugins, its hooks files with the hooks
 //! they define, its agent plugins, and the agents a session loads, as a
 //! session in one workspace would see them, with the entries of its
-//! `config.toml` and hooks files that the dialogs edit. All are read at
+//! `config.toml` and hooks files that the dialogs edit; and the user's
+//! global instructions and prompt templates ([`prompts`]). All are read at
 //! once, since a plugin brings MCP servers and agents.
 //! How hooks are worded, which the panel's Hooks surface shares, is here
 //! too.
@@ -26,8 +27,9 @@ use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEvent, HookTrust,
     HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
-    McpConfigGetResponse, McpListResponse, Plugin, PluginError, PluginInstallSource, PluginScope,
-    PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
+    InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, Plugin, PluginError,
+    PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
+    PromptTemplatesListResponse,
 };
 
 use crate::machines::MachineId;
@@ -36,6 +38,7 @@ mod agents;
 mod changes;
 mod hooks;
 mod mcp;
+mod prompts;
 
 pub(crate) use agents::{AgentChange, AgentKey};
 
@@ -43,21 +46,22 @@ pub(crate) use changes::{ChangeState, Outcome};
 use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
 pub(crate) use mcp::{McpChange, Notice as McpNotice};
+pub(crate) use prompts::GlobalFile;
 
 /// Why a file's daemon didn't write it.
-enum Unsaved {
+pub(crate) enum Unsaved {
     /// The daemon refused the revision sent (`ConfigConflict`): the file
     /// changed since, or, for an agent's, another rho holds its edit lock.
     Changed,
     /// Anything else, as the daemon said it.
-    Refused(String),
+    Refused(SharedString),
 }
 
 impl From<DaemonError> for Unsaved {
     fn from(error: DaemonError) -> Self {
         match error {
             DaemonError::Conflict(_) => Self::Changed,
-            error => Self::Refused(error.to_string()),
+            error => Self::Refused(error.to_string().into()),
         }
     }
 }
@@ -66,7 +70,7 @@ impl From<AgentError> for Unsaved {
     fn from(error: AgentError) -> Self {
         match error {
             AgentError::Daemon(error) => error.into(),
-            error => Self::Refused(error.to_string()),
+            error => Self::Refused(error.to_string().into()),
         }
     }
 }
@@ -106,6 +110,8 @@ pub(crate) struct Reading {
     pub(crate) hook_entries: HookEntries,
     pub(crate) plugins: Answer<Vec<Plugin>>,
     pub(crate) agents: Answer<AgentsListResponse>,
+    pub(crate) instructions: Answer<InstructionsFileGetResponse>,
+    pub(crate) prompts: Answer<PromptTemplatesListResponse>,
 }
 
 /// The hooks of the user's file and, read for a project, its project's,
@@ -142,6 +148,8 @@ struct MachineConfig {
     hook_changes: Changes<HookKey, HookChange>,
     /// The latest change to each agent, by the workspace it was asked for.
     agent_changes: Changes<AgentKey, AgentChange>,
+    /// The latest deletion of each global file.
+    deletions: Changes<GlobalFile, ()>,
 }
 
 impl MachineConfig {
@@ -255,6 +263,7 @@ impl Configured {
             mcp_tests: BTreeSet::new(),
             hook_changes: Changes::default(),
             agent_changes: Changes::default(),
+            deletions: Changes::default(),
         });
         cx.notify();
     }
@@ -322,7 +331,19 @@ impl Configured {
                     None => None,
                 }
             };
-            let (mcp, mcp_entries, hooks, plugins, agents, user_hooks, project_hooks) = futures::join!(
+            let global = async {
+                futures::join!(daemon.instructions_file(), daemon.prompt_templates(place))
+            };
+            let (
+                mcp,
+                mcp_entries,
+                hooks,
+                plugins,
+                agents,
+                user_hooks,
+                project_hooks,
+                (instructions, prompts),
+            ) = futures::join!(
                 daemon.configured_mcp_servers(place),
                 daemon.mcp_config(),
                 daemon.configured_hooks(place),
@@ -330,6 +351,7 @@ impl Configured {
                 daemon.agents(place),
                 daemon.hooks_config(&HooksConfigScope::User),
                 project_hooks,
+                global,
             );
             let _ = this.update(cx, |this, cx| {
                 let Some(entry) = this.entry_mut(&id).filter(|entry| {
@@ -353,6 +375,8 @@ impl Configured {
                     },
                     plugins: plugins.into(),
                     agents: agents.into(),
+                    instructions: instructions.into(),
+                    prompts: prompts.into(),
                 });
                 cx.notify();
             });
@@ -381,26 +405,23 @@ impl Configured {
     }
 
     /// Runs `saved`, a write of a whole file on `machine`, then, once it's
-    /// written, reads it all again, as a change for `workspace` does; a
-    /// conflict reads as `changed` says. It isn't tracked as a row's
-    /// change is: the file's dialog stays open and busy until it lands.
+    /// written or found changed, reads it all again, as a change for `workspace` does. It
+    /// isn't tracked as a row's change is: the file's dialog stays open and
+    /// busy until it lands.
     fn save_file<E: Into<Unsaved>>(
         machine: &MachineId,
-        (workspace, changed): (Option<PathBuf>, &'static str),
+        workspace: Option<PathBuf>,
         saved: impl Future<Output = Result<(), E>> + 'static,
         cx: &mut Context<'_, Self>,
-    ) -> Task<Outcome> {
+    ) -> Task<Result<(), Unsaved>> {
         let machine = machine.clone();
-        cx.spawn(
-            async move |this, cx| match saved.await.map_err(Into::into) {
-                Ok(()) => {
-                    let _ = this.update(cx, |this, cx| this.read_again(&machine, workspace, cx));
-                    Outcome::Done(None)
-                }
-                Err(Unsaved::Changed) => Outcome::Failed(changed.into()),
-                Err(Unsaved::Refused(why)) => Outcome::Failed(why.into()),
-            },
-        )
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await.map_err(Into::into);
+            if matches!(saved, Ok(()) | Err(Unsaved::Changed)) {
+                let _ = this.update(cx, |this, cx| this.read_again(&machine, workspace, cx));
+            }
+            saved
+        })
     }
 
     /// Where the latest change to `target` in `workspace` stands, if any.

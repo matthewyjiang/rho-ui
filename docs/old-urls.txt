@@ -170,3 +170,5 @@
 /rho-ui/guide/claude-code-adapter.html
 /rho-ui/guide/browser-remote
 /rho-ui/guide/browser-remote.html
+/rho-ui/guide/prompts
+/rho-ui/guide/prompts.html
