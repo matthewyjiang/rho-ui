@@ -38,7 +38,7 @@ Pick the cheapest layer that still fails for the right reason. Do not cover the 
 | Pure unit | Parsers, completion and prompt logic, timeline merging, time and size formatting, kinetic and layout math, store and settings round trips | `mod tests` in the file, or a sibling `*_tests.rs` with `#[path]` once it grows (see `rho-ui-core/src/session_tests.rs`) |
 | Core contract | What `rho-ui-core` makes of the daemon: session state from protocol events, requests it sends, reconnects, subagents | `rho-ui-core` tests against `fake_daemon` (`tests/daemon.rs`, `session_tests.rs`) |
 | Interactive UX | What the user sees and what the session does after clicks, keys, paste, resize, and window changes | headless UI tests in `crates/rho-ui/src/ui_tests.rs` |
-| Web build in a browser | What only a browser can break: panics in wasm, the browser's keys, clipboard and files, each panel opening | `tests/browser` (`docs/testing.md`) |
+| Web build in a browser | What only a browser can break: panics in wasm, the browser's keys, clipboard, attached files and notifications, two tabs saving settings, a phone's width, losing and finding the server, and each view having the desktop's controls | `tests/browser` (`docs/testing.md`) |
 | Process or real daemon | ssh launch, a real rho daemon and model | `rho-ui-core/tests/ssh.rs`; the `#[ignore]` live tests, run by hand |
 
 Defaults:
