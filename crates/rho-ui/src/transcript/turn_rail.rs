@@ -122,52 +122,62 @@ struct Turns {
 }
 
 impl Turns {
-    /// The prompts on `tree`'s current path, and the loaded ones it doesn't
-    /// have, as those since it was read. A steer starts no turn; the tree
-    /// doesn't tell one from a prompt, so it goes once it is loaded.
+    /// The prompts on `tree`'s current path, with the loaded user messages it
+    /// doesn't list in their places among them: those since it was read, and
+    /// a turn's second steer and later. Steers count as turns, since neither
+    /// the tree nor a replay tells one from a prompt.
     fn read(tree: Option<&SessionTree>, timeline: &Timeline, entries: &[Entry]) -> Vec<Turn> {
-        let mut loaded = Vec::new();
-        let mut steers = Vec::new();
-        for turn in 0..timeline.turns().len() {
-            if let Some(Entry::User(message)) = timeline.opener(turn, entries) {
-                if message.is_steer() {
-                    steers.push(message.id());
-                } else {
-                    let row = timeline.turns()[turn];
-                    loaded.push((message.id(), row));
-                }
-            }
-        }
         let mut all: Vec<Turn> = tree
             .into_iter()
             .flat_map(SessionTree::rows)
             .filter(|row| row.on_current_path() && row.is_turn())
             .filter_map(|row| row.prompt())
-            .filter(|prompt| !steers.contains(&prompt.message.as_str()))
             .map(|prompt| Turn {
                 id: prompt.message.as_str().to_owned(),
                 listed: prompt.text.clone(),
                 loaded: None,
             })
             .collect();
-        let mut place: HashMap<String, usize> = all
+        let listed: HashMap<String, usize> = all
             .iter()
             .enumerate()
             .map(|(ix, turn)| (turn.id.clone(), ix))
             .collect();
-        for (id, row) in loaded {
-            let at = *place.entry(id.to_owned()).or_insert_with(|| {
-                all.push(Turn {
-                    id: id.to_owned(),
-                    listed: String::new(),
-                    loaded: None,
-                });
-                all.len() - 1
-            });
-            let Row::Message(entry) = timeline.rows()[row] else {
-                continue;
-            };
-            all[at].loaded = Some((entry, row));
+        let loaded: Vec<(&str, (usize, usize))> = (0..timeline.turns().len())
+            .filter_map(|turn| {
+                let Some(Entry::User(message)) = timeline.opener(turn, entries) else {
+                    return None;
+                };
+                let row = timeline.turns()[turn];
+                let Row::Message(entry) = timeline.rows()[row] else {
+                    return None;
+                };
+                Some((message.id(), (entry, row)))
+            })
+            .collect();
+        // Where the next unlisted one goes: before the first listed one that
+        // is loaded, then after the one before it.
+        let mut next = loaded
+            .iter()
+            .find_map(|(id, _)| listed.get(*id).copied())
+            .unwrap_or(all.len());
+        let mut added = 0;
+        for (id, at) in loaded {
+            if let Some(ix) = listed.get(id) {
+                next = ix + added;
+            } else {
+                all.insert(
+                    next,
+                    Turn {
+                        id: id.to_owned(),
+                        listed: String::new(),
+                        loaded: None,
+                    },
+                );
+                added += 1;
+            }
+            all[next].loaded = Some(at);
+            next += 1;
         }
         all
     }
