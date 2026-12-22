@@ -17,7 +17,6 @@ pub mod fake_bridge;
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
-#[cfg(not(target_family = "wasm"))]
 mod guest_pack;
 mod heartbeat;
 #[cfg(all(feature = "test-support", local))]
@@ -83,7 +82,6 @@ pub use completion::{
 pub use connection::{
     Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT, RETRY_WAIT_MOST,
 };
-#[cfg(not(target_family = "wasm"))]
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 #[cfg(not(target_family = "wasm"))]
 pub use daemon::uploads::{
@@ -105,7 +103,6 @@ pub use daemon::{
     SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
     Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
-#[cfg(not(target_family = "wasm"))]
 pub use guest_pack::{GuestPackError, GuestPackSource};
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 pub use heartbeat::HeartbeatClock;

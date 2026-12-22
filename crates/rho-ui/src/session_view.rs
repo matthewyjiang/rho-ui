@@ -60,9 +60,9 @@ mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
 mod share;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(test)]
+pub(crate) use share::AsPage;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
@@ -1040,7 +1040,6 @@ impl SessionView {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_attachment(&self) -> Option<(&str, u64)> {
         (self.link == Link::Following && !self.unloaded && matches!(self.loading, Loading::Ready))
             .then_some((
