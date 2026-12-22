@@ -173,7 +173,6 @@ fn a_theme_button_takes_the_keyboard() {
     });
     assert!(reached, "Tab reaches the Light theme button");
     ui.shot("focus");
-    // Space: Kit's dialog takes Enter as its own Confirm.
     press(&mut ui, "space");
     ui.wait_until("the light palette", |window, _, _| {
         is_visible(window, "command")

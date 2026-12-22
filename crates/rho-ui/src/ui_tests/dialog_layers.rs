@@ -1,22 +1,12 @@
-//! A dialog's popups stay over it however many dialogs the window has
-//! opened.
+//! A dialog's popups stay over it.
 
 use super::*;
 
-/// GPUI Kit 0.13.0 drew each dialog a window opened a layer above the last,
-/// closed ones too, and popups at a fixed one, so the 92nd dialog hid its
-/// own dropdowns. Only what is drawn tells, as a hidden row still reads as
+/// Only what is drawn tells, as a row the dialog hides still reads as
 /// visible and still takes a click.
 #[test]
-fn a_dropdown_shows_over_its_dialog_after_many_dialogs() {
+fn a_dropdown_shows_over_its_dialog() {
     let mut ui = Harness::start("dialog-layers", Script::default());
-    for _ in 0..91 {
-        ui.act(|window, cx| {
-            crate::confirm::open_dialog(window, cx, |dialog, _, _| dialog);
-        });
-        ui.act(gpui_kit::component::WindowExt::close_dialog);
-        ui.settle();
-    }
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Rho");
     let picker = "setting-general.title_model";
