@@ -140,12 +140,39 @@ pub(crate) enum DraftEvent {
     OpenSetup,
 }
 
-/// What a draft was set to, for the session that takes over from it: its
-/// session's own settings, and its choice for the sessions it starts.
-#[derive(Clone)]
+/// What a draft was set to, for the session that takes over from it: what
+/// runs it, its session's own settings, and its choice for the sessions it
+/// starts.
 pub(crate) struct DraftSettings {
-    pub(crate) options: Option<SessionOptions>,
-    pub(crate) started: Option<StartedSessionDefaults>,
+    runtime: Runtime,
+    options: Option<SessionOptions>,
+    started: Option<StartedSessionDefaults>,
+}
+
+impl DraftSettings {
+    /// Gives `session`, just opened on the draft's runtime, these settings.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses one or the connection is gone; those
+    /// given before it stay.
+    pub(crate) async fn give(
+        &self,
+        daemon: &Daemon,
+        session: &mut Session,
+    ) -> Result<(), DaemonError> {
+        if let (Some(wanted), Some(current)) = (&self.options, session.options().cloned()) {
+            let options = daemon.match_options(session.id(), wanted, current).await?;
+            session.set_options(options);
+        }
+        if let Some(wanted) = &self.started {
+            let current = StartedSessionDefaults::of_new(session.agent(), self.runtime);
+            daemon
+                .match_started_session_defaults(session.id(), &current, wanted)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -1405,6 +1432,7 @@ impl DraftView {
                 } = &state
                 {
                     let settings = Rc::new(DraftSettings {
+                        runtime: self.runtime,
                         options: session.options().cloned(),
                         started: settings.read(cx).started_picked().cloned(),
                     });

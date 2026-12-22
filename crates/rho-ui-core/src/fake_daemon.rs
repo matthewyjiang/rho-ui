@@ -25,7 +25,9 @@
 //!   ignores the runtime it names and opens on rho's own loop, and
 //!   sessions send no `engine` and list none. With
 //!   [`RuntimeMethods::BeforeSwitch`], it is from rho 3.10 to 3.16, whose
-//!   sessions can't switch runtime.
+//!   sessions can't switch runtime. With
+//!   [`RuntimeMethods::ClaudeDelegates`], it is rho 3.30, whose sessions on
+//!   Claude Code can start sessions.
 //! - Every reset replay sends the session's `engine` right after the
 //!   choice for the sessions it starts: every capability, each its runtime
 //!   can't do with why ([`runtimes::capabilities`]). Rho's own loop can do
@@ -2582,6 +2584,14 @@ impl Settings {
         Ok(settings)
     }
 
+    /// rho's own models, as the session has heard of them.
+    fn rho_models(&self) -> Vec<ModelChoice> {
+        model_choices(&MODELS)
+            .into_iter()
+            .chain(self.released.iter().cloned())
+            .collect()
+    }
+
     fn options(&self) -> SessionOptions {
         if let Some(recorded) = &self.recorded {
             return SessionOptions::clone(recorded);
@@ -2593,10 +2603,7 @@ impl Settings {
             model: ModelOptions {
                 current: self.model.clone(),
                 auth: KEY_AUTH.to_owned(),
-                available: model_choices(&MODELS)
-                    .into_iter()
-                    .chain(self.released.iter().cloned())
-                    .collect(),
+                available: self.rho_models(),
             },
             reasoning: Some(ReasoningOptions {
                 current: self.reasoning,

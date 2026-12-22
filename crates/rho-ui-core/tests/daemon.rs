@@ -642,9 +642,9 @@ fn a_session_takes_another_sessions_settings() {
 
 /// What a person chose for the sessions a session starts reaches the
 /// session as the daemon reports it, on each change and in a later
-/// client's replay, and copies whole to another session; `None` clears a
-/// part, and a mode the daemon reports as unknown keeps the model it
-/// sent.
+/// client's replay, and copies whole to another session, a part not chosen
+/// too, sending only what differs; `None` clears a part, and a mode the
+/// daemon reports as unknown keeps the model it sent.
 #[test]
 fn a_session_follows_the_choice_for_the_sessions_it_starts() {
     let fake = FakeDaemon::start(Script::default());
@@ -690,13 +690,27 @@ fn a_session_follows_the_choice_for_the_sessions_it_starts() {
         // As a draft's choice goes to the session it opens elsewhere.
         let mut matched = new_session(&daemon).await;
         daemon
-            .match_started_session_defaults(matched.id(), &chosen)
+            .match_started_session_defaults(matched.id(), &unchosen, &chosen)
             .await
             .expect("the fake takes each part");
         until(&mut events, &mut matched, |s| {
             s.started_session_defaults() == Some(&chosen)
         })
         .await;
+        daemon
+            .match_started_session_defaults(matched.id(), &chosen, &unchosen)
+            .await
+            .expect("the fake clears each part");
+        until(&mut events, &mut matched, |s| {
+            s.started_session_defaults() == Some(&unchosen)
+        })
+        .await;
+        // This daemon refuses any such change on Claude Code.
+        fake.run_on_claude(matched.id().as_str());
+        daemon
+            .match_started_session_defaults(matched.id(), &chosen, &chosen)
+            .await
+            .expect("nothing differs, so nothing is sent");
 
         for change in [
             StartedSessionChange::PermissionMode(None),
