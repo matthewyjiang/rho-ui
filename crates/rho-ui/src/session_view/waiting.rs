@@ -28,6 +28,8 @@ pub(super) enum SendRefusal {
     OneWaits,
     /// It can't wait for the connection, and there is none now.
     NeedsConnection,
+    /// It can't wait for the daemon to answer the prompt before it.
+    Unanswered,
 }
 
 impl SendRefusal {
@@ -37,6 +39,7 @@ impl SendRefusal {
             Self::NeedsConnection => {
                 "This can't be sent while reconnecting. Send it once reconnected."
             }
+            Self::Unanswered => "This can't wait for the last message. Send it after that goes.",
         }
     }
 }
@@ -152,6 +155,7 @@ impl SessionView {
             SendRefusal::NeedsConnection => {
                 matches!(self.link, Link::Reconnecting | Link::Waiting(_))
             }
+            SendRefusal::Unanswered => matches!(self.outgoing, Some(Outgoing::Sent(_))),
         };
         (holds && self.composer.read(cx).can_send(cx)).then(|| why.text())
     }

@@ -452,6 +452,19 @@ pub enum StreamPart<'a> {
     Failed,
 }
 
+/// How long after its turn began a prompt is answered, from
+/// `RHO_UI_FAKE_PROMPT_DELAY_MS`: a run of the UI tests with it finds those
+/// that take a turn on screen for an answered prompt.
+///
+/// # Panics
+///
+/// If it isn't a whole number: the run would test nothing.
+fn prompt_delay() -> Option<Duration> {
+    let delay = std::env::var("RHO_UI_FAKE_PROMPT_DELAY_MS").ok()?;
+    let delay = delay.parse().expect("whole milliseconds");
+    Some(Duration::from_millis(delay))
+}
+
 /// The refusal of a prompt the fake daemon never runs: "fail", refused
 /// outright, and "deleting", as of a session being deleted.
 fn refused_prompt(prompt: &str) -> Option<RpcError> {
@@ -1456,51 +1469,60 @@ impl Service for Fake {
         }
         let wait = self.lock().answer_holds.of(Answers::Prompts).arrive();
         hold::released(wait).await?;
-        // One lock from the key's check to its record, so two tries of one
-        // prompt can't both start a turn.
-        let mut state = self.lock();
-        let retain_receipts = state.uploads.is_some();
-        let session = state.session(&params.session)?;
-        session.refuse_other_hook_trust(&params.environment)?;
-        let again = session
-            .last_prompt
-            .as_ref()
-            .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
-            .map(|(_, turn)| turn)
-            .or_else(|| {
-                session
-                    .prompt_receipts
-                    .get(params.idempotency_key.as_ref()?)
-            });
-        if let Some(turn) = again {
-            return Ok(SessionPromptResponse { turn: turn.clone() });
-        }
-        session.allow_prompt(&params.content)?;
-        session.refuse_prompt_in_handoff()?;
-        let started = start_prompt(&mut state, &params, Prompter::Person)?;
-        let engine = {
+        let (started, wait) = {
+            // One lock from the key's check to its record, so two tries of one
+            // prompt can't both start a turn.
+            let mut state = self.lock();
+            let retain_receipts = state.uploads.is_some();
             let session = state.session(&params.session)?;
-            session.prompts += 1;
-            if retain_receipts {
-                if let Some(key) = params.idempotency_key {
-                    session.prompt_receipts.insert(key, started.turn.clone());
-                }
-            } else {
-                session.last_prompt = params
-                    .idempotency_key
-                    .map(|key| (key, started.turn.clone()));
+            session.refuse_other_hook_trust(&params.environment)?;
+            let again = session
+                .last_prompt
+                .as_ref()
+                .filter(|(key, _)| params.idempotency_key.as_ref() == Some(key))
+                .map(|(_, turn)| turn)
+                .or_else(|| {
+                    session
+                        .prompt_receipts
+                        .get(params.idempotency_key.as_ref()?)
+                });
+            if let Some(turn) = again {
+                return Ok(SessionPromptResponse { turn: turn.clone() });
             }
-            session.engine()
+            session.allow_prompt(&params.content)?;
+            session.refuse_prompt_in_handoff()?;
+            let started = start_prompt(&mut state, &params, Prompter::Person)?;
+            let engine = {
+                let session = state.session(&params.session)?;
+                session.prompts += 1;
+                if retain_receipts {
+                    if let Some(key) = params.idempotency_key {
+                        session.prompt_receipts.insert(key, started.turn.clone());
+                    }
+                } else {
+                    session.last_prompt = params
+                        .idempotency_key
+                        .map(|key| (key, started.turn.clone()));
+                }
+                session.engine()
+            };
+            if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
+                state.antigravity = Antigravity::Installed;
+            }
+            if state
+                .uploads
+                .as_mut()
+                .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
+            {
+                return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
+            }
+            let wait = state.answer_holds.of(Answers::PromptAnswers).arrive();
+            (started, wait)
         };
-        if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
-            state.antigravity = Antigravity::Installed;
-        }
-        if state
-            .uploads
-            .as_mut()
-            .is_some_and(|uploads| std::mem::take(&mut uploads.lose_prompt_reply))
-        {
-            return Err(RpcError::new(ErrorCode::InternalError, "lost answer"));
+        hold::released(wait).await?;
+        if let Some(delay) = prompt_delay() {
+            // timing-ok: a slow link, for runs by hand that ask for one
+            tokio::time::sleep(delay).await;
         }
         Ok(started)
     }
