@@ -16,18 +16,18 @@ use std::collections::{BTreeMap, HashMap};
 
 use rho_protocol::{
     BranchLookup, BranchPullRequest, ErrorCode, LinkedPullRequest, ListedSessionPullRequests,
-    PullRequestCheck, PullRequestCheckStatus, PullRequestDetail, PullRequestId,
-    PullRequestLinkOrigin, PullRequestMergeMethod, PullRequestMergeable, PullRequestPost,
-    PullRequestRead, PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary,
-    PullRequestTarget, PullRequestThread, PullRequestThreadState, PullRequestTrouble,
-    PullRequestVerdict, RpcError, SessionEvent, SessionPullRequestLinkParams,
+    PullRequestActionKind, PullRequestCheck, PullRequestCheckStatus, PullRequestDetail,
+    PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod, PullRequestMergeable,
+    PullRequestPost, PullRequestRead, PullRequestReview, PullRequestRollup, PullRequestState,
+    PullRequestSummary, PullRequestTarget, PullRequestThread, PullRequestThreadState,
+    PullRequestTrouble, PullRequestVerdict, RpcError, SessionEvent, SessionPullRequestLinkParams,
     SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse,
     SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
     SessionPullRequestUnlinkResponse, SessionPullRequests, SESSION_PULL_REQUEST_LINK,
     SESSION_PULL_REQUEST_LIST, SESSION_PULL_REQUEST_SHOW, SESSION_PULL_REQUEST_UNLINK,
 };
 
-use super::{FakeDaemon, State, UiSessionId};
+use super::{host::HostMethods, FakeDaemon, State, UiSessionId};
 
 /// Whether the fake daemon serves pull requests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -277,7 +277,13 @@ impl State {
             .push((session.to_owned(), id.clone()));
         let detail = id
             .and_then(|id| self.pull_requests.details.get(&id).cloned())
-            .map(Box::new);
+            .map(|mut detail| {
+                // An older rho says nothing of what can be done to it.
+                if self.host.methods != HostMethods::Served {
+                    detail.actions.clear();
+                }
+                Box::new(detail)
+            });
         Ok(SessionPullRequestShowResponse::new(set, detail))
     }
 
@@ -407,6 +413,13 @@ impl FakeDaemon {
         self.service
             .lock()
             .edit_pull_requests(session.as_str(), edit);
+    }
+
+    /// Edits what the forge says of every pull request opened so far.
+    pub fn edit_pull_request_details(&self, edit: impl Fn(&mut PullRequestDetail)) {
+        for detail in self.service.lock().pull_requests.details.values_mut() {
+            edit(detail);
+        }
     }
 
     /// `session`'s pull requests now.
@@ -540,5 +553,11 @@ fn widgets(pictures: &str) -> PullRequestDetail {
         ),
     ];
     detail.viewer = Some("octocat".to_owned());
+    detail.actions = vec![
+        PullRequestActionKind::Comment,
+        PullRequestActionKind::Ready,
+        PullRequestActionKind::Draft,
+        PullRequestActionKind::Merge,
+    ];
     detail
 }

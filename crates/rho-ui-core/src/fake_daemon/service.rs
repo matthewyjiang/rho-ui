@@ -1289,11 +1289,17 @@ impl Service for Fake {
         }
         if matches!(
             state.host.methods,
-            HostMethods::Served | HostMethods::ShellAlone
+            HostMethods::Served | HostMethods::NoForges | HostMethods::ShellAlone
         ) {
             features.insert(DaemonFeature::HostShell);
         }
         if state.host.methods == HostMethods::Served {
+            features.insert(DaemonFeature::Forges);
+        }
+        if matches!(
+            state.host.methods,
+            HostMethods::Served | HostMethods::NoForges
+        ) {
             features.insert(DaemonFeature::HostStreamQueuedReads);
             features.insert(DaemonFeature::HostShellForeground);
         }

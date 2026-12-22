@@ -1,41 +1,62 @@
 //! The fake daemon's forge calls (`rho/forge/*`), scripted rather than run:
-//! a test says what each `gh` program is ([`super::FakeDaemon::set_gh`]),
-//! and reads back how often one was checked and what was done to which
-//! pull request. A fetch reads a picture over plain HTTP from the tests'
+//! a test says which forges it has ([`super::FakeDaemon::set_forges`]),
+//! and reads back how often they were listed and what was done to which
+//! pull request. An action on a host with no forge fails, as rho's does.
+//! A fetch reads a picture over plain HTTP from the tests'
 //! own server on this machine ([`TEST_SERVER`]), and refuses any other
 //! address, as rho refuses a host it doesn't fetch from. It follows no
 //! redirect and signs nothing; rho's own tests cover those.
 
 use rho_protocol::{
-    Caller, ErrorCode, ForgeFetchParams, ForgeFetchResponse, ForgePullRequestActParams,
-    ForgePullRequestActResponse, ForgePullRequestAction, ForgeService, ForgeStatusParams, GhStatus,
-    HostStreamWriter, PullRequestId, RpcError,
+    Caller, ErrorCode, ForgeActParams, ForgeActResponse, ForgeFetchParams, ForgeFetchResponse,
+    ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction, ForgeService,
+    ForgeSource, ForgeState, ForgeStatusParams, GhState, GhStatus, HostStreamWriter, ListedForge,
+    PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{
+    hold::released,
     host::{failed, stream_out},
     service::Fake,
+    Answers,
 };
 
-/// What the fake daemon's forge is, and what was done with it.
-#[derive(Debug, Default)]
+/// What the fake daemon's forges are, and what was done through them.
+#[derive(Debug)]
 pub(super) struct FakeForge {
-    /// Each program a test named, with what checking it finds. Any other
-    /// is missing.
-    pub(super) gh: Vec<(String, GhStatus)>,
-    /// How many times `gh` was checked.
-    pub(super) checks: usize,
-    /// What was done to which pull request, with which program, oldest
-    /// first.
+    /// As `rho/forge/list` answers them.
+    pub(super) forges: Vec<ListedForge>,
+    /// How many times they were listed.
+    pub(super) lists: usize,
+    /// What was done to which pull request, oldest first.
     pub(super) acted: Vec<Acted>,
+}
+
+impl Default for FakeForge {
+    /// Those of a machine without `gh`.
+    fn default() -> Self {
+        let gh = ForgeKind::Gh {
+            program: None,
+            found_by: None,
+        };
+        Self {
+            forges: vec![ListedForge::new(
+                "github.com",
+                "GitHub",
+                gh,
+                ForgeSource::BuiltIn,
+                ForgeState::Missing,
+            )],
+            lists: 0,
+            acted: Vec::new(),
+        }
+    }
 }
 
 /// One action on a pull request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Acted {
-    /// The `gh` it was done with.
-    pub gh: String,
     /// The pull request it was done to.
     pub pull_request: PullRequestId,
     /// What was done.
@@ -77,30 +98,61 @@ async fn get(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-#[expect(
-    clippy::unused_async_trait_impl,
-    reason = "the trait's methods return futures; a scripted answer has nothing to await"
-)]
 impl ForgeService for Fake {
-    async fn status(&self, _: Caller, params: ForgeStatusParams) -> Result<GhStatus, RpcError> {
-        let mut state = self.lock();
-        let forge = &mut state.host.forge;
-        forge.checks += 1;
-        let program = params.gh.unwrap_or_default();
-        Ok(forge
-            .gh
-            .iter()
-            .find(|(known, _)| *known == program)
-            .map_or(GhStatus::Missing, |(_, status)| status.clone()))
+    async fn list(&self, _: Caller, _: ForgeListParams) -> Result<ForgeListResponse, RpcError> {
+        let (forges, wait) = {
+            let mut state = self.lock();
+            state.host.forge.lists += 1;
+            let wait = state.answer_holds.of(Answers::ForgeLists).arrive();
+            (state.host.forge.forges.clone(), wait)
+        };
+        released(wait).await?;
+        Ok(ForgeListResponse::new(forges))
     }
 
-    async fn act(
+    /// The first `gh` among its forges, as a daemon that lists none finds
+    /// it.
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the trait's method returns a future; a scripted answer has nothing to await"
+    )]
+    async fn status(&self, _: Caller, _: ForgeStatusParams) -> Result<GhStatus, RpcError> {
+        let state = self.lock();
+        let found = state.host.forge.forges.iter().find_map(|forge| {
+            let ForgeKind::Gh {
+                program: Some(path),
+                found_by: Some(found_by),
+            } = &forge.kind
+            else {
+                return None;
+            };
+            let state = match &forge.state {
+                ForgeState::Ready { version } => GhState::Ready {
+                    version: version.clone().unwrap_or_default(),
+                    accounts: forge.accounts.clone(),
+                },
+                ForgeState::Broken { why } => GhState::Broken { why: why.clone() },
+                _ => return None,
+            };
+            Some(GhStatus::Found {
+                found_by: *found_by,
+                path: path.clone(),
+                state,
+            })
+        });
+        Ok(found.unwrap_or(GhStatus::Missing))
+    }
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the trait's method returns a future; a scripted answer has nothing to await"
+    )]
+    async fn act_by_host(
         &self,
         _: Caller,
-        params: ForgePullRequestActParams,
-    ) -> Result<ForgePullRequestActResponse, RpcError> {
-        let ForgePullRequestActParams {
-            gh,
+        params: ForgeActParams,
+    ) -> Result<ForgeActResponse, RpcError> {
+        let ForgeActParams {
             pull_request,
             action,
             ..
@@ -115,12 +167,16 @@ impl ForgeService for Fake {
                 ));
             }
         }
-        self.lock().host.forge.acted.push(Acted {
-            gh: gh.as_str().to_owned(),
+        let forge = &mut self.lock().host.forge;
+        let host = &pull_request.host;
+        if !forge.forges.iter().any(|forge| forge.host == *host) {
+            return Err(failed(format!("Nothing on this machine serves {host}.")));
+        }
+        forge.acted.push(Acted {
             pull_request,
             action,
         });
-        Ok(ForgePullRequestActResponse::default())
+        Ok(ForgeActResponse::default())
     }
 
     async fn fetch(

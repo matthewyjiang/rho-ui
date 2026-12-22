@@ -301,7 +301,7 @@ impl PullRequestSurface {
 
     /// Drops the images of a PR no longer on screen, as when a new one on
     /// the branch replaces it, and fetches those of the one on screen
-    /// from its forge, signed in as its machine's `gh` can.
+    /// from its forge, signed in as its machine can.
     fn sync_pictures(&mut self, cx: &mut Context<'_, Self>) {
         let shown = self.shown_pr(cx);
         if shown != self.pictures_of {
@@ -309,7 +309,9 @@ impl PullRequestSurface {
             self.pictures.update(cx, |pictures, cx| pictures.clear(cx));
         }
         let Some(target) = self.shown() else { return };
-        let site = self.prs.read(cx).picture_site(&target, cx);
+        let Some(site) = self.prs.read(cx).picture_site(&target, cx) else {
+            return;
+        };
         self.pictures
             .update(cx, |pictures, cx| pictures.set_site(site, cx));
     }

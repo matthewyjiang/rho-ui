@@ -326,14 +326,17 @@ pub(crate) const HOST_RHO: &str = "3.11";
 /// The rho that first runs a terminal's shell through its daemon.
 pub(crate) const SHELL_RHO: &str = "3.12";
 
+/// The rho that first chooses the forge a pull request is on by its host.
+pub(crate) const FORGES_RHO: &str = "3.29";
+
 /// Why a machine's files and folders, or its terminals, can't be reached
 /// through its daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoHost {
     /// Its daemon isn't connected.
     Unconnected,
-    /// Its rho is from before the rho the feature `needs`, [`HOST_RHO`] or
-    /// [`SHELL_RHO`]: the machine, by its label, and the version it runs.
+    /// Its rho is from before the rho the feature `needs`, [`HOST_RHO`],
+    /// [`SHELL_RHO`] or [`FORGES_RHO`]: the machine, by its label, and the version it runs.
     Older {
         machine: SharedString,
         version: SharedString,

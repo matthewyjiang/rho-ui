@@ -37,14 +37,14 @@ use rho_ui_core::{
         SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
-    Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgePullRequestAction, Form,
-    GhAccount, GhAuth, GhFoundBy, GhState, GhStatus, GhTokenSource, HeartbeatClock, HostPath,
-    InputRequest, Keychain, Kind, LinkedPullRequest, ModelRef, NewSessionMark, PermissionMode,
-    ProcessStream, PromptKey, PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod,
-    PullRequestRead, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble,
-    ReasoningLevel, ReportError, RestartCost, RetryReason, RhoInstall, RunState, Session,
-    SessionId, SessionMark, SessionOptions, SessionPullRequests, SessionSeen, StartedMode,
-    StartedSessionDefaults, ToolStatus, WorktreeVerdict, LEAD_AGENT,
+    Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
+    ForgeSource, ForgeState, Form, GhAccount, GhAuth, GhFoundBy, HeartbeatClock, HostPath,
+    InputRequest, Keychain, Kind, LinkedPullRequest, ListedForge, ModelRef, NewSessionMark,
+    PermissionMode, ProcessStream, PromptKey, PullRequestId, PullRequestLinkOrigin,
+    PullRequestMergeMethod, PullRequestRead, PullRequestRollup, PullRequestState,
+    PullRequestSummary, PullRequestTrouble, ReasoningLevel, ReportError, RestartCost, RetryReason,
+    RhoInstall, RunState, Session, SessionId, SessionMark, SessionOptions, SessionPullRequests,
+    SessionSeen, StartedMode, StartedSessionDefaults, ToolStatus, WorktreeVerdict, LEAD_AGENT,
 };
 
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
@@ -55,7 +55,7 @@ use crate::{
     folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
         picture::{self, test::serve_pictures},
-        Check, ForgeCli,
+        Listing,
     },
     machines::{MachineId, MachineStatus, Place, RemoteMachine, SessionKey, Targets},
     projects::Projects,
@@ -163,6 +163,7 @@ mod setup_install;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;
+mod source_control;
 mod stale_lists;
 mod started_leads;
 mod started_reasoning;
@@ -465,12 +466,6 @@ impl Harness {
             daemon.set_shell(&TEST_SHELL);
         }
         let notifications: Rc<RefCell<Vec<SystemNotification>>> = Rc::default();
-        // Never the user's gh, which would ask GitHub about their account.
-        if settings.local_cli.get(ForgeCli::Gh).is_empty() {
-            settings
-                .local_cli
-                .set(ForgeCli::Gh, "/nonexistent/gh".to_owned());
-        }
         // Never the user's clone folder, whose projects would join the list.
         if settings.local_clone_folder.is_empty() {
             "/nonexistent/clones".clone_into(&mut settings.local_clone_folder);
@@ -7267,67 +7262,43 @@ fn the_right_panels_tabs_open_from_a_menu_move_and_close() {
     ui.act(|window, _| assert!(is_visible(window, "panel-surface-list")));
 }
 
-/// A `gh` that this machine's fake daemon finds at [`StubGh::PROGRAM`],
-/// as Settings name it.
-struct StubGh {
-    status: GhStatus,
-}
+/// The `gh` that serves github.com on this machine, as its fake daemon
+/// lists it.
+struct StubGh(ListedForge);
 
 impl StubGh {
-    /// Where Settings name it.
-    const PROGRAM: &str = "/stub/gh";
-
     /// One signed in to github.com as octocat.
     fn new() -> Self {
         let octocat = GhAccount::new("github.com", "octocat", true, GhAuth::SignedIn);
-        Self::with_accounts(vec![octocat])
+        Self(gh_forge("github.com", ForgeSource::BuiltIn).with_accounts(vec![octocat]))
     }
 
-    /// One signed in nowhere, so it can't comment.
-    fn signed_out() -> Self {
-        Self::with_accounts(Vec::new())
-    }
-
-    /// One that runs, signed in to `accounts`.
-    fn with_accounts(accounts: Vec<GhAccount>) -> Self {
-        Self {
-            status: GhStatus::Found {
-                found_by: GhFoundBy::Setting,
-                path: HostPath::new(Self::PROGRAM),
-                state: GhState::Ready {
-                    version: "2.99.0".to_owned(),
-                    accounts,
-                },
-            },
-        }
-    }
-
-    /// Settings that act through the gh at [`Self::PROGRAM`] on this
-    /// machine.
-    fn settings() -> Settings {
-        let mut settings = Settings::default();
-        settings
-            .local_cli
-            .set(ForgeCli::Gh, Self::PROGRAM.to_owned());
-        settings
-    }
-
-    /// Has `fake`, this machine's daemon, find it.
+    /// Has `fake`, this machine's daemon, list it.
     fn install(&self, fake: &FakeDaemon) {
-        fake.set_gh(Self::PROGRAM, self.status.clone());
+        fake.set_forges(vec![self.0.clone()]);
     }
 }
 
-/// The last thing done to a pull request through `fake`'s gh: the gh, the
-/// repository with its host, the PR's number, and what was done.
+/// A working `gh` that serves `host`, with no accounts.
+fn gh_forge(host: &str, source: ForgeSource) -> ListedForge {
+    let kind = ForgeKind::Gh {
+        program: Some(HostPath::new("/stub/gh")),
+        found_by: Some(GhFoundBy::Path),
+    };
+    let state = ForgeState::Ready {
+        version: Some("2.99.0".to_owned()),
+    };
+    ListedForge::new(host, "GitHub", kind, source, state)
+}
+
+/// The last thing done to a pull request through `fake`, and which one.
 fn last_action(fake: &FakeDaemon) -> Option<Acted> {
     fake.pull_request_actions().pop()
 }
 
-/// `action`, done with [`StubGh`] to `acme/widgets#12`.
+/// `action`, done to `acme/widgets#12`.
 fn acted(action: ForgePullRequestAction) -> Acted {
     Acted {
-        gh: StubGh::PROGRAM.to_owned(),
         pull_request: PullRequestId::new("github.com", "acme", "widgets", 12),
         action,
     }
@@ -7405,20 +7376,22 @@ fn open_pr_session(
     gh: Option<&StubGh>,
     open: impl FnOnce(&FakeDaemon, &SessionId),
 ) -> (Harness, SessionKey) {
-    let daemon = FakeDaemon::start(Script::default());
+    open_pr_session_on(name, Script::default(), gh, open)
+}
+
+/// [`open_pr_session`], on a daemon that does as `script` says.
+fn open_pr_session_on(
+    name: &'static str,
+    script: Script,
+    gh: Option<&StubGh>,
+    open: impl FnOnce(&FakeDaemon, &SessionId),
+) -> (Harness, SessionKey) {
+    let daemon = FakeDaemon::start(script);
     keep(&daemon, &["s1"]);
     if let Some(gh) = gh {
         gh.install(&daemon);
     }
-    let mut ui = Harness::open_with(
-        name,
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            settings: gh.map_or_default(|_| StubGh::settings()),
-            ..Machines::default()
-        },
-    );
+    let mut ui = Harness::open(name, daemon.target(), Some(daemon), Projects::default());
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
@@ -7446,6 +7419,13 @@ fn open_pr_surface_with(
     open: impl FnOnce(&FakeDaemon, &SessionId),
 ) -> (Harness, SessionKey) {
     let (mut ui, key) = open_pr_session(name, gh, open);
+    show_branch_pr(&mut ui);
+    (ui, key)
+}
+
+/// Opens the Pull request surface on the branch's PR 12, and waits for its
+/// checks.
+fn show_branch_pr(ui: &mut Harness) {
     ui.toggle_panel_key();
     ui.click("open-surface-pull-request");
     ui.wait_until("the branch row", |window, _, _| {
@@ -7455,7 +7435,6 @@ fn open_pr_surface_with(
     ui.wait_until("the PR and its checks", |window, _, _| {
         is_visible(window, "pull-request-check-1")
     });
-    (ui, key)
 }
 
 /// The Pull request surface shows the PR the daemon found on the session's
@@ -8041,8 +8020,8 @@ fn sessions_on_one_branch_each_watch_their_pr() {
 
 /// The PR's conversation: its comments and reviews, its threads on the
 /// code, open ones open and resolved ones closed until clicked; and a
-/// comment posted through the session machine's gh, after which the daemon
-/// is asked to read the PR afresh.
+/// comment posted through the session machine's daemon, which is
+/// then asked to read the PR afresh.
 #[test]
 fn a_pull_request_conversation_takes_a_comment() {
     let gh = StubGh::new();
@@ -8115,8 +8094,7 @@ fn a_pull_request_conversation_takes_a_comment() {
 }
 
 /// An open PR merges the way its repository and the viewer prefer, once
-/// confirmed, through `gh pr merge` without deleting the branch, guarded
-/// by the head shown; then the daemon is asked to read it afresh, and
+/// confirmed, guarded by the head shown; then the daemon is asked to read it afresh, and
 /// Merge takes no click until that read lands.
 #[test]
 fn a_pull_request_merges_once_confirmed() {
@@ -8157,23 +8135,20 @@ fn a_pull_request_merges_once_confirmed() {
     });
 }
 
-/// A turn's end has the daemon read the PR on screen afresh, but leaves
-/// alone the check of a gh that can't comment, which would run `gh auth
-/// status` on its machine after every turn; Refresh checks it again, as
-/// the user may have just signed in.
+/// A turn's end has the daemon read the PR on screen afresh, but doesn't
+/// list the machine's forges, which would run each one's program after
+/// every turn; Refresh lists them again, as the user may have just signed
+/// in to one.
 #[test]
-fn a_turn_end_reads_the_pr_afresh_and_refresh_checks_gh() {
-    let gh = StubGh::signed_out();
-    let (mut ui, key) = open_pr_surface("pull-request-gh-check", Some(&gh));
-    let checked = |cx: &App, app: &RhoApp| {
+fn a_turn_end_reads_the_pr_afresh_and_refresh_lists_forges() {
+    let (mut ui, key) = open_pr_surface("pull-request-forges-listed", None);
+    let listed = |cx: &App, app: &RhoApp| {
         let forges = app.forges().read(cx);
-        matches!(
-            forges.check(&key.machine, ForgeCli::Gh),
-            Some(Check::Done(_))
-        )
+        matches!(forges.listing(&key.machine), Some(Listing::Listed(_)))
+            && !forges.is_listing(&key.machine)
     };
-    ui.wait_until("gh checked", |_, cx, app| checked(cx, app));
-    let checks = ui.fake().gh_checks();
+    ui.wait_until("the forges listed", |_, cx, app| listed(cx, app));
+    let lists = ui.fake().forge_lists();
 
     let fresh = fresh_shows(ui.fake(), &key);
     ui.send("background");
@@ -8182,12 +8157,12 @@ fn a_turn_end_reads_the_pr_afresh_and_refresh_checks_gh() {
     });
 
     ui.click("pull-request-refresh");
-    ui.wait_for_daemon("gh checked again", |fake| fake.gh_checks() > checks);
-    ui.wait_until("gh's check shows again", |_, cx, app| checked(cx, app));
+    ui.wait_for_daemon("the forges listed again", |fake| fake.forge_lists() > lists);
+    ui.wait_until("their answer", |_, cx, app| listed(cx, app));
     assert_eq!(
-        ui.fake().gh_checks(),
-        checks + 1,
-        "only Refresh checked gh again"
+        ui.fake().forge_lists(),
+        lists + 1,
+        "only Refresh listed them again"
     );
 }
 
@@ -11285,101 +11260,6 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     });
     ui.cx
         .update(|cx| assert_eq!(cx.global::<Settings>().machines, []));
-}
-
-/// Settings → Source control shows the gh this machine runs, with the
-/// account it is signed in to. A new Program is saved and checked at once,
-/// and a token GitHub refused shows as signed out, with no sign-in to copy
-/// when the token comes from a variable.
-#[test]
-fn source_control_shows_this_machines_gh() {
-    let daemon = FakeDaemon::start(Script::default());
-    let fake_gh = |program: &str, account: GhAccount| {
-        let state = GhState::Ready {
-            version: "2.99.0".to_owned(),
-            accounts: vec![account],
-        };
-        let status = GhStatus::Found {
-            found_by: GhFoundBy::Setting,
-            path: HostPath::new(program),
-            state,
-        };
-        daemon.set_gh(program, status);
-        program.to_owned()
-    };
-    let signed_in = fake_gh(
-        "/stub/gh",
-        GhAccount::new("github.com", "octocat", true, GhAuth::SignedIn).with_details(
-            Some("ssh".to_owned()),
-            Some(GhTokenSource::Keyring),
-            Some("repo, workflow".to_owned()),
-        ),
-    );
-    let refused = GhAuth::Refused {
-        why: "GitHub refused its token.".to_owned(),
-    };
-    let refused = fake_gh(
-        "/stub/gh-refused",
-        GhAccount::new("github.com", "", true, refused).with_details(
-            Some("https".to_owned()),
-            Some(GhTokenSource::Variable {
-                name: "GH_TOKEN".to_owned(),
-            }),
-            None,
-        ),
-    );
-    let mut settings = Settings::default();
-    settings.local_cli.set(ForgeCli::Gh, signed_in);
-    keep(&daemon, &["s1"]);
-    let mut ui = Harness::open_with(
-        "source-control",
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            settings,
-            ..Machines::default()
-        },
-    );
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Source control");
-    let account = "source-control-gh-account-0";
-    ui.wait_until("gh's account", |window, _, _| {
-        window
-            .try_find(account)
-            .is_some_and(|element| element.label() == Some("@octocat"))
-    });
-    assert_eq!(
-        ui.label("source-control-gh-status").as_deref(),
-        Some("gh 2.99.0")
-    );
-    ui.shot("signed-in");
-
-    ui.click("setting-gh-program");
-    ui.act(|window, cx| {
-        window.press("secondary-a", cx);
-        window.input(&refused, cx);
-        window.press("enter", cx);
-    });
-    ui.wait_until("the refused token", |window, _, _| {
-        window
-            .try_find(account)
-            .is_some_and(|element| element.label() == Some("Not signed in"))
-    });
-    ui.act(|window, _| {
-        assert!(
-            window.try_find("source-control-gh-sign-in-0").is_none(),
-            "signing in again can't replace a token from GH_TOKEN, so nothing offers it"
-        );
-    });
-    ui.cx.update(|cx| {
-        assert_eq!(
-            cx.global::<Settings>()
-                .cli_path(&MachineId::local(), ForgeCli::Gh),
-            refused,
-            "the new Program is saved"
-        );
-    });
-    ui.shot("refused");
 }
 
 /// rho's own settings show as a page drawn from its daemon's schema. A

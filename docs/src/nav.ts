@@ -132,7 +132,7 @@ export const sidebar = [
       ]),
       { label: 'Providers and sign-in', slug: 'guide/providers' },
       { label: 'Usage limits', slug: 'guide/limits' },
-      { label: 'GitHub and gh', slug: 'guide/github' },
+      { label: 'Source control', slug: 'guide/source-control' },
       { label: 'The daemon', slug: 'guide/daemon' },
     ],
   },

@@ -128,6 +128,8 @@
 /rho-ui/guide/providers.html
 /rho-ui/guide/github
 /rho-ui/guide/github.html
+/rho-ui/guide/source-control
+/rho-ui/guide/source-control.html
 /rho-ui/guide/daemon
 /rho-ui/guide/daemon.html
 /rho-ui/guide/files

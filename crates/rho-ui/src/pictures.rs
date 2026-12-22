@@ -47,7 +47,6 @@ use crate::{
     attachments::ImagePreview,
     decoded,
     folders::{self, NoHost, ReadError},
-    forge::picture::Forge,
     lightbox,
     machines::{MachineId, Place},
     workspaces::Workspaces,
@@ -114,7 +113,7 @@ enum Job {
     /// From a file, from this folder when relative.
     File(PathBuf),
     /// From the web, for this forge, decoded up to this many bytes.
-    Web(Forge, u64),
+    Web(Site, u64),
 }
 
 /// Where a view's pictures come from.
@@ -149,10 +148,11 @@ pub(crate) struct Site {
 /// Whether a forge's pictures are fetched signed in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Signing {
-    /// The machine's `gh` is being checked: fetches wait for it, as one
-    /// sent without a token would fail for a private repository.
+    /// The machine hasn't said yet, which takes up to a minute while one of
+    /// its forges hangs: fetched without, and again once it did if that
+    /// failed, as for a private repository.
     Checking,
-    /// With this `gh`, signed in to the host.
+    /// With this `gh`'s token for the host.
     With(PathBuf),
     /// Without: only pictures anyone may see load.
     Without,
@@ -163,14 +163,18 @@ pub(crate) enum Signing {
 enum Load {
     Reading,
     Read(ImagePreview),
-    /// It can't be shown, and why: it isn't an image rho-ui shows, its
+    /// It can't be shown, and why: the file isn't an image rho-ui shows, its
     /// address is of another kind, rho refuses it, or the machine's rho is
     /// too old to read it.
     Failed(SharedString),
-    /// It couldn't be read, and why: it isn't there yet, or the machine
-    /// or the web didn't answer. Read again when a turn ends, or when
-    /// clicked.
+    /// It couldn't be read, and why: it isn't there yet, the machine or
+    /// the web didn't answer, or the web answered with no image rho-ui
+    /// shows. Read again when a turn ends, or when clicked.
     Unread(SharedString),
+    /// It didn't load without a sign-in, and why, while the machine may
+    /// have one. It still shows as loading, as a private repository's loads
+    /// once signed.
+    Held(SharedString),
 }
 
 /// A read of a picture of text `entry` ended or starts over, which
@@ -224,7 +228,41 @@ impl Pictures {
                 cx.emit(PictureRead { entry: 0 });
             }
             web.site = Some(site);
+            self.settle_held(cx);
             self.read_next(cx);
+        }
+    }
+
+    /// Once the forge's sign-in is known, has the pictures that failed
+    /// without it read again, or says why they did if there is none.
+    fn settle_held(&mut self, cx: &mut Context<'_, Self>) {
+        let Source::Web(Web {
+            site: Some(site), ..
+        }) = &self.source
+        else {
+            return;
+        };
+        let signs = match site.signing {
+            Signing::Checking => return,
+            Signing::With(_) => true,
+            Signing::Without => false,
+        };
+        let mut settled = false;
+        self.loads.retain(|_, load| {
+            let Load::Held(why) = load else {
+                return true;
+            };
+            settled = true;
+            // Its text asks for it again.
+            if signs {
+                return false;
+            }
+            *load = Load::Unread(why.clone());
+            true
+        });
+        if settled {
+            // Every web text is entry 0.
+            cx.emit(PictureRead { entry: 0 });
         }
     }
 
@@ -257,7 +295,7 @@ impl Pictures {
     pub(crate) fn sizes(&self) -> HashMap<String, (u32, u32)> {
         let read = self.loads.iter().filter_map(|((_, src), load)| match load {
             Load::Read(preview) => Some((src.clone(), preview.pixels())),
-            Load::Reading | Load::Failed(_) | Load::Unread(_) => None,
+            Load::Reading | Load::Held(_) | Load::Failed(_) | Load::Unread(_) => None,
         });
         // Those not read again yet stay as they were.
         self.expected.clone().into_iter().chain(read).collect()
@@ -338,18 +376,25 @@ impl Pictures {
     }
 
     /// Starts the next queued read, unless one runs or web pictures wait
-    /// for their sign-in.
+    /// for their forge.
     fn read_next(&mut self, cx: &mut Context<'_, Self>) {
         if self.reading {
             return;
         }
         let (machine, job) = match &self.source {
             Source::Files(place) => (&place.machine, Job::File(place.path.clone())),
-            Source::Web(web) => match web.forge() {
-                Some(forge) => (&web.machine, Job::Web(forge, WEB_DECODED - web.decoded)),
+            Source::Web(web) => match &web.site {
+                Some(site) => (
+                    &web.machine,
+                    Job::Web(site.clone(), WEB_DECODED - web.decoded),
+                ),
                 None => return,
             },
         };
+        let unsigned = matches!(
+            &job,
+            Job::Web(site, _) if !matches!(site.signing, Signing::With(_))
+        );
         let host = self.workspaces.read(cx).host(machine);
         let Some((key, at)) = self.queue.pop_front() else {
             return;
@@ -361,7 +406,7 @@ impl Pictures {
         cx.spawn(async move |this, cx| {
             let load = match job {
                 Job::File(folder) => (read_file(host, &folder, &at, &executor).await, Some(0)),
-                Job::Web(forge, most) => fetch(host, &at, &forge, most, &executor).await,
+                Job::Web(site, most) => fetch(host, &at, &site, most, &executor).await,
             };
             let _ = this.update(cx, |this, cx| {
                 if this.epoch != epoch {
@@ -379,9 +424,14 @@ impl Pictures {
                             None => _ = web.admitted.remove(&key),
                         }
                     }
-                    *slot = load;
+                    *slot = match load {
+                        // Settled below if the sign-in is known by now.
+                        Load::Unread(why) if unsigned => Load::Held(why),
+                        load => load,
+                    };
                     cx.emit(PictureRead { entry: key.0 });
                 }
+                this.settle_held(cx);
                 this.read_next(cx);
             });
         })
@@ -408,13 +458,13 @@ async fn read_file(
     }
 }
 
-/// The picture at web address `url`, fetched through `host` for `forge`,
+/// The picture at web address `url`, fetched through `host` for `site`,
 /// with the bytes it takes decoded: none when that is over `most`, and
 /// `None` when the machine's rho refused to fetch it.
 async fn fetch(
     host: Result<Host, NoHost>,
     url: &str,
-    forge: &Forge,
+    site: &Site,
     most: u64,
     executor: &BackgroundExecutor,
 ) -> (Load, Option<u64>) {
@@ -423,7 +473,11 @@ async fn fetch(
         Err(why @ NoHost::Older { .. }) => return (Load::Failed(why.to_string().into()), Some(0)),
         Err(why @ NoHost::Unconnected) => return (Load::Unread(why.to_string().into()), Some(0)),
     };
-    let fetched = host.fetch(url, &forge.host, forge.gh.as_deref()).await;
+    let gh = match &site.signing {
+        Signing::With(gh) => Some(gh.as_path()),
+        Signing::Checking | Signing::Without => None,
+    };
+    let fetched = host.fetch(url, &site.host, gh).await;
     let bytes = match fetched {
         Ok(bytes) => bytes,
         Err(ForgeFetchError::Refused(why)) => return (Load::Failed(why.into()), None),
@@ -456,7 +510,9 @@ async fn fetch(
             ),
             Some(0),
         ),
-        Err(why) => (Load::Failed(why.into()), Some(0)),
+        // A forge may answer with a page to sign in on, even with a `gh`
+        // here, as that may have no token for it.
+        Err(why) => (Load::Unread(why.into()), Some(0)),
     }
 }
 
@@ -501,20 +557,6 @@ async fn preview(bytes: Vec<u8>, executor: &BackgroundExecutor) -> Load {
 }
 
 impl Web {
-    /// The forge to fetch for, unless its `gh` is still being checked.
-    fn forge(&self) -> Option<Forge> {
-        let site = self.site.as_ref()?;
-        let gh = match &site.signing {
-            Signing::Checking => return None,
-            Signing::With(gh) => Some(gh.clone()),
-            Signing::Without => None,
-        };
-        Some(Forge {
-            host: site.host.clone(),
-            gh,
-        })
-    }
-
     /// The address to fetch picture `key`, at `src`, from, letting it
     /// through if it is under [`WEB_LIMIT`]. The machine's daemon refuses
     /// one on a host it doesn't fetch from.
@@ -964,7 +1006,7 @@ impl Plugin {
                 )))
                 .into_any_element()
             }
-            Load::Reading => row
+            Load::Reading | Load::Held(_) => row
                 .when_some(expected, |row, pixels| {
                     let (widest, aspect) = wanted.room(pixels, window);
                     row.child(

@@ -1,12 +1,12 @@
-//! A machine's forge CLI, `gh`, through its daemon (`rho/forge/*`): whether
-//! it is there and signed in, acting on a pull request with it, and
-//! fetching a forge's pictures with its token.
+//! A machine's source control forges, through its daemon (`rho/forge/*`):
+//! which there are and whether each works, acting on a pull request
+//! through the one that serves its host, and fetching a forge's pictures.
 
 use std::path::Path;
 
 use rho_protocol::{
-    methods, ErrorCode, ForgeFetchParams, ForgePullRequestActParams, ForgePullRequestAction,
-    ForgeStatusParams, GhStatus, PullRequestId, FORGE_FETCH_MAX_BYTES,
+    methods, ErrorCode, ForgeActParams, ForgeFetchParams, ForgeListParams, ForgePullRequestAction,
+    ForgeStatusParams, GhStatus, ListedForge, PullRequestId, FORGE_FETCH_MAX_BYTES,
 };
 
 use super::{host_path, Host, HostError, Streamed};
@@ -25,9 +25,23 @@ pub enum ForgeFetchError {
 }
 
 impl Host {
+    /// The machine's forges, github.com's first, each with whether it
+    /// works. Takes up to a minute while one hangs. Only a daemon that
+    /// chooses forges ([`crate::DaemonInfo::chooses_forges`]) serves it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the call or the connection is gone.
+    pub async fn forges(&self) -> Result<Vec<ListedForge>, HostError> {
+        let params = ForgeListParams::default();
+        let listed = self.client.request::<methods::ForgeList>(&params).await?;
+        Ok(listed.forges)
+    }
+
     /// Finds `gh`: the program `gh` names (a path, `~/…`, or a name on the
     /// `PATH`), or else one the machine has, and says whether it runs and
-    /// which accounts it is signed in to.
+    /// which accounts it is signed in to. For a daemon that serves no
+    /// [`Self::forges`].
     ///
     /// # Errors
     ///
@@ -37,29 +51,27 @@ impl Host {
         Ok(self.client.request::<methods::ForgeStatus>(&params).await?)
     }
 
-    /// Does `action` to `pull_request` with the program `gh`, as
-    /// [`Self::gh_status`] found it.
+    /// Does `action` to `pull_request` through the forge that serves its
+    /// host. Only a daemon that chooses forges
+    /// ([`crate::DaemonInfo::chooses_forges`]) serves it.
     ///
     /// # Errors
     ///
-    /// Fails in `gh`'s own words if it fails, and if the connection is
-    /// gone.
+    /// Fails in the forge's own words if it fails, if no forge serves the
+    /// host, and if the connection is gone.
     pub async fn act_on_pull_request(
         &self,
-        gh: &Path,
         pull_request: PullRequestId,
         action: ForgePullRequestAction,
     ) -> Result<(), HostError> {
-        let params = ForgePullRequestActParams::new(host_path(gh)?, pull_request, action);
-        self.client
-            .request::<methods::ForgePullRequestAct>(&params)
-            .await?;
+        let params = ForgeActParams::new(pull_request, action);
+        self.client.request::<methods::ForgeAct>(&params).await?;
         Ok(())
     }
 
     /// Fetches the picture at `url` for the forge on `host`, up to
-    /// [`FORGE_FETCH_MAX_BYTES`], signed with the token of `gh`, as [`Self::gh_status`]
-    /// found it, when `url` is on `host` itself.
+    /// [`FORGE_FETCH_MAX_BYTES`], signed with the token of `gh`, as [`Self::forges`]
+    /// or [`Self::gh_status`] found it, when `url` is on `host` itself.
     ///
     /// # Errors
     ///

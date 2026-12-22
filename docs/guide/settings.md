@@ -5,7 +5,7 @@ title: Settings
 Rho UI keeps two kinds of settings:
 
 - **Its own**, such as theme, scale, fonts and machines, in a file on this computer (see [Where things are kept](./files)). They apply before any daemon answers. If the file can't be written, Rho UI says why, and changes last only until it closes. A file it can't read is never written over.
-- **Rho's**, in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own `gh`, sign-ins, worktrees and Rho config. They all show the same machine, at first that of the session on screen.
+- **Rho's**, in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own forges, sign-ins, worktrees and Rho config. They all show the same machine, at first that of the session on screen.
 
 <a id="rho"></a>
 
@@ -21,7 +21,7 @@ A model setting lists the models that machine's Rho can run with its sign-ins, a
 
 - <a id="appearance" href="./appearance">Appearance</a>, <a id="smooth-scrolling" href="./appearance">smooth scrolling</a> and <a id="custom-themes" href="./custom-themes">custom themes</a>
 - <a id="providers" href="./providers">Providers and sign-in</a>
-- <a id="source-control" href="./github">GitHub and gh</a>
+- <a id="source-control" href="./source-control">Source control</a>
 - <a id="worktrees" href="./worktrees">Worktrees</a>
 - <a id="the-daemon" href="./daemon">The daemon</a>
 - <a id="updating-rho" href="./update-rho">Updating Rho</a>

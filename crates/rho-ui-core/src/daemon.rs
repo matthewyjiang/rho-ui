@@ -541,6 +541,14 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::StoredMcpSecrets)
     }
 
+    /// Whether it chooses the forge that serves a pull request's host
+    /// (`forges`, rho 3.29 on): it serves [`crate::Host::forges`] and
+    /// [`crate::Host::act_on_pull_request`], and says what can be done to
+    /// each pull request ([`crate::PullRequestDetail::actions`]).
+    pub fn chooses_forges(&self) -> bool {
+        self.features.contains(&DaemonFeature::Forges)
+    }
+
     /// Whether it updates the rho it runs from, for a person's frontend
     /// (`daemon_update`, rho 3.11 on).
     pub fn updates_rho(&self) -> bool {

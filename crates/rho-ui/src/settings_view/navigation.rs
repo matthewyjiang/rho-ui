@@ -15,11 +15,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
 use gpui_kit::{
-    div, App, Div, Entity, FontWeight, ParentElement as _, SharedString, Styled as _, Window,
+    App, Div, Entity, FontWeight, ParentElement as _, SharedString, Styled as _, Window,
 };
 
 pub(super) struct Section {
     title: Option<SharedString>,
+    icon: Option<Icon>,
     items: Vec<SettingItem>,
 }
 
@@ -27,6 +28,7 @@ impl Section {
     pub(super) fn new() -> Self {
         Self {
             title: None,
+            icon: None,
             items: Vec::new(),
         }
     }
@@ -34,8 +36,15 @@ impl Section {
     pub(super) fn named(title: impl Into<SharedString>) -> Self {
         Self {
             title: Some(title.into()),
+            icon: None,
             items: Vec::new(),
         }
+    }
+
+    /// Shows `icon` before the title.
+    pub(super) fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     fn into_group(mut self, front: Front, scope: &[&'static str]) -> SettingGroup {
@@ -47,7 +56,7 @@ impl Section {
         }
         let mut group = front.group();
         if let Some(title) = self.title {
-            group = group.item(heading(title, &self.items));
+            group = group.item(heading(title, self.icon, &self.items));
         }
         group.items(self.items)
     }
@@ -64,7 +73,7 @@ impl Section {
 
 /// Kit filters items independently, including custom headings. Keep the
 /// heading for a hit on any child title, plain-text description or alias.
-fn heading(title: SharedString, items: &[SettingItem]) -> SettingItem {
+fn heading(title: SharedString, icon: Option<Icon>, items: &[SettingItem]) -> SettingItem {
     let mut terms = Vec::new();
     for item in items {
         let keywords = match item {
@@ -85,9 +94,11 @@ fn heading(title: SharedString, items: &[SettingItem]) -> SettingItem {
         terms.extend_from_slice(keywords);
     }
     SettingItem::render(move |_, _, _| {
-        div()
+        h_flex()
+            .gap(space::SIBLING)
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
+            .children(icon.clone().map(|icon| icon.small().flex_shrink_0()))
             .child(title.clone())
     })
     .keywords(terms)

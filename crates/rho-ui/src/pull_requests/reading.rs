@@ -4,12 +4,12 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    BranchLookup, BranchPullRequest, LinkedPullRequest, PullRequestId, PullRequestSummary,
-    PullRequestTrouble,
+    BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest, PullRequestId,
+    PullRequestSummary, PullRequestTrouble,
 };
 
 use super::{not_connected, on, unserved, PullRequests, Serving, Shown, Which};
-use crate::{forge::ForgeCli, machines::MachineId, time};
+use crate::{forge, machines::MachineId, time};
 
 /// What the daemon last said of the PR a surface shows.
 pub(crate) enum Seen<'a> {
@@ -79,7 +79,10 @@ impl PullRequests {
                 let Some(branch) = &set.branch else {
                     return looking;
                 };
-                let seen = match (set.branch_pull_request(), nothing_found(branch)) {
+                let seen = match (
+                    set.branch_pull_request(),
+                    nothing_found(branch, entry.daemon.info()),
+                ) {
                     (Some(pr), _) => Seen::Pr(pr),
                     (None, Some(why)) => Seen::Nothing(why),
                     (None, None) => Seen::Looking,
@@ -124,6 +127,15 @@ pub(super) fn link_trouble(link: &LinkedPullRequest, machine: &MachineId) -> Opt
     })
 }
 
+/// What people call the site at `host`.
+pub(crate) fn site_name(host: &str) -> &str {
+    if host.eq_ignore_ascii_case("github.com") {
+        "GitHub"
+    } else {
+        host
+    }
+}
+
 /// What is said of a link to no PR.
 fn no_pull_request(id: &PullRequestId) -> SharedString {
     let PullRequestId {
@@ -136,14 +148,20 @@ fn no_pull_request(id: &PullRequestId) -> SharedString {
 }
 
 /// Why the lookup of a session's branch found no PR, as a person reads
-/// it; `None` while it looks, or once it found one.
-fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
+/// it; `None` while it looks, or once it found one. Only a `daemon`
+/// that chooses forges looks up branches on other hosts than github.com.
+fn nothing_found(branch: &BranchPullRequest, daemon: &DaemonInfo) -> Option<SharedString> {
     let name = branch.branch.as_deref();
     let text = match &branch.lookup {
         BranchLookup::Looking | BranchLookup::Found { .. } => return None,
         BranchLookup::NotGit => "This session's folder isn't in a git repository.".to_owned(),
         BranchLookup::Detached { commit } => {
             format!("This session's checkout is on no branch, at {commit}.")
+        }
+        BranchLookup::NoForge if daemon.chooses_forges() => {
+            "This repository has no origin remote on github.com or a host in [forges] of rho's \
+             config.toml."
+                .to_owned()
         }
         BranchLookup::NoForge => "This repository has no origin remote on github.com.".to_owned(),
         BranchLookup::DefaultBranch => match name {
@@ -168,20 +186,31 @@ fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
 }
 
 /// Why what shows of a PR on `machine` may be out of date, as a person
-/// reads it. The daemon reads with a `gh` it finds on its own, which
-/// Settings → Source control doesn't steer, so the fix is on that machine.
+/// reads it. The daemon reads through that machine's forges, so the fix is
+/// there.
 fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedString {
     let on = on(machine);
     match trouble {
-        PullRequestTrouble::NotInstalled => {
-            format!("gh isn't installed where rho runs on {on}: install it on rho's PATH there.")
-                .into()
-        }
+        PullRequestTrouble::NotInstalled => format!(
+            "gh isn't installed where rho runs on {on}: install it on rho's PATH there, or \
+                 correct its path if [forges] in rho's config.toml sets one."
+        )
+        .into(),
         PullRequestTrouble::SignedOut { host } => {
-            let login = ForgeCli::Gh.login_command(Some(host.as_str()));
+            let login = forge::login_command(host);
             format!("gh on {on} isn't signed in to {host}: run `{login}` there.").into()
         }
+        PullRequestTrouble::NoForge { host } => {
+            let login = forge::login_command(host);
+            format!(
+                "Nothing on {on} serves {host}. If it is GitHub Enterprise, run `{login}` there. \
+                 Otherwise, or to use a GH_ENTERPRISE_TOKEN, add it to [forges] in rho's \
+                 config.toml."
+            )
+            .into()
+        }
         PullRequestTrouble::Paused {
+            host,
             remaining,
             resets_at,
             ..
@@ -197,7 +226,8 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
             } else {
                 format!("{} h", minutes.div_ceil(60))
             };
-            format!("GitHub API rate limit low ({remaining} left); resets in {wait}.").into()
+            let site = site_name(host);
+            format!("{site} API rate limit low ({remaining} left); resets in {wait}.").into()
         }
         PullRequestTrouble::NotFound { message } | PullRequestTrouble::Failed { message } => {
             message.clone().into()
