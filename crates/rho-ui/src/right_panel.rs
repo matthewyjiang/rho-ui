@@ -48,7 +48,6 @@ mod follow;
 mod history;
 mod hooks;
 mod links;
-mod owner;
 mod pull_request;
 mod report_read;
 mod tab_mark;
@@ -95,7 +94,6 @@ use self::history::HistorySurface;
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
 use self::links::TabLinks;
-use self::owner::Owner;
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
@@ -1215,13 +1213,12 @@ impl RightPanel {
     ) -> Tab {
         let workspaces = self.workspaces.clone();
         let place = place.clone();
-        let owner = Owner::new(cx.weak_entity(), session.clone());
+        let links = TabLinks::new(cx.weak_entity(), session.clone());
         match key.surface {
             Surface::Background => Tab::Background,
-            Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, owner, cx))),
+            Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, cx))),
             Surface::Files => {
-                let links = TabLinks::new(cx.weak_entity(), session.clone());
-                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, owner, cx)))
+                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, cx)))
             }
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
@@ -1268,7 +1265,7 @@ impl RightPanel {
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Context => {
-                let context = cx.new(|_| ContextSurface::new(place.machine.clone(), owner));
+                let context = cx.new(|_| ContextSurface::new(place.machine.clone(), links));
                 if let Some(set) = self.sets.get(session) {
                     read_context(&set.view, &context, cx);
                 }

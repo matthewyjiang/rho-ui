@@ -28,7 +28,7 @@ use rho_ui_core::{
 };
 
 use super::{
-    owner::Owner,
+    links::TabLinks,
     report_read::{previous_state, Placeholder, ReportRead},
 };
 use crate::design::space;
@@ -162,7 +162,7 @@ fn category(source: Source, mut parts: Vec<(String, u64)>) -> Category {
 /// says which daemon to read and when.
 pub(super) struct ContextSurface {
     reads: ReportRead<Reports>,
-    owner: Owner,
+    links: TabLinks,
     /// The session's machine, whose rho may be too old for the reports.
     machine: MachineId,
     /// The sources whose parts show.
@@ -170,10 +170,10 @@ pub(super) struct ContextSurface {
 }
 
 impl ContextSurface {
-    pub(super) fn new(machine: MachineId, owner: Owner) -> Self {
+    pub(super) fn new(machine: MachineId, links: TabLinks) -> Self {
         Self {
             reads: ReportRead::new(),
-            owner,
+            links,
             machine,
             open: Vec::new(),
         }
@@ -290,7 +290,7 @@ impl Render for ContextSurface {
         };
         let turn_runs = self.reads.failed() == Some(&ReportError::Busy)
             || self
-                .owner
+                .links
                 .view(cx)
                 .is_some_and(|view| view.read(cx).turn_runs());
         // Kit's scrollbar takes the scrolled element's ID: the page's, which

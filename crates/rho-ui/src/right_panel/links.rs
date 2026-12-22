@@ -1,12 +1,16 @@
 //! Links in a tab's own text, as a file's or a brief's, which open where
-//! those in its session's messages do.
+//! those in its session's messages do, and the menus of the files it
+//! lists, which are those links' menus.
 
-use gpui_kit::{App, ClickEvent, SharedString, WeakEntity, Window};
+use std::path::Path;
+
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, WeakEntity, Window};
 
 use super::RightPanel;
-use crate::{link_menu, machines::SessionKey};
+use crate::{link_menu, machines::SessionKey, session_view::SessionView};
 
-/// Opens the links in a tab of `session`.
+/// Opens the links in a tab of `session`, through the session's view.
 #[derive(Clone)]
 pub(super) struct TabLinks {
     panel: WeakEntity<RightPanel>,
@@ -18,8 +22,30 @@ impl TabLinks {
         Self { panel, session }
     }
 
+    /// The session's view, while it is open; it may have been made again
+    /// since the tab, so ask each time.
+    pub(super) fn view(&self, cx: &App) -> Option<Entity<SessionView>> {
+        let panel = self.panel.upgrade()?;
+        panel.read(cx).sets.get(&self.session)?.view.upgrade()
+    }
+
+    /// `menu` with what a link to the file at `path` in `folder` offers
+    /// in a message of the session.
+    pub(super) fn file_menu(
+        &self,
+        folder: &Path,
+        path: &str,
+        menu: PopupMenu,
+        cx: &mut Context<'_, PopupMenu>,
+    ) -> PopupMenu {
+        match self.view(cx) {
+            Some(view) => view.update(cx, |view, cx| view.file_menu(folder, path, menu, cx)),
+            None => menu,
+        }
+    }
+
     /// Does with `url` what `event`, a click on it, does in a message of
-    /// the session, whose view may have been made again since the tab.
+    /// the session.
     pub(super) fn open(
         &self,
         url: &SharedString,
@@ -27,11 +53,7 @@ impl TabLinks {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let panel = self.panel.upgrade();
-        let set = panel
-            .as_ref()
-            .and_then(|panel| panel.read(cx).sets.get(&self.session));
-        let Some(view) = set.and_then(|set| set.view.upgrade()) else {
+        let Some(view) = self.view(cx) else {
             return;
         };
         let links = view.read(cx).links().clone();

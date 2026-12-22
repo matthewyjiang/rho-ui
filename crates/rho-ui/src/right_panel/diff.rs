@@ -34,9 +34,8 @@ use rho_ui_core::{Host, Patch};
 use super::{
     failed_read,
     follow::{follow, Followed},
-    message, message_with_action,
-    owner::Owner,
-    RefreshAt,
+    links::TabLinks,
+    message, message_with_action, RefreshAt,
 };
 use crate::design::{space, IconLine};
 use crate::{
@@ -81,7 +80,7 @@ pub(super) struct DiffSurface {
     workspaces: Entity<Workspaces>,
     /// The session's folder.
     place: Place,
-    owner: Owner,
+    links: TabLinks,
     state: Entity<DiffState>,
     top_header: TopHeader,
     /// The files of [`Self::patch`] until the next render puts them in
@@ -102,13 +101,13 @@ impl DiffSurface {
     pub(super) fn new(
         workspaces: Entity<Workspaces>,
         place: Place,
-        owner: Owner,
+        links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let mut this = Self {
             workspaces,
             place,
-            owner,
+            links,
             state: cx.new(|cx| DiffState::new([], cx)),
             top_header: TopHeader::default(),
             unshown: None,
@@ -299,7 +298,7 @@ impl DiffSurface {
         let header = Header {
             topmost: Rc::clone(&self.top_header),
             repository: self.patch.top.clone(),
-            owner: self.owner.clone(),
+            links: self.links.clone(),
             changes: self.state.focus_handle(cx),
         };
         v_flex()
@@ -451,7 +450,7 @@ struct Header {
     topmost: TopHeader,
     /// The repository's top folder, which the files' paths are from.
     repository: PathBuf,
-    owner: Owner,
+    links: TabLinks,
     /// The keyboard's place in the changes, which scrolls them.
     changes: FocusHandle,
 }
@@ -481,7 +480,7 @@ fn file_header(
     let counted = file.additions() + file.deletions() > 0;
     let whole = name.clone();
     let (top, path) = (Rc::clone(&header.topmost), file.path().clone());
-    let (repository, owner) = (header.repository.clone(), header.owner.clone());
+    let (repository, links) = (header.repository.clone(), header.links.clone());
     let changes = header.changes.clone();
     let menu_path = path.clone();
     // A file git no longer tracks but that is still there is listed twice:
@@ -542,7 +541,7 @@ fn file_header(
         .when(counted, |this| {
             this.child(line_counts(file.additions(), file.deletions(), cx))
         })
-        .context_menu(move |menu, _, cx| owner.file_menu(&repository, &menu_path, menu, cx))
+        .context_menu(move |menu, _, cx| links.file_menu(&repository, &menu_path, menu, cx))
 }
 
 impl Render for DiffSurface {

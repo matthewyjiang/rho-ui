@@ -47,9 +47,7 @@ use super::{
     failed_read,
     follow::{follow, follow_offset, Followed},
     links::TabLinks,
-    message, message_with_action,
-    owner::Owner,
-    RefreshAt,
+    message, message_with_action, RefreshAt,
 };
 use crate::design::space;
 use crate::{
@@ -154,7 +152,6 @@ pub(super) struct FilesSurface {
     /// The session's folder.
     place: Place,
     links: TabLinks,
-    owner: Owner,
     tree: Entity<TreeState>,
     /// The folders opened in the tree, which a new list keeps open.
     expanded: HashSet<SharedString>,
@@ -181,7 +178,6 @@ impl FilesSurface {
         workspaces: Entity<Workspaces>,
         place: Place,
         links: TabLinks,
-        owner: Owner,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         cx.on_release(|this: &mut Self, cx| this.release_preview(cx))
@@ -197,7 +193,6 @@ impl FilesSurface {
             workspaces,
             place,
             links,
-            owner,
             tree,
             expanded: HashSet::new(),
             status: Status::Loading,
@@ -508,7 +503,7 @@ impl FilesSurface {
     fn render_tree(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
-        let (owner, folder) = (self.owner.clone(), self.place.path.clone());
+        let (links, folder) = (self.links.clone(), self.place.path.clone());
         tree(&self.tree, move |_, entry, _, _, _| {
             render_entry(entry, &view, muted)
         })
@@ -516,7 +511,7 @@ impl FilesSurface {
             if entry.is_folder() {
                 return menu;
             }
-            owner.file_menu(&folder, &entry.item().id, menu, cx)
+            links.file_menu(&folder, &entry.item().id, menu, cx)
         })
         .flex_1()
         .min_h_0()
