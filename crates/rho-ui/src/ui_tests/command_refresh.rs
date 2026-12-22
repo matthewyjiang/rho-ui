@@ -57,8 +57,7 @@ fn templates_written_while_a_session_is_open_are_offered_and_run() {
     ui.wait_until("the template written since the send", |window, _, _| {
         is_visible(window, "completion-prompt:release")
     });
-    ui.type_in("prompt:nope");
-    ui.act(|window, cx| window.press("enter", cx));
+    ui.send("prompt:nope");
     ui.wait_until("the refusal", |window, _, _| {
         is_visible(window, "composer-refusal")
     });

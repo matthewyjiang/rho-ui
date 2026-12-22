@@ -1097,8 +1097,14 @@ impl Harness {
     }
 
     /// Types `text` in the composer and presses Enter. In a session, it
-    /// first moves the keyboard to the composer, as a click in it would.
+    /// first waits for the daemon's answer to the prompt sent last, as until
+    /// then Enter sends no other, and moves the keyboard to the composer, as
+    /// a click in it would.
     fn send(&mut self, text: &str) {
+        self.wait_until("the answer to the last prompt", |_, cx, app| {
+            app.active_session()
+                .is_none_or(|view| !view.read(cx).awaits_answer())
+        });
         self.type_in(text);
         self.act(|window, cx| window.press("enter", cx));
     }
@@ -4290,10 +4296,7 @@ fn a_new_prompt_leaves_finished_turns_folded() {
     assert!(turn_took(&mut ui, 1).is_some(), "so does the new turn");
 
     // A refused prompt starts no turn.
-    ui.act(|window, cx| {
-        window.input("fail", cx);
-        window.press("enter", cx);
-    });
+    ui.send("fail");
     ui.wait_for_session("the refusal", |session| {
         matches!(session.state(), RunState::Failed(_))
     });
