@@ -12,6 +12,7 @@
 
 mod copy;
 mod paste;
+mod typing;
 
 use std::{borrow::Cow, rc::Rc};
 
@@ -126,6 +127,7 @@ fn run(origin: &str, open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
         .with_assets(Assets::new(origin))
         .run(move |cx| {
             copy::init(cx);
+            typing::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
                 cx.update(|cx| {

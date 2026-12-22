@@ -33,7 +33,7 @@ use rho_ui_core::{
 
 use super::BrowserSurface;
 use crate::{
-    keys::{browser_keeps, loses_key_up, Panel},
+    keys::{browser_keeps, browser_types, loses_key_up, Panel},
     right_panel::followed,
 };
 
@@ -836,7 +836,7 @@ impl BrowserSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.driving(cx) {
+        if !self.driving(cx) || browser_types(&event.keystroke, cx) {
             return;
         }
         // Its paste comes back as text, to the input handler.
