@@ -35,7 +35,7 @@ pub(super) fn item(cx: &App) -> SettingItem {
             .chain(file.themes.iter().map(|theme| theme.name().as_ref()))
     });
     SettingItem::render(|options, _, cx| section(options.size(), cx)).keywords(
-        ["custom themes", "import", "json", "folder", "appearance"]
+        ["custom themes", "import", "json", "folder"]
             .into_iter()
             .chain(names),
     )

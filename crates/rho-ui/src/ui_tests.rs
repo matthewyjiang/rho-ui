@@ -3618,6 +3618,34 @@ fn settings_open_apply_and_close() {
     });
 }
 
+/// The settings search finds every page by its own title.
+#[test]
+fn the_settings_search_finds_each_page_by_its_title() {
+    let mut ui = Harness::start("settings-page-search", Script::default());
+    open_settings(&mut ui);
+    for page in [
+        "Appearance",
+        "Notifications",
+        "Machines",
+        "About",
+        "Rho",
+        "Providers",
+        "Source control",
+        "Worktrees",
+        "MCP & hooks",
+        "Plugins",
+        "Prompts",
+        "Agents",
+    ] {
+        ui.act(|window, cx| window.press("secondary-f", cx));
+        ui.act(|window, cx| {
+            window.press("secondary-a", cx);
+            window.input(&page.to_lowercase(), cx);
+        });
+        open_settings_page(&mut ui, page);
+    }
+}
+
 fn check_settings_search(ui: &mut Harness) {
     ui.act(|window, cx| window.input("shell timeout", cx));
     ui.wait_until("dynamic Rho setting with its target", |window, _, _| {

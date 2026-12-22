@@ -68,14 +68,28 @@ fn read<R>(ui: &mut Harness, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         .expect("window is open")
 }
 
-/// Right-clicks the PDF's link in `reply` where it is drawn now: the
-/// transcript lays out again as the turn settles.
-fn right_click_pdf(ui: &mut Harness, reply: &'static str) {
-    let at = read(ui, |window, _| {
+/// Where the PDF's link in `reply` is drawn now: the transcript lays out
+/// again as the turn settles.
+fn pdf_link(ui: &mut Harness, reply: &'static str) -> Point<Pixels> {
+    read(ui, |window, _| {
         let link = window.within(reply).find_by_label("docs/report.pdf");
         link.bounds().center()
-    });
+    })
+}
+
+fn right_click_pdf(ui: &mut Harness, reply: &'static str) {
+    let at = pdf_link(ui, reply);
     press(ui, at, MouseButton::Right);
+}
+
+fn hover_pdf(ui: &mut Harness, reply: &'static str) {
+    let at = pdf_link(ui, reply);
+    ui.act(|window, cx| window.pointer_move(at, None, cx));
+}
+
+fn shows_tooltip(ui: &mut Harness) -> bool {
+    ui.frame();
+    read(ui, |window, _| super::is_visible(window, "tooltip"))
 }
 
 /// Where the reply's list item `n` (from 0) is: Kit's `TextView` names
@@ -227,6 +241,23 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
     ui.shot("resources");
     check_pr_link(&mut ui, reply);
 
+    // Its tooltip shows on hover, but one still waiting to doesn't over its
+    // menu: it does at the next hover, once Escape closes that. One that
+    // shows goes.
+    ui.settle();
+    hover_pdf(&mut ui, reply);
+    ui.cx.advance_clock(Duration::from_secs(1));
+    assert!(shows_tooltip(&mut ui), "the PDF's path");
+    ui.act(|window, cx| window.pointer_move(Point::default(), None, cx));
+    assert!(!shows_tooltip(&mut ui), "the pointer left");
+    right_click_pdf(&mut ui, reply);
+    menu(&mut ui);
+    ui.cx.advance_clock(Duration::from_secs(1));
+    assert!(!shows_tooltip(&mut ui), "none over the menu");
+    ui.act(|window, cx| window.press("escape", cx));
+    hover_pdf(&mut ui, reply);
+    ui.cx.advance_clock(Duration::from_secs(1));
+    assert!(shows_tooltip(&mut ui), "with the menu closed");
     right_click_pdf(&mut ui, reply);
     let items = menu(&mut ui);
     assert_eq!(
@@ -238,6 +269,8 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
         ],
         "{items:?}"
     );
+    ui.cx.advance_clock(Duration::from_secs(1));
+    assert!(!shows_tooltip(&mut ui), "none over the menu");
     ui.shot("file");
     click_menu_item(&mut ui, "Copy relative path");
     let copied = ui

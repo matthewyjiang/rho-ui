@@ -114,7 +114,9 @@ impl MarkdownPlugin for Plugin {
         let color = cx.theme().link;
         let link = gpui_kit::base::Link::new(SharedString::from(format!("web-icon-{start}")))
             .accessibility_label(node.as_text().to_owned())
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(crate::tooltip::unless_menu(move || {
+                Tooltip::new(tip.clone())
+            }))
             .text_size(size)
             .text_color(color)
             .cursor_pointer()

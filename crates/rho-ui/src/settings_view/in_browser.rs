@@ -1,18 +1,15 @@
 //! What Settings → Notifications adds in a page: whether its browser lets
 //! it send any, and the button that has the browser ask.
 
-use gpui_kit::component::setting::SettingGroup;
-
 use super::*;
 use crate::attention::browser::{Browser, Impossible, Permission};
 
 /// `choice`, which picks the sessions that send one, and what the browser
 /// allows; where it can allow none, why, in place of a choice that would do
 /// nothing here. On the desktop, `choice` alone.
-pub(super) fn items(front: Front, choice: SettingItem, cx: &App) -> SettingGroup {
-    let group = front.group();
+pub(super) fn items(choice: SettingItem, cx: &App) -> Vec<SettingItem> {
     let Some(browser) = cx.try_global::<Browser>() else {
-        return group.item(choice);
+        return vec![choice];
     };
     let state = |mark, text| status_field("browser-notifications", text, mark, text);
     let row = |field| {
@@ -33,13 +30,14 @@ pub(super) fn items(front: Front, choice: SettingItem, cx: &App) -> SettingGroup
                         ask(cx);
                     })
             });
-            group.item(choice).item(row(ask))
+            vec![choice, row(ask)]
         }
-        Permission::Allowed => group.item(choice).item(row(state(Mark::Good, "Allowed"))),
-        Permission::Blocked => group.item(choice).item(
+        Permission::Allowed => vec![choice, row(state(Mark::Good, "Allowed"))],
+        Permission::Blocked => vec![
+            choice,
             row(state(Mark::Warn, "Blocked"))
                 .description("Allow them in the browser's settings for this site"),
-        ),
+        ],
         Permission::Impossible(why) => {
             let why = match why {
                 Impossible::PlainHttp => {
@@ -48,7 +46,7 @@ pub(super) fn items(front: Front, choice: SettingItem, cx: &App) -> SettingGroup
                 }
                 Impossible::Browser => "This browser doesn't let a page send notifications.",
             };
-            group.item(
+            vec![
                 // Unlike a status, a value wraps in a narrow window.
                 SettingItem::new(
                     "Desktop notifications",
@@ -58,7 +56,7 @@ pub(super) fn items(front: Front, choice: SettingItem, cx: &App) -> SettingGroup
                     "{why} The tab's title still counts the sessions that want you."
                 ))
                 .keywords(["alerts", "mute"]),
-            )
+            ]
         }
     }
 }

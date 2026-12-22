@@ -838,74 +838,71 @@ impl SettingsView {
                 (percent, format!("{}%", scale.percent()).into())
             })
             .collect();
-        SettingPage::new("Appearance")
+        let page = "Appearance";
+        SettingPage::new(page)
             .icon(IconName::Palette)
             .default_open(true)
             .resettable(true)
             .header_style(&page_header())
-            .group(front.group().item(appearance::theme_item(cx)))
+            .group(front.group(page, [appearance::theme_item(cx)]))
             .group(
-                front.group().items([
-                    SettingItem::render(|_, _, _| {
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Typography")
-                    }),
-                    SettingItem::new(
-                        "UI scale",
-                        SettingField::dropdown(
-                            scales,
-                            |cx: &App| {
-                                cx.global::<Settings>()
-                                    .ui_scale
-                                    .percent()
-                                    .to_string()
-                                    .into()
-                            },
-                            |percent: SharedString, cx: &mut App| {
-                                if let Some(scale) =
-                                    percent.parse().ok().and_then(UiScale::from_percent)
-                                {
-                                    update(cx, |settings| settings.ui_scale = scale);
-                                }
-                            },
+                front.group(
+                    page,
+                    [
+                        SettingItem::render(|_, _, _| {
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Typography")
+                        }),
+                        SettingItem::new(
+                            "UI scale",
+                            SettingField::dropdown(
+                                scales,
+                                |cx: &App| {
+                                    cx.global::<Settings>()
+                                        .ui_scale
+                                        .percent()
+                                        .to_string()
+                                        .into()
+                                },
+                                |percent: SharedString, cx: &mut App| {
+                                    if let Some(scale) =
+                                        percent.parse().ok().and_then(UiScale::from_percent)
+                                    {
+                                        update(cx, |settings| settings.ui_scale = scale);
+                                    }
+                                },
+                            )
+                            .default_value(UiScale::default().percent().to_string())
+                            .w(rems(CONTROL_REMS))
+                            .max_w_full()
+                            .justify_between(),
                         )
-                        .default_value(UiScale::default().percent().to_string())
-                        .w(rems(CONTROL_REMS))
-                        .max_w_full()
-                        .justify_between(),
-                    )
-                    .keywords(["appearance", "zoom", "size", "magnification"]),
-                    self.font_item(FontRole::Ui, "UI font").keywords([
-                        "appearance",
-                        "interface",
-                        "typeface",
-                        &cx.global::<Settings>().ui_font,
-                    ]),
-                    self.font_item(FontRole::Code, "Code font").keywords([
-                        "appearance",
-                        "monospace",
-                        "typeface",
-                        &cx.global::<Settings>().code_font,
-                    ]),
-                ]),
+                        .keywords(["zoom", "size", "magnification"]),
+                        self.font_item(FontRole::Ui, "UI font").keywords([
+                            "interface",
+                            "typeface",
+                            &cx.global::<Settings>().ui_font,
+                        ]),
+                        self.font_item(FontRole::Code, "Code font").keywords([
+                            "monospace",
+                            "typeface",
+                            &cx.global::<Settings>().code_font,
+                        ]),
+                    ],
+                ),
             )
             .group({
-                let group = front.group().item(streaming_item(cx));
-                let group = if SmoothScroll::applies(cx) {
-                    group.item(scrolling_item())
-                } else {
-                    group
-                };
-                group.item(send_key_item())
+                let scrolling = SmoothScroll::applies(cx).then(scrolling_item);
+                let items = [streaming_item(cx)].into_iter().chain(scrolling);
+                front.group(page, items.chain([send_key_item()]))
             })
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
                 front
-                    .group()
-                    .variant(GroupBoxVariant::Normal)
-                    .item(custom_themes::item(cx)),
+                    .group(page, [custom_themes::item(cx)])
+                    .variant(GroupBoxVariant::Normal),
             )
     }
 }
@@ -952,7 +949,6 @@ fn streaming_item(cx: &App) -> SettingItem {
         ),
     )
     .keywords([
-        "appearance",
         "assistant",
         "reasoning",
         "live",
@@ -1009,13 +1005,7 @@ fn scrolling_item() -> SettingItem {
             },
         ),
     )
-    .keywords([
-        "appearance",
-        "reduced motion",
-        "animation",
-        "wheel",
-        "system",
-    ])
+    .keywords(["reduced motion", "animation", "wheel", "system"])
 }
 
 fn send_key_item() -> SettingItem {
@@ -1092,10 +1082,11 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
                 .into_iter()
                 .chain(["alerts", "mute"]),
         );
-    SettingPage::new("Notifications")
+    let page = "Notifications";
+    SettingPage::new(page)
         .icon(Lucide::Bell)
         .header_style(&page_header())
-        .group(in_browser::items(front, choice, cx))
+        .group(front.group(page, in_browser::items(choice, cx)))
 }
 
 impl Render for SettingsView {

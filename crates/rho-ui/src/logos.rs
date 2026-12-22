@@ -100,7 +100,9 @@ pub(crate) fn runtime_mark(
             .aria_label(name.clone())
             .flex_shrink_0()
             .text_color(theme.muted_foreground)
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .tooltip(crate::tooltip::unless_menu(move || {
+                Tooltip::new(name.clone())
+            }))
             .child(Icon::empty().path(path(mark)).with_size(size)),
     )
 }
