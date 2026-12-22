@@ -258,6 +258,9 @@ struct MachineAuths {
     /// Read as the machine connects, and again on [`Auths::read_providers`].
     providers: Providers,
     store: Option<CredentialStoreStatus>,
+    /// Moves on as a choice of store is sent and as it is answered, so a
+    /// read begun before either is known to be old.
+    store_choices: u64,
     login: Option<Login>,
     /// Profiles with a key save or a sign-out on its way to the daemon.
     busy: Vec<String>,
@@ -365,6 +368,7 @@ impl Auths {
             credential_revision: 0,
             providers: Providers::Reading,
             store: None,
+            store_choices: 0,
             login: None,
             busy: Vec::new(),
             notes: BTreeMap::new(),
@@ -476,12 +480,15 @@ impl Auths {
     }
 
     /// Reads `machine`'s profiles and credential store afresh. What is
-    /// shown stays until they arrive.
+    /// shown stays until they arrive. A choice of store sent or answered
+    /// meanwhile drops them, as they may be of the store before it; its
+    /// answer reads them again.
     pub(crate) fn refresh(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(entry) = self.entry(machine) else {
             return;
         };
         let daemon = entry.daemon.clone();
+        let choices = entry.store_choices;
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let profiles = daemon.auths().await;
@@ -490,6 +497,9 @@ impl Auths {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
+                if entry.store_choices != choices {
+                    return;
+                }
                 let profiles = Profiles::of(profiles);
                 if !matches!(entry.profiles, Profiles::Reading)
                     && (entry.profiles != profiles
@@ -834,6 +844,7 @@ impl Auths {
             return;
         }
         entry.store_write = Some(StoreWrite::Selection);
+        entry.store_choices += 1;
         entry.store_problem = None;
         let daemon = entry.daemon.clone();
         let id = machine.clone();
@@ -844,6 +855,7 @@ impl Auths {
                     return;
                 };
                 entry.store_write = None;
+                entry.store_choices += 1;
                 match chosen {
                     Ok(status) => entry.store = Some(status),
                     Err(error) => entry.store_problem = Some(error.to_string().into()),
