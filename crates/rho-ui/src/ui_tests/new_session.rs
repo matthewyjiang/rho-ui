@@ -564,10 +564,8 @@ fn a_clone_that_fails_after_its_draft_went_says_so_until_dismissed() {
     ui.act(|window, cx| window.input(&url, cx));
     ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
     ui.fake().hold(Answers::Clones);
-    ui.act(|window, cx| {
-        window.press("enter", cx);
-        window.press("escape", cx);
-    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
     ui.click("session-local-s1");
     ui.wait_for_session("s1", |session| session.id().as_str() == "s1");
