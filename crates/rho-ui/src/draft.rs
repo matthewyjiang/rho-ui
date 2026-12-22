@@ -22,7 +22,9 @@
 //! opens another for a move, as [`DraftView::open_with`] says: it keeps the
 //! options of the runtime's agent picked in the draft (Devin's platform)
 //! while the runtime stays, and the mode the draft shows, which Devin, say,
-//! needs to be Bypass.
+//! needs to be Bypass. Refused by Devin for another mode, the draft goes
+//! back to the runtime it was on and offers Devin in Bypass
+//! ([`DraftView::use_in_bypass`]).
 //!
 //! The draft's own session always works in the checkout: it holds the
 //! settings while the user writes. A worktree is made only when the first
@@ -75,6 +77,7 @@ use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
     composer::{Composer, ComposerMode, ComposerState},
+    folders::ReadError,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
     onboarding,
@@ -83,7 +86,7 @@ use crate::{
     projects::Projects,
     rho_settings::{Model, RhoSettings},
     session_list::{NEW_LEAD, NEW_SESSION},
-    session_settings::{Scope, SessionSettings, SettingsEvent},
+    session_settings::{Asker, NeedsBypass, Scope, SessionSettings, SettingsEvent},
     sign_in::SignInSlot,
     title_bar::TitleBar,
     workspaces::{WorkspaceRef, Workspaces},
@@ -194,7 +197,7 @@ pub(crate) struct DraftView {
     /// A send that doesn't go out drops it.
     in_checkout: bool,
     /// Why opening the session, or a settings change, failed.
-    error: Option<String>,
+    error: Option<Trouble>,
     /// What runs the draft's session, which a model of another runtime in
     /// its picker changes: until something picked one, what its machine
     /// starts sessions on ([`Self::settle_runtime`]).
@@ -204,16 +207,14 @@ pub(crate) struct DraftView {
     /// Whether the draft's message is one of rho's own commands, which no
     /// agent runs ([`Self::needs_rho`]).
     rho_command: bool,
-    /// The model picked with `runtime`, to switch the session to once it
-    /// opens there, unless it opened on it ([`Self::open_with`]); `None`
-    /// keeps the runtime's default.
-    picked: Option<ModelRef>,
+    /// What was picked with `runtime`, for the session that opens there.
+    picked: Picked,
     /// The runtime of the session that was open before a move to another,
     /// until the session on that one opens: a refused open goes back to it.
     fallback: Option<Runtime>,
     /// Why the runtime the draft moved to refused to open, to show once the
     /// session on its `fallback` opens.
-    refused: Option<String>,
+    refused: Option<Trouble>,
     /// What the session the draft let go for a move was set to, for the
     /// one opened in its place ([`Self::open_with`]).
     kept: Kept,
@@ -369,7 +370,7 @@ impl DraftView {
             runtime: Runtime::Rho,
             runtime_picked: false,
             rho_command: false,
-            picked: None,
+            picked: Picked::default(),
             fallback: None,
             refused: None,
             kept: Kept::default(),
@@ -511,7 +512,9 @@ impl DraftView {
     /// Why the session couldn't start, for UI tests.
     #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error
+            .as_ref()
+            .map(|trouble| trouble.why.message.as_str())
     }
 
     /// Where the session will work, for UI tests.
@@ -616,7 +619,7 @@ impl DraftView {
         if cwd.machine != self.cwd.machine {
             self.set_runtime(Runtime::Rho, window, cx);
             self.runtime_picked = false;
-            self.picked = None;
+            self.picked = Picked::default();
             self.default_mode = None;
             // Another machine's rho opens in its own mode: what this one's
             // session was set to stays here.
@@ -699,7 +702,9 @@ impl DraftView {
             return true;
         }
         self.launch_failed(
-            "The message or destination changed. Check it and send again.".into(),
+            "The message or destination changed. Check it and send again."
+                .to_owned()
+                .into(),
             cx,
         );
         false
@@ -707,9 +712,10 @@ impl DraftView {
 
     /// The session of its own couldn't be started; the message stays in
     /// the composer for another try.
-    pub(crate) fn launch_failed(&mut self, error: String, cx: &mut Context<'_, Self>) {
+    pub(crate) fn launch_failed(&mut self, why: OpenFailed, cx: &mut Context<'_, Self>) {
         self.launching = None;
-        self.error = Some(error);
+        let model = self.shown(cx).model;
+        self.error = Some(Trouble { why, model });
         cx.notify();
     }
 
@@ -759,20 +765,14 @@ impl DraftView {
     /// What a session the app opens for the draft opens with: the draft's
     /// runtime, with the options of its agent the draft's session has, or
     /// had before a move, while that ran on the same runtime, and the mode
-    /// the draft shows where it isn't the one the machine's rho opens a
-    /// session in anyway: rho keeps a mode asked for as the session's own,
-    /// which no later change to its config moves. A runtime that can't run
-    /// the mode, as Devin runs only in Bypass, refuses the open. On rho's
-    /// own loop, while the machine's rho has no model to open a session on,
-    /// the one just picked, or the one the draft's session has or had.
+    /// picked with the runtime, else the draft's own ([`Self::own_mode`]).
+    /// A runtime that can't run the mode, as Devin runs only in Bypass,
+    /// refuses the open. On rho's own loop, while the machine's rho has no
+    /// model to open a session on, the one just picked, or the one the
+    /// draft's session has or had.
     pub(crate) fn open_with(&self, cx: &App) -> OpenWith {
-        let shown = match &self.state {
-            SessionState::Open { settings, .. } => Kept::of(settings.read(cx)),
-            SessionState::Opening | SessionState::Failed | SessionState::Started => {
-                self.kept.clone()
-            }
-        };
-        let mode = shown.mode.filter(|mode| Some(*mode) != self.default_mode);
+        let shown = self.shown(cx);
+        let mode = self.picked.mode.or_else(|| self.own_mode(cx));
         let same_runtime = shown.runtime == self.runtime;
         let runtime_options = if same_runtime {
             shown.runtime_options
@@ -780,7 +780,7 @@ impl DraftView {
             BTreeMap::new()
         };
         let model = if self.runtime == Runtime::Rho && self.lacks_model(cx) {
-            (self.picked.clone()).or(shown.model.filter(|_| same_runtime))
+            (self.picked.model.clone()).or(shown.model.filter(|_| same_runtime))
         } else {
             None
         };
@@ -790,6 +790,24 @@ impl DraftView {
             runtime_options,
             model,
         }
+    }
+
+    /// What the draft's session is set to, or was before it was let go.
+    fn shown(&self, cx: &App) -> Kept {
+        match &self.state {
+            SessionState::Open { settings, .. } => Kept::of(settings.read(cx)),
+            SessionState::Opening | SessionState::Failed | SessionState::Started => {
+                self.kept.clone()
+            }
+        }
+    }
+
+    /// The mode the draft shows, where it isn't the one the machine's rho
+    /// opens a session in anyway: rho keeps a mode asked for as the
+    /// session's own, which no later change to its config moves. One agreed
+    /// to for a runtime that hasn't opened isn't the draft's.
+    pub(crate) fn own_mode(&self, cx: &App) -> Option<PermissionMode> {
+        (self.shown(cx).mode).filter(|mode| Some(*mode) != self.default_mode)
     }
 
     /// Whether the machine's rho has no conversation model, as far as is
@@ -847,8 +865,12 @@ impl DraftView {
             self.cwd.path = dir;
             self.workspace = Some(WorkspaceRef::new(&self.workspaces, &self.cwd, cx));
         }
-        // One opened in no mode asked for says the machine's.
-        if self.open_with(cx).mode.is_none() {
+        // One opened in no mode asked for says the machine's. A mode agreed
+        // to answers a refusal of the machine's, so what it was before no
+        // longer holds.
+        if self.picked.mode.is_some() {
+            self.default_mode = None;
+        } else if self.open_with(cx).mode.is_none() {
             if let Some(mode) = session.options().and_then(SessionOptions::permission_mode) {
                 self.default_mode = Some(mode.current());
             }
@@ -858,7 +880,7 @@ impl DraftView {
             Kind::Session => Scope::Draft,
             Kind::Lead => Scope::Lead,
         };
-        let picked = self.picked.take();
+        let picked = std::mem::take(&mut self.picked).model;
         let runtime = self.runtime;
         let rho_settings = self.rho_settings.clone();
         let auths = self.auths.clone();
@@ -910,31 +932,39 @@ impl DraftView {
     /// can still start; any other fails.
     pub(crate) fn refuse(
         &mut self,
-        error: String,
+        why: OpenFailed,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let trouble = Trouble {
+            why,
+            model: self.picked.model.clone(),
+        };
         let Some(runtime) = self.fallback.take() else {
-            self.fail(error, cx);
+            self.fail_for(trouble, cx);
             return;
         };
         self.set_runtime(runtime, window, cx);
         self.runtime_picked = runtime != self.starts_on(cx);
-        self.picked = None;
+        self.picked = Picked::default();
         // A message sent meanwhile was for the runtime that refused.
         self.queued = None;
         self.in_checkout = false;
         self.replace_session(cx);
-        self.refused = Some(error);
+        self.refused = Some(trouble);
     }
 
     /// The session couldn't be opened. The text stays; Send tries again.
     pub(crate) fn fail(&mut self, error: String, cx: &mut Context<'_, Self>) {
+        self.fail_for(error.into(), cx);
+    }
+
+    fn fail_for(&mut self, trouble: Trouble, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
         self.state = SessionState::Failed;
         self.queued = None;
         self.in_checkout = false;
-        self.error = Some(error);
+        self.error = Some(trouble);
         cx.notify();
     }
 
@@ -946,7 +976,7 @@ impl DraftView {
     pub(crate) fn set_up(&mut self, cx: &mut Context<'_, Self>) {
         if matches!(self.state, SessionState::Failed | SessionState::Opening) {
             self.runtime_picked = false;
-            self.picked = None;
+            self.picked = Picked::default();
             self.kept.model = None;
             self.retry(cx);
             cx.notify();
@@ -1029,13 +1059,13 @@ impl DraftView {
             // A message sent meanwhile waits for another Send: the session
             // would run on settings the user didn't pick.
             SettingsEvent::Failed { message, .. } => {
-                self.error = Some(message.clone());
+                self.error = Some(message.clone().into());
                 self.launching = None;
                 self.queued = None;
                 self.in_checkout = false;
             }
             SettingsEvent::Runtime { runtime, model } => {
-                self.move_to_runtime(*runtime, model.clone(), window, cx);
+                self.move_to_runtime(*runtime, model.clone(), None, window, cx);
             }
             SettingsEvent::Switch(model) => {
                 if let SessionState::Open {
@@ -1078,25 +1108,55 @@ impl DraftView {
 
     /// Opens the draft's session again on `runtime`, then switches it to
     /// `model`, as a move to another directory opens it again: a session's
-    /// runtime is fixed once it opens. The text in the composer stays. A
+    /// runtime is fixed once it opens. It opens in `mode`, or without one in
+    /// the mode the draft shows. The text in the composer stays. A
     /// draft already sent stays as it is.
     fn move_to_runtime(
         &mut self,
         runtime: Runtime,
         model: Option<ModelRef>,
+        mode: Option<PermissionMode>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.sent() {
             return;
         }
-        if matches!(self.state, SessionState::Open { .. }) {
+        if matches!(self.state, SessionState::Open { .. }) && self.runtime != runtime {
             self.fallback = Some(self.runtime);
         }
         self.pick_runtime(runtime, window, cx);
-        self.picked = model;
+        self.picked = Picked { model, mode };
         self.replace_session(cx);
         window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    /// The button on the refusal of a runtime that runs in Bypass alone: it
+    /// asks, then opens the draft's session on it in Bypass, on `model`.
+    fn bypass_button(
+        needs: NeedsBypass,
+        model: Option<ModelRef>,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        let draft = cx.entity().downgrade();
+        needs.button(Asker::Draft, move |window, cx| {
+            let model = model.clone();
+            let _ = draft.update(cx, |this, cx| this.use_in_bypass(needs, model, window, cx));
+        })
+    }
+
+    /// Opens the draft's session on the runtime that `needs` Bypass, in
+    /// Bypass. Once that opens, the mode is the draft's: a Rho model picked
+    /// later keeps it, as it keeps any mode the draft shows.
+    fn use_in_bypass(
+        &mut self,
+        needs: NeedsBypass,
+        model: Option<ModelRef>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let bypass = Some(PermissionMode::Bypass);
+        self.move_to_runtime(needs.runtime(), model, bypass, window, cx);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1213,6 +1273,68 @@ impl DraftView {
     }
 }
 
+/// Why the app couldn't open a draft's session.
+pub(crate) struct OpenFailed {
+    message: String,
+    /// Set where the runtime would have opened in Bypass.
+    needs_bypass: Option<NeedsBypass>,
+}
+
+impl From<DaemonError> for OpenFailed {
+    fn from(error: DaemonError) -> Self {
+        Self {
+            message: error.to_string(),
+            needs_bypass: NeedsBypass::of(&error),
+        }
+    }
+}
+
+impl From<ReadError> for OpenFailed {
+    fn from(error: ReadError) -> Self {
+        Self {
+            message: error.to_string(),
+            needs_bypass: None,
+        }
+    }
+}
+
+impl From<String> for OpenFailed {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            needs_bypass: None,
+        }
+    }
+}
+
+/// What the draft's alert says went wrong.
+struct Trouble {
+    why: OpenFailed,
+    /// The model to go on with in Bypass, where `why` offers that; `None`
+    /// for the runtime's default.
+    model: Option<ModelRef>,
+}
+
+impl From<String> for Trouble {
+    fn from(message: String) -> Self {
+        Self {
+            why: message.into(),
+            model: None,
+        }
+    }
+}
+
+/// What was picked with the runtime a draft moved to. The session that
+/// opens there takes it; until then the draft's own settings stand.
+#[derive(Debug, Default)]
+struct Picked {
+    /// The model to switch the session to once it opens, unless it opened
+    /// on it ([`DraftView::open_with`]); `None` keeps the runtime's default.
+    model: Option<ModelRef>,
+    /// The mode agreed to for it; `None` opens it in the draft's own.
+    mode: Option<PermissionMode>,
+}
+
 /// What a draft's session was set to that a session opened in its place
 /// keeps ([`DraftView::open_with`]).
 #[derive(Clone, Debug, Default)]
@@ -1326,16 +1448,22 @@ impl Render for DraftView {
         )
         .on_machine(&self.cwd.machine);
         let needs_setup = matches!(self.state, SessionState::Failed) && self.lacks_model(cx);
-        let error = self.error.clone().map(|error| {
+        let error = self.error.as_ref().map(|trouble| {
+            let bypass = (trouble.why.needs_bypass)
+                .map(|needs| Self::bypass_button(needs, trouble.model.clone(), cx));
             v_flex()
                 .id("draft-error-notice")
                 .test_support()
                 .gap(space::SIBLING)
                 .child(
-                    Alert::error("draft-error", SharedString::from(error))
-                        .title("Couldn't start the session")
-                        .small(),
+                    Alert::error(
+                        "draft-error",
+                        SharedString::from(trouble.why.message.clone()),
+                    )
+                    .title("Couldn't start the session")
+                    .small(),
                 )
+                .children(bypass.map(|button| h_flex().justify_end().child(button)))
                 .when(needs_setup, |this| {
                     this.child(
                         h_flex().child(

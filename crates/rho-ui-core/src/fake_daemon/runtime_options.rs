@@ -121,25 +121,55 @@ impl DevinOptions {
     }
 }
 
-/// Why rho refuses to open a session `engine` runs in `mode`, in its
-/// fences' words: Devin runs only in Bypass, Antigravity only in Plan or
-/// Bypass; `None` where it opens.
-pub(super) fn refuses_mode(engine: AgentRuntime, mode: PermissionMode) -> Option<String> {
-    let slug = crate::PermissionMode::from_wire(mode).map_or("that mode", |mode| mode.slug());
-    match (engine, mode) {
-        (AgentRuntime::Devin, PermissionMode::Bypass)
-        | (AgentRuntime::Antigravity, PermissionMode::Plan | PermissionMode::Bypass) => None,
-        (AgentRuntime::Devin, _) => Some(format!(
-            "could not open session: devin agents run only in Bypass, not {slug}: Devin runs \
-             every tool on its own cloud VM and asks no permission, so Rho cannot fence or \
-             approve its tool calls"
-        )),
-        (AgentRuntime::Antigravity, _) => Some(format!(
-            "could not open session: antigravity agents run only in Plan or Bypass, not {slug}: \
-             Rho cannot ask a human to approve Antigravity tool calls"
-        )),
-        _ => None,
+/// How rho 3.20 refuses to open a session `engine` runs in `mode`, in its
+/// words: Devin runs only in Bypass, Antigravity only in Plan or Bypass;
+/// `None` where it opens.
+pub(super) fn refuses_mode(engine: AgentRuntime, mode: PermissionMode) -> Option<RpcError> {
+    let why = match engine {
+        AgentRuntime::Devin => {
+            "Devin runs every tool on its own cloud VM and asks no permission, so Rho cannot \
+             fence or approve its tool calls"
+        }
+        AgentRuntime::Antigravity => "Rho cannot ask a human to approve Antigravity tool calls",
+        _ => return None,
+    };
+    let available = super::runtimes::agent_modes(engine);
+    if available.contains(&mode) {
+        return None;
     }
+    let slug = crate::PermissionMode::from_wire(mode).map_or("that mode", |mode| mode.slug());
+    let name = Runtime::from_wire(engine).map_or("it", Runtime::name);
+    let message = format!(
+        "could not open session: {name} can't run {}; it takes {}: {} agents run only in {}, not \
+         {slug}: {why}",
+        mode_label(mode),
+        mode_labels(&available, ", "),
+        name.to_lowercase(),
+        mode_labels(&available, " or "),
+    );
+    Some(mode_refusal(engine, mode, available, message))
+}
+
+/// rho's refusal, as `message` says, of `mode` for a session on `runtime`,
+/// which takes the modes `available`.
+pub(super) fn mode_refusal(
+    runtime: AgentRuntime,
+    mode: PermissionMode,
+    available: Vec<PermissionMode>,
+    message: String,
+) -> RpcError {
+    let data = rho_protocol::PermissionModeUnsupported::new(runtime, mode, available);
+    RpcError::new(ErrorCode::PermissionModeUnsupported, message)
+        .with_data(serde_json::to_value(data).expect("a mode refusal is JSON"))
+}
+
+pub(super) fn mode_label(mode: PermissionMode) -> &'static str {
+    crate::PermissionMode::from_wire(mode).map_or("?", crate::PermissionMode::label)
+}
+
+pub(super) fn mode_labels(modes: &[PermissionMode], between: &str) -> String {
+    let labels: Vec<&str> = modes.iter().map(|&mode| mode_label(mode)).collect();
+    labels.join(between)
 }
 
 /// The mode the config's `behavior.permission_mode` names.
@@ -152,6 +182,15 @@ pub(super) fn mode_named(slug: &str) -> Option<PermissionMode> {
         "bypass" => PermissionMode::Bypass,
         _ => return None,
     })
+}
+
+/// What a test has the daemon refuse.
+#[derive(Debug, Default)]
+pub(super) struct Refusals {
+    /// What it opens no session on, and why ([`FakeDaemon::refuse_opens_on`]).
+    pub(super) opens: Option<(AgentRuntime, String)>,
+    /// The mode it puts no open session in ([`FakeDaemon::refuse_mode`]).
+    pub(super) mode: Option<PermissionMode>,
 }
 
 impl FakeSession {
@@ -254,6 +293,18 @@ impl FakeDaemon {
     /// The mode the latest `rho/session/new` asked for, if it asked for one.
     pub fn asked_mode(&self) -> Option<crate::PermissionMode> {
         crate::PermissionMode::from_wire(self.service.lock().asked_mode?)
+    }
+
+    /// Has the daemon refuse to open sessions `engine` runs, as `why` says,
+    /// until told `None`.
+    pub fn refuse_opens_on(&self, engine: Runtime, why: Option<&str>) {
+        self.service.lock().told_to_refuse.opens =
+            why.map(|why| (engine.to_wire(), why.to_owned()));
+    }
+
+    /// Has the daemon refuse to put any open session in `mode`.
+    pub fn refuse_mode(&self, mode: crate::PermissionMode) {
+        self.service.lock().told_to_refuse.mode = Some(mode.to_wire());
     }
 
     /// Gives session `id` `options`, as another client's change would, and
