@@ -318,9 +318,10 @@ pub(crate) struct Find {
     /// Kit text view holding it has done so ([`Transcript::reveal_text`]).
     /// Text rho-ui draws asks Kit to while it is due ([`Find::marks`]).
     reveal: Cell<Option<Instant>>,
-    /// How many times it scrolled to a match. Kit's `SelectableText` scrolls
-    /// to a range once under one id, so the current match's takes this.
-    reveals: usize,
+    /// Flips each time it scrolls to a match. Kit's `SelectableText` scrolls
+    /// to the line a range starts on, but not again for the same range the
+    /// next frame: so it asks for the match, then for its start alone.
+    start_only: bool,
 }
 
 impl Find {
@@ -379,12 +380,9 @@ impl Find {
                 continue;
             }
             let is_current = current.is_some_and(|at| at.ix == ix);
-            if is_current {
-                let reveals = self.reveals;
-                marks.id = SharedString::from(format!("find-{entry}-{field:?}-{reveals}")).into();
-                if self.reveal_due(cx) {
-                    marks.reveal = Some(hit.range.clone());
-                }
+            if is_current && self.reveal_due(cx) {
+                let Range { start, end } = hit.range;
+                marks.reveal = Some(start..if self.start_only { start } else { end });
             }
             marks.ranges.push((hit.range.clone(), is_current));
         }
@@ -478,8 +476,8 @@ pub(crate) struct Marks {
     id: ElementId,
     /// Each match's range, and whether it is the current one.
     ranges: Vec<(Range<usize>, bool)>,
-    /// The current match's range, if it is here and to be scrolled into
-    /// view.
+    /// The current match's range, or its start alone, if it is here and to
+    /// be scrolled into view ([`Find::start_only`]).
     reveal: Option<Range<usize>>,
 }
 
@@ -1025,7 +1023,7 @@ impl Transcript {
             self.scroller
                 .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
         }
-        self.find.reveals += 1;
+        self.find.start_only = !self.find.start_only;
         self.find.reveal.set(Some(cx.background_executor().now()));
         self.reveal_text(cx);
     }

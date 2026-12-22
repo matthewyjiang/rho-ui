@@ -111,6 +111,20 @@ fn draw_frames(ui: &mut Harness) {
     }
 }
 
+/// Whether line 780 of step `ix`'s output shows, clear of the fade above the
+/// composer.
+fn line_780_shows(window: &Window, ix: usize) -> bool {
+    let Some(output) = window.try_find(SharedString::from(format!("output-text-{ix}"))) else {
+        return false;
+    };
+    let output = output.bounds();
+    // Under the line that says what is hidden, some 24 px: a line more.
+    let line = output.bottom() - output.size.height * ((812. - 780.) / 400.);
+    let prompt = window.find_by_label("Prompt").bounds();
+    let bar = window.find("find-bar").bounds();
+    bar.bottom() < line && line < prompt.top() - window.rem_size() * 3.
+}
+
 /// Presses Copy all on step `ix`'s `cut`, once scrolled to, and checks it
 /// copied every line.
 fn copies_all(ui: &mut Harness, ix: usize, cut: &str) {
@@ -145,18 +159,7 @@ fn find_says_when_a_long_output_hides_lines() {
 
     find(&mut ui, "needlelate");
     ui.wait_for_label("find-count", "1 of 1 · hidden output not searched");
-    let output = SharedString::from(format!("output-text-{ix}"));
-    ui.wait_until("line 780 clear of the fade", |window, _, _| {
-        let Some(output) = window.try_find(output.clone()) else {
-            return false;
-        };
-        let output = output.bounds();
-        // Under the line that says what is hidden, some 24 px: a line more.
-        let line = output.bottom() - output.size.height * ((812. - 780.) / 400.);
-        let prompt = window.find_by_label("Prompt").bounds();
-        let bar = window.find("find-bar").bounds();
-        bar.bottom() < line && line < prompt.top() - window.rem_size() * 3.
-    });
+    ui.wait_until("line 780", |window, _, _| line_780_shows(window, ix));
     ui.settle();
     shots(&mut ui, "late");
 
@@ -225,7 +228,18 @@ fn find_says_when_a_remote_output_was_not_loaded() {
             if rho_ui_core::presentation::shown_texts(tool).next().is_some())
     });
     find(&mut ui, "needlelate");
+    // Scrolled away from and asked for again at once, the only match comes
+    // back, though its text was just asked for that range.
+    ui.act(|window, cx| {
+        let up = gpui_kit::point(px(0.), px(2000.));
+        window.scroll(SharedString::from(format!("output-text-{ix}")), up, cx);
+        window.render_frame(cx);
+        assert!(!line_780_shows(window, ix), "scrolled away");
+        window.press("enter", cx);
+    });
+    draw_frames(&mut ui);
     ui.wait_for_label("find-count", "1 of 1 · hidden output not searched");
+    ui.wait_until("line 780", |window, _, _| line_780_shows(window, ix));
     find(&mut ui, "line number 413 ");
     ui.settle();
     copies_all(&mut ui, ix, "Text(0)");
