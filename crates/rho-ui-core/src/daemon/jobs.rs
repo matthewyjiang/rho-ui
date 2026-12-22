@@ -72,7 +72,7 @@ impl Daemon {
             };
             let Some(changes) = kept().take() else {
                 return Err(DaemonError::Refused(
-                    "this connection follows the daemon's jobs already".to_owned(),
+                    "this connection follows Rho's jobs already".to_owned(),
                 ));
             };
             // The changes arrive only after the answer, and wait for the

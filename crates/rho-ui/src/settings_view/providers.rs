@@ -604,6 +604,8 @@ fn signed_in(
     cx: &App,
 ) -> gpui_kit::AnyElement {
     let busy = auths.read(cx).is_busy(machine, &profile.auth);
+    // Signing out deletes a saved key, which signing in needs again.
+    let asks = profile.kind == AuthKind::ApiKey;
     let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
     let label = format!("Sign out of {}", profile.label);
     h_flex()
@@ -620,7 +622,7 @@ fn signed_in(
             Button::new(SharedString::from(format!("{ids}-logout")))
                 .ghost()
                 .with_size(size)
-                .label("Sign out")
+                .label(if asks { "Sign out…" } else { "Sign out" })
                 .accessibility_label(label.clone())
                 .loading(busy)
                 .disabled(busy)
@@ -630,7 +632,7 @@ fn signed_in(
                     let sign_out = move |_: &mut Window, cx: &mut App| {
                         auths.update(cx, |auths, cx| auths.logout(&machine, &auth, cx));
                     };
-                    if profile.kind != AuthKind::ApiKey {
+                    if !asks {
                         sign_out(window, cx);
                         return;
                     }

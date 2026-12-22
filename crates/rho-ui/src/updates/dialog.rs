@@ -162,7 +162,7 @@ impl Render for UpdatesDialog {
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(Lucide::Link).xsmall().flex_shrink_0())
                 .child(format!(
-                    "Update together: rho-ui {} needs Rho {}",
+                    "Update together: Rho UI {} needs Rho {}",
                     together.app, together.needs
                 ))
                 .into_any_element()
@@ -205,8 +205,8 @@ struct Words {
 fn words(phase: Phase, rows: &[Row]) -> Words {
     let title: SharedString = match phase {
         Phase::Running => "Updating".into(),
-        Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
-        Phase::Held(_) => "Waiting to restart rho-ui".into(),
+        Phase::Countdown(seconds) => format!("Restarting Rho UI in {seconds} s").into(),
+        Phase::Held(_) => "Waiting to restart Rho UI".into(),
         Phase::Settled
             if !rows.is_empty() && rows.iter().all(|row| row.state == RowState::Done) =>
         {
@@ -384,8 +384,8 @@ impl UpdatesDialog {
             }
             RowState::Failed { .. } => said(Some(Lucide::CircleX), "Couldn't update", bad),
             RowState::NotBack { .. } => said(Some(Lucide::TriangleAlert), "Didn't come back", warn),
-            RowState::Older { .. } => said(Some(Lucide::TriangleAlert), "Older than rho-ui", warn),
-            RowState::Newer => said(Some(Lucide::TriangleAlert), "Newer than rho-ui", warn),
+            RowState::Older { .. } => said(Some(Lucide::TriangleAlert), "Older than Rho UI", warn),
+            RowState::Newer => said(Some(Lucide::TriangleAlert), "Newer than Rho UI", warn),
             RowState::Unreachable => {
                 let Item::Rho(machine) = &row.item else {
                     return said(None, "", muted);
@@ -454,7 +454,7 @@ impl UpdatesDialog {
                 let id = key(&row.item);
                 let alert = Alert::new(
                     SharedString::from(format!("update-newer-{id}")),
-                    "Requires a newer rho-ui.",
+                    "Requires a newer Rho UI.",
                 );
                 Need::new(alert, vec![self.reconnect(machine, &id)])
             }
@@ -517,7 +517,7 @@ impl UpdatesDialog {
         let alert = Alert::warning(
             SharedString::from(format!("update-behind-{machine}")),
             format!(
-                "{label} keeps Rho {from}, older than the {needs} rho-ui {app} needs: some of \
+                "{label} keeps Rho {from}, older than the {needs} Rho UI {app} needs: some of \
                  it won't work there until you update it."
             ),
         );
@@ -643,7 +643,7 @@ impl UpdatesDialog {
         Need::new(alert, buttons)
     }
 
-    /// `row`'s update failed, saying `why`: Details and Try again.
+    /// `row`'s update failed, saying `why`: Details and Retry.
     fn failed(&self, row: &Row, why: &SharedString, cx: &App) -> Need {
         let id = key(&row.item);
         let (toggle, said) = self.details(row, why, cx);
@@ -651,7 +651,7 @@ impl UpdatesDialog {
             SharedString::from(format!("update-failed-{id}")),
             "Update failed.",
         );
-        let retry = row_button("retry", &id, "Try again")
+        let retry = row_button("retry", &id, "Retry")
             .outline()
             .icon(Lucide::RotateCw)
             .on_click(self.on_item(&row.item, Updates::update_one));
@@ -668,7 +668,7 @@ impl UpdatesDialog {
         let alert = Alert::warning(
             SharedString::from(format!("update-not-back-{id}")),
             format!(
-                "Its daemon hasn't answered for {} s since it restarted.",
+                "It hasn't answered for {} s since it restarted.",
                 RESTART_DEADLINE.as_secs()
             ),
         );
@@ -733,7 +733,7 @@ impl UpdatesDialog {
         // rho-ui installed and waiting for its restart: offered beside
         // whatever else the dialog offers, as after Not now.
         let installed = rows.iter().any(|row| row.state == RowState::Installed);
-        let restart = installed.then(|| restart_app("updates-restart-app", "Restart rho-ui"));
+        let restart = installed.then(|| restart_app("updates-restart-app", "Restart Rho UI"));
         let footer = DialogFooter::new();
         match phase {
             Phase::Choosing => {

@@ -241,7 +241,7 @@ async fn newer_release(current: &str) -> Result<Option<String>, DaemonError> {
         ]))?;
         succeeded(&output, &output.stderr)?;
         newer(&String::from_utf8_lossy(&output.stdout), &current)
-            .map_err(|why| DaemonError::Unreachable(format!("rho-ui's update check failed: {why}")))
+            .map_err(|why| DaemonError::Unreachable(format!("Rho UI's update check failed: {why}")))
     })
     .await?
 }
@@ -279,8 +279,9 @@ async fn rho_needed(version: &str) -> Result<Option<semver::Version>, DaemonErro
             &url,
         ]))?;
         succeeded(&output, &output.stderr)?;
-        needed(&String::from_utf8_lossy(&output.stdout))
-            .map_err(|why| DaemonError::Unreachable(format!("which Rho rho-ui needs: {why}")))
+        needed(&String::from_utf8_lossy(&output.stdout)).map_err(|why| {
+            DaemonError::Unreachable(format!("couldn't tell the Rho version Rho UI needs: {why}"))
+        })
     })
     .await?
 }

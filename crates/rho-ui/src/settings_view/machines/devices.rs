@@ -32,6 +32,7 @@ use rho_ui_core::{Daemon, Device, DeviceError, DeviceKind, PairedDevice, Pending
 use self::pairing::Pairing;
 use super::rows::section;
 use super::{is_bridge, list, SettingsView};
+use crate::code_spans;
 use crate::confirm::{Confirmation, Stakes};
 use crate::{
     design::space,
@@ -455,7 +456,7 @@ impl SettingsView {
             Some(Read::Failed(problem @ Problem::Failed(_))) => {
                 let words = problem.words(&label, &Doing::Read);
                 let id = SharedString::from(format!("devices-problem-{machine}"));
-                rows.push(problem_line(id, machine, problem, words, cx));
+                rows.push(problem_line(id, machine, problem, &words, cx));
             }
             Some(Read::Failed(_)) | None => {}
         }
@@ -471,7 +472,7 @@ impl SettingsView {
         if let Some((doing, problem)) = known.and_then(|known| known.failed.as_ref()) {
             let words = problem.words(&label, doing);
             let id = SharedString::from(format!("devices-failed-{machine}"));
-            rows.push(problem_line(id, machine, problem, words, cx));
+            rows.push(problem_line(id, machine, problem, &words, cx));
             // A bridge that didn't start in time stays installed, so it may
             // listen yet.
             if *doing == Doing::TurnOnBridge && machines.bridge_url(machine).is_some() {
@@ -479,7 +480,10 @@ impl SettingsView {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("It may still start. {}", how_to_turn_off(&label)))
+                        .child(code_spans::line(
+                            &format!("It may still start. {}", how_to_turn_off(&label)),
+                            cx,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -524,13 +528,17 @@ fn listening_row(
                 .aria_label(SharedString::from(listening.clone()))
                 .child(listening),
         )
-        .child(div().text_color(muted).child(how_to_turn_off(label)))
+        .child(
+            div()
+                .text_color(muted)
+                .child(code_spans::line(&how_to_turn_off(label), cx)),
+        )
         .children(notes.iter().enumerate().map(|(i, note)| {
             div()
                 .id(SharedString::from(format!("bridge-note-{machine}={i}")))
                 .test_support()
                 .text_color(muted)
-                .child(note.clone())
+                .child(code_spans::line(note, cx))
         }))
         .into_any_element()
 }
@@ -760,7 +768,7 @@ fn problem_line(
     id: SharedString,
     machine: &MachineId,
     problem: &Problem,
-    words: String,
+    words: &str,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -772,6 +780,7 @@ fn problem_line(
         Problem::NoBridge(why) => Some(why.clone()),
         Problem::Unserved | Problem::Failed(_) => None,
     };
+    let (said, code) = code_spans::parse(words);
     let update = matches!(problem, Problem::Unserved).then(|| UpdateRho::new(&id, machine));
     v_flex()
         .gap_1()
@@ -780,16 +789,16 @@ fn problem_line(
             div()
                 .id(id)
                 .test_support()
-                .aria_label(SharedString::from(words.clone()))
+                .aria_label(said.clone())
                 .text_color(color)
-                .child(words),
+                .child(code_spans::styled(said, code, cx)),
         )
         .children(update)
         .children(details.map(|why| {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(why)
+                .child(code_spans::line(&why, cx))
         }))
         .into_any_element()
 }

@@ -22,7 +22,7 @@ use crate::{machines::Place, session_view::SessionView, workspaces::Workspaces};
 
 /// Why Browser is greyed in + for a daemon whose hello names no browser.
 const NO_BROWSER: &str =
-    "This rho can't run a browser: it needs rho 3.10 or later, built with the browser feature";
+    "This Rho can't run a browser: it needs Rho 3.10 or later, built with the browser feature";
 
 /// Which tab of a session's: its surface, and its number among that
 /// surface's tabs there, from 1 and never reused. Terminal opens as many as

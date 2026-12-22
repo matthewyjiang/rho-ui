@@ -326,9 +326,9 @@ fn description(control: Control, cut: CutShort) -> String {
         }
         (Control::Restart, false) => "",
         (Control::Stop, true) => {
-            " Background processes stop too, and rho-ui doesn't start it again until you do."
+            " Background processes stop too, and Rho UI doesn't start it again until you do."
         }
-        (Control::Stop, false) => " rho-ui doesn't start it again until you do.",
+        (Control::Stop, false) => " Rho UI doesn't start it again until you do.",
     };
     format!("{}{then}", cut.sentence())
 }

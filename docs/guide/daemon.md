@@ -2,7 +2,7 @@
 title: The daemon
 ---
 
-**Settings → About** shows each machine's daemon, with **Restart** and **Stop**.
+**Settings → About** shows each machine's daemon, with **Restart…** and **Stop…**.
 
 - **Restart cuts running turns short.** They carry on afterwards, but background processes stop.
 - **Stop sticks.** Rho UI won't start that daemon again by itself until you press **Start** or Rho UI restarts.

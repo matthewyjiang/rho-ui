@@ -81,7 +81,7 @@ impl Verdict {
             )),
             Self::Certified { file, line } => Some(format!(
                 "{host}'s host key isn't in your known_hosts, which vouches for it only through \
-                 the certificate authority in {}:{line}, and rho-ui doesn't check host \
+                 the certificate authority in {}:{line}, and Rho UI doesn't check host \
                  certificates yet: it needs the host's own key in known_hosts",
                 file.display()
             )),
@@ -127,7 +127,7 @@ impl Verifier {
     fn check(&self, server_public_key: &PublicKeyOrCertificate) -> Result<bool, Refusal> {
         let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
             return Err(Refusal::HostKey(format!(
-                "{} offered a host certificate, and rho-ui checks only plain host keys",
+                "{} offered a host certificate, and Rho UI checks only plain host keys",
                 self.host
             )));
         };
@@ -193,7 +193,7 @@ pub(super) fn read(resolved: &Resolved) -> Result<Vec<KnownKey>, String> {
     for file in &resolved.revoked_host_keys {
         let refused = |why: String| {
             format!(
-                "rho-ui can't check {}, your RevokedHostKeys: {why}. It reads a text list of \
+                "Rho UI can't check {}, your RevokedHostKeys: {why}. It reads a text list of \
                  public keys, not a KRL, and won't connect without checking",
                 file.display()
             )

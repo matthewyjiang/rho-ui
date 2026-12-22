@@ -66,7 +66,7 @@ pub(super) fn about_page(
         ),
         SettingItem::new("License", value(env!("CARGO_PKG_LICENSE"), Tone::Plain)),
     ]));
-    let rho = Section::named("Rho daemons")
+    let rho = Section::named("Rho")
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();
             let id = &machine.id;
@@ -92,7 +92,7 @@ pub(super) fn about_page(
                     };
                     let field = controls(machines, id, "".into(), vec![restart(), stop]);
                     let pid = if *another_build {
-                        format!("Process {pid}, another build than rho-ui's")
+                        format!("Process {pid}, another build than Rho UI's")
                     } else {
                         format!("Process {pid}")
                     };
@@ -114,14 +114,14 @@ pub(super) fn about_page(
                     } else {
                         Vec::new()
                     };
-                    let field = controls(machines, id, "Older than rho-ui".into(), buttons);
+                    let field = controls(machines, id, "Older than Rho UI".into(), buttons);
                     row(field, Some(machines::OLDER_DAEMON.into()))
                 }
                 Some(MachineStatus::OlderRho) => {
                     row(older_rho(id), Some(machines::OLDER_RHO.into()))
                 }
                 Some(MachineStatus::NewerDaemon) => {
-                    let field = controls(machines, id, "Newer than rho-ui".into(), Vec::new());
+                    let field = controls(machines, id, "Newer than Rho UI".into(), Vec::new());
                     row(field, Some(machines::NEWER_DAEMON.into()))
                 }
                 None | Some(MachineStatus::Connecting) => row(muted("Connecting…"), None),
@@ -270,7 +270,7 @@ fn muted(text: &'static str) -> RowEnd {
 /// That `machine`'s Rho is older than rho-ui, with what updates it.
 fn older_rho(machine: &MachineId) -> RowEnd {
     let machine = machine.clone();
-    let text = "Older than rho-ui";
+    let text = "Older than Rho UI";
     RowEnd {
         keywords: vec![text.into()],
         render: Box::new(move |_, _| {

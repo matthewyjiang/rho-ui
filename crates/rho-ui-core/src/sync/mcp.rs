@@ -112,7 +112,7 @@ fn copy(
     let mut keep = Vec::new();
     for slot in &entry.secrets {
         let Some(item) = secrets::mcp_item(&entry.identity, slot) else {
-            let why = format!("Its secret {} is of a kind rho-ui doesn't know", slot.name);
+            let why = format!("Its secret {} is of a kind Rho UI doesn't know", slot.name);
             return Some(Copy::Cannot(why));
         };
         match secrets.held(&item) {

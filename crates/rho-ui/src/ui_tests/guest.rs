@@ -216,7 +216,7 @@ fn guest_setup_requires_daemon_support() {
 
 /// Opening Share on a machine without the page guests open downloads it
 /// there and goes on to the setup with no click. A failed download says so,
-/// and Try again gets there.
+/// and Retry gets there.
 #[cfg(unix)]
 #[test]
 fn guest_setup_downloads_the_missing_page() {

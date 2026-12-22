@@ -373,7 +373,7 @@ impl Render for LinkDialog {
         let linking = self.phase == Phase::Linking;
         let label = match self.phase {
             _ if linked.is_some() => "Show link",
-            Phase::Failed(..) => "Try again",
+            Phase::Failed(..) => "Retry",
             Phase::Linking => "Linking…",
             Phase::Ready => "Link",
         };

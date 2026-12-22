@@ -22,7 +22,7 @@ const DEFER_MIN_BYTES: u64 = 16 * 1024;
 pub enum OutputError {
     /// The daemon no longer holds the item (`ToolOutputGone`), as after a
     /// rewind dropped its call: asking again can't help.
-    #[error("the daemon no longer holds this output")]
+    #[error("Rho no longer holds this output")]
     Gone,
     /// Any other failure, such as the connection going: asking again may.
     #[error(transparent)]
@@ -71,7 +71,7 @@ impl Daemon {
             .items
             .into_iter()
             .find(|fetched| fetched.item == item.0)
-            .ok_or_else(|| DaemonError::Refused("the daemon's answer left out the item".into()))?;
+            .ok_or_else(|| DaemonError::Refused("Rho's answer left out the item".into()))?;
         Ok(FetchedOutput(fetched.content))
     }
 }

@@ -59,7 +59,7 @@ pub(super) fn failed(why: &str, cx: &Context<'_, Form>) -> AnyElement {
                 .child(
                     Button::new("share-retry")
                         .primary()
-                        .label("Try again")
+                        .label("Retry")
                         .on_click(cx.listener(|this, _, _, cx| this.request(Request::Status, cx))),
                 ),
         )

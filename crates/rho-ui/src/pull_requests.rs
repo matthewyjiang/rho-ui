@@ -62,7 +62,7 @@ const LIST_EVERY: Duration = Duration::from_secs(60);
 const LOOKING_EVERY: Duration = Duration::from_secs(5);
 
 /// What an answer says when `PullRequests` went away first.
-const GONE: &str = "rho-ui is closing.";
+const GONE: &str = "Rho UI is closing.";
 
 /// Which of a session's pull requests the Pull request surface shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -260,7 +260,7 @@ pub(crate) fn on(machine: &MachineId) -> String {
 /// What is said of a machine whose daemon serves no pull requests.
 fn unserved(machine: &MachineId) -> SharedString {
     let on = on(machine);
-    format!("Update rho on {on} to see its pull requests here.").into()
+    format!("Update Rho on {on} to see its pull requests here.").into()
 }
 
 /// What is said of a machine whose daemon can act on no pull request.

@@ -352,7 +352,7 @@ impl std::fmt::Display for NoHost {
                 machine,
                 version,
                 needs,
-            } => write!(f, "Needs rho {needs} · {machine} runs {version}"),
+            } => write!(f, "Needs Rho {needs} · {machine} runs {version}"),
         }
     }
 }
@@ -472,7 +472,7 @@ impl Listing {
             FsListing::Denied => Err(Unlisted::Denied),
             FsListing::Failed { message, .. } => Err(Unlisted::Other(message)),
             _ => Err(Unlisted::Other(
-                "rho answered in a way this rho-ui doesn't know".to_owned(),
+                "Rho answered in a way Rho UI doesn't know".to_owned(),
             )),
         }
     }

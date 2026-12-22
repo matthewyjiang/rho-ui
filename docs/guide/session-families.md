@@ -8,10 +8,10 @@ A [lead](./leads) heads a family of its own, even when another session started i
 
 - **Mark the starter, not the children.** Pin, snooze and settle the starter. It offers none of these, nor Delete, while any session in the family is busy.
 - **A child can only be settled on its own**, while the family is active and the child isn't busy.
-- **A child settled separately stays in Agents.** Search still finds it, including when Rho settled it after its last pull request merged or a week of inactivity. Restore, new activity or the end of a snooze brings it back.
+- **A child settled separately stays in Agents.** **Filter sessions** still finds it, including when Rho settled it after its last pull request merged or a week of inactivity. Restore, new activity or the end of a snooze brings it back.
 - **Marking the family leaves a child's own mark alone.** A child settled on its own reads as settled while the family is, and Restore brings the family back whole. Pinning a snoozed family brings it back as Restore does.
 - **Pinning a settled family brings back only the starter**, as does new activity in the starter, since Rho UI can't tell the children settled with the family from those Rho settled when their pull requests merged.
-- **Search and filters show matching sessions individually.** A child can match even if its starter does not.
+- **Filters show matching sessions individually.** A child can match even if its starter does not.
 
 ## Sessions started through MCP
 

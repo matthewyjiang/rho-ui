@@ -153,7 +153,7 @@ fn updates_install_together_and_rho_ui_restarts_last() {
             == Some(UpdatesEntry::Updating {
                 at: 1,
                 of: 3,
-                on: "rho-ui".into(),
+                on: "Rho UI".into(),
             })
     });
     ui.shot("installing");
@@ -202,7 +202,7 @@ fn updates_install_together_and_rho_ui_restarts_last() {
 }
 
 /// A Rho whose update fails says so in its row, with what it said behind
-/// Details, and stops rho-ui's own restart; Try again updates that Rho
+/// Details, and stops rho-ui's own restart; Retry updates that Rho
 /// alone. Not now puts off the restart, which the footer then offers.
 #[test]
 fn a_failed_update_stays_in_its_row_and_tries_again_alone() {

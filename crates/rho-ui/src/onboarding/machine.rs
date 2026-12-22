@@ -837,7 +837,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             picked: Some(model),
             save: Save::Idle,
         }),
-        // Try again.
+        // Retry.
         (step @ Step::Model { .. }, Event::Continue) if facts.models == Models::Failed => {
             (Some(step), Some(Effect::ReadModels))
         }

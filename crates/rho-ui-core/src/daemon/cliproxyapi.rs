@@ -15,7 +15,7 @@ use super::Daemon;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProxySetupError {
     /// The daemon needs an update.
-    #[error("The daemon needs an update.")]
+    #[error("Rho there needs an update.")]
     Unsupported,
     /// This client cannot administer this feature.
     #[error("This client cannot administer this feature.")]

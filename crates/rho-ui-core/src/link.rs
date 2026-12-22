@@ -179,7 +179,7 @@ pub(crate) enum ScriptError {
 /// Words a [`ScriptError::NoSlot`] on the machine `name`.
 pub(crate) fn no_slot(name: &str, waited: Duration, at_once: usize) -> String {
     format!(
-        "{name} was still running {at_once} other scripts after {} s, the most rho-ui runs \
+        "{name} was still running {at_once} other scripts after {} s, the most Rho UI runs \
          there at once",
         waited.as_secs()
     )

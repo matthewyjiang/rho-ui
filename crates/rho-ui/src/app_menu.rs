@@ -56,11 +56,11 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide Rho", Hide),
+            MenuItem::action("Hide Rho UI", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Rho", Quit),
+            MenuItem::action("Quit Rho UI", Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Session", NewSession),
@@ -76,7 +76,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
             MenuItem::action("Find…", FindInTranscript),
-            MenuItem::action("Search Sessions…", SearchSessions),
+            MenuItem::action("Search Conversations…", SearchSessions),
         ]),
         Menu::new("View").items([
             MenuItem::action("Command Palette…", ShowCommands),

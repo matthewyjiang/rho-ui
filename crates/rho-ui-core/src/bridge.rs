@@ -265,7 +265,7 @@ pub enum PasteProblem {
     #[error("That isn't a pairing string.")]
     NotPairing,
     /// A newer rho wrote it, in a shape this rho-ui can't read.
-    #[error("This pairing string needs a newer rho-ui.")]
+    #[error("This pairing string needs a newer Rho UI.")]
     Newer,
     /// Only part of it was copied, or it was changed.
     #[error("This pairing string is damaged. Copy all of it.")]
@@ -1197,10 +1197,9 @@ mod native {
             }))
             .expect("the I/O runtime runs it");
             match failed {
-                Err(DaemonError::Unreachable(why)) => assert_eq!(
-                    why,
-                    "the Rho daemon didn't say which machine it runs on within 1 s"
-                ),
+                Err(DaemonError::Unreachable(why)) => {
+                    assert_eq!(why, "Rho didn't say which machine it runs on within 1 s");
+                }
                 other => panic!("a daemon that doesn't answer, not {other:?}"),
             }
             assert_eq!(bridge.asked(HOST_INFO), 1, "the request went to the daemon");

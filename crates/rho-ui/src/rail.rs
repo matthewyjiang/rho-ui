@@ -386,7 +386,7 @@ impl<'a> Line<'a> {
                 rho("Rho restarted and continued the interrupted turn")
             }
             Origin::Rho(RhoNotice::Notification) => rho("Rho told the session what happened"),
-            Origin::Rho(RhoNotice::Other) => rho("A message from rho"),
+            Origin::Rho(RhoNotice::Other) => rho("A message from Rho"),
             Origin::Other => words(Speaker::Unnamed),
         }
     }

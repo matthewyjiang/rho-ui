@@ -114,7 +114,7 @@ fn revoking_a_device_everywhere_waits_for_a_machine_asleep() {
 
     ui.click("revoke-local=iPhone");
     ui.wait_until("the menu", |window, _, _| {
-        menu_labels(window) == ["Revoke on workstation", "Revoke everywhere…"]
+        menu_labels(window) == ["Revoke on workstation…", "Revoke everywhere…"]
     });
     shots(&mut ui, "menu");
     click_menu_item(&mut ui, "Revoke everywhere…");
@@ -274,7 +274,7 @@ fn the_vouch_setting_turns_off_and_lists_the_devices_vouched_here() {
     });
 }
 
-/// "Remove nas from all machines" asks, then workstation unlinks nas and
+/// "Remove nas from all machines…" asks, then workstation unlinks nas and
 /// tells lab-gpu-1, asleep, which owes it until it wakes.
 #[test]
 fn removing_a_machine_everywhere_waits_for_a_machine_asleep() {
@@ -296,7 +296,7 @@ fn removing_a_machine_everywhere_waits_for_a_machine_asleep() {
         is_visible(window, "machine-menu-nas")
     });
     ui.click("machine-menu-nas");
-    click_menu_item(&mut ui, "Remove nas from all machines");
+    click_menu_item(&mut ui, "Remove nas from all machines…");
     dialog_shots(&mut ui, "Remove everywhere", "confirm");
     assert!(
         local.grant_to(&nas).is_some(),

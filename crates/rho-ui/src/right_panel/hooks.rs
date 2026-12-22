@@ -279,7 +279,7 @@ impl HooksSurface {
             )),
             Ok(_) => line(
                 Lucide::Info,
-                "Rho answered in a way this rho-ui doesn't know.",
+                "Rho answered in a way Rho UI doesn't know.",
                 theme.muted_foreground,
             ),
             Err(ReportError::Busy) => line(
@@ -472,7 +472,7 @@ fn tested(id: &'static str, alert: Alert) -> AnyElement {
 /// What to do about a rho too old for the hooks report.
 fn update_rho() -> String {
     let (major, minor) = SessionHooksReport::READ_ONLY_SINCE;
-    format!("Update rho to {major}.{minor} or newer.")
+    format!("Update Rho to {major}.{minor} or newer.")
 }
 
 /// `body` in place of the page.
@@ -593,7 +593,7 @@ fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> An
     .then(|| match &hook.tools {
         HookTools::Matching { patterns } => patterns.join(", "),
         HookTools::All => "Every tool".to_owned(),
-        _ => "Tools this rho-ui doesn't know".to_owned(),
+        _ => "Tools Rho UI doesn't know".to_owned(),
     });
     let argv = v_flex().children(hook.command.iter().map(|arg| mono(quoted(arg))));
     let mut fields = DescriptionList::horizontal()

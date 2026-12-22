@@ -555,7 +555,7 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
         );
         assert_eq!(
             window.find("link-confirm").label(),
-            Some("Try again"),
+            Some("Retry"),
             "the dialog stays to try again"
         );
     });

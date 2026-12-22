@@ -26,4 +26,4 @@ A device row's **Revoke ▾** has **Revoke everywhere…**, for a device that to
 
 ## Removing a machine from all of them
 
-**Remove … from all machines**, in a machine's **⋯** menu, unlinks it on a connected machine linked with it, which tells each machine it's linked with to unlink it too. A machine that's asleep unlinks it as it wakes; until then, the machine that removed it lists it as pending. Nothing is removed from Rho UI itself.
+**Remove (machine) from all machines…**, in a machine's **⋯** menu, unlinks it on a connected machine linked with it, which tells each machine it's linked with to unlink it too. A machine that's asleep unlinks it as it wakes; until then, the machine that removed it lists it as pending. Nothing is removed from Rho UI itself.

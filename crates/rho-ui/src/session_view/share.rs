@@ -471,8 +471,8 @@ impl Render for Form {
                         Button::new("share-refresh")
                             .outline()
                             .icon(IconName::RotateCw)
-                            .accessibility_label("Check status")
-                            .tooltip("Check status")
+                            .accessibility_label("Refresh")
+                            .tooltip("Refresh")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.request(Request::Status, cx)),
                             ),

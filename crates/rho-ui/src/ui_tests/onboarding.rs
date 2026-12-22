@@ -151,7 +151,7 @@ pub(super) fn enter_key(ui: &mut Harness, key: &str) {
     next(ui);
 }
 
-/// A model list that fails is read again on Try again, and the setup goes
+/// A model list that fails is read again on Retry, and the setup goes
 /// on: rho tells a client it refused of no change by itself.
 #[test]
 fn a_failed_model_list_is_read_again() {
@@ -422,18 +422,18 @@ fn install_without_installer(ui: &mut Harness) -> oneshot::Sender<Result<(), Dae
 }
 
 /// This machine without rho sets up over the whole window from the
-/// install, in place of the connection's error, whose Retry couldn't help.
+/// install, in place of the connection's error, whose Reconnect couldn't help.
 /// The step follows an install wherever it was started: one that failed
 /// shows the installer's words, and Settings stays in reach. Once rho is
 /// there, a daemon that doesn't
-/// answer says why on the step, whose Try again connects; once it
+/// answer says why on the step, whose Reconnect connects; once it
 /// answers, the setup goes on.
 #[test]
 fn this_machine_installs_rho_first() {
     let dir = tempfile::tempdir().expect("a folder for rho");
     let rho = dir.path().join("bin").join("rho");
     let fake = FakeDaemon::start(unset());
-    // No rho runs until it is installed and Try again is clicked.
+    // No rho runs until it is installed and Reconnect is clicked.
     fake.turn_away(usize::MAX);
     let machines = Machines {
         rho: Some(rho.clone()),
