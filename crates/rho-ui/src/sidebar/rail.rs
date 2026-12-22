@@ -1,8 +1,8 @@
 //! The collapsed sidebar: a rail of buttons in the open sidebar's places.
 //! The toggle and Settings stay where they were, New session sits under the
-//! toggle, and a session that waits or works still shows as an icon. Which
-//! [`Layout`] the sidebar has, and how wide it is open, is remembered
-//! across runs.
+//! toggle, and a session that waits, failed or works still shows as an
+//! icon. Which [`Layout`] the sidebar has, and how wide it is open, is
+//! remembered across runs.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -185,8 +185,9 @@ impl SidebarView {
     /// The collapsed sidebar. Every button sits on one column at the open
     /// sidebar's inset, so the toggle and Settings don't move when it
     /// collapses, and a second click on the toggle undoes the first. Under
-    /// New session, an icon stands for the sessions that wait for a person
-    /// and another for those working, so collapsing hides nobody's turn.
+    /// New session, an icon stands for the sessions that wait for a person,
+    /// one for those whose turn failed and one for those working, so
+    /// collapsing hides nobody's turn.
     /// On macOS the traffic lights take the top row, and the toggle goes
     /// first under them.
     pub(super) fn render_rail(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -252,7 +253,8 @@ pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Bu
 }
 
 /// The rail's stand-ins for the rows: an icon for the sessions that wait,
-/// and one for those working, in their rows' colors. Each says how many in
+/// one for those whose turn failed, and one for those working, in their
+/// rows' colors. Each says how many in
 /// its tooltip and opens the sidebar, which shows which.
 fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
     let theme = cx.theme();
@@ -263,6 +265,13 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
             Lucide::CircleAlert,
             theme.warning,
             ["needs you", "need you"],
+        ),
+        (
+            "rail-failed",
+            busy.failed,
+            Lucide::CircleX,
+            theme.danger,
+            ["failed", "failed"],
         ),
         (
             "rail-working",

@@ -90,6 +90,7 @@ mod ended_background;
 mod endings;
 mod everywhere;
 pub(crate) mod export;
+mod failed_turns;
 mod filter;
 mod folder_chooser;
 #[cfg(target_os = "macos")]

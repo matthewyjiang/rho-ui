@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Activity, Family, FamilyMarks, Parent, Row, SessionList, Shelf, UNTITLED};
+use super::{Activity, Ended, Family, FamilyMarks, Parent, Row, SessionList, Shelf, UNTITLED};
 use crate::{Child, DaemonId, Kind, MachineId, SessionAddress, SessionKey};
 
 /// A session of another machine that a session or an outside agent of the
@@ -344,7 +344,7 @@ fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Ro
         shelf: Shelf::Active,
         saved: false,
         pinned: None,
-        done: false,
+        ended: Ended::Nothing,
         watching: false,
         family: Family::Top(FamilyMarks::default()),
         apart: None,

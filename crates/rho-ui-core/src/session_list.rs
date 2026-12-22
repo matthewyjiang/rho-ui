@@ -13,9 +13,10 @@
 //! no GUI code; rho-ui's sidebar draws it.
 //!
 //! Which sessions are Done is their daemons' to say, the same on every
-//! client: [`SessionList::set_seen`] takes what the jobs say, and
+//! client: [`SessionList::set_last_turns`] takes what the jobs say, and
 //! [`SessionList::mark_on_screen_seen`] names the session to tell its
-//! daemon a person saw.
+//! daemon a person saw. One whose turn failed says so instead
+//! ([`Status::Failed`]).
 
 use std::{
     cmp::Reverse,
@@ -29,8 +30,8 @@ use std::{
 use web_time::Instant;
 
 use crate::{
-    Child, DaemonId, InputRequest, JobActivity, Kind, MachineId, MachineStarter, Place, QueuePlace,
-    RunEnd, Runtime, SessionAddress, SessionKey, SessionMark, SessionSeen,
+    Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place,
+    QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark,
 };
 
 mod family;
@@ -88,6 +89,8 @@ impl Activity {
 enum Attention {
     /// It waits for an answer.
     Asks,
+    /// Its turn failed since a person last saw it.
+    Failed,
     /// Its turn ended since a person last saw it.
     Done,
     /// At rest, and seen.
@@ -311,10 +314,9 @@ pub struct Row {
     /// When it was pinned, if it is: pinned rows come first among the
     /// active leads, and among the other active sessions.
     pub pinned: Option<i64>,
-    /// Its turn ended since a person last saw it, as its daemon says
-    /// ([`SessionSeen::ended_unseen`]): the row says Done once no work runs
-    /// and the daemon lists it. As of the last rebuild.
-    pub done: bool,
+    /// What its last turn's end leaves to say once no work runs, as its
+    /// daemon says. As of the last rebuild.
+    pub ended: Ended,
     /// Its agent watches a pull request, which the row says instead of
     /// Done or its age while no work runs. An active row's only: nothing
     /// keeps what a shelved session watches current. As of the last
@@ -361,6 +363,25 @@ pub struct Row {
     holder: Option<Arc<str>>,
 }
 
+/// What the end of a row's last turn leaves to say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ended {
+    /// Nothing: a person saw it, or the daemon doesn't list it yet.
+    #[default]
+    Nothing,
+    /// It ended since a person last saw the session
+    /// ([`crate::SessionSeen::ended_unseen`]).
+    Done,
+    /// It failed. A main session's clears as Done does, once a person sees
+    /// it. One another session started keeps it until its next turn or
+    /// until it is marked Done, as its starter's list needs it whoever
+    /// looked.
+    Failed {
+        /// Whether a person has yet to see it.
+        unseen: bool,
+    },
+}
+
 /// Who started a row's session, and what it is to that starter:
 /// as its job says, else a session that one started, as the saved list,
 /// which lists no subagent, names its parent.
@@ -395,7 +416,7 @@ impl Row {
             shelf: Shelf::Active,
             saved: false,
             pinned: None,
-            done: false,
+            ended: Ended::Nothing,
             watching: false,
             parent,
             family: Family::Top(FamilyMarks::default()),
@@ -456,9 +477,12 @@ impl Row {
             Activity::Background => Some(Status::Background),
             Activity::Queued(place) => Some(Status::Queued(place)),
             Activity::Ended(end) => Some(Status::Ended(end)),
-            Activity::Idle if self.watching => Some(Status::Watching),
-            Activity::Idle if self.done => Some(Status::Done),
-            Activity::Idle => None,
+            Activity::Idle => match self.ended {
+                Ended::Failed { .. } => Some(Status::Failed),
+                _ if self.watching => Some(Status::Watching),
+                Ended::Done => Some(Status::Done),
+                Ended::Nothing => None,
+            },
         }
     }
 
@@ -466,6 +490,11 @@ impl Row {
         match self.status() {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Attention::Asks,
             Some(Status::Done) => Attention::Done,
+            // Its starter's list goes on saying Failed once it is seen, but
+            // it wants no more of the user.
+            Some(Status::Failed) if self.ended == (Ended::Failed { unseen: true }) => {
+                Attention::Failed
+            }
             Some(
                 Status::Working(_)
                 | Status::Asking
@@ -474,14 +503,14 @@ impl Row {
                 | Status::Queued(_),
             ) => Attention::Runs,
             // A subagent's result went to its parent's turn, not the user.
-            Some(Status::Ended(_)) | None => Attention::Rests,
+            Some(Status::Failed | Status::Ended(_)) | None => Attention::Rests,
         }
     }
 }
 
-/// What a row says of its session, short of its age: its [`Activity`],
-/// and at rest, whether its agent watches a PR or its turn is Done; or
-/// that its runtime lost the conversation, whatever it does.
+/// What a row says of its session, short of its age: its [`Activity`], and at
+/// rest, whether its turn failed, its agent watches a PR or its turn is Done;
+/// or that its runtime lost the conversation, whatever it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     /// A turn runs; it started at this moment.
@@ -497,6 +526,8 @@ pub enum Status {
     Watching,
     /// Its turn ended since a person last saw it.
     Done,
+    /// Its last turn failed ([`Ended::Failed`]).
+    Failed,
     /// Its runtime couldn't restore the conversation: it takes no more
     /// turns, and needs the user.
     CantRestore,
@@ -555,7 +586,7 @@ impl Status {
             Status::Done | Status::Ended(RunEnd::Done) => "Done".into(),
             Status::CantRestore => "Can't restore".into(),
             Status::Queued(place) => queued(place).into(),
-            Status::Ended(RunEnd::Failed) => "Failed".into(),
+            Status::Failed | Status::Ended(RunEnd::Failed) => "Failed".into(),
             Status::Ended(RunEnd::Stopped) => "Stopped".into(),
         }
     }
@@ -598,6 +629,8 @@ pub struct LeadsLine {
     pub count: usize,
     /// Those whose family waits for the user.
     pub waiting: usize,
+    /// The others whose own turn failed since a person last saw it.
+    pub failed: usize,
     /// The others whose own turn ended since a person last saw it.
     pub done: usize,
     /// Whether their rows show: as the user left it, or held open
@@ -623,7 +656,7 @@ pub struct SessionList {
     /// What each child session is to the session that started it, as the
     /// daemon's jobs say, at work or at rest.
     children: HashMap<SessionKey, Child>,
-    /// Which sessions are Done.
+    /// Which sessions are Done, and which failed.
     seen: Seen,
     /// What the list shows, filtered by the search.
     items: Vec<Item>,
@@ -753,7 +786,7 @@ impl SessionList {
                 title: live.and_then(|live| live.title.clone()).or(session.title),
                 placeholder: live.map_or(UNTITLED, |live| live.placeholder),
                 activity: self.activity(&session.id),
-                done: false,
+                ended: Ended::Nothing,
                 watching: false,
                 parent,
                 family: Family::Top(FamilyMarks::default()),
@@ -845,7 +878,7 @@ impl SessionList {
                     shelf: Shelf::Active,
                     saved: false,
                     pinned: None,
-                    done: false,
+                    ended: Ended::Nothing,
                     watching: false,
                 },
             );
@@ -912,17 +945,17 @@ impl SessionList {
         self.children.extend(children);
     }
 
-    /// Replaces when each of `machine`'s sessions last ended a turn and a
-    /// person last saw it since, as its daemon's jobs say
-    /// ([`crate::Jobs::seen`]); before [`Self::set_jobs`] with the same
-    /// listing. A connection's end leaves them as they were. Returns
-    /// whether they changed; the list needs a rebuild after one.
-    pub fn set_seen(
+    /// Replaces how the last turn of each of `machine`'s sessions stands, as
+    /// its daemon's jobs say ([`crate::Jobs::last_turns`]); before
+    /// [`Self::set_jobs`] with the same listing. A connection's end leaves
+    /// them as they were. Returns whether they changed; the list needs a
+    /// rebuild after one.
+    pub fn set_last_turns(
         &mut self,
         machine: &MachineId,
-        seen: HashMap<SessionKey, SessionSeen>,
+        turns: HashMap<SessionKey, LastTurn>,
     ) -> bool {
-        self.seen.set(machine, seen)
+        self.seen.set(machine, turns)
     }
 
     /// Replaces the jobs of `machine`'s daemon. A session that isn't open
@@ -1337,6 +1370,7 @@ impl SessionList {
         items.push(Item::Leads(LeadsLine {
             count: leads.len(),
             waiting: pressing(Attention::Asks),
+            failed: pressing(Attention::Failed),
             done: pressing(Attention::Done),
             fold,
         }));
@@ -1357,17 +1391,28 @@ impl SessionList {
         rest
     }
 
-    /// Puts every row on its shelf as of `now`, with its pin, its Done, and
-    /// whether its agent watches a pull request (`watching`). A family sits
+    /// Puts every row on its shelf as of `now`, with its pin, its Done or
+    /// Failed, and whether its agent watches a pull request (`watching`). A family sits
     /// on its starter's shelf, under its starter's pin: active while any of
     /// it is busy, else placed by its starter's mark and its newest
     /// activity ([`FamilyMarks`]). A session in it may be settled or
     /// snoozed apart from it ([`Row::apart`]).
     fn shelve(&mut self, families: &Families, now: i64, watching: &HashSet<SessionKey>) {
-        for row in &mut self.rows {
+        for (ix, row) in self.rows.iter_mut().enumerate() {
             // Done waits for the daemon's list, which drops a session it
             // never lists, as a fork, before it says Done or notifies.
-            row.done = row.saved && self.seen.is_done(&row.id);
+            let unseen = row.saved && self.seen.is_done(&row.id);
+            let stands = match families.starter(ix) {
+                Some(_) => !row.finished(),
+                None => unseen,
+            };
+            row.ended = if stands && self.seen.failed(&row.id) {
+                Ended::Failed { unseen }
+            } else if unseen {
+                Ended::Done
+            } else {
+                Ended::Nothing
+            };
             row.watching = watching.contains(&row.id);
             row.apart = None;
         }
@@ -1539,12 +1584,12 @@ impl SessionList {
         self.children_of(parent).next().is_some()
     }
 
-    /// How many sessions wait for a person and how many are working,
-    /// whatever the search shows.
+    /// How many sessions wait for a person, how many failed since one last
+    /// saw them, and how many are working, whatever the search shows.
     pub fn busy(&self) -> Busy {
         let mut busy = Busy::default();
         for row in self.rows() {
-            busy.add(row.activity);
+            busy.add(row);
         }
         busy
     }
@@ -1686,14 +1731,20 @@ impl Filter {
 pub struct Busy {
     /// Sessions that wait for a person.
     pub waiting: usize,
+    /// Active sessions whose turn failed since a person last saw them.
+    pub failed: usize,
     /// Sessions whose turn runs, or will once it can.
     pub working: usize,
 }
 
 impl Busy {
-    /// Counts a session doing `activity`.
-    fn add(&mut self, activity: Activity) {
-        match activity {
+    /// Counts `row`'s session.
+    fn add(&mut self, row: &Row) {
+        let failed = row.attention() == Attention::Failed;
+        if failed && row.shelf == Shelf::Active && !row.away() {
+            self.failed += 1;
+        }
+        match row.activity {
             Activity::Waiting(_) => self.waiting += 1,
             // One that waits for a slot works as soon as it has one, and
             // one that asks its starter works once it answers.
@@ -1725,6 +1776,7 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SessionSeen;
 
     /// [`SessionList::rebuild`]'s `named` for workspaces `workspace`
     /// names: a lead's added ones, a plain session's own then its added
@@ -1829,9 +1881,12 @@ mod tests {
 
     /// What a daemon says of sessions `texts`: each turn ended at 5 and
     /// unseen since.
-    pub(super) fn ended(texts: &[&str]) -> HashMap<SessionKey, SessionSeen> {
-        let seen = SessionSeen::new(Some(5), None);
-        texts.iter().map(|text| (id(text), seen)).collect()
+    pub(super) fn ended(texts: &[&str]) -> HashMap<SessionKey, LastTurn> {
+        let turn = LastTurn {
+            seen: SessionSeen::new(Some(5), None),
+            failed: false,
+        };
+        texts.iter().map(|text| (id(text), turn)).collect()
     }
 
     pub(super) fn job(text: &str, activity: JobActivity, elapsed: Option<u64>) -> JobSession {
@@ -1972,11 +2027,11 @@ mod tests {
             now,
             4,
         );
-        list.set_seen(&here(), ended(&["fork"]));
+        list.set_last_turns(&here(), ended(&["fork"]));
         list.set_jobs(&here(), Vec::new(), now, 5);
         rebuild(&mut list, 5);
         assert_eq!(
-            list.row(&id("fork")).map(|row| row.done),
+            list.row(&id("fork")).map(|row| row.ended == Ended::Done),
             Some(false),
             "not Done until the daemon lists it"
         );
@@ -2091,7 +2146,7 @@ mod tests {
                 .collect(),
         );
         mark(&mut list, "pinned", SessionMark::Pinned { at: 10 });
-        list.set_seen(&here(), ended(&["done"]));
+        list.set_last_turns(&here(), ended(&["done"]));
         for (name, activity) in [
             ("working", Activity::Working(now)),
             ("asking", Activity::Waiting(now)),
@@ -2108,7 +2163,7 @@ mod tests {
 
         // Its turn over, a session rises to the Done ones, newest first.
         list.set_live(live("working", None, Activity::Idle), 0, None, 21);
-        list.set_seen(&here(), ended(&["done", "working"]));
+        list.set_last_turns(&here(), ended(&["done", "working"]));
         rebuild(&mut list, 21);
         assert_eq!(
             shown(&list),
@@ -2189,14 +2244,19 @@ mod tests {
     fn seeing_a_done_session_names_it_once_until_the_daemon_answers() {
         let done = |list: &mut SessionList| {
             rebuild(list, 0);
-            list.row(&id("a")).is_some_and(|row| row.done)
+            list.row(&id("a"))
+                .is_some_and(|row| row.ended == Ended::Done)
         };
         // What the daemon says of "a", and of "b", whose turn ended at
         // `b_ended`.
         let says_with = |list: &mut SessionList, ended, seen, b_ended| {
-            let a = (id("a"), SessionSeen::new(Some(ended), seen));
-            let b = (id("b"), SessionSeen::new(Some(b_ended), None));
-            list.set_seen(&here(), HashMap::from([a, b]));
+            let turn = |ended, seen| LastTurn {
+                seen: SessionSeen::new(Some(ended), seen),
+                failed: false,
+            };
+            let a = (id("a"), turn(ended, seen));
+            let b = (id("b"), turn(b_ended, None));
+            list.set_last_turns(&here(), HashMap::from([a, b]));
         };
         let says = |list: &mut SessionList, ended, seen| says_with(list, ended, seen, 1);
         let mut list = SessionList::default();
@@ -2297,7 +2357,8 @@ mod tests {
             list.busy(),
             Busy {
                 waiting: 1,
-                working: 1
+                working: 1,
+                failed: 0,
             }
         );
     }

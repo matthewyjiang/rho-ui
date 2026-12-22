@@ -1162,7 +1162,7 @@ impl RhoApp {
     /// the sessions with work is also when the saved list goes stale: a
     /// session another client started appears, or one's turn ended. A
     /// listing also clears why the last one was refused, and says which
-    /// sessions are Done. Returns whether the sessions with work changed.
+    /// sessions are Done or failed. Returns whether the sessions with work changed.
     fn set_jobs(&mut self, machine: &MachineId, jobs: &Jobs, cx: &mut Context<'_, Self>) -> bool {
         self.set_listing_error(machine, Listing::Jobs, None, cx);
         for open in self
@@ -1189,8 +1189,9 @@ impl RhoApp {
         let active = active.as_slice();
         // Before the jobs: a session whose turn ended keeps its row while
         // Done.
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_seen(machine, &jobs.seen, cx));
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_last_turns(machine, &jobs.last_turns, cx);
+        });
         let Some(connection) = self.connection_mut(machine) else {
             return false;
         };

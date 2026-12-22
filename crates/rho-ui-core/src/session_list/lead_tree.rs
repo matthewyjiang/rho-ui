@@ -61,6 +61,8 @@ pub struct LeadSummary {
     pub waiting: usize,
     /// Sessions whose runtime can no longer restore their conversation.
     pub lost: usize,
+    /// Sessions whose last turn failed ([`Status::Failed`]).
+    pub failed: usize,
     /// The session to open when only one is waiting, however many questions it asks.
     pub only_request: Option<SessionKey>,
     /// Merged pull requests.
@@ -134,6 +136,8 @@ pub enum Phase {
     /// It or a worker waits for a slot in the agent budget: where, once
     /// the daemon places it.
     Queued(Option<QueuePlace>),
+    /// Its last turn failed, or one of its workers' did.
+    Failed,
     /// An open pull request's checks fail.
     CiFailing,
     /// An open pull request's checks run.
@@ -345,6 +349,8 @@ impl SessionList {
         };
         for stream in &tree.active {
             let mut members = std::iter::once(&stream.row).chain(&stream.workers);
+            let failed = |&&ix: &&usize| self.rows[ix].status() == Some(Status::Failed);
+            summary.failed += members.clone().filter(failed).count();
             if members.any(|&ix| {
                 matches!(
                     self.rows[ix].activity,
@@ -489,7 +495,8 @@ impl<'a> Links<'a> {
 /// What a workstream of `kind` is doing, led by `head`, with `workers` and
 /// their pull requests `prs` (a worker's own, on its own): the person
 /// first, then what stops it, then its own Done or merge, then work, then
-/// how its pull requests stand.
+/// a failed turn, then how its pull requests stand. A worker's failed turn
+/// comes before its merge too.
 fn phase(head: &Row, workers: &[&Row], prs: &[PrState], kind: StreamKind) -> Phase {
     let rows = || std::iter::once(head).chain(workers.iter().copied());
     let status_of = |test: fn(Status) -> bool| rows().filter_map(Row::status).find(|&s| test(s));
@@ -500,7 +507,7 @@ fn phase(head: &Row, workers: &[&Row], prs: &[PrState], kind: StreamKind) -> Pha
         Phase::NeedsYou
     } else if head.status() == Some(Status::CantRestore) {
         Phase::CantRestore
-    } else if kind == StreamKind::Worker && all_merged {
+    } else if kind == StreamKind::Worker && all_merged && head.status() != Some(Status::Failed) {
         Phase::Merged
     } else if head.finished() {
         Phase::Done
@@ -510,6 +517,8 @@ fn phase(head: &Row, workers: &[&Row], prs: &[PrState], kind: StreamKind) -> Pha
         Phase::Working
     } else if let Some(Status::Queued(place)) = status_of(|s| matches!(s, Status::Queued(_))) {
         Phase::Queued(place)
+    } else if status_of(|s| s == Status::Failed).is_some() {
+        Phase::Failed
     } else if checks(PullRequestRollup::Failing) {
         Phase::CiFailing
     } else if checks(PullRequestRollup::Pending) {
@@ -558,6 +567,7 @@ impl Phase {
             Phase::Working => "Working",
             Phase::Asking => "Asking",
             Phase::Queued(place) => return super::queued(place),
+            Phase::Failed => "Failed",
             Phase::CiFailing => "CI failing",
             Phase::CiRunning => "CI running",
             Phase::CiPassed => "CI passed",
@@ -807,6 +817,97 @@ mod tests {
             };
             let case = format!("{activity:?}, done {done:?}, {pr:?}");
             assert_eq!(list.rollup(&stream, |_| pr), want, "{case}");
+        }
+    }
+
+    /// What the daemon says of sessions whose last turn failed, `seen` by a
+    /// person since or not.
+    fn failed(texts: &[&str], seen: Option<u64>) -> HashMap<SessionKey, crate::LastTurn> {
+        let turn = crate::LastTurn {
+            seen: crate::SessionSeen::new(Some(5), seen),
+            failed: true,
+        };
+        texts.iter().map(|text| (id(text), turn)).collect()
+    }
+
+    /// A failed worker says so over its pull request's state, a merge too,
+    /// and its stream does once nothing in it works. Seeing it changes
+    /// nothing; its next turn or a Done mark does. A lead's own failure is
+    /// a main session's: seeing it clears it, and it doesn't count as Done.
+    #[test]
+    fn a_failed_worker_says_so_until_its_next_turn() {
+        use JobActivity::Working;
+        use PullRequestRollup::Passing;
+        use PullRequestState::{Merged, Open};
+        let saved = || {
+            vec![
+                lead(),
+                under("orch", "lead", Some(ORCHESTRATOR)),
+                under("w1", "orch", None),
+            ]
+        };
+        // The case, who works, whether the worker is marked Done, its PR,
+        // and what its row and its stream say.
+        let open = pr(1, Open, Passing);
+        let merged = pr(1, Merged, Passing);
+        let cases = [
+            ("open", None, false, open, Phase::Failed, Phase::Failed),
+            ("merged", None, false, merged, Phase::Failed, Phase::Failed),
+            (
+                "its orchestrator works",
+                Some("orch"),
+                false,
+                open,
+                Phase::Failed,
+                Phase::Working,
+            ),
+            (
+                "its next turn",
+                Some("w1"),
+                false,
+                open,
+                Phase::Working,
+                Phase::Working,
+            ),
+            (
+                "marked Done",
+                None,
+                true,
+                open,
+                Phase::Done,
+                Phase::CiPassed,
+            ),
+        ];
+        for (case, works, done, pr, worker, stream_phase) in cases {
+            let jobs = Vec::from_iter(works.map(|text| (text, Working)));
+            let done: &[&str] = if done { &["w1"] } else { &[] };
+            for seen in [None, Some(6)] {
+                let mut list = list_of(saved(), &jobs, done);
+                list.set_last_turns(&here(), failed(&["w1"], seen));
+                rebuild(&mut list, 10);
+                let of = |key: &SessionKey| (*key == id("w1")).then_some(pr);
+                let row = list.row(&id("w1")).expect("the worker");
+                assert_eq!(row.rollup(Some(pr)).phase, worker, "{case}");
+                let rollup = list.rollup(&stream(&list), of);
+                assert_eq!(rollup.phase, stream_phase, "{case}");
+                let summary = list.lead_summary(lead_index(&list), of);
+                let count = usize::from(worker == Phase::Failed);
+                assert_eq!(summary.failed, count, "{case}");
+                let unseen = usize::from(worker == Phase::Failed && seen.is_none());
+                assert_eq!(list.busy().failed, unseen, "{case}");
+            }
+        }
+
+        let mut list = list_of(saved(), &[], &[]);
+        for (seen, status) in [(None, Some(Status::Failed)), (Some(6), None)] {
+            list.set_last_turns(&here(), failed(&["lead"], seen));
+            rebuild(&mut list, 10);
+            assert_eq!(list.row(&id("lead")).expect("the lead").status(), status);
+            let Some(Item::Leads(line)) = list.items().first() else {
+                panic!("the leads' header");
+            };
+            let count = usize::from(status.is_some());
+            assert_eq!((line.failed, line.done), (count, 0));
         }
     }
 
@@ -1076,7 +1177,7 @@ mod tests {
         ];
         let mut list = SessionList::default();
         list.set_saved(&here(), saved);
-        list.set_seen(&here(), ended(&["ended", "w1"]));
+        list.set_last_turns(&here(), ended(&["ended", "w1"]));
         let asking = JobSession {
             parent: Some(id("asks")),
             ..job("w2", JobActivity::Waiting, None)

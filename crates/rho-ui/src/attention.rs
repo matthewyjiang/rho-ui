@@ -1,7 +1,7 @@
 //! What tells the user that a main session, one directly in the sidebar,
 //! wants them while rho-ui is in the background: a desktop notification when
 //! it or a session under it starts to need them or its own turn ends (its
-//! sidebar row turns Done), and the count of the main sessions that do in
+//! sidebar row turns Done or Failed), and the count of the main sessions that do in
 //! the window's title, `(2) Rho`, and on macOS on the Dock icon.
 //!
 //! [`Watch`] tells which sessions newly want the user from the sidebar's
@@ -36,11 +36,14 @@ use crate::{
 };
 
 /// What a session wants of the user, as its sidebar row says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In the order a notification says them, and opens the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Call {
     /// It asks a question or waits for an approval, or its runtime
     /// couldn't restore the conversation.
     NeedsYou,
+    /// Its turn failed since the user last saw it.
+    Failed,
     /// Its turn ended since the user last saw it.
     Done,
 }
@@ -50,6 +53,7 @@ impl Call {
     pub(crate) fn of(status: Option<Status>) -> Option<Self> {
         match status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Some(Call::NeedsYou),
+            Some(Status::Failed) => Some(Call::Failed),
             Some(Status::Done) => Some(Call::Done),
             Some(
                 Status::Working(_)
@@ -67,6 +71,7 @@ impl Call {
     fn word(self) -> &'static str {
         match self {
             Call::NeedsYou => "Needs you",
+            Call::Failed => "Failed",
             Call::Done => "Done",
         }
     }
@@ -88,8 +93,9 @@ pub(crate) struct Watch {
 impl Watch {
     /// Takes what every listed session wants now; returns the ones that
     /// started to. A session that needs the user calls once until it stops;
-    /// one Done calls only when it was listed before as something else, as
-    /// a session Done before rho-ui started lists Done from the first.
+    /// one Done or failed calls only when it was listed before as something
+    /// else, as a session Done before rho-ui started lists Done from the
+    /// first.
     pub(crate) fn update<'a>(
         &mut self,
         now: impl IntoIterator<Item = (&'a SessionKey, Option<Call>)>,
@@ -100,7 +106,7 @@ impl Watch {
             let before = self.last.get(id).copied();
             let started = call.filter(|call| match call {
                 Call::NeedsYou => before != Some(Some(Call::NeedsYou)),
-                Call::Done => before.is_some_and(|before| before != Some(Call::Done)),
+                Call::Failed | Call::Done => before.is_some_and(|before| before != Some(*call)),
             });
             if let Some(call) = started.filter(|_| self.primed.contains(&id.machine)) {
                 calls.push((id.clone(), call));
@@ -153,22 +159,39 @@ pub(crate) struct Called {
 /// One notification for `called`, the sessions that started to want the
 /// user within a few seconds; `None` for none. It names the session when
 /// there is one, else counts them and lists their titles. A click opens
-/// the first that needs the user, else the first Done.
+/// the first that needs the user, else the first that failed, else the
+/// first Done.
 pub(crate) fn notification(mut called: Vec<Called>) -> Option<SystemNotification> {
-    called.sort_by_key(|called| called.call == Call::Done);
+    called.sort_by_key(|called| called.call);
     let first = called.first()?;
     let (title, body) = match called.as_slice() {
         [one] => (one.title.clone(), one.call.word().into()),
         many => {
-            let needs = many.iter().filter(|c| c.call == Call::NeedsYou).count();
-            let done = many.len() - needs;
-            // Two or more: one alone is named above.
-            let title = match (needs, done) {
-                (needs, 0) => format!("{needs} sessions need you"),
-                (0, done) => format!("{done} sessions are done"),
-                (1, done) => format!("1 session needs you, {done} done"),
-                (needs, done) => format!("{needs} sessions need you, {done} done"),
-            };
+            let count = |call| many.iter().filter(|c| c.call == call).count();
+            let done = count(Call::Done);
+            // Two or more sessions: one alone is named above.
+            let parts: Vec<String> = [
+                match count(Call::NeedsYou) {
+                    0 => None,
+                    1 => Some("1 session needs you".to_owned()),
+                    needs => Some(format!("{needs} sessions need you")),
+                },
+                match count(Call::Failed) {
+                    0 => None,
+                    failed if first.call == Call::NeedsYou => Some(format!("{failed} failed")),
+                    1 => Some("1 session failed".to_owned()),
+                    failed => Some(format!("{failed} sessions failed")),
+                },
+                match done {
+                    0 => None,
+                    done if done == many.len() => Some(format!("{done} sessions are done")),
+                    done => Some(format!("{done} done")),
+                },
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let title = parts.join(", ");
             let titles: Vec<&str> = many.iter().map(|called| called.title.as_ref()).collect();
             (title.into(), titles.join(", ").into())
         }
@@ -324,7 +347,7 @@ mod tests {
     }
 
     /// A burst is one notification: it opens the first session that needs
-    /// the user, whatever came first.
+    /// the user, else the first that failed, whatever came first.
     #[test]
     fn a_burst_opens_the_first_that_needs_the_user() {
         let called = |row: &str, call| Called {
@@ -341,6 +364,12 @@ mod tests {
         ])
         .expect("one for the burst");
         assert_eq!(burst.tag, "session-box-b");
+        let ended = notification(vec![
+            called("session-local-a", Call::Done),
+            called("session-local-d", Call::Failed),
+        ])
+        .expect("one for the burst");
+        assert_eq!(ended.tag, "session-local-d");
         assert_eq!(notification(Vec::new()), None);
     }
 }

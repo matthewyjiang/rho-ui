@@ -43,6 +43,7 @@ impl Work {
             Some(
                 Status::Working(_)
                 | Status::Watching
+                | Status::Failed
                 | Status::Queued(_)
                 | Status::Asking
                 | Status::Background,

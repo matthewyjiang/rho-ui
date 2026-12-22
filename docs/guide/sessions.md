@@ -21,7 +21,7 @@ The default HTML file includes messages and embedded images. Markdown and JSON a
 ## More about sessions
 
 - <a id="pinned-snoozed-and-settled" href="./session-list">Active, snoozed and settled</a>
-- <a href="./session-status">Done, Waiting and Watching</a>
+- <a href="./session-status">Done, Failed, Waiting and Watching</a>
 - <a id="notifications" href="./notifications">Notifications</a>
 - <a id="projects" href="./projects">Projects</a><a id="sessions-in-several-projects"></a>
 - <a id="no-project" href="./no-project">No project</a>

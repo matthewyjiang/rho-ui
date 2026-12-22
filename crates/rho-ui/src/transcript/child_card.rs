@@ -126,7 +126,7 @@ impl Tally {
                 };
                 match status {
                     Status::NeedsYou(_) | Status::CantRestore => tally.needs_you += 1,
-                    Status::Ended(RunEnd::Failed) => tally.failed += 1,
+                    Status::Failed | Status::Ended(RunEnd::Failed) => tally.failed += 1,
                     Status::Done | Status::Ended(RunEnd::Done) => tally.done += 1,
                     Status::Working(_) | Status::Asking | Status::Queued(_) => {
                         tally.working += 1;

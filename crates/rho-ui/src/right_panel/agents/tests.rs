@@ -33,7 +33,7 @@ fn subagent(id: &str, status: Option<Status>) -> Agent {
 /// you; a subagent whose run is over, a session whose PR merged or closed,
 /// or one at rest with no PR is finished, and works its way back to in
 /// progress; the rest are in progress, a session at rest with an open PR
-/// among them.
+/// and one whose last turn failed among them.
 #[test]
 fn agents_fall_in_parts_by_what_they_need() {
     use PullRequestState::{Closed, Merged, Open};
@@ -52,12 +52,13 @@ fn agents_fall_in_parts_by_what_they_need() {
         started("s5", Some(Status::Done), None),
         started("s6", None, None),
         started("s7", Some(Status::Working(now)), None),
+        started("s8", Some(Status::Failed), None),
     ];
     assert_eq!(
         agents.each_ref().map(Agent::stage),
         [
             InProgress, NeedsYou, Finished, InProgress, NeedsYou, Finished, InProgress, Finished,
-            Finished, Finished, InProgress
+            Finished, Finished, InProgress, InProgress
         ]
     );
 }
