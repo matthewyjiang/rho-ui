@@ -4,7 +4,7 @@
 use super::*;
 
 /// The element ID of the row with the highlight.
-fn highlighted(ui: &mut Harness) -> Option<String> {
+pub(super) fn highlighted(ui: &mut Harness) -> Option<String> {
     ui.cx
         .update_window(ui.window, |_, window, _| {
             let highlight = window.try_find("row-highlight")?;

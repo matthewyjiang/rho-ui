@@ -6,7 +6,7 @@ use gpui_kit::{App, Context, EntityId, ScrollStrategy, Window};
 use super::{SidebarEvent, SidebarView};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
-use crate::session_list::{shelf::Shelf, Item};
+use crate::session_list::{shelf::Shelf, Item, Section};
 
 /// What the keyboard can be at in the list: every row that does something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,8 +14,8 @@ pub(super) enum RowId {
     /// A draft, by the app's own ID for it.
     Draft(u64),
     Session(SessionKey),
-    /// The header that folds the leads.
-    Leads,
+    /// The header that folds a section.
+    Section(Section),
     /// A shelf's header.
     Shelf(Shelf),
     /// Show more, under a shelf.
@@ -34,10 +34,10 @@ impl SidebarView {
                 let row = self.list.row_at(ix);
                 (!row.only_heard()).then(|| RowId::Session(row.id.clone()))
             }
-            Item::Leads(_) => folds.then_some(RowId::Leads),
+            Item::Section(line) => folds.then_some(RowId::Section(line.section)),
             Item::Header(which) => folds.then_some(RowId::Shelf(which)),
             Item::More(which) => Some(RowId::More(which)),
-            Item::Gap | Item::Sessions => None,
+            Item::Gap => None,
         }
     }
 
@@ -150,7 +150,7 @@ impl SidebarView {
             RowId::Session(id) => {
                 self.open(&id, cx);
             }
-            RowId::Leads => self.toggle_leads(cx),
+            RowId::Section(section) => self.toggle_section(section, cx),
             RowId::Shelf(which) => self.toggle(which, cx),
             RowId::More(which) => {
                 // On to the first row it shows, not down with the button.

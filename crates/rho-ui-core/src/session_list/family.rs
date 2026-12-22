@@ -104,7 +104,7 @@ impl Agents {
     }
 }
 
-/// Whether the Leads header shows what it heads.
+/// Whether a header shows what it heads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
     /// The user opened it.

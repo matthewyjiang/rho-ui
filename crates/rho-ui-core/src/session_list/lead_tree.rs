@@ -612,7 +612,7 @@ mod tests {
     use super::*;
     use crate::session_list::{
         tests::{ended, here, id, job, live, mark, rebuild, saved, shown},
-        Item, JobSession, SavedSession,
+        Item, JobSession, SavedSession, Section,
     };
 
     /// Lead "lead", and session `text`, titled by its ID, that `parent`
@@ -904,7 +904,7 @@ mod tests {
             list.set_last_turns(&here(), failed(&["lead"], seen));
             rebuild(&mut list, 10);
             assert_eq!(list.row(&id("lead")).expect("the lead").status(), status);
-            let Some(Item::Leads(line)) = list.items().first() else {
+            let Some(Item::Section(line)) = list.items().first() else {
                 panic!("the leads' header");
             };
             let count = usize::from(status.is_some());
@@ -1188,7 +1188,7 @@ mod tests {
             ..job("w2", JobActivity::Waiting, None)
         };
         list.set_jobs(&here(), vec![asking], Instant::now(), 10);
-        list.toggle_leads();
+        list.toggle_section(Section::Leads);
         rebuild(&mut list, 10);
         let folded = "[Leads › 3, 1 waiting, 1 done]";
         assert_eq!(shown(&list), [folded]);
