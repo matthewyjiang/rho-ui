@@ -1,0 +1,100 @@
+//! The list or the board from the keyboard: which rows it walks, in the
+//! order they show, and what each key does at one.
+
+use gpui_kit::{Context, SharedString, Window};
+
+use rho_ui_core::InputId;
+
+use super::{AgentsSurface, Item, Part};
+use crate::machines::SessionKey;
+use crate::row_keys::RowKey;
+
+/// What the keyboard can be at.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum RowId {
+    /// A session's request that waits on the person.
+    Ask(SessionKey, InputId),
+    /// A session, as a row or a card.
+    Session(SessionKey),
+    /// The header that folds the finished part.
+    Finished,
+}
+
+impl RowId {
+    /// The session it opens, if it opens one.
+    pub(super) fn session(&self) -> Option<&SessionKey> {
+        match self {
+            Self::Ask(id, _) | Self::Session(id) => Some(id),
+            Self::Finished => None,
+        }
+    }
+
+    pub(super) fn element_id(&self) -> SharedString {
+        match self {
+            Self::Ask(id, ask) => format!("agents-row-{id}-ask-{ask}").into(),
+            Self::Session(id) => format!("agents-row-{id}").into(),
+            Self::Finished => "agents-row-finished".into(),
+        }
+    }
+}
+
+impl AgentsSurface {
+    /// Shows the highlight while the list has the keyboard, on its first row
+    /// if on none yet, and as the list gets it, scrolls to it. Before the
+    /// rows are made, as the highlighted one's pull request is a Tab stop.
+    pub(super) fn follow_keyboard(&mut self, window: &Window) {
+        if self.cursor.follow_keyboard(None, window) {
+            if self.cursor.at().is_none() {
+                self.cursor.go_to(0, &self.walked);
+            }
+            self.reveal_highlight();
+        }
+    }
+
+    /// The keyboard walks `parts` now, the finished one under `fold`, its
+    /// header, if it folds.
+    pub(super) fn follow_rows(&mut self, parts: &[(Part, Vec<Item>)], fold: Option<&Item>) {
+        self.walked.clear();
+        for (part, items) in parts {
+            let header = fold.filter(|_| *part == Part::Finished);
+            let folded = header.is_some() && !self.finished.is_open();
+            let items = items.iter().filter(|_| !folded);
+            let rows = header.into_iter().chain(items);
+            let rows = rows.filter_map(|item| item.row.as_ref());
+            self.walked.extend(rows.map(|(id, _)| id.clone()));
+        }
+        self.cursor.follow(&self.walked);
+    }
+
+    /// Scrolls the highlighted row into view.
+    fn reveal_highlight(&self) {
+        if let Some(at) = self.cursor.at() {
+            self.scroll.reveal(at);
+        }
+    }
+
+    /// Does what `key`, pressed in the list, asks. The highlight stays on a
+    /// row that opens, for when the user comes back.
+    pub(super) fn row_key(&mut self, key: RowKey, _: &mut Window, cx: &mut Context<'_, Self>) {
+        match key {
+            RowKey::Previous => {
+                self.cursor.previous(&self.walked);
+                self.reveal_highlight();
+            }
+            RowKey::Next => {
+                self.cursor.next(&self.walked);
+                self.reveal_highlight();
+            }
+            RowKey::Open => match self.cursor.at().cloned() {
+                Some(RowId::Ask(id, _) | RowId::Session(id)) => self.open_session(&id, cx),
+                Some(RowId::Finished) => self.finished.toggle(),
+                None => {}
+            },
+            // The rows have none.
+            RowKey::Menu => {}
+            // The panel knows where to.
+            RowKey::Leave => cx.propagate(),
+        }
+        cx.notify();
+    }
+}

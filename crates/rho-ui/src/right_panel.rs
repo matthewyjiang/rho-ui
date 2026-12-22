@@ -89,6 +89,7 @@ use self::browser::BrowserSurface;
 pub(crate) use self::browser::KEY_CONTEXT as BROWSER_KEY_CONTEXT;
 use self::context::ContextSurface;
 use self::diff::DiffSurface;
+pub(crate) use self::files::keys::init as bind_files_keys;
 use self::files::FilesSurface;
 use self::history::HistorySurface;
 #[cfg(test)]
@@ -111,6 +112,7 @@ use crate::{
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
     pull_requests::PullRequests,
+    row_keys::RowKey,
     session_view::{SessionEvent, SessionView},
     sidebar::SidebarView,
     store::{Key, StateDb},
@@ -700,6 +702,13 @@ impl RightPanel {
     /// panel changes, while the last frame still shows what had it.
     pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
+    }
+
+    /// Gives the keyboard to the session's composer.
+    fn leave(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.set().and_then(|set| set.view.upgrade()) {
+            window.focus(&view.read(cx).focus_target(window, cx), cx);
+        }
     }
 
     /// Makes the user's `change` to the tabs, which returns the tab they
@@ -2128,6 +2137,12 @@ impl Render for RightPanel {
             .id("right-panel")
             .test_support()
             .track_focus(&self.focus)
+            // A list in a surface hands on the key that leaves it. Over the
+            // page, Escape goes on to shut the panel.
+            .on_action(cx.listener(|this, key: &RowKey, window, cx| match key {
+                RowKey::Leave if !PanelLayout::is_over(cx) => this.leave(window, cx),
+                _ => cx.propagate(),
+            }))
             .relative()
             .size_full()
             .border_l_1()

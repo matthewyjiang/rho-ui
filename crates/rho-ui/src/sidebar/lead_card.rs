@@ -8,9 +8,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, ClickEvent, Context, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled,
-    WeakEntity, Window,
+    div, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
 };
 use rho_ui_core::{InputRequest, PullRequestState};
 
@@ -273,26 +272,23 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 pub(crate) fn rollup_line(
     id: &str,
     rollup: Rollup,
-    open_pr: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    open_pr: Option<impl FnOnce(Button) -> Button>,
     theme: &Theme,
 ) -> AnyElement {
     let progress = rollup.progress.map(|progress| {
         let label = progress.label();
         match (progress, open_pr) {
-            (Progress::Pr(_), Some(open)) => Button::new(SharedString::from(format!("{id}-pr")))
-                .ghost()
-                .with_size(Size::XSmall)
-                // Its padding hangs outside the line's own spacing.
-                .mx(-space::PART)
-                .text_color(theme.muted_foreground)
-                .accessibility_label(format!("Open {label}"))
-                .label(label)
-                .on_click(move |event, window, cx| {
-                    // The row under it opens the session.
-                    cx.stop_propagation();
-                    open(event, window, cx);
-                })
-                .into_any_element(),
+            (Progress::Pr(_), Some(open)) => {
+                open(Button::new(SharedString::from(format!("{id}-pr"))))
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    // Its padding hangs outside the line's own spacing.
+                    .mx(-space::PART)
+                    .text_color(theme.muted_foreground)
+                    .accessibility_label(format!("Open {label}"))
+                    .label(label)
+                    .into_any_element()
+            }
             _ => div().flex_shrink_0().child(label).into_any_element(),
         }
     });
