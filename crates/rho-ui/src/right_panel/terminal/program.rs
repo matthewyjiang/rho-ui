@@ -50,9 +50,7 @@ pub(super) fn why(error: ShellError) -> SharedString {
 }
 
 /// What the shell is told besides `TERM`: that the terminal draws true
-/// color, what it is, and this machine's locale (`LANG` and `LC_*`), as
-/// OpenSSH's `SendEnv LANG LC_*` in Debian's and macOS's `ssh_config`
-/// sends to a remote one. A browser has no locale to send.
+/// color, what it is, and this machine's [`locale`].
 pub(super) fn variables() -> Vec<(String, String)> {
     let mut variables = vec![
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
@@ -62,10 +60,22 @@ pub(super) fn variables() -> Vec<(String, String)> {
             TERM_PROGRAM_VERSION.to_owned(),
         ),
     ];
-    variables.extend(
-        std::env::vars_os()
-            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .filter(|(name, _)| name == "LANG" || name.starts_with("LC_")),
-    );
+    variables.extend(locale());
     variables
+}
+
+/// This machine's locale (`LANG` and `LC_*`), as OpenSSH's `SendEnv LANG
+/// LC_*` in Debian's and macOS's `ssh_config` sends to a remote one.
+#[cfg(not(target_family = "wasm"))]
+fn locale() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| name == "LANG" || name.starts_with("LC_"))
+}
+
+/// A browser has no environment, and std panics when asked for it, which
+/// would stop the whole page.
+#[cfg(target_family = "wasm")]
+fn locale() -> impl Iterator<Item = (String, String)> {
+    std::iter::empty()
 }
