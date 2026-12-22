@@ -14,7 +14,10 @@ struct Track {
     Packet sps, pps;
     const void *context;
     bool (*cancelled)(const void *);
+    void (*entered)(const void *, const char *);
     bool stopped() const { return cancelled(context); }
+    // Say which call comes next, in case it never returns. Static ASCII only.
+    void enter(const char *step) const { entered(context, step); }
 };
 
 enum Status { ok, no_arch, no_library, no_avc, no_aac, no_mf, failed };

@@ -89,6 +89,11 @@ struct Decoder {
     size_t used = 0;
     uint16_t width, height;
     OutputError *error;
+    // Names the step for an error and for a call that doesn't return.
+    void enter(const char *stage) const {
+        error->stage = stage;
+        track.enter(stage);
+    }
     HRESULT reject(const char *stage) const {
         error->stage = stage;
         error->local = 1;
@@ -161,7 +166,7 @@ struct Decoder {
 
     HRESULT feed(size_t index, LONGLONG time, LONGLONG duration) {
         const auto packet = track.packets[index];
-        error->stage = "input buffer";
+        enter("input buffer");
         MFT_INPUT_STREAM_INFO info{};
         TRY(transform->GetInputStreamInfo(0, &info));
         error->minimum_input = info.cbSize;
@@ -187,12 +192,12 @@ struct Decoder {
         TRY(sample->SetSampleTime(time));
         TRY(sample->SetSampleDuration(duration));
         if (track.stopped()) return E_ABORT;
-        error->stage = "ProcessInput";
+        enter("ProcessInput");
         return transform->ProcessInput(0, sample.Get(), 0);
     }
 
     HRESULT pull(bool draining) {
-        error->stage = "output buffer";
+        enter("output buffer");
         MFT_OUTPUT_STREAM_INFO info{};
         TRY(transform->GetOutputStreamInfo(0, &info));
         error->stream_flags = info.dwFlags;
@@ -210,7 +215,7 @@ struct Decoder {
             output.pSample = sample.Get();
         }
         DWORD status;
-        error->stage = draining ? "ProcessOutput (drain)" : "ProcessOutput";
+        enter(draining ? "ProcessOutput (drain)" : "ProcessOutput");
         if (track.stopped()) return E_ABORT;
         HRESULT rc = transform->ProcessOutput(0, 1, &output, &status);
         ComPtr<IMFCollection> events;
@@ -228,7 +233,7 @@ struct Decoder {
             return S_FALSE;
         }
         if (!sample) return reject("missing sample");
-        error->stage = "output sample";
+        enter("output sample");
         ComPtr<IMFMediaBuffer> buffer;
         TRY(sample->ConvertToContiguousBuffer(&buffer));
         BYTE *data;
@@ -246,12 +251,13 @@ struct Decoder {
     }
 
     HRESULT decode(size_t period) {
-        error->stage = "configure";
+        enter("configure");
         if (track.stopped()) return E_ABORT;
         TRY(configure(track.config, period));
-        error->stage = "start";
+        enter("begin streaming");
         if (track.stopped()) return E_ABORT;
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
+        enter("start of stream");
         if (track.stopped()) return E_ABORT;
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
         auto pts = [period](size_t i) { return LONGLONG(i * period) * 10000000 / 48000; };
@@ -261,10 +267,10 @@ struct Decoder {
                 TRY(feed(i, pts(i), pts(i+1)-pts(i)));
                 ++error->accepted;
             } else {
-                error->stage = "end of stream";
+                enter("end of stream");
                 TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
                 if (track.stopped()) return E_ABORT;
-                error->stage = "drain";
+                enter("drain");
                 TRY(transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
             }
             bool changed = false;
@@ -277,7 +283,7 @@ struct Decoder {
                     // This single, fixed-format stream can announce its format,
                     // but must then make progress before negotiating again.
                     if (changed) return reject("repeated format change");
-                    error->stage = "format change";
+                    enter("format change");
                     changed = true;
                     ++error->changes;
                     if (track.stopped()) return E_ABORT;
@@ -298,6 +304,7 @@ int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track tra
     size_t bytes = w ? size_t(w)*h*3/2 : 1024*sizeof(int16_t);
     Decoder decoder{api, track, {}, static_cast<uint8_t *>(output), bytes*track.count, 0, w, h, error};
     const CLSID &cls = w ? __uuidof(CMSH264DecoderMFT) : __uuidof(CMSAACDecMFT);
+    track.enter("CoCreateInstance");
     HRESULT rc = CoCreateInstance(cls, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder.transform));
     if (rc == REGDB_E_CLASSNOTREG) return w ? no_avc : no_aac;
     TRY(rc);
@@ -306,24 +313,31 @@ int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track tra
         error->requested = decoder.capacity;
         error->received = decoder.used;
     }
+    track.enter("transform release");
     return rc;
 }
 }
 
 int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *output, OutputError *error) {
+    track.enter("load mfplat.dll");
     Platform api;
     if (!api.module) return api.load_failure();
     if (!api.present()) return failed;
+    track.enter("CoInitializeEx");
     TRY(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    track.enter("MFStartup");
     int rc = track.stopped() ? E_ABORT : api.MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (SUCCEEDED(rc)) {
         rc = track.stopped() ? E_ABORT : decode(api, w, h, period, track, output, error);
+        track.enter("MFShutdown");
         HRESULT cleanup = api.MFShutdown();
         if (rc == ok && FAILED(cleanup)) {
             error->stage = "MFShutdown";
             rc = cleanup;
         }
     }
+    track.enter("CoUninitialize");
     CoUninitialize();
+    track.enter("unload mfplat.dll");
     return rc;
 }

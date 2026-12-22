@@ -29,7 +29,12 @@ fn decode(bytes: &[u8]) -> Result<Arc<Clip>, Error> {
             // Match the core test tripwire; decoding all local fixtures took 40 ms.
             Poll::Pending => wake
                 .recv_timeout(Duration::from_secs(10))
-                .expect("no decoder completion wake in 10 s"),
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "no decoder completion wake in 10 s: {}",
+                        rho_ui_media::progress()
+                    )
+                }),
         }
     }
 }
