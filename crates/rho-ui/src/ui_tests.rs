@@ -173,6 +173,7 @@ mod turn_endings;
 mod unsent;
 mod updates;
 mod uploads;
+mod views;
 mod waiting;
 mod worked_for;
 mod worktree_project;

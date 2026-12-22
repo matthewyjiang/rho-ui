@@ -368,6 +368,11 @@ impl SignInSlot {
         }
     }
 
+    /// Whether a key is typed and not saved.
+    pub(crate) fn has_key(&self, cx: &App) -> bool {
+        !self.key.read(cx).value().is_empty()
+    }
+
     /// The sign-ins it offers, and the machine it offers them on.
     pub(crate) fn auths(&self) -> (&Entity<Auths>, &MachineId) {
         (&self.auths, &self.machine)
