@@ -1370,6 +1370,12 @@ impl FakeDaemon {
         self.service.lock().detailed_lists
     }
 
+    /// Refuses the next `count` lists of the saved sessions, as
+    /// [`Script::failed_session_lists`] does the first ones.
+    pub fn fail_session_lists(&self, count: usize) {
+        self.service.lock().failed_session_lists = count;
+    }
+
     /// How many job lists the daemon answered (`rho/job/list`), followed
     /// or not.
     pub fn job_lists(&self) -> usize {

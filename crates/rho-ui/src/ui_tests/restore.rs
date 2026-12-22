@@ -1,7 +1,7 @@
 use super::*;
 use rho_ui_core::fake_daemon::MeshMethods;
 
-fn machine() -> FakeDaemon {
+pub(super) fn machine() -> FakeDaemon {
     let daemon = FakeDaemon::start(Script {
         mesh: MeshMethods::Served,
         replay_turns: 20,
@@ -11,7 +11,7 @@ fn machine() -> FakeDaemon {
     daemon
 }
 
-fn launch(local: &FakeDaemon, remote: &FakeDaemon, state: &StateDb) -> Harness {
+pub(super) fn launch(local: &FakeDaemon, remote: &FakeDaemon, state: &StateDb) -> Harness {
     let DaemonTarget::Socket(socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
