@@ -268,7 +268,7 @@ pub(super) async fn write(
     revision: ConfigRevision,
     items: &[Planned],
     sync: &SyncId,
-) -> Result<(), Unwritten> {
+) -> Result<(), NotSet> {
     let mut changes = Vec::new();
     let mut sealed: Vec<SecretItem> = Vec::new();
     let mut read_at = None;
@@ -325,7 +325,10 @@ pub(super) async fn write(
         let export = match secrets::seal(source, target, sealed, read_at, label).await {
             // The source's servers, where a conflict here is the target's.
             Err(DaemonError::Conflict(_)) => {
-                let why = "The source's MCP servers changed since they were read".to_owned();
+                let why =
+                    "The source's MCP servers changed since they were read. Check what differs \
+                     now, then sync again"
+                        .to_owned();
                 return Err(DaemonError::Refused(why).into());
             }
             export => export?,
@@ -339,7 +342,7 @@ pub(super) async fn write(
     match target.set_mcp_config(params).await {
         Ok(()) => Ok(()),
         Err(error @ DaemonError::Conflict(_)) => Err(error.into()),
-        Err(error) => Err(Unwritten {
+        Err(error) => Err(NotSet {
             unsettled: journal::unsettled(target, sync, items).await,
             error,
         }),
@@ -347,13 +350,13 @@ pub(super) async fn write(
 }
 
 /// Why the servers of a [`write`] weren't written.
-pub(super) struct Unwritten {
+pub(super) struct NotSet {
     pub(super) error: DaemonError,
     /// Those the target may have left half written.
     pub(super) unsettled: Vec<Planned>,
 }
 
-impl From<DaemonError> for Unwritten {
+impl From<DaemonError> for NotSet {
     /// Nothing was changed on the target.
     fn from(error: DaemonError) -> Self {
         Self {

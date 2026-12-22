@@ -633,8 +633,8 @@ pub struct LeftSecrets {
     /// Why they don't come.
     pub because: LeftBecause,
     /// Where the copied server points, for people, unless the target's own
-    /// server of its name points there already: a value the target has
-    /// stored under one of the names goes there from then on.
+    /// server of its name is known to run just the same: a value the target
+    /// has stored under one of the names goes there from then on.
     pub goes_to: Option<String>,
 }
 
@@ -995,6 +995,11 @@ impl Snapshot {
                     .items
                     .retain(|item| !written.landed.iter().any(|landed| landed.key == item.key));
                 snapshot.stopped = false;
+                // One that failed may have lost the secret it was putting
+                // back, but for the journal.
+                let failed = written.failed.iter().map(|failure| &failure.item.key);
+                let servers = failed.filter(|key| key.kind == GroupKind::Mcp);
+                snapshot.unsettled.extend(servers.cloned());
                 snapshot
             }),
         };
