@@ -516,7 +516,7 @@ impl Listing {
     }
 }
 
-/// How a remote machine's ssh link is down ([`Outage`]).
+/// How a machine's link is down ([`Outage`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Down {
     /// Nothing comes over it, though it is still there, and a fresh one
@@ -524,6 +524,9 @@ pub(crate) enum Down {
     Stalled,
     /// It closed.
     Dropped,
+    /// Stalled, and a try to connect again found something else wrong, so
+    /// nothing dials it: it may yet recover, or the user reconnects.
+    Silent,
 }
 
 /// Whether a connection followed a session when its machine's link went
@@ -544,7 +547,7 @@ pub(crate) struct Notice {
     pub(crate) text: String,
 }
 
-/// A remote machine's ssh link that stalled or dropped by itself, while
+/// A machine's link that stalled or dropped by itself, while
 /// rho-ui dials the machine again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Outage {
@@ -558,6 +561,10 @@ pub(crate) struct Outage {
 }
 
 impl Outage {
+    pub(crate) fn down(self) -> Down {
+        self.down
+    }
+
     /// How long nothing has come over the link, at `now`.
     fn quiet_for(self, now: Instant) -> Duration {
         let wall = SystemTime::now()
@@ -579,6 +586,10 @@ impl Outage {
                 format!("Waiting on {label}"),
                 format!("No response from {label} for {quiet}. Reconnecting…"),
             ),
+            Down::Silent => (
+                format!("Waiting on {label}"),
+                format!("No response from {label} for {quiet}."),
+            ),
             Down::Dropped => (
                 format!("Reconnecting to {label}"),
                 format!("{label} has been offline for {quiet}."),
@@ -590,12 +601,12 @@ impl Outage {
     /// The sidebar's line for it, naming the machine `label`:
     /// "Reconnecting to devbox · quiet 6s".
     pub(crate) fn line(self, label: &str, now: Instant) -> String {
-        let how = match self.down {
-            Down::Stalled => "quiet",
-            Down::Dropped => "offline",
-        };
         let quiet = presentation::running(self.quiet_for(now));
-        format!("Reconnecting to {label} · {how} {quiet}")
+        match self.down {
+            Down::Stalled => format!("Reconnecting to {label} · quiet {quiet}"),
+            Down::Silent => format!("Waiting on {label} · quiet {quiet}"),
+            Down::Dropped => format!("Reconnecting to {label} · offline {quiet}"),
+        }
     }
 }
 
@@ -604,7 +615,7 @@ impl Outage {
 struct Entry {
     machine: Machine,
     status: MachineStatus,
-    /// Its ssh link stalled or dropped, while it connects again.
+    /// Its link stalled or dropped, while it connects again.
     outage: Option<Outage>,
     /// Why its daemon refused to list its saved sessions.
     sessions_error: Option<SharedString>,
@@ -929,12 +940,12 @@ impl Machines {
         }
     }
 
-    /// Whether `id`'s ssh link is down, and since when.
+    /// Whether `id`'s link is down, and since when.
     pub(crate) fn outage(&self, id: &MachineId) -> Option<Outage> {
         self.entry(id)?.outage
     }
 
-    /// Records that `id`'s ssh link is `down` at `now`, after nothing came
+    /// Records that `id`'s link is `down` at `now`, after nothing came
     /// over it for `quiet`, unless it was down already, which keeps when it
     /// went quiet. It stays down while the machine connects
     /// ([`Self::set_status`]), or until it comes back by itself
@@ -961,14 +972,13 @@ impl Machines {
         std::mem::replace(&mut entry.outage, outage) != outage
     }
 
-    /// `id`'s stalled ssh link moves again, or nothing dials the machine
-    /// any more. Whether it was down.
+    /// `id`'s stalled link moves again. Whether it was down.
     pub(crate) fn end_outage(&mut self, id: &MachineId) -> bool {
         self.entry_mut(id)
             .is_some_and(|entry| entry.outage.take().is_some())
     }
 
-    /// Whether any machine's ssh link is down.
+    /// Whether any machine's link is down.
     pub(crate) fn any_outage(&self) -> bool {
         self.list.iter().any(|entry| entry.outage.is_some())
     }
@@ -994,6 +1004,8 @@ impl Machines {
     /// Each machine with something wrong: its ID, how its connection is
     /// doing, and each listing its daemon refused, with why. A daemon of
     /// another build is something wrong, and so is a link that is down.
+    /// In a browser, what keeps the page from its server keeps it from
+    /// every machine, so only the server's own then has it.
     pub(crate) fn troubles(
         &self,
     ) -> impl Iterator<Item = (&MachineId, &MachineStatus, Vec<(Listing, &SharedString)>)> {
@@ -1013,14 +1025,83 @@ impl Machines {
                 }
             );
             let fine = ready && entry.outage.is_none() && refused.is_empty();
-            (!fine).then_some((&entry.machine.id, &entry.status, refused))
+            (!fine && !self.is_cut_off_with_server(entry)).then_some((
+                &entry.machine.id,
+                &entry.status,
+                refused,
+            ))
         })
+    }
+
+    /// Whether `entry` is a remote machine a page can't reach for the
+    /// reason it can't reach its server's own.
+    fn is_cut_off_with_server(&self, entry: &Entry) -> bool {
+        let through_server = |entry: &&Entry| match entry.machine.target {
+            DaemonTarget::Server(_) => true,
+            #[cfg(not(target_family = "wasm"))]
+            _ => false,
+        };
+        let server = self.entry(&MachineId::local()).filter(through_server);
+        let remote = Some(entry).filter(|entry| !entry.machine.id.is_local());
+        remote
+            .filter(through_server)
+            .zip(server)
+            .is_some_and(|(remote, server)| {
+                let both_down = remote.outage.is_some() && server.outage.is_some();
+                let failed_alike = matches!(remote.status, MachineStatus::Failed(_))
+                    && remote.status == server.status;
+                both_down || failed_alike
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page that lost its server says so once, not for each machine the
+    /// server reaches for it; one that went on its own still shows.
+    #[test]
+    fn a_page_says_once_that_its_server_is_gone() {
+        let server = rho_ui_core::ServerTarget::new("http://127.0.0.1:8765", "token");
+        let devbox = RemoteMachine::new("devbox").id();
+        let machine = |id: &MachineId, target: rho_ui_core::ServerTarget| Machine {
+            id: id.clone(),
+            label: id.to_string().into(),
+            icon: MachineIcon::Server,
+            target: DaemonTarget::Server(target),
+            rho: None,
+            clone_folder: SharedString::default(),
+        };
+        let mut machines = Machines::default();
+        let local = MachineId::local();
+        machines.set(vec![
+            machine(&local, server.clone()),
+            machine(&devbox, server.with_machine("devbox")),
+        ]);
+        let wrong = |machines: &Machines| -> Vec<MachineId> {
+            machines.troubles().map(|(id, ..)| id.clone()).collect()
+        };
+        let now = Instant::now();
+        machines.link_down(&devbox, Down::Dropped, now, Duration::ZERO);
+        machines.link_down(&local, Down::Dropped, now, Duration::ZERO);
+        assert_eq!(
+            wrong(&machines),
+            std::slice::from_ref(&local),
+            "both links are down"
+        );
+
+        let failed = |why: &'static str| MachineStatus::Failed(why.into());
+        machines.set_status(&local, failed("out of date"));
+        machines.set_status(&devbox, failed("out of date"));
+        assert_eq!(
+            wrong(&machines),
+            std::slice::from_ref(&local),
+            "refused alike"
+        );
+        machines.set_status(&devbox, failed("no route to devbox"));
+        assert_eq!(wrong(&machines), [local, devbox], "each for its own reason");
+    }
 
     /// The saved-session listing and the job listing each say why they were
     /// refused; one succeeding never clears or hides the other's reason,

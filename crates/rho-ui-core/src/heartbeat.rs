@@ -2,9 +2,11 @@
 //! its TCP stream, as a plane's wifi may go dark under it for a while
 //! without TCP noticing for minutes. A stream that moves nothing for a
 //! while is stalled; connecting again then opens a fresh connection beside
-//! it, and the stalled one can be cut at once ([`Pulse::cut`]). Both ways
-//! to reach another machine have one: an ssh connection
-//! (`ssh/connection.rs`) and a WebSocket bridge's (`bridge.rs`).
+//! it, and the stalled one can be cut at once ([`Pulse::cut`]). Every way
+//! to reach a machine over the network has one: an ssh connection
+//! (`ssh/connection.rs`), a WebSocket bridge's (`bridge.rs`), and a page's
+//! to `rho-ui serve`, whose browser shows it no TCP stream, so it beats by
+//! rules of its own (`server/heartbeat.rs`).
 //!
 //! What counts is the TCP stream's own traffic, under ssh or the
 //! WebSocket: any byte read, as a keepalive's or a ping's answer, a window
@@ -15,30 +17,33 @@
 
 #[cfg(feature = "test-support")]
 use std::sync::{Mutex, MutexGuard};
+#[cfg(not(target_family = "wasm"))]
+use std::{future::Future, net::SocketAddr, sync::Weak};
 use std::{
-    future::Future,
-    net::SocketAddr,
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Weak,
+        Arc,
     },
     task::{Context, Poll},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use futures::task::AtomicWaker;
+#[cfg(not(target_family = "wasm"))]
+use tokio::net::{TcpStream, ToSocketAddrs};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpStream, ToSocketAddrs},
     sync::watch,
 };
+use web_time::SystemTime;
 
+#[cfg(not(target_family = "wasm"))]
 use crate::exec::io;
 
 /// How long nothing may move before rho-ui asks the host for an answer (a
 /// keepalive, or a ping). See [`STALL_AFTER`].
-const PROBE_AFTER: Duration = Duration::from_secs(2);
+pub(crate) const PROBE_AFTER: Duration = Duration::from_secs(2);
 
 /// How long nothing may move before the connection counts as stalled: a
 /// keepalive unanswered for 3 s. Of 150 small round trips over ssh on
@@ -48,11 +53,12 @@ const PROBE_AFTER: Duration = Duration::from_secs(2);
 /// speaks first. The idle cost is a keepalive and its answer about every
 /// 2.8 s there: 0.74 and 0.78 kbit/s both ways over 60 s, against 0.14 and
 /// 0.15 without the heartbeat.
+#[cfg(not(target_family = "wasm"))]
 const STALL_AFTER: Duration = Duration::from_secs(5);
 
 /// How often the heartbeat looks at the connection, so a stall is seen
 /// within 0.5 s of its time.
-const LOOK_EVERY: Duration = Duration::from_millis(500);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// The clock a connection's heartbeat counts its quiet time on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,15 +205,19 @@ impl Pulse {
             .send_if_modified(|stalled| stalled.take().is_some());
     }
 
+    /// When something last moved, on the clock.
+    pub(crate) fn last(&self) -> u64 {
+        self.last.load(Ordering::Relaxed)
+    }
+
     /// How long nothing has moved.
-    fn quiet(&self) -> Duration {
-        let last = self.last.load(Ordering::Relaxed);
-        Duration::from_millis(self.clock.now().saturating_sub(last))
+    pub(crate) fn quiet(&self) -> Duration {
+        Duration::from_millis(self.clock.now().saturating_sub(self.last()))
     }
 
     /// Nothing has moved for `quiet`: the connection stalls, unless it
     /// had.
-    fn stall(&self, quiet: Duration) {
+    pub(crate) fn stall(&self, quiet: Duration) {
         self.stalled.send_if_modified(|stalled| {
             let was = stalled.is_some();
             stalled.get_or_insert(quiet);
@@ -215,9 +225,7 @@ impl Pulse {
         });
     }
 
-    /// Whether the connection is stalled now, for ssh, which shares a
-    /// connection only while it flows.
-    #[cfg(ssh)]
+    /// Whether the connection is stalled now.
     pub(crate) fn is_stalled(&self) -> bool {
         self.stalled.borrow().is_some()
     }
@@ -238,8 +246,13 @@ impl Pulse {
         self.writer.wake();
     }
 
+    /// Whether [`Self::cut`] ended the connection.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut.load(Ordering::Relaxed)
+    }
+
     fn check_cut(&self) -> std::io::Result<()> {
-        if self.cut.load(Ordering::Relaxed) {
+        if self.is_cut() {
             Err(std::io::ErrorKind::ConnectionAborted.into())
         } else {
             Ok(())
@@ -250,7 +263,7 @@ impl Pulse {
 /// Milliseconds since the Unix epoch; 0 on a clock set before it.
 fn wall_millis() -> u64 {
     let since = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+        .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
@@ -262,6 +275,7 @@ fn wall_millis() -> u64 {
 /// of its return. 3 s covers one lost SYN (Linux's first retry is at 1 s)
 /// and a plane's round trip (764 ms at the median, 820 ms at p99 of 150
 /// on emulated GEO wifi).
+#[cfg(not(target_family = "wasm"))]
 const SYN_WAIT: Duration = Duration::from_secs(3);
 
 /// Opens TCP to `addrs`, dialing again every [`SYN_WAIT`] until the host
@@ -272,6 +286,7 @@ const SYN_WAIT: Duration = Duration::from_secs(3);
 /// # Errors
 ///
 /// Every address refused the connection, or `addrs` resolve to nothing.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn dial(
     addrs: impl ToSocketAddrs,
     pulse: Arc<Pulse>,
@@ -358,6 +373,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Monitored<S> {
 }
 
 /// A connection with a heartbeat: what [`beat`] watches.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) trait Beating: Send + Sync + 'static {
     /// What moves over it, and whether it stalled.
     fn pulse(&self) -> &Pulse;
@@ -375,6 +391,7 @@ pub(crate) trait Beating: Send + Sync + 'static {
 /// Keeps `connection`'s [`Pulse`] on its clock, on the I/O runtime, while
 /// it is in use, until it closes or nothing holds it: probes the host
 /// after [`PROBE_AFTER`] with nothing, and stalls after [`STALL_AFTER`].
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn beat<C: Beating>(connection: &Arc<C>) {
     let weak: Weak<C> = Arc::downgrade(connection);
     io().spawn(async move {

@@ -358,6 +358,8 @@ pub(crate) struct Handlers {
     pub(crate) moves: MoveHandler,
     /// The older-history row's Retry.
     pub(crate) retry_older: RetryHandler,
+    /// Reads a cut output whole, for its Copy all.
+    pub(crate) whole: work::WholeText,
     /// A deferred item's Retry, for every failed one.
     pub(crate) retry_outputs: OutputRetry,
     /// The latest handoff's Retry, once it failed.
@@ -1479,7 +1481,7 @@ impl Transcript {
         if item < self.items.borrow().lead() {
             return self.render_older(&handlers.retry_older, cx);
         }
-        let measure = div().w_full().max_w(CONTENT_WIDTH).mx_auto();
+        let measure = find::keeps_clear(div().w_full().max_w(CONTENT_WIDTH).mx_auto());
         let Some(place) = self.items.borrow().locate(item) else {
             return measure.into_any_element();
         };
@@ -1513,17 +1515,22 @@ impl Transcript {
             let content = Rc::clone(content);
             let id = ElementId::named_usize("working", row);
             return measure
-                .child(Folding::new(
-                    // A reply's parts fold each on their own.
-                    ElementId::from((id, SharedString::from(part.to_string()))),
-                    shows,
-                    move |window, cx| {
-                        div()
-                            .when(gap_below, Styled::pb_3)
-                            .child(content(place, window, cx))
-                            .into_any_element()
-                    },
-                ))
+                .child(
+                    Folding::new(
+                        // A reply's parts fold each on their own.
+                        ElementId::from((id, SharedString::from(part.to_string()))),
+                        shows,
+                        move |window, cx| {
+                            div()
+                                .when(gap_below, Styled::pb_3)
+                                .child(content(place, window, cx))
+                                .into_any_element()
+                        },
+                    )
+                    // Growing, it is so short that the list takes a scroll to a
+                    // match in it as one to the end, and stays there.
+                    .when(self.find.open, Folding::at_once),
+                )
                 .into_any_element();
         }
         let opens_turn = self.timeline.turns().get(turn) == Some(&row);
@@ -1715,6 +1722,7 @@ impl Transcript {
                             outputs: &self.outputs,
                             retry: &handlers.retry_outputs,
                         },
+                        whole: &handlers.whole,
                         on_fold,
                     },
                     cx,
@@ -1748,6 +1756,7 @@ impl Transcript {
             handoff,
             labels: self.model_labels(cx),
             summary: self.text(ix, 0),
+            summary_color: self.find.text_color(ix, cx),
             shows: self.details.get(ix).copied().unwrap_or(Disclosure::Folded),
             latest: self.latest_handoff == Some(ix),
             again: (self.retry.as_ref())
@@ -1848,7 +1857,10 @@ impl Transcript {
                                         ix,
                                         &self.find,
                                     ))
-                                })
+                                });
+                            let detail = div()
+                                .when_some(self.find.text_color(ix, cx), Styled::text_color)
+                                .child(detail)
                                 .into_any_element();
                             rail::Body::Open(on_toggle, detail)
                         } else {

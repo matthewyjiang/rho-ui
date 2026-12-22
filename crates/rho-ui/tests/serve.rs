@@ -6,10 +6,11 @@
 use std::{
     ffi::OsStr,
     io::{BufRead as _, BufReader, Read as _, Write as _},
-    net::TcpStream,
+    net::{Shutdown, TcpListener, TcpStream},
     os::unix::ffi::OsStrExt as _,
     path::Path,
     process::{Child, ChildStderr, Command, Stdio},
+    sync::{Arc, Condvar, Mutex},
 };
 
 use futures::executor::block_on;
@@ -17,7 +18,8 @@ use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::wire::{self, SettingsFile, StateWrite},
-    Checkout, Daemon, DaemonError, DaemonTarget, OpenWith, Runtime, ServerTarget,
+    Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, OpenWith, Redial, Runtime,
+    ServerTarget,
 };
 
 /// `rho-ui serve`, running until dropped.
@@ -216,11 +218,308 @@ fn only_a_page_holding_the_token_reaches_the_server() {
         "{accepted}"
     );
 
-    let wrong_token = ServerTarget::new(format!("http://{}", server.address), "wrong");
-    match block_on(Daemon::connect(DaemonTarget::Server(wrong_token))) {
-        Err(DaemonError::Unreachable(why)) => assert!(why.contains("401"), "{why}"),
-        other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+    for token in ["wrong", ""] {
+        let target = ServerTarget::new(format!("http://{}", server.address), token);
+        let refused = block_on(Daemon::connect(DaemonTarget::Server(target)))
+            .map(|_| ())
+            .expect_err("the server refuses the token");
+        assert_eq!(refused.redial(), Redial::Cut, "{refused:?}");
     }
+    // A browser doesn't say that a WebSocket was refused, so a page asks.
+    let asked = |token: &str| {
+        server.http(&format!(
+            "HEAD /pulse HTTP/1.1\r\nAuthorization: Bearer {token}"
+        ))
+    };
+    assert!(asked("wrong").starts_with("HTTP/1.1 401"));
+    assert!(!asked(&server.token).starts_with("HTTP/1.1 401"));
+    // The page tries a server that is away again, and one that refused it
+    // only when asked.
+    let target = DaemonTarget::Server(server.target());
+    drop(server);
+    let away = block_on(Daemon::connect(target))
+        .map(|_| ())
+        .expect_err("the server is gone");
+    assert_eq!(away.redial(), Redial::Again, "{away:?}");
+}
+
+/// A server that goes silent with nothing closed, as the network under a
+/// page does while a laptop sleeps, stalls the page's connection, and
+/// flows again once it answers.
+#[test]
+fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    let server = Server::start(&home);
+    let signal = |signal: &str| {
+        let sent = Command::new("kill")
+            .args([signal, &server.child.id().to_string()])
+            .status();
+        assert!(sent.is_ok_and(|status| status.success()), "kill {signal}");
+    };
+    let (_daemon, mut events) =
+        block_on(Daemon::connect(DaemonTarget::Server(server.target()))).expect("connects");
+    signal("-STOP");
+    let stalled = |event: &DaemonEvent| matches!(event, DaemonEvent::Stalled { .. });
+    let flowing = |event: &DaemonEvent| matches!(event, DaemonEvent::Flowing);
+    block_on(until(&mut events, stalled));
+    signal("-CONT");
+    block_on(until(&mut events, flowing));
+}
+
+/// Waits for the event `wanted` finds.
+async fn until(events: &mut DaemonEvents, wanted: impl Fn(&DaemonEvent) -> bool) {
+    while !wanted(&events.recv().await.expect("the connection stays")) {}
+}
+
+/// A TCP proxy between a page and its server, whose links the test breaks.
+struct Proxy {
+    address: String,
+    links: Arc<Mutex<Vec<ProxyLink>>>,
+}
+
+struct ProxyLink {
+    page: TcpStream,
+    server: TcpStream,
+    gate: Arc<Gate>,
+    pumps: [std::thread::JoinHandle<()>; 2],
+}
+
+/// Holds what a page sends on its way to the server.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    held: bool,
+    /// Whether something waits to go through.
+    waiting: bool,
+}
+
+impl Gate {
+    fn pass(&self) {
+        let mut state = self.state.lock().expect("the gate");
+        state.waiting = true;
+        self.changed.notify_all();
+        let mut state = self
+            .changed
+            .wait_while(state, |state| state.held)
+            .expect("the gate");
+        state.waiting = false;
+    }
+
+    fn close(&self) {
+        self.state.lock().expect("the gate").held = true;
+    }
+
+    fn open(&self) {
+        self.state.lock().expect("the gate").held = false;
+        self.changed.notify_all();
+    }
+
+    fn wait_for_something(&self) {
+        let state = self.state.lock().expect("the gate");
+        let waiting = self.changed.wait_while(state, |state| !state.waiting);
+        drop(waiting.expect("the gate"));
+    }
+}
+
+impl Proxy {
+    fn start(to: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = listener.local_addr().expect("an address").to_string();
+        let links: Arc<Mutex<Vec<ProxyLink>>> = Arc::default();
+        let accepted = Arc::clone(&links);
+        std::thread::spawn(move || {
+            for page in listener.incoming().map_while(Result::ok) {
+                let Ok(server) = TcpStream::connect(&to) else {
+                    return;
+                };
+                let clone = |stream: &TcpStream| stream.try_clone().expect("a clone");
+                let gate = Arc::new(Gate::default());
+                // Until it is recorded, nothing goes through it.
+                let mut links = accepted.lock().expect("links");
+                let (mut from, mut to, passes) = (clone(&page), clone(&server), Arc::clone(&gate));
+                let up = std::thread::spawn(move || {
+                    let mut bytes = vec![0; 64 * 1024];
+                    while let Ok(read @ 1..) = from.read(&mut bytes) {
+                        passes.pass();
+                        if to.write_all(&bytes[..read]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = to.shutdown(Shutdown::Write);
+                });
+                let (mut from, mut to) = (clone(&server), clone(&page));
+                let down = std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(Shutdown::Both);
+                });
+                links.push(ProxyLink {
+                    page,
+                    server,
+                    gate,
+                    pumps: [up, down],
+                });
+            }
+        });
+        Self { address, links }
+    }
+
+    fn take(&self) -> Vec<ProxyLink> {
+        self.links.lock().expect("links").drain(..).collect()
+    }
+
+    /// Breaks every link open now.
+    fn cut(&self) {
+        for link in self.take() {
+            let _ = link.page.shutdown(Shutdown::Both);
+            let _ = link.server.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// A change made after the page's connection for its state went is saved
+/// over a new one, and so is one made just before, which may have been
+/// lost with it. Of the settings, only what the page changed: the file may
+/// have changed on the server's machine meanwhile.
+#[test]
+fn changes_made_while_the_connection_is_gone_are_saved() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let settings = home.join(".config/rho-ui/settings");
+    std::fs::create_dir_all(settings.parent().expect("a folder")).expect("a config folder");
+    std::fs::write(&settings, "appearance = light\nmachine.box.ssh = box\n").expect("settings");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+
+    let shared = block_on(target.open_state()).expect("the state loads");
+    // The file leaves out what is as by default; the page writes it all.
+    let loaded = "appearance = light\nui_scale = 100\nmachine.box.ssh = box\n";
+    shared.writer.loaded(loaded.to_owned());
+    let write = |key: &str| {
+        shared.writer.write(StateWrite::Sql {
+            sql: format!("INSERT INTO kv (key, value) VALUES ('{key}', 'yes')"),
+        });
+    };
+    write("before");
+    proxy.cut();
+    let elsewhere =
+        "appearance = light\nui_scale = 110\nmachine.box.ssh = box\nmachine.box.icon = server\n";
+    std::fs::write(&settings, elsewhere).expect("settings");
+    write("after");
+    // The page removes the machine, whose new icon alone would keep it. Its
+    // second write goes once it is back, from the settings it had.
+    for font in ["Inter", "Lato"] {
+        shared.writer.write(StateWrite::Settings {
+            text: format!("appearance = dark\nui_scale = 100\nui_font = {font}\n"),
+        });
+    }
+    drop(shared.writer);
+    block_on(shared.done.wait());
+
+    let db = rusqlite::Connection::open(home.join(".local/state/rho-ui/state.sqlite3"))
+        .expect("the state database");
+    let saved: i64 = db
+        .query_row(
+            "SELECT count(*) FROM kv WHERE key IN ('before', 'after')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the rows read");
+    assert_eq!(saved, 2);
+    assert_eq!(
+        std::fs::read_to_string(&settings).expect("the settings read"),
+        "appearance = dark\nui_scale = 110\nui_font = Lato\n"
+    );
+}
+
+/// What a page sent just before its connection went may reach the server
+/// after the page came back and sent newer changes: it is then too old to
+/// apply.
+#[test]
+fn a_late_change_from_a_lost_connection_undoes_no_newer_one() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+
+    let shared = block_on(target.open_state()).expect("the state loads");
+    let write = |value: &str| {
+        shared.writer.write(StateWrite::Sql {
+            sql: format!("INSERT OR REPLACE INTO kv (key, value) VALUES ('size', '{value}')"),
+        });
+    };
+    let lost = proxy.take().pop().expect("the page's connection");
+    lost.gate.close();
+    write("old");
+    lost.gate.wait_for_something();
+    let _ = lost.page.shutdown(Shutdown::Both);
+    write("new");
+    drop(shared.writer);
+    block_on(shared.done.wait());
+    lost.gate.open();
+    for pump in lost.pumps {
+        pump.join().expect("the late change went through");
+    }
+
+    let db = rusqlite::Connection::open(home.join(".local/state/rho-ui/state.sqlite3"))
+        .expect("the state database");
+    let size: String = db
+        .query_row("SELECT value FROM kv WHERE key = 'size'", [], |row| {
+            row.get(0)
+        })
+        .expect("the row reads");
+    assert_eq!(size, "new");
+}
+
+/// A browser that has the page asks about it on every load, and is sent it
+/// again only once it has changed: a reload costs next to nothing, and
+/// never runs an older build's files.
+#[test]
+fn a_file_is_sent_again_only_once_it_changed() {
+    let home = tempfile::tempdir().expect("a home");
+    let server = Server::start(home.path());
+    let header = |response: &str, name: &str| {
+        let mut lines = response.lines().filter_map(|line| line.split_once(": "));
+        lines
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.to_owned())
+    };
+    let first = server.http("GET / HTTP/1.1");
+    assert_eq!(
+        header(&first, "cache-control").as_deref(),
+        Some("no-cache"),
+        "{first}"
+    );
+    let tag = header(&first, "etag").expect("a tag");
+
+    // As a browser asks, and through a proxy that packs the page anew.
+    for known in [tag.clone(), format!("\"other\", W/{tag}")] {
+        let again = server.http(&format!("GET / HTTP/1.1\r\nIf-None-Match: {known}"));
+        assert!(again.starts_with("HTTP/1.1 304"), "{known}: {again}");
+        assert_eq!(header(&again, "etag").as_ref(), Some(&tag), "{again}");
+    }
+
+    // As long as the old one, and as old: a build may set its files' times.
+    let page = home.path().join("web/index.html");
+    let written = std::fs::metadata(&page).and_then(|page| page.modified());
+    std::fs::write(&page, "<p>rho-UI</p>").expect("a page");
+    std::fs::File::options()
+        .write(true)
+        .open(&page)
+        .and_then(|page| page.set_modified(written?))
+        .expect("the old time");
+    let changed = server.http(&format!("GET / HTTP/1.1\r\nIf-None-Match: {tag}"));
+    assert!(changed.starts_with("HTTP/1.1 200"), "{changed}");
+    assert_ne!(header(&changed, "etag"), Some(tag), "{changed}");
 }
 
 /// The page shares the desktop app's settings file and state database on

@@ -2,9 +2,9 @@
 //! everything rho-ui draws it on.
 
 use gpui_kit::component::Theme;
-use gpui_kit::{Hsla, Rgba};
+use gpui_kit::Hsla;
 
-use super::Themes;
+use super::{match_colors::contrast, MatchColors, Themes, DEFAULT_DARK, DEFAULT_LIGHT};
 
 /// WCAG's least contrast for text of a normal size (success criterion 1.4.3).
 const READABLE: f32 = 4.5;
@@ -29,25 +29,12 @@ const MENU_TINT: f32 = 0.12;
 /// (gpui-component 0.13.0's `button/button.rs`, `outline_background`).
 const OUTLINE_HOVER: f32 = 0.5;
 
+/// The least find's current match differs from the others in a borrowed
+/// theme. Before it had a color of its own, 1.05 to 1.09 in rho-ui's.
+const FIND_APART: f32 = 1.6;
+
 /// A background, opaque, and what it is called when text on it fails.
 type Ground = (&'static str, Hsla);
-
-/// The contrast of two opaque colors, as WCAG 2 defines it.
-fn contrast(a: Hsla, b: Hsla) -> f32 {
-    let luminance = |color: Hsla| {
-        let Rgba { r, g, b, .. } = color.to_rgb();
-        let linear = |c: f32| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
 
 /// The sidebar with nothing, the pointer and the open session on a row.
 fn sidebar_rows(theme: &Theme) -> [Ground; 3] {
@@ -292,6 +279,51 @@ fn bundled_themes_are_readable() {
             let ratio = contrast(row, under);
             if ratio < STANDS_OUT {
                 problems.push(format!("{name}: the selected row in {list}: {ratio:.3}"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// In every bundled theme, main text reads on find's current match, main and
+/// muted text on the others, and the current one stands apart from them: by
+/// WCAG's 3 to 1 in rho-ui's own themes. A borrowed theme's softer text
+/// leaves less room, so there it is by [`FIND_APART`], and by its hue.
+#[test]
+fn finds_current_match_stands_out() {
+    let mut problems = Vec::new();
+    for offered in &Themes::bundled().list {
+        let mut theme = Theme::default();
+        theme.apply_config(&offered.config);
+        let name = offered.name();
+        let MatchColors { current, other } = MatchColors::of(&theme);
+        let own = [DEFAULT_LIGHT, DEFAULT_DARK].contains(&name.as_ref());
+        let apart = if own { 3. } else { FIND_APART };
+        for (what, a, b, least) in [
+            (
+                "text on the current match",
+                theme.foreground,
+                current,
+                READABLE,
+            ),
+            ("text on another match", theme.foreground, other, READABLE),
+            (
+                "muted text on another match",
+                theme.muted_foreground,
+                other,
+                READABLE,
+            ),
+            ("the current match from the others", current, other, apart),
+            (
+                "the current match from the page",
+                current,
+                theme.background,
+                apart,
+            ),
+        ] {
+            let ratio = contrast(a, b);
+            if ratio < least {
+                problems.push(format!("{name}: {what}: {ratio:.2}"));
             }
         }
     }

@@ -1,8 +1,8 @@
 //! The collapsed sidebar: a rail of buttons in the open sidebar's places.
 //! The toggle and Settings stay where they were, New session sits under the
-//! toggle, and a session that waits, failed or works still shows as an
-//! icon. Which [`Layout`] the sidebar has, and how wide it is open, is
-//! remembered across runs.
+//! toggle, and a machine that isn't connected, or a session that waits,
+//! failed or works, still shows as an icon. Which [`Layout`] the sidebar
+//! has, and how wide it is open, is remembered across runs.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -15,10 +15,12 @@ use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
 };
 
-use super::{new_session_button, settings_button, SidebarEvent, SidebarView};
+use super::{elsewhere, new_session_button, settings_button, SidebarEvent, SidebarView};
 use crate::{
     design::{CHROME, PANE_INSET},
+    machines::{unreachable_note, Connection, MachineStatus, Presence},
     motion::{Heading, Openness, Pace, Toward},
+    rho_install::{Change, Offer},
     session_list::Busy,
     store::{Key, StateDb},
     window_chrome,
@@ -185,9 +187,10 @@ impl SidebarView {
     /// The collapsed sidebar. Every button sits on one column at the open
     /// sidebar's inset, so the toggle and Settings don't move when it
     /// collapses, and a second click on the toggle undoes the first. Under
-    /// New session, an icon stands for the sessions that wait for a person,
-    /// one for those whose turn failed and one for those working, so
-    /// collapsing hides nobody's turn.
+    /// New session, an icon stands for the machines that aren't connected,
+    /// one for the sessions that wait for a person, one for those whose
+    /// turn failed and one for those working, so collapsing hides neither a
+    /// lost connection nor anybody's turn.
     /// On macOS the traffic lights take the top row, and the toggle goes
     /// first under them.
     pub(super) fn render_rail(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -219,6 +222,7 @@ impl SidebarView {
                         v_flex()
                             .gap_1()
                             .pt_2()
+                            .children(self.machines_button(cx))
                             .children(busy_buttons(self.list.busy(), cx)),
                     ),
             )
@@ -233,6 +237,75 @@ impl SidebarView {
                     })
                     .child(settings_button(cx)),
             )
+    }
+}
+
+/// How bad it is that a machine isn't connected, as the footer colors it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Trouble {
+    /// It is stopped, or its link is down and dialed again.
+    Quiet,
+    /// It waits on a restart or an update.
+    Outdated,
+    /// It can't be reached.
+    Unreachable,
+}
+
+impl SidebarView {
+    /// The rail's stand-in for what the footer says of the machines rho-ui
+    /// isn't connected to: which one, or how many, in the color of the
+    /// worst. It opens the sidebar, whose footer says why and what to do. A
+    /// machine still connecting has yet to fail, one asleep is where it
+    /// should be, and one without rho has nothing to connect to, so none of
+    /// them shows.
+    fn machines_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
+        let machines = self.machines.read(cx);
+        let installs = self.installs.read(cx);
+        let mut lost = Vec::new();
+        for (id, status, _) in machines.troubles() {
+            let outage = machines.outage(id);
+            let trouble = match (Connection::of(Some(status)), status) {
+                _ if outage.is_some() => Trouble::Quiet,
+                (Connection::Connected | Connection::Connecting, _) => continue,
+                (Connection::Outdated, _) | (_, MachineStatus::NotBack(_)) => Trouble::Outdated,
+                (Connection::Unreachable, _) => Trouble::Unreachable,
+                (Connection::Stopped, _) => Trouble::Quiet,
+            };
+            // As the footer has it (`render_connection`): what a machine
+            // refused is the user's to fix, asleep or not.
+            let cant_reach = outage.is_some() || matches!(status, MachineStatus::Failed(_));
+            let asleep = matches!(elsewhere::presence(machines, id, cx), Presence::Asleep(_));
+            let without_rho = outage.is_none()
+                && matches!(
+                    installs.offer(id, cx),
+                    Some(Offer::Install | Offer::Changing(Change::Install))
+                );
+            if (cant_reach && asleep) || without_rho {
+                continue;
+            }
+            lost.push((trouble, id, outage));
+        }
+        let worst = lost.iter().map(|(trouble, ..)| *trouble).max()?;
+        let label = match lost.as_slice() {
+            [(_, id, Some(outage))] => {
+                outage.line(&machines.label(id), cx.background_executor().now())
+            }
+            [(_, id, None)] => unreachable_note(machines, id)?,
+            several => format!("{} machines aren't connected", several.len()),
+        };
+        let color = match worst {
+            Trouble::Quiet => cx.theme().muted_foreground,
+            Trouble::Outdated => cx.theme().warning,
+            Trouble::Unreachable => cx.theme().danger,
+        };
+        let button = Button::new("rail-machines")
+            .ghost()
+            .with_size(CHROME)
+            .icon(Icon::new(Lucide::Unplug).text_color(color))
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)));
+        Some(button)
     }
 }
 

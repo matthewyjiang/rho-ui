@@ -1177,19 +1177,25 @@ impl Service for Fake {
     }
 
     async fn status(&self) -> DaemonStatus {
-        let state = self.lock();
-        DaemonStatus {
-            pid: std::process::id(),
-            version: "9.9.9".to_owned(),
-            protocol: PROTOCOL_VERSION,
-            started_at: 0,
-            uptime_secs: 0,
-            jobs: 0,
-            in_progress: state.in_progress,
-            socket: PathBuf::new(),
-            credential_store: state.auth.store(),
-            upgrade: state.upgrade.clone(),
-        }
+        let (status, wait) = {
+            let state = self.lock();
+            let status = DaemonStatus {
+                pid: std::process::id(),
+                version: "9.9.9".to_owned(),
+                protocol: PROTOCOL_VERSION,
+                started_at: 0,
+                uptime_secs: 0,
+                jobs: 0,
+                in_progress: state.in_progress,
+                socket: PathBuf::new(),
+                credential_store: state.auth.store(),
+                upgrade: state.upgrade.clone(),
+            };
+            (status, state.answer_holds.of(Answers::Statuses).arrive())
+        };
+        // A daemon stopping meanwhile closes the connection anyway.
+        let _ = hold::released(wait).await;
+        status
     }
 
     async fn answer_status(&self) -> DaemonStatusAnswer {
@@ -2499,7 +2505,14 @@ impl Service for Fake {
         &self,
         params: RuntimeListParams,
     ) -> Result<RuntimeListResponse, RpcError> {
-        self.lock().list_runtimes(&params.environment)
+        let (listed, wait) = {
+            let mut state = self.lock();
+            let listed = state.list_runtimes(&params.environment);
+            let wait = state.answer_holds.of(Answers::RuntimeLists).arrive();
+            (listed, wait)
+        };
+        hold::released(wait).await?;
+        listed
     }
 
     async fn list_jobs(&self) -> JobListResponse {

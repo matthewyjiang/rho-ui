@@ -2090,7 +2090,7 @@ impl SidebarView {
             | MachineStatus::NewerDaemon
             | MachineStatus::NotBack(_) => return None,
             MachineStatus::Connecting => {
-                connecting_line(machine, format!("Connecting to {label}…"), muted)
+                connecting_line(machine, format!("Connecting to {label}…"), None, muted)
             }
             MachineStatus::Ready {
                 version,
@@ -2219,7 +2219,17 @@ impl SidebarView {
             }
             (_, Some(outage)) => {
                 let line = outage.line(named.0, cx.background_executor().now());
-                Some(connecting_line(machine, line, muted))
+                // An icon leaves the line room for how long it has been.
+                let entity = self.machines.clone();
+                let action = DaemonAction::Connect(machine.clone());
+                let reconnect = Button::new(SharedString::from(format!("retry-{machine}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Lucide::RotateCw)
+                    .accessibility_label("Reconnect")
+                    .tooltip("Reconnect")
+                    .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx));
+                Some(connecting_line(machine, line, Some(reconnect), muted))
             }
             _ if !offers_install && !unwarned => {
                 let restart_runs = match status {
@@ -2354,10 +2364,16 @@ fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
     }
 }
 
-/// The footer's muted line for `machine` while it connects, saying `text`.
-fn connecting_line(machine: &MachineId, text: String, muted: Hsla) -> AnyElement {
+/// The footer's muted line for `machine` while it connects, saying `text`,
+/// with `button` at its end, if any.
+fn connecting_line(
+    machine: &MachineId,
+    text: String,
+    button: Option<Button>,
+    muted: Hsla,
+) -> AnyElement {
     let id = format!("machine-connecting-{machine}");
-    quiet_line(id, Lucide::CircleDashed, text, None, muted)
+    quiet_line(id, Lucide::CircleDashed, text, button, muted)
 }
 
 /// A footer line that isn't an error: `icon`, then `text`, muted, as

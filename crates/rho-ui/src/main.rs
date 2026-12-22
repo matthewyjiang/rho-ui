@@ -235,7 +235,8 @@ gpui_kit::actions!(
     ]
 );
 
-// Icons GPUI Kit's default bundle leaves out, borrowed from its full catalog.
+// Icons GPUI Kit's default bundle leaves out, borrowed from its full catalog,
+// and those of its own that a page can't wait for.
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
@@ -353,6 +354,17 @@ gpui_kit::assets::icon_assets!(
         // The folder chooser's messages: no match, a machine away.
         SearchX,
         Unplug,
+        // What a page can first draw once it has lost its server, too late
+        // to fetch: the notices, their buttons, and what folds.
+        Info,
+        TriangleAlert,
+        CircleX,
+        RotateCw,
+        Play,
+        ChevronDown,
+        ChevronRight,
+        PanelLeftOpen,
+        PanelLeftClose,
         // The A2UI basic catalog's icons, for surfaces (`surface_view.rs`).
         BellOff,
         CalendarDays,
@@ -387,8 +399,8 @@ gpui_kit::assets::icon_assets!(
 );
 
 /// GPUI Kit's default icons plus [`ExtraIcons`]. Natively all are borrowed
-/// from static storage; in a browser, Kit's own come from the server, at
-/// `/assets/icons/`, as each is first drawn.
+/// from static storage; in a browser, those not in [`ExtraIcons`] come from
+/// the server, at `/assets/icons/`, as each is first drawn.
 struct Assets(gpui_kit::assets::Assets);
 
 impl Assets {

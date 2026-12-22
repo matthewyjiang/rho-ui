@@ -93,6 +93,7 @@ mod everywhere;
 pub(crate) mod export;
 mod failed_turns;
 mod filter;
+mod find;
 mod folder_chooser;
 #[cfg(target_os = "macos")]
 mod fonts;
@@ -4407,7 +4408,8 @@ fn find_steps_through_matches_into_folded_work() {
 }
 
 /// A match near the end of a long output, in a folded turn: the turn opens
-/// and the transcript scrolls to the match's line, not just to its step.
+/// and the transcript scrolls to the match's line, not just to its step,
+/// and past the fade above the composer.
 #[test]
 fn find_scrolls_to_a_match_deep_in_an_output() {
     use crate::transcript::find::Field;
@@ -4463,7 +4465,9 @@ fn find_scrolls_to_a_match_deep_in_an_output() {
         let output = output.bounds();
         let line = output.top() + output.size.height * (58.5 / 60.);
         let prompt = window.find_by_label("Prompt").bounds();
-        bar.bounds().bottom() < line && line < prompt.top()
+        // Clear of the fade over the last 3 rem too.
+        let fade = window.rem_size() * 3.;
+        bar.bounds().bottom() < line && line < prompt.top() - fade
     });
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("found");

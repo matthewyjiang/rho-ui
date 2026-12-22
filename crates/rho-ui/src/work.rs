@@ -12,6 +12,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestSupportExt as _, TextSelection};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     collapsible::Collapsible,
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
@@ -31,8 +32,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    presentation, CutShort, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, ToolBody,
-    ToolCall, ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
+    presentation, CutShort, Delay, Entry, Lead, OutputKind, RetryReason, SearchLine, SessionId,
+    ToolBody, ToolCall, ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
 };
 
 use crate::design::space;
@@ -57,7 +58,8 @@ pub(crate) mod deferred;
 /// bodies (a file a `read_file` shows is code), a call's text content when
 /// it has no card, and patches shown as text. Markdown and search bodies
 /// show whole. At `text_xs` that is about seven screens of text, more than
-/// anyone reads inline, and it keeps a huge `cat` from stalling layout.
+/// anyone reads inline, and it keeps a huge `cat` from stalling layout. The
+/// line that says how many it hides copies the whole text ([`tailed`]).
 const MAX_OUTPUT_LINES: usize = 400;
 
 /// Details taller than this scroll inside the row, as in T3 Code.
@@ -105,6 +107,60 @@ pub(crate) enum Fold {
 
 /// Opens or folds part of a row.
 pub(crate) type FoldHandler = Rc<dyn Fn(Fold, &mut Window, &mut App)>;
+
+/// A text of a tool call that may be cut to its tail ([`tail`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// The command as written.
+    Command,
+    /// The card's text or code body.
+    Body,
+    /// Text `n` of a call without a card ([`presentation::shown_texts`]).
+    Text(usize),
+    /// The patch that is content `n`, shown as text.
+    Patch(usize),
+}
+
+impl Cut {
+    /// The whole text in `tool`, if it has it.
+    pub(crate) fn whole(self, tool: &ToolCall) -> Option<&str> {
+        match self {
+            Self::Command => presentation::full_title(tool),
+            Self::Body => match tool.card()?.body() {
+                ToolBody::Text(text) | ToolBody::Code { text, .. } => Some(text),
+                ToolBody::None | ToolBody::Markdown(_) | ToolBody::Search(_) => None,
+            },
+            Self::Text(n) => presentation::shown_texts(tool).nth(n),
+            Self::Patch(n) => match tool.content().get(n)? {
+                ToolContent::Diff { patch, .. } => Some(patch),
+                ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
+            },
+        }
+    }
+}
+
+/// Reads a cut text of entry `usize` whole, as Copy all is pressed: drawing
+/// it copies nothing.
+pub(crate) type WholeText = Rc<dyn Fn(usize, Cut, &App) -> SharedString>;
+
+/// A cut text's whole, for its Copy all.
+#[derive(Clone, Copy)]
+struct CopyAll<'a> {
+    /// The call's entry index.
+    ix: usize,
+    cut: Cut,
+    whole: &'a WholeText,
+}
+
+impl CopyAll<'_> {
+    fn button(self) -> impl IntoElement {
+        let Self { ix, cut, whole } = self;
+        let whole = Rc::clone(whole);
+        Clipboard::new(SharedString::from(format!("copy-all-{ix}-{cut:?}")))
+            .label("Copy all")
+            .value_fn(move |_, cx| whole(ix, cut, cx))
+    }
+}
 
 /// Kit's diff viewer for one tool call's patches, made when its details
 /// first open.
@@ -413,7 +469,7 @@ impl BodyView {
         }
     }
 
-    fn render(&self, links: &Entity<PathLinks>, cx: &App) -> AnyElement {
+    fn render(&self, links: &Entity<PathLinks>, whole: &WholeText, cx: &App) -> AnyElement {
         let view = TextView::new(&self.state)
             .on_link_click(crate::link_menu::on_url_click(links))
             .selectable(true);
@@ -421,7 +477,14 @@ impl BodyView {
             BodyKind::Thought | BodyKind::Markdown => view
                 .style(message_style(small_text(cx), cx))
                 .into_any_element(),
-            BodyKind::Code { hidden, .. } => tailed(hidden, code_view(view)).into_any_element(),
+            BodyKind::Code { hidden, .. } => {
+                let copy = CopyAll {
+                    ix: self.entry,
+                    cut: Cut::Body,
+                    whole,
+                };
+                tailed(hidden, copy, code_view(view)).into_any_element()
+            }
         }
     }
 }
@@ -504,6 +567,7 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) phase: Phase,
     pub(crate) browsing: &'a Browsing,
     pub(crate) fetches: deferred::Fetches<'a>,
+    pub(crate) whole: &'a WholeText,
     pub(crate) on_fold: FoldHandler,
 }
 
@@ -524,6 +588,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         phase,
         browsing,
         fetches,
+        whole,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -547,6 +612,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     open,
                     browsing,
                     fetches,
+                    whole,
                 };
                 Some(step(Step::shown(entry, ix, release)?, state, &on_fold, cx))
             })
@@ -569,14 +635,10 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             Spinner::new().xsmall().into_any_element(),
             summary.text.into_any_element(),
         ),
-        _ => {
-            let ended = rho_ui_core::worst_ending(entries).and_then(|ended| ended_icon(ended, cx));
-            let icon = match ended {
-                Some(icon) => icon.into_any_element(),
-                None => lead_icon(summary.lead.unwrap_or(Lead::Tool(ToolKind::Think)), cx),
-            };
-            (icon, summary.text.into_any_element())
-        }
+        _ => (
+            summary_icon(entries, summary.lead, cx),
+            summary.text.into_any_element(),
+        ),
     };
     let toggle = Rc::clone(&on_fold);
     v_flex()
@@ -615,6 +677,16 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The icon of a settled row's summary line: how its steps ended, if not
+/// well, or else what they mostly did, `lead`.
+fn summary_icon(entries: &[Entry], lead: Option<Lead>, cx: &App) -> AnyElement {
+    let ended = rho_ui_core::worst_ending(entries).and_then(|ended| ended_icon(ended, cx));
+    match ended {
+        Some(icon) => icon.into_any_element(),
+        None => lead_icon(lead.unwrap_or(Lead::Tool(ToolKind::Think)), cx),
+    }
+}
+
 /// Where a step is: its entry index, whether its details are open, whether
 /// it is the newest step of a running turn, the images it made, its diff
 /// viewer and Markdown view if any, what find marks in it, and what it
@@ -633,9 +705,19 @@ struct StepState<'a> {
     open: &'a OpenHandler,
     browsing: &'a Browsing,
     fetches: deferred::Fetches<'a>,
+    whole: &'a WholeText,
 }
 
 impl StepState<'_> {
+    /// Copies `cut` of the step's call whole.
+    fn copy_all(&self, cut: Cut) -> CopyAll<'_> {
+        CopyAll {
+            ix: self.ix,
+            cut,
+            whole: self.whole,
+        }
+    }
+
     /// How tall a part of the details holding `fields` may grow: all of it
     /// while it holds find's current match, so the transcript can scroll
     /// to it.
@@ -796,9 +878,9 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
         Step::Thought(_) => {
             let text = body.map_or_else(
                 || div().into_any_element(),
-                |body| body.render(state.links, cx),
+                |body| body.render(state.links, state.whole, cx),
             );
-            part("output", ix, output_height, text).into_any_element()
+            part("output", ix, output_height, text, cx).into_any_element()
         }
         Step::Tool(tool) => v_flex()
             .gap(space::PART)
@@ -807,14 +889,15 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
                 let command = div().text_color(cx.theme().foreground).child(monospace(
                     title,
                     find.marks(ix, Field::Command, cx),
+                    state.copy_all(Cut::Command),
                     cx,
                 ));
                 let height = state.height(|field| field == Field::Command);
-                this.child(part("command", ix, height, command.into_any_element()))
+                this.child(part("command", ix, height, command.into_any_element(), cx))
             })
             .children(notes(tool, ix, find, cx))
             .when_some(output(tool, state, cx), |this, output| {
-                this.child(part("output", ix, output_height, output))
+                this.child(part("output", ix, output_height, output, cx))
             })
             .when(!images.is_empty(), |this| {
                 this.child(tool_images(tool, ix, images))
@@ -832,6 +915,8 @@ enum Height {
     Capped,
     /// All of it, as while it holds find's current match: the transcript
     /// scrolls to the match, which can't reach into the part's own scroll.
+    /// Its text is main text then, which the match's color can be read
+    /// under ([`crate::themes::MatchColors`]).
     Whole,
 }
 
@@ -839,11 +924,14 @@ enum Height {
 /// `height` lets it grow. Kit's scroll area, not a raw `overflow_y_scroll`:
 /// the transcript takes every wheel event no scroll area inside it claims,
 /// and only Kit's areas claim them.
-fn part(name: &str, ix: usize, height: Height, content: AnyElement) -> impl IntoElement {
+fn part(name: &str, ix: usize, height: Height, content: AnyElement, cx: &App) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("{name}-{ix}")))
         .test_support()
         .text_sm()
+        .when(height == Height::Whole, |this| {
+            this.text_color(cx.theme().foreground)
+        })
         .child(
             div()
                 .child(
@@ -1308,11 +1396,6 @@ fn notes(tool: &ToolCall, ix: usize, find: &Find, cx: &App) -> Option<AnyElement
     (!notes.is_empty()).then(|| v_flex().text_sm().children(notes).into_any_element())
 }
 
-/// The part of `text` [`monospace`] shows.
-fn shown_tail(text: &str) -> &str {
-    tail(text.trim_end()).0
-}
-
 /// The Markdown of `step`'s details if find searches them as they render
 /// ([`BodyKind::searched_rendered`]): a thought's, or a tool card's
 /// Markdown body.
@@ -1323,18 +1406,39 @@ pub(crate) fn rendered_body(step: Step<'_>) -> Option<&str> {
     }
 }
 
+/// What find searches in a step.
+pub(crate) struct Searched<'a> {
+    pub(crate) texts: Vec<(Field, Cow<'a, str>)>,
+    /// Whether they leave out output the step doesn't show: the lines
+    /// [`tail`] hides, or a text the daemon deferred, which the step
+    /// fetches as it opens.
+    pub(crate) skipped: bool,
+}
+
 /// What find searches in `step`, each text as its part of the transcript
 /// draws it: a tool's line, its command, notes, output and code body. A
 /// thought and a Markdown body are searched as they render instead
 /// ([`rendered_body`]). The file changes a call shows in a diff
 /// aren't searched.
-pub(crate) fn searched(step: Step<'_>) -> Vec<(Field, Cow<'_, str>)> {
+pub(crate) fn searched(step: Step<'_>) -> Searched<'_> {
     let tool = match step {
-        Step::Thought(_) => return Vec::new(),
+        Step::Thought(_) => {
+            return Searched {
+                texts: Vec::new(),
+                skipped: false,
+            }
+        }
         Step::Tool(tool) => tool,
     };
+    let mut skipped =
+        presentation::shown_deferred(tool).any(|deferred| deferred.kind() == OutputKind::Text);
+    let mut shown_tail = |text| {
+        let (shown, hidden) = tail(str::trim_end(text));
+        skipped |= hidden > 0;
+        shown
+    };
     let mut texts = vec![(Field::Line, Cow::Owned(step.label()))];
-    let command = presentation::full_title(tool).map(shown_tail);
+    let command = presentation::full_title(tool).map(&mut shown_tail);
     texts.extend(command.map(|title| (Field::Command, Cow::Borrowed(title))));
     let notes = note_texts(tool).enumerate();
     texts.extend(notes.map(|(n, (text, _))| (Field::Note(n), Cow::Borrowed(text))));
@@ -1358,14 +1462,12 @@ pub(crate) fn searched(step: Step<'_>) -> Vec<(Field, Cow<'_, str>)> {
                 (Field::Output(n), Cow::Borrowed(text.as_str()))
             }));
         }
-        // A deferred item's text isn't searched: find doesn't fetch it,
-        // so a match there is missed until its step opens.
         None => {
             let outputs = presentation::shown_texts(tool).map(shown_tail).enumerate();
             texts.extend(outputs.map(|(n, text)| (Field::Output(n), Cow::Borrowed(text))));
         }
     }
-    texts
+    Searched { texts, skipped }
 }
 
 /// What a tool printed, as its card shows it, and its file changes as plain
@@ -1384,10 +1486,11 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
         Some(ToolBody::None) => Vec::new(),
         Some(ToolBody::Text(text)) => {
             let marks = find.marks(ix, Field::Output(0), cx);
-            vec![monospace(text, marks, cx).into_any_element()]
+            let copy = state.copy_all(Cut::Body);
+            vec![monospace(text, marks, copy, cx).into_any_element()]
         }
         Some(ToolBody::Markdown(_) | ToolBody::Code { .. }) => body
-            .map(|body| body.render(links, cx))
+            .map(|body| body.render(links, state.whole, cx))
             .into_iter()
             .collect(),
         Some(ToolBody::Search(lines)) => vec![search_results(lines, ix, find, cx)],
@@ -1396,7 +1499,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             .enumerate()
             .map(|(n, text)| {
                 let marks = find.marks(ix, Field::Output(n), cx);
-                monospace(text, marks, cx).into_any_element()
+                monospace(text, marks, state.copy_all(Cut::Text(n)), cx).into_any_element()
             })
             .collect(),
     };
@@ -1419,6 +1522,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
                         .child(monospace(
                             patch,
                             Marks::unmarked(SharedString::from(format!("patch-{n}"))),
+                            state.copy_all(Cut::Patch(n)),
                             cx,
                         ))
                         .into_any_element(),
@@ -1557,26 +1661,29 @@ fn tail(text: &str) -> (&str, usize) {
 }
 
 /// `body`, under a line saying how many earlier lines [`tail`] hid from
-/// it, if any.
-fn tailed(hidden: usize, body: impl IntoElement) -> impl IntoElement {
+/// it, if any, with `copy`, which copies them too.
+fn tailed(hidden: usize, copy: CopyAll<'_>, body: impl IntoElement) -> impl IntoElement {
     v_flex()
         .gap_1()
         .when(hidden > 0, |this| {
             this.child(
-                div()
+                h_flex()
+                    .gap(space::SIBLING)
                     .text_xs()
-                    .child(format!("{hidden} earlier lines hidden")),
+                    .child(format!("{hidden} earlier lines hidden"))
+                    .child(copy.button()),
             )
         })
         .child(body)
 }
 
 /// `text` in monospace, its tail only when long (see [`tail`]), with what
-/// `marks` marks in that tail.
-fn monospace(text: &str, marks: Marks, cx: &App) -> impl IntoElement {
+/// `marks` marks in that tail, and `copy` for the whole.
+fn monospace(text: &str, marks: Marks, copy: CopyAll<'_>, cx: &App) -> impl IntoElement {
     let (shown, hidden) = tail(text.trim_end());
     tailed(
         hidden,
+        copy,
         div()
             .text_xs()
             .font_family(cx.theme().mono_font_family.clone())

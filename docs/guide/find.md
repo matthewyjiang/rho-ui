@@ -8,7 +8,10 @@ title: Find and search
 
 - It doesn't search diffs, forms, images or other sessions.
 - In a long session, Find first loads the turns you haven't scrolled to, so it reports no match only once it has reached the first turn.
+- A step shows the last 400 lines of a longer output, and Find searches only those. **Copy all**, above them, copies the whole output.
 - On a remote machine, a step's output of 16 KiB or more is searched only after you open the step (see [Long sessions](./long-sessions)).
+
+The bar says "hidden output not searched" when either applies.
 
 ## Search every session
 

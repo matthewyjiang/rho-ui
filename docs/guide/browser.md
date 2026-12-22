@@ -14,7 +14,7 @@ rho-ui serve [--port PORT] [--bind ADDRESS]
 
 On macOS, the install script links `rho-ui` into `~/.local/bin`; for an app you installed by hand, run the one inside it: `/Applications/Rho.app/Contents/MacOS/rho-ui serve`. A build from source needs `cargo xtask dist` for this (see [Other platforms](./install#from-source)).
 
-The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it. Bound to an address other devices can reach (not loopback or `0.0.0.0`), it prints a QR code of the URL too, for a phone's camera.
+The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it. Each start makes a new one, so after a restart open the URL it prints then. Bound to an address other devices can reach (not loopback or `0.0.0.0`), it prints a QR code of the URL too, for a phone's camera.
 
 ## From another machine
 
@@ -30,6 +30,7 @@ Then open the printed URL on your machine.
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
 - The composer has no attach button, but takes a pasted image.
+- Scrolling follows your browser and system, so Settings has no **Smooth scrolling**.
 - On a Linux server without a desktop, `rho-ui` still needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries installed to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora.
 
 ## Keyboard

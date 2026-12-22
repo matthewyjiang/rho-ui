@@ -12,7 +12,7 @@ use std::io;
 use std::{fmt::Write as _, path::PathBuf};
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{px, App, Global, SharedString, WindowAppearance};
+use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
 use rho_ui_core::server::{
@@ -208,8 +208,18 @@ impl SmoothScroll {
             .find(|choice| choice.name() == name)
     }
 
+    /// Whether there is anything to choose: a page scrolls as its browser
+    /// and system do, whatever the desktop app on the server's machine,
+    /// which shares the setting, chose.
+    pub(crate) fn applies(cx: &App) -> bool {
+        cx.platform_info().target != PlatformTarget::Web
+    }
+
     /// Whether scrolling glides now.
     pub(crate) fn glides(self, cx: &App) -> bool {
+        if !Self::applies(cx) {
+            return false;
+        }
         match self {
             SmoothScroll::System => !cx.reduce_motion(),
             SmoothScroll::On => true,
@@ -466,16 +476,15 @@ impl Settings {
     /// defaults, as [`Self::load`] does.
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
-        match file {
-            SettingsFile::Missing => Self {
-                saved: Saved::Server(writer),
-                ..Self::default()
-            },
-            SettingsFile::Text { text } => Self {
-                saved: Saved::Server(writer),
-                ..parse(&text)
-            },
-            SettingsFile::Unreadable { why } => Self::unreadable(why),
+        let loaded = match file {
+            SettingsFile::Missing => Self::default(),
+            SettingsFile::Text { text } => parse(&text),
+            SettingsFile::Unreadable { why } => return Self::unreadable(why),
+        };
+        writer.loaded(loaded.to_text());
+        Self {
+            saved: Saved::Server(writer),
+            ..loaded
         }
     }
 
@@ -825,7 +834,24 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{PlatformInfo, TestAppContext};
+
     use super::*;
+
+    /// A page's browser scrolls smoothly itself, so nothing glides on top,
+    /// even when the desktop app sharing the setting chose to.
+    #[test]
+    fn nothing_glides_in_a_page() {
+        let mut cx = TestAppContext::single();
+        assert!(cx.update(|cx| SmoothScroll::On.glides(cx)), "on a desktop");
+
+        let os = cx.update(|cx| cx.platform_info().os);
+        cx.set_platform_info(PlatformInfo {
+            os,
+            target: PlatformTarget::Web,
+        });
+        assert!(!cx.update(|cx| SmoothScroll::On.glides(cx)), "in a page");
+    }
 
     #[test]
     fn parsing_keeps_defaults_for_missing_or_bad_values() {

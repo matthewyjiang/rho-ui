@@ -99,6 +99,9 @@ pub enum Answers {
     /// `rho/session/new`, opened or refused once released, as over a slow
     /// link.
     NewSessions,
+    /// `rho/runtime/list`, read as it is asked but answered once released,
+    /// as over a slow link: it says what was so when it was asked.
+    RuntimeLists,
     /// A receipt lookup overtaken by later turns.
     Receipts,
     /// `rho/git/clone`, cloned once released, as a big repository is:
@@ -118,12 +121,17 @@ pub enum Answers {
     /// `rho/config/get`, read and answered once released, as over a slow
     /// link: changes of the settings read before still arrive meanwhile.
     ConfigReads,
+    /// `rho/daemon/status`, read as it is asked but answered once released,
+    /// as over a slow link: it names the credential store of when it was
+    /// asked.
+    Statuses,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug)]
-pub(super) struct Holds([Hold; 33]);
+pub(super) struct Holds([Hold; 35]);
 
+// Not derived: arrays have a default only up to 32 long.
 impl Default for Holds {
     fn default() -> Self {
         Self(std::array::from_fn(|_| Hold::default()))
@@ -163,6 +171,8 @@ impl Holds {
             Answers::PullRequestShows => 29,
             Answers::Cancels => 30,
             Answers::NewSessions => 31,
+            Answers::Statuses => 33,
+            Answers::RuntimeLists => 34,
             Answers::Clones => 21,
             Answers::McpLogins => 22,
             Answers::ConfigReads => 32,
