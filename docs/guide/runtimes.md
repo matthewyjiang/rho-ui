@@ -8,7 +8,7 @@ A session can run on Claude Code, Antigravity or Devin instead of Rho's own loop
 
 First-run setup can continue with an agent already there. Rho UI remembers it on this device, and new sessions on that machine start on it while its Rho has no model. Leads need a model.
 
-Until an agent is signed in, its turns fail. Rho UI can sign Claude Code and Antigravity in, on a remote machine too. Or use a terminal there:
+Until an agent signs in, its turns fail. Rho UI can sign Claude Code and Antigravity in, on a remote machine too. Or use a terminal there:
 
 ```bash
 claude-agent-acp --cli auth login
