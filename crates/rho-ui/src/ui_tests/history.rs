@@ -208,7 +208,9 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
     ui.wait_until("all three", |window, _, _| {
         composer_attachments(window).len() == 3
     });
-    ui.send("what are these?");
+    // Ends in a skill's name, which the menu would offer to complete.
+    let asked = "what are these? $pstack";
+    ui.send(asked);
     ui.wait_until("the approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
@@ -242,7 +244,9 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
     hover(&mut ui, "user-0".into());
     click(&mut ui, "edit-0".into());
     came_back(&mut ui);
-    assert_eq!(ui.composer_text(), "what are these?\n\na draft");
+    ui.act(|window, cx| window.input("!", cx));
+    assert_eq!(ui.composer_text(), format!("{asked}\n\na draft!"));
+    ui.act(|window, cx| window.press("backspace", cx));
     click(&mut ui, "history-undo".into());
     ui.wait_until("the draft alone", |_, cx, app| {
         app.active_session().is_some_and(|view| {
@@ -257,10 +261,10 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
     click(&mut ui, "edit-0".into());
     came_back(&mut ui);
     super::shots(&mut ui, "edited");
-    ui.act(|window, cx| window.input("!", cx));
-    assert_eq!(ui.composer_text(), "what are these?!");
-    ui.act(|window, cx| window.press("backspace", cx));
-    click(&mut ui, "history-undo".into());
+    ui.wait_until("Undo is ready", |window, _, _| {
+        is_usable(window, "history-undo")
+    });
+    ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the composer empty", |_, cx, app| {
         app.active_session()
             .is_some_and(|view| view.read(cx).composer_prompt(cx).is_empty())
@@ -274,7 +278,7 @@ fn an_edited_or_rewound_message_keeps_its_attachments() {
     settle(&mut ui);
     click(&mut ui, "rewind-confirm".into());
     came_back(&mut ui);
-    assert_eq!(ui.composer_text(), "what are these?");
+    assert_eq!(ui.composer_text(), asked);
 }
 
 /// What the active session's composer would send.

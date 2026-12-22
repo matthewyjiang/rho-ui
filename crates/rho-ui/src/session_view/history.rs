@@ -668,10 +668,11 @@ impl SessionView {
         self.history.land = land;
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
         cx.spawn_in(window, async move |this, cx| {
-            let selected = daemon.select_node(&id, &node).await;
-            if let (Ok(()), Then::Edit { back, .. }) = (&selected, &mut then) {
+            // First, so the message comes back as the conversation moves.
+            if let Then::Edit { back, .. } = &mut then {
                 *back = Back::without_gone(&daemon, std::mem::take(&mut back.prompt)).await;
             }
+            let selected = daemon.select_node(&id, &node).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match selected {
                     Ok(()) => this.selected(then, window, cx),

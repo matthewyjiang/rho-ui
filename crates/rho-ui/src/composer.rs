@@ -33,7 +33,7 @@ pub(crate) use mcp::McpLink;
 
 use std::{
     collections::{HashSet, VecDeque},
-    ops::RangeInclusive,
+    ops::{Range, RangeInclusive},
     path::PathBuf,
     rc::Rc,
 };
@@ -324,15 +324,29 @@ impl ComposerState {
         }
     }
 
+    /// What at the cursor the menu can complete.
+    fn typing_at_cursor(&self, cx: &App) -> Option<Typing> {
+        let input = self.input.read(cx);
+        let (text, cursor) = (input.value(), input.cursor());
+        Completion::at(&text, cursor)
+            .map(Typing::Name)
+            .or_else(|| Mention::at(&text, cursor).map(Typing::Mention))
+            .or_else(|| ArgumentValue::at(&text, cursor, self.mcp.prompts()).map(Typing::Value))
+    }
+
+    /// Selects `range` of the text, or puts the cursor there. The menu
+    /// stays shut until the user types: it would take Enter and Escape.
+    fn select(&mut self, range: Range<usize>, cx: &mut Context<'_, Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_selected_range(range, cx));
+        self.dismissed = self.typing_at_cursor(cx);
+    }
+
     /// Opens, updates or closes the menu for what is typed at the cursor,
     /// and asks the session's MCP servers what it needs from them.
     fn update_menu(&mut self, cx: &mut Context<'_, Self>) {
-        let input = self.input.read(cx);
-        let (text, cursor) = (input.value(), input.cursor());
-        let typing = Completion::at(&text, cursor)
-            .map(Typing::Name)
-            .or_else(|| Mention::at(&text, cursor).map(Typing::Mention))
-            .or_else(|| ArgumentValue::at(&text, cursor, self.mcp.prompts()).map(Typing::Value));
+        let typing = self.typing_at_cursor(cx);
+        let text = self.input.read(cx).value();
         // Asked on every change: a failed read asks again at the next key.
         self.ask_mcp(&text, typing.as_ref(), cx);
         if typing == self.typing {
@@ -746,17 +760,16 @@ impl ComposerState {
         let before = self.input.read(cx).value();
         let (mut text, attachments) = prompt.into_parts();
         if !text.is_empty() {
-            self.input.update(cx, |input, cx| {
-                let (typed, selected) = (input.value(), input.selected_range());
-                if !typed.is_empty() {
-                    text.push_str("\n\n");
-                }
-                let above = text.len();
-                text.push_str(&typed);
-                // Moves the cursor to the start.
-                input.set_value(text, window, cx);
-                input.set_selected_range(above + selected.start..above + selected.end, cx);
-            });
+            let selected = self.input.read(cx).selected_range();
+            if !before.is_empty() {
+                text.push_str("\n\n");
+            }
+            let above = text.len();
+            text.push_str(&before);
+            // Moves the cursor to the start.
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            self.select(above + selected.start..above + selected.end, cx);
         }
         let first = self.next_id + 1;
         let returned: Vec<_> = attachments
@@ -800,21 +813,19 @@ impl ComposerState {
             return;
         }
         (self.attachments).retain(|item| !given.ids.contains(&item.id));
+        // Moves the cursor to the start.
         self.input.update(cx, |input, cx| {
-            let end = given.before.len();
-            // Moves the cursor to the start.
             input.set_value(given.before.clone(), window, cx);
-            input.set_selected_range(end..end, cx);
         });
+        let end = given.before.len();
+        self.select(end..end, cx);
         cx.notify();
     }
 
     /// Moves the keyboard to the text box, with the cursor after its text.
-    pub(crate) fn focus_end(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.input.update(cx, |input, cx| {
-            let end = input.value().len();
-            input.set_selected_range(end..end, cx);
-        });
+    pub(crate) fn focus_end(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let end = self.input.read(cx).value().len();
+        self.select(end..end, cx);
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
