@@ -29,8 +29,8 @@ mod tests {
     use super::*;
 
     /// A character the browser must type is one the browser panel would
-    /// otherwise drop, and the terminal too, or send with Esc before it, if
-    /// typed with Option or AltGr. Any other key is still theirs.
+    /// otherwise drop, and the terminal might too, or send with Esc before
+    /// it. Any other key is still theirs.
     #[test]
     fn the_browser_types_what_gpui_has_no_text_for() {
         let text_system = crate::ui_tests::text_system();
