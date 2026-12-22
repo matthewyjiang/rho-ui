@@ -11,6 +11,8 @@ A session can start two kinds of children:
 
 If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
 
+**Back**, at the left of a child's title bar, returns to the session above it that was on screen when you opened it, which can skip a level. If none was, as when you open a notification from an unrelated session, it goes to the starter.
+
 ## In the transcript
 
 - **Each child gets a card** after the call that started it, and only from that call, not from later calls that prompt or wait on it. A subagent's result joins its card. The card shows the result's first paragraph, and the whole of it is in the subagent's session, which is where Find searches it.

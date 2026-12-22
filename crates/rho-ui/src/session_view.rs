@@ -49,6 +49,7 @@
 //! bar. What ended before the session attached comes from the daemon, which
 //! keeps each session's ended work ([`Session::ended_background`]).
 
+mod back;
 mod command_refresh;
 mod find_bar;
 mod header_menu;
@@ -103,6 +104,7 @@ use rho_ui_core::{
     TurnInstant, TurnState, Unsteered,
 };
 
+use self::back::Back;
 use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
 use self::side_chat::{side_question, Discarding};
@@ -168,6 +170,8 @@ pub(crate) enum SessionEvent {
     GoToSession(SessionId),
     /// Show a session above this one, from the title bar.
     Show(WeakEntity<SessionView>),
+    /// Go back to the session above this one, from the title bar.
+    Back,
     /// Start a new session in this one's project, from the title bar.
     NewSession,
     /// Show something of this session's in the right panel.
@@ -300,6 +304,21 @@ struct PendingFind {
     at: Option<Location>,
 }
 
+/// What the sidebar's list says of a session; see
+/// [`SessionView::sync_listed`].
+#[derive(Default, PartialEq)]
+struct Listed {
+    /// Whether it lists a child of the session, which the ⋯ menu offers
+    /// Agents for.
+    has_children: bool,
+    /// The linked machine that started the session for an outside agent
+    /// there, with the MCP server token it called with, as the sidebar's
+    /// row says.
+    origin: Option<Origin>,
+    /// Where Back goes; see [`SessionView::back`].
+    back: Option<Back>,
+}
+
 pub(crate) struct SessionView {
     daemon: Daemon,
     session: Session,
@@ -338,13 +357,11 @@ pub(crate) struct SessionView {
     session_list: Option<(Entity<SidebarView>, Subscription)>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
-    /// Whether the sidebar lists a child of the session, which the ⋯ menu
-    /// offers Agents for; see [`Self::sync_children`].
-    has_children: bool,
-    /// The linked machine that started the session for an outside agent
-    /// there, with the MCP server token it called with, as the sidebar's
-    /// row says; see [`Self::sync_origin`].
-    origin: Option<Origin>,
+    /// What the sidebar's list says of the session.
+    listed: Listed,
+    /// The session on screen when the user opened this one, if any, which
+    /// Back prefers to its starter.
+    opened_from: Option<SessionKey>,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
     /// How tall the view was drawn last, which caps the card's height.
@@ -534,8 +551,8 @@ impl SessionView {
             session_list: None,
             #[cfg(not(target_family = "wasm"))]
             owner: None,
-            has_children: false,
-            origin: None,
+            listed: Listed::default(),
+            opened_from: None,
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
@@ -827,27 +844,31 @@ impl SessionView {
         let sync = cx.observe(&sidebar, |this, _, cx| {
             this.sync_sessions(cx);
             this.sync_runtime(cx);
-            this.sync_children(cx);
-            this.sync_origin(cx);
+            this.sync_listed(cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
-        self.sync_children(cx);
-        self.sync_origin(cx);
+        self.sync_listed(cx);
         self
     }
 
-    /// Notes whether the sidebar lists a child of the session, redrawing
-    /// only when that changed: the view is cached, and the sidebar's
-    /// redraws don't redraw it.
-    fn sync_children(&mut self, cx: &mut Context<'_, Self>) {
+    /// Reads what the sidebar's list says of the session, redrawing only when
+    /// that changed: the view is cached, and the sidebar's redraws don't
+    /// redraw it.
+    fn sync_listed(&mut self, cx: &mut Context<'_, Self>) {
         let Some((sidebar, _)) = &self.session_list else {
             return;
         };
-        let has = sidebar.read(cx).list().has_children(&self.key());
-        if has != self.has_children {
-            self.has_children = has;
+        let list = sidebar.read(cx).list();
+        let key = self.key();
+        let listed = Listed {
+            has_children: list.has_children(&key),
+            origin: list.row(&key).and_then(|row| list.origin(row)),
+            back: Back::from_list(list, &key, self.opened_from.as_ref()),
+        };
+        if listed != self.listed {
+            self.listed = listed;
             cx.notify();
         }
     }
@@ -3440,6 +3461,12 @@ impl SessionView {
         let mut bar = TitleBar::new(&self.projects(cx), self.title())
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
+        if let Some(back) = self.back(cx) {
+            let this = this.clone();
+            bar = bar.back(&back.title, move |_, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(SessionEvent::Back));
+            });
+        }
         if !self.in_no_project(cx) {
             bar = bar.on_project({
                 let this = this.clone();
@@ -3483,27 +3510,10 @@ impl SessionView {
     /// started for an outside agent there ([`Self::origin`],
     /// [`origin_tag`]), whole, as the PR pill beside it is.
     fn render_origin(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let origin = self.origin.as_ref()?;
+        let origin = self.listed.origin.as_ref()?;
         let machines = self.machines.read(cx);
         let tag = origin_tag("title-from".into(), origin, machines, cx.theme());
         Some(tag.flex_shrink_0().into_any_element())
-    }
-
-    /// Notes the linked machine that started the session for an outside
-    /// agent there, as its sidebar row says while it folds under nothing,
-    /// redrawing only when that changed, as [`Self::sync_children`] does.
-    fn sync_origin(&mut self, cx: &mut Context<'_, Self>) {
-        let Some((sidebar, _)) = &self.session_list else {
-            return;
-        };
-        let sidebar = sidebar.read(cx);
-        let origin = sidebar
-            .row(&self.key())
-            .and_then(|row| sidebar.list().origin(row));
-        if origin != self.origin {
-            self.origin = origin;
-            cx.notify();
-        }
     }
 
     /// The message held for when the turn ends, with a button to take it

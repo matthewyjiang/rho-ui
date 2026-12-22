@@ -13,13 +13,15 @@
 //! ellipsis and whole in a tooltip, the project names harder than the
 //! title, which keeps about 20 characters. Narrower
 //! still, its parts give way in steps (see [`fit`]): the PR pill goes compact,
-//! then the title gives up its least, then the path goes.
+//! then the title gives up its least, then the path goes. The button back
+//! to the session above, at the left end, stays at every width.
 //!
 //! Kit's `Breadcrumb` separates its items with chevrons and gives UI tests
 //! no way to find them; this bar uses slashes, and tests find each step.
 
 use std::{cell::Cell, rc::Rc};
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -37,13 +39,14 @@ use gpui_kit::{
 use rho_ui_core::Runtime;
 
 use crate::{
-    design::{space, IconLine, OnIconLine as _, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, CHROME, PANE_INSET, TOOL},
     logos,
     project_stack::{self, Naming, ProjectStack},
     repo,
     right_panel::{self, PanelLayout},
     window_chrome::{self, DragArea, MovesWindow as _},
     workspaces::Workspace,
+    GoBack,
 };
 
 mod fit;
@@ -115,6 +118,8 @@ type Go = Box<dyn Fn(&mut Window, &mut App)>;
 /// steps above the title with [`TitleBar::parent`], outermost first.
 #[derive(IntoElement)]
 pub(crate) struct TitleBar {
+    /// The title of the session above that Back shows, and what shows it.
+    back: Option<(SharedString, Go)>,
     path: Path,
     /// A status mark at the right, before the tools.
     mark: Option<AnyElement>,
@@ -162,6 +167,7 @@ impl TitleBar {
     pub(crate) fn new(projects: &[&Workspace], title: impl Into<SharedString>) -> Self {
         let first = projects.first();
         Self {
+            back: None,
             path: Path {
                 project: first.map(|first| Project {
                     stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS)),
@@ -181,6 +187,17 @@ impl TitleBar {
             tools: Vec::new(),
             fit: None,
         }
+    }
+
+    /// Adds a button at the left end, before the projects, that goes back to
+    /// the session titled `title`, which `go` does.
+    pub(crate) fn back(
+        mut self,
+        title: &SharedString,
+        go: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.back = Some((title.clone(), Box::new(go)));
+        self
     }
 
     /// Makes the project a link that starts a new session in it, which `go`
@@ -242,6 +259,7 @@ impl TitleBar {
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            back,
             path,
             mark,
             tools,
@@ -257,6 +275,9 @@ impl RenderOnce for TitleBar {
             None => (None, None, None),
         };
         let stand_in = StandIn::new(&tools, mark.as_ref(), window, cx);
+        // At the narrowest, Back leaves the parts right of it the room it
+        // can: a tighter inset, and one gap between them, not two.
+        let closes_up = back.is_some() && !step.shows_path();
         // The parts that never shrink: they keep their width past the
         // bar's edge, so the probe reads what they need.
         let right = h_flex()
@@ -277,10 +298,19 @@ impl RenderOnce for TitleBar {
             .overflow_hidden()
             .h(rems(TOP_ROW_REMS))
             .gap(space::SIBLING)
-            .pl_4()
+            .map(|bar| match back {
+                Some((title, go)) => bar
+                    .pl(if closes_up { space::PART } else { PANE_INSET })
+                    .child(back_button(&title, go)),
+                None => bar.pl_4(),
+            })
             .border_b_1()
             .border_color(cx.theme().title_bar_border)
-            .child(path.render(step, window, cx).children(path_probe))
+            .child(
+                path.render(step, window, cx)
+                    .when(closes_up, |path| path.ml(-space::SIBLING))
+                    .children(path_probe),
+            )
             .child(right)
             // Last, so it reads what the other probes measured first.
             .children(bar_probe)
@@ -560,6 +590,19 @@ fn caption_room(right: Div, stand_in: StandIn, window: &Window, cx: &App) -> Div
         ),
         _ => right.pr(PANE_INSET),
     }
+}
+
+/// The button that goes back to the session titled `title`, which `go`
+/// shows: a command of the band, at its inset, as the sidebar's are.
+fn back_button(title: &SharedString, go: Go) -> Button {
+    let label = SharedString::from(format!("Back to {title}"));
+    Button::new("title-back")
+        .ghost()
+        .with_size(CHROME)
+        .icon(Lucide::ArrowLeft)
+        .accessibility_label(label.clone())
+        .tooltip_with_action(label, &GoBack, Some("RhoApp"))
+        .on_click(move |_, window, cx| go(window, cx))
 }
 
 /// What a click on the bar's projects does.

@@ -88,7 +88,7 @@ impl SessionView {
     /// ended (so ended work's details stay in reach), counting what runs.
     fn menu_label(&self, surface: Surface) -> Option<SharedString> {
         match surface {
-            Surface::Agents if !self.has_children => None,
+            Surface::Agents if !self.listed.has_children => None,
             Surface::Background => {
                 // What the surface lists: the work that runs, and what
                 // ended, which holds all that stopped running.
