@@ -33,6 +33,7 @@ pub(crate) use mcp::McpLink;
 
 use std::{
     collections::{HashSet, VecDeque},
+    ops::RangeInclusive,
     path::PathBuf,
     rc::Rc,
 };
@@ -65,6 +66,7 @@ use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
     usage::UsageRing,
+    words::listed,
 };
 
 /// Grows from one line to this many before it scrolls: enough for a short
@@ -115,7 +117,7 @@ pub(crate) struct ComposerState {
 /// of the same files or text the user had already started typing.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct Returned {
-    ids: std::ops::RangeInclusive<u64>,
+    ids: RangeInclusive<u64>,
     before: SharedString,
     after: SharedString,
     edited: Rc<std::cell::Cell<bool>>,
@@ -459,9 +461,8 @@ impl ComposerState {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Returned {
-        let first = self.next_id + 1;
         let before = self.input.read(cx).value();
-        self.give_back(original, window, cx);
+        let ids = self.give_back(original, window, cx);
         self.uncertain(cx);
         let after = self.input.read(cx).value();
         let edited = Rc::new(std::cell::Cell::new(false));
@@ -473,7 +474,7 @@ impl ComposerState {
             }
         });
         Returned {
-            ids: first..=self.next_id,
+            ids,
             before,
             after,
             edited,
@@ -510,11 +511,13 @@ impl ComposerState {
     }
 
     pub(crate) fn set_remote(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
+        // Also asked as anything else about a machine changes: a notice of
+        // that would take what the view says of this message for old news.
         if self.remote != remote {
             self.unsupported = false;
+            self.remote = remote;
+            cx.notify();
         }
-        self.remote = remote;
-        cx.notify();
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -555,18 +558,43 @@ impl ComposerState {
         self.delivery = None;
         self.unsupported = matches!(error, RemoteSendError::Unsupported);
         let target = self.remote.as_deref().unwrap_or("the other machine");
-        let mut files = paths(original);
-        let file = match (files.next(), files.next()) {
-            (Some(file), None) => file,
-            _ => "these files",
-        };
-        self.refusal=match error {
-            RemoteSendError::Unsupported | RemoteSendError::Cancelled=>None,
-            RemoteSendError::Uncertain=>{self.uncertain(cx);None},
-            RemoteSendError::Interrupted=>Some(format!("Couldn’t upload {file} to {target}. Check the connection and send again.")),
-            RemoteSendError::Source=>Some(format!("Couldn’t upload {file} to {target}. Attach the original files again, not shortcuts or links.")),
-            _=>Some(format!("Couldn’t send to {target}: {error}. Check the session and send again.")),
-        }.map(Into::into);
+        self.refusal = match error {
+            RemoteSendError::Unsupported | RemoteSendError::Cancelled => None,
+            RemoteSendError::Uncertain => {
+                self.uncertain(cx);
+                None
+            }
+            RemoteSendError::Interrupted => {
+                let mut files = paths(original);
+                let what = match (files.next(), files.next()) {
+                    (Some(file), None) => file,
+                    _ => "these files",
+                };
+                Some(format!(
+                    "Couldn’t upload {what} to {target}. Check the connection and send again."
+                ))
+            }
+            RemoteSendError::Source { files } => {
+                let failed: Vec<SharedString> = (0..)
+                    .zip(paths(original))
+                    .filter(|(at, _)| files.contains(at))
+                    .map(|(_, name)| name.to_owned().into())
+                    .collect();
+                let again = if failed.len() == 1 {
+                    "the original file again, not a shortcut or link"
+                } else {
+                    "the original files again, not shortcuts or links"
+                };
+                let failed = listed(&failed);
+                Some(format!(
+                    "Couldn’t upload {failed} to {target}. Attach {again}."
+                ))
+            }
+            _ => Some(format!(
+                "Couldn’t send to {target}: {error}. Check the session and send again."
+            )),
+        }
+        .map(Into::into);
         cx.notify();
     }
 
@@ -607,6 +635,7 @@ impl ComposerState {
         self.unsupported = false;
         self.menu = None;
         self.set_remote(remote, cx);
+        cx.notify();
     }
 
     /// The text box. Its `PressEnter` event (without Shift) is the send
@@ -632,6 +661,11 @@ impl ComposerState {
             || !self.attachments.is_empty()
             || !self.quotes.is_empty()
             || !self.input.read(cx).value().trim().is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refusal(&self) -> Option<String> {
+        self.refusal.as_ref().map(ToString::to_string)
     }
 
     /// Whether an MCP resource is still being read to attach.
@@ -701,42 +735,71 @@ impl ComposerState {
     }
 
     /// Puts `prompt` back, as a send that failed does: its text, quotes
-    /// and all, above any typed since, its attachments before any added
-    /// since.
+    /// and all, a blank line above any typed since, its attachments before
+    /// any added since. The cursor keeps its place in what was typed, or
+    /// with nothing typed, follows the text. Returns the IDs its
+    /// attachments got, for [`Self::withdraw`].
     pub(crate) fn give_back(
         &mut self,
         prompt: Prompt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) {
-        let (text, attachments) = prompt.into_parts();
+    ) -> RangeInclusive<u64> {
+        let (mut text, attachments) = prompt.into_parts();
         if !text.is_empty() {
-            let typed = self.input.read(cx).value();
-            let text = if typed.is_empty() {
-                text
-            } else if text
-                .lines()
-                .last()
-                .is_some_and(|line| line.starts_with('>'))
-            {
-                // A blank line, or the typed text would join the quote.
-                format!("{text}\n\n{typed}")
-            } else {
-                format!("{text}\n{typed}")
-            };
-            self.input
-                .update(cx, |input, cx| input.set_value(text, window, cx));
+            self.input.update(cx, |input, cx| {
+                let (typed, selected) = (input.value(), input.selected_range());
+                if !typed.is_empty() {
+                    text.push_str("\n\n");
+                }
+                let above = text.len();
+                text.push_str(&typed);
+                // Moves the cursor to the start.
+                input.set_value(text, window, cx);
+                input.set_selected_range(above + selected.start..above + selected.end, cx);
+            });
         }
+        let first = self.next_id + 1;
         let returned: Vec<_> = attachments
             .into_iter()
             .map(|attachment| {
                 self.next_id += 1;
-                Self::item(attachment, self.next_id, 0)
-                    .expect("an attachment the composer took reads as it did then")
+                Item {
+                    id: self.next_id,
+                    order: 0,
+                    // A message sent from elsewhere may hold an image that
+                    // the composer would have refused.
+                    preview: Preview::new(&attachment).unwrap_or_else(Preview::unreadable),
+                    attachment,
+                }
             })
             .collect();
         self.attachments.splice(0..0, returned);
         cx.notify();
+        first..=self.next_id
+    }
+
+    /// Takes out what [`Self::give_back`] put in an empty composer: its
+    /// text, and its attachments, `ids`. What was attached since stays.
+    pub(crate) fn withdraw(
+        &mut self,
+        ids: &RangeInclusive<u64>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.attachments.retain(|item| !ids.contains(&item.id));
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Moves the keyboard to the text box, with the cursor after its text.
+    pub(crate) fn focus_end(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.input.update(cx, |input, cx| {
+            let end = input.value().len();
+            input.set_selected_range(end..end, cx);
+        });
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     /// Asks the desktop's file chooser for files to attach.

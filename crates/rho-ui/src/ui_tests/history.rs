@@ -7,14 +7,17 @@ use gpui_kit::{
     component::message_scroller::MessageScrollerState,
     px,
     test::{TestEventExt as _, TestWindowExt as _},
-    ListOffset, SharedString,
+    ClipboardEntry, ExternalPaths, ListOffset, SharedString,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
-    Entry, RunState, SessionId, TreeNodeId, TreeRowContent,
+    Attachment, Entry, Prompt, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
-use super::{bounds, is_usable, is_visible, message_enter, open_from_menu, Harness, Send};
+use super::{
+    bounds, composer_attachments, is_usable, is_visible, message_enter, open_from_menu, pasted_png,
+    Harness, Send, RED,
+};
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
 /// and `u1`, with the tree `rows` and its conversation at `current`, and
@@ -180,6 +183,91 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
         (edited.as_str(), ui.composer_text()),
         ("Question 0: what does this do?", String::new())
     );
+}
+
+/// Edit and a rewind put a message back with its image and its file, in
+/// their order, naming a file that is gone, with the keyboard after its
+/// text; undoing the edit takes all of it back.
+#[test]
+fn an_edited_or_rewound_message_keeps_its_attachments() {
+    let mut ui = Harness::start("edit-attachments", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let [kept, gone] = ["kept.pdf", "gone.pdf"].map(|name| dir.path().join(name));
+    for file in [&kept, &gone] {
+        std::fs::write(file, b"%PDF-1.7\n\x00\xff").expect("write a file");
+    }
+    ui.paste(pasted_png(320, 180, RED));
+    ui.paste_entry(ClipboardEntry::ExternalPaths(ExternalPaths(
+        [kept.clone(), gone.clone()].into_iter().collect(),
+    )));
+    ui.wait_until("all three", |window, _, _| {
+        composer_attachments(window).len() == 3
+    });
+    ui.send("what are these?");
+    ui.wait_until("the approval", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    let session = ui.session();
+    let Some(Entry::User(message)) = session.entries().first() else {
+        panic!("the prompt comes first: {:?}", session.entries());
+    };
+    let rows = vec![
+        tree_start("start"),
+        tree_turn(message.id(), "start", Some("cp0")),
+    ];
+    ui.fake().set_tree(session.id(), rows, message.id());
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the turn over", |session| {
+        session.state() == &RunState::Idle
+    });
+    std::fs::remove_file(&gone).expect("remove a file");
+    ui.act(|window, cx| window.press("secondary-p", cx));
+
+    let came_back = |ui: &mut Harness| {
+        ui.wait_until("the notice", |window, _, _| {
+            is_visible(window, "history-notice")
+        });
+        let back = active_prompt(ui);
+        let [Attachment::Image(_), Attachment::File(file)] = back.attachments() else {
+            panic!("the image and the file: {back:?}");
+        };
+        assert_eq!(file.path().as_ref(), Some(&kept));
+    };
+    hover(&mut ui, "user-0".into());
+    click(&mut ui, "edit-0".into());
+    came_back(&mut ui);
+    super::shots(&mut ui, "edited");
+    ui.act(|window, cx| window.input("!", cx));
+    assert_eq!(ui.composer_text(), "what are these?!");
+    ui.act(|window, cx| window.press("backspace", cx));
+    click(&mut ui, "history-undo".into());
+    ui.wait_until("the composer empty", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).composer_prompt(cx).is_empty())
+    });
+
+    hover(&mut ui, "user-0".into());
+    click(&mut ui, "rewind-0".into());
+    ui.wait_until("the dialog", |window, _, _| {
+        is_visible(window, "rewind-dialog")
+    });
+    settle(&mut ui);
+    click(&mut ui, "rewind-confirm".into());
+    came_back(&mut ui);
+    assert_eq!(ui.composer_text(), "what are these?");
+}
+
+/// What the active session's composer would send.
+fn active_prompt(ui: &mut Harness) -> Prompt {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).composer_prompt(cx)
+    })
 }
 
 /// Opens a long conversation whose earlier branches replay shorter transcripts.

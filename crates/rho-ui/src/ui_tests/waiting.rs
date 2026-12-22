@@ -2,6 +2,8 @@
 //! its text: while reconnecting, behind a settings change, once the
 //! connection is lost, and in a session that failed to open.
 
+use rho_ui_core::fake_daemon::Pose;
+
 use super::*;
 
 /// A message sent while the machine reconnects shows as waiting. It can be
@@ -28,6 +30,18 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
         is_visible(window, "composer-refusal")
     });
     shots(&mut ui, "reconnecting");
+    let machines = ui.app.clone();
+    ui.cx.update(|cx| {
+        let machines = machines.read(cx).machine_list().clone();
+        machines.update(cx, |_, cx| cx.notify());
+    });
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "composer-refusal"),
+            "news of a machine leaves it"
+        );
+    });
     ui.type_in("!");
     ui.wait_until("the changed message not refused", |window, _, _| {
         !is_visible(window, "composer-refusal")
@@ -120,6 +134,43 @@ fn a_message_that_may_have_run_says_so_when_taken_back() {
     ui.wait_until("the warning", |window, _, _| {
         is_visible(window, "composer-refusal")
     });
+}
+
+/// Sent again once reconnected, such a message may be refused as busy, as
+/// when the daemon restarted and runs another turn: it comes back with
+/// the warning rather than wait to go a second time.
+#[cfg(unix)]
+#[test]
+fn a_message_that_may_have_run_is_not_queued_when_refused_as_busy() {
+    use rho_ui_core::REDIAL_WAIT;
+
+    let (_dir, remote, sshd, mut ui) =
+        super::reconnect::open_old_on_box("waiting-unanswered-busy", Script::default());
+    remote.hold(Answers::Prompts);
+    ui.send("deploy it");
+    ui.wait_until("the prompt with the daemon", |_, _, _| {
+        remote.waiting(Answers::Prompts) == 1
+    });
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("it waiting", |window, _, _| {
+        is_visible(window, "take-back-waiting")
+    });
+    remote.pose("old", Pose::Working);
+    remote.release(Answers::Prompts);
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "the message back",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            ui.composer_text() == "deploy it"
+        },
+        Harness::labels_seen,
+    );
+    assert!(ui.composer_refusal().is_some(), "it warns");
+    assert_eq!(ui.session().held(), None);
 }
 
 /// A message sent behind a settings change the daemon is slow to answer

@@ -252,6 +252,14 @@ enum StoppingTurn {
     Named(TurnId),
 }
 
+/// When a message was sent, for one its turn may turn away.
+struct SentAt {
+    /// The turn that had ended last ([`Session::ended_turn`]).
+    after: Option<TurnId>,
+    /// How often the user had stopped a turn ([`SessionView::stops`]).
+    stops: usize,
+}
+
 /// A prompt on its way to the daemon.
 enum Outgoing {
     #[cfg(not(target_family = "wasm"))]
@@ -441,6 +449,9 @@ pub(crate) struct SessionView {
     /// What the user asked to stop, until another turn runs or the daemon
     /// couldn't stop it.
     stopping_turn: Option<StoppingTurn>,
+    /// How often the user asked to stop a turn: a message sent before the
+    /// last starts none.
+    stops: usize,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
     /// The subagent and workflow runs the session started, as the daemon's
@@ -620,6 +631,7 @@ impl SessionView {
             attachments: 0,
             pace: Pace::CaughtUp,
             stopping_turn: None,
+            stops: 0,
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
@@ -1825,6 +1837,18 @@ impl SessionView {
             .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
     }
 
+    #[cfg(test)]
+    pub(crate) fn composer_refusal(&self, cx: &App) -> Option<String> {
+        self.composer.read(cx).refusal()
+    }
+
+    /// Moves the keyboard to the composer, for a message the user asked to
+    /// have there: now, not once it is, when they may have moved on.
+    fn focus_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus_end(window, cx));
+    }
+
     /// Puts `message` back in the composer, which warns of one that may
     /// have run.
     fn give_back_unsent(
@@ -2150,8 +2174,7 @@ impl SessionView {
             self.steer(prompt, window, cx);
         } else {
             // It can't steer; see `can_steer` for why.
-            let ended = self.session.ended_turn().cloned();
-            self.hold(prompt, ended, window, cx);
+            self.hold(prompt, self.sent_now(), window, cx);
         }
     }
 
@@ -2231,7 +2254,7 @@ impl SessionView {
 
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let ended = self.session.ended_turn().cloned();
+        let sent = self.sent_now();
         let attachments = self.attachments;
         cx.spawn_in(window, async move |this, cx| {
             let result = daemon.prompt(&id, &prompt, &key).await;
@@ -2248,8 +2271,14 @@ impl SessionView {
                     Ok(turn) => {
                         this.prompt_accepted(&turn, cx);
                     }
+                    // The turn under way may be its own: it waits for no
+                    // turn, to go again under another key.
+                    Err(DaemonError::Busy(_)) if unanswered => {
+                        this.give_back(prompt, window, cx);
+                        this.warn_maybe_sent(cx);
+                    }
                     Err(DaemonError::Busy(error)) => {
-                        this.refused_busy(prompt, ended, error, window, cx);
+                        this.refused_busy(prompt, sent, error, window, cx);
                     }
                     // No daemon that could run it had it, or one did and
                     // the answer was lost: the key makes another try safe.
@@ -2329,7 +2358,7 @@ impl SessionView {
         self.error = None;
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let ended = self.session.ended_turn().cloned();
+        let sent = self.sent_now();
         let steer = Rc::new(steer);
         self.in_flight.push(Rc::clone(&steer));
         cx.spawn_in(window, async move |this, cx| {
@@ -2347,7 +2376,7 @@ impl SessionView {
                     }
                     // The turn is past its last model request, or ended.
                     Err(DaemonError::Busy(error)) => {
-                        this.refused_busy(steer, ended, error, window, cx);
+                        this.refused_busy(steer, sent, error, window, cx);
                     }
                     Err(error) => {
                         this.error = Some(format!("Couldn't steer the turn: {error}"));
@@ -2368,13 +2397,13 @@ impl SessionView {
     fn refused_busy(
         &mut self,
         prompt: Prompt,
-        sent_after: Option<TurnId>,
+        sent: SentAt,
         why: String,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.session.has_turn_since(sent_after.as_ref()) {
-            self.hold(prompt, sent_after, window, cx);
+        if self.session.has_turn_since(sent.after.as_ref()) {
+            self.hold(prompt, sent, window, cx);
             return;
         }
         let prompt = Rc::new(prompt);
@@ -2395,8 +2424,8 @@ impl SessionView {
                         .any(|job| job.session() == id && job.activity() != JobActivity::Background)
                 });
                 // The turn's events may have come in meanwhile.
-                if listed || this.session.has_turn_since(sent_after.as_ref()) {
-                    this.hold(prompt, sent_after, window, cx);
+                if listed || this.session.has_turn_since(sent.after.as_ref()) {
+                    this.hold(prompt, sent, window, cx);
                 } else {
                     this.error = Some(format!("Couldn't send the message: {why}"));
                     this.give_back(prompt, window, cx);
@@ -2407,17 +2436,29 @@ impl SessionView {
         .detach();
     }
 
+    fn sent_now(&self) -> SentAt {
+        SentAt {
+            after: self.session.ended_turn().cloned(),
+            stops: self.stops,
+        }
+    }
+
     /// Holds `prompt`, which the session's turn could not take, to send as
-    /// a prompt once that turn ends; see [`Session::hold`].
+    /// a prompt once that turn ends; see [`Session::hold`]. If the user
+    /// stopped the turn since, it goes back in the composer instead.
     fn hold(
         &mut self,
         prompt: Prompt,
-        sent_after: Option<TurnId>,
+        sent: SentAt,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.session.hold(prompt, sent_after);
         cx.notify();
+        if sent.stops != self.stops {
+            self.give_back(prompt, window, cx);
+            return;
+        }
+        self.session.hold(prompt, sent.after);
         self.send_held(window, cx);
     }
 
@@ -2486,6 +2527,7 @@ impl SessionView {
 
     /// Takes back a steer the model has not read, into the composer.
     fn unsteer(&mut self, steer: SteerId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.focus_composer(window, cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -2509,6 +2551,8 @@ impl SessionView {
         .detach();
     }
 
+    /// Stops the running turn. The message held for its end goes back in
+    /// the composer, and starts no other.
     fn stop(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.withdraw_follow_up(window, cx) {
             return;
@@ -2529,6 +2573,8 @@ impl SessionView {
             self.give_back_waiting(window, cx);
             return;
         }
+        self.stops += 1;
+        self.take_back_held(window, cx);
         if self.is_stopping() {
             return;
         }
@@ -3745,7 +3791,10 @@ impl SessionView {
                     .icon(IconName::Close)
                     .accessibility_label("Take it back")
                     .tooltip("Take it back")
-                    .on_click(cx.listener(|this, _, window, cx| this.take_back_held(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_composer(window, cx);
+                        this.take_back_held(window, cx);
+                    })),
             );
         Some(row.into_any_element())
     }
