@@ -23,14 +23,16 @@ on:
   # Runs every check on a branch, and is the only event that runs macOS's:
   # `gh workflow run ci.yml --ref <branch>`, as for a fix of what broke on
   # macOS alone, or before a release (docs/architecture.md, "Releases").
-  # The macos-batch job below starts one on main every 8 merges.
+  # The macos-batch job below starts one on main every few merges.
   workflow_dispatch:
 
 # A new push to a PR replaces its running check. On main a push waits for
-# the one before it, and replaces one still waiting. A dispatched run is in
-# a group of its own, so a merge doesn't replace a macOS run that waits.
+# the one before it, and replaces one still waiting. Dispatched runs are
+# grouped apart from both, by who started them: neither a push nor a run
+# macos-batch started (as github-actions[bot]) replaces one started by hand.
+# Only a newer run by hand on the same branch does, while it still waits.
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && format('{0}-{1}', github.ref, github.actor) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -44,7 +46,7 @@ env:
 # run, never on a PR or a push: the account runs at most 5 macOS jobs at
 # once, shared with rho and rho-mobile, and other work queued behind them
 # for up to 67 min. A PR is checked on Linux and Windows, and macos-batch
-# has main checked on macOS about every 8 merges; what breaks there alone
+# has main checked on macOS every few merges; what breaks there alone
 # turns that run red, for a fix PR.
 #
 # Each job stops at 90 min, not GitHub's 6 h: about twice the slowest job
@@ -300,12 +302,12 @@ jobs:
     timeout-minutes: 90
     steps: *steps
 
-  # Starts a dispatched run on main once 8 merges have passed since the last
-  # one that macOS ran in. It counts from GitHub's list of runs, not from a
-  # number kept somewhere, so a push that was skipped or replaced, or a macOS
-  # run that was cancelled, only moves the next one to the next push. Finding
-  # no such run starts one, and an error fails this job. Pushes to main run
-  # one at a time, so two can't both start one.
+  # Starts a dispatched run on main once EVERY merges have passed since the
+  # last one that macOS ran in. It counts from GitHub's list of runs, not
+  # from a number kept somewhere, so a push that was skipped or replaced, or
+  # a macOS run that was cancelled, only moves the next one to the next push.
+  # Finding no such run starts one, and an error fails this job. Pushes to
+  # main run one at a time, so two can't both start one.
   macos-batch:
     name: macOS batch
     if: github.event_name == 'push'
@@ -320,7 +322,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: tree:0
-      - name: Start a macOS run if 8 merges have passed
+      - name: Start a macOS run if one is due
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -328,28 +330,31 @@ jobs:
         run: |
           api="repos/$GITHUB_REPOSITORY/actions"
           runs=$(gh api "$api/workflows/ci.yml/runs?event=workflow_dispatch&branch=$GITHUB_REF_NAME&per_page=100" \
-            --jq '.workflow_runs[] | "\(.id) \(.status) \(.head_sha)"')
+            --jq '.workflow_runs[] | "\(.id) \(.status) \(.head_sha) \(.html_url)"')
 
-          # The newest run whose macOS job ran to a result, or still may. A
-          # cancelled job has no result, and one GitHub dropped no runner.
+          # The newest run whose macOS job passed, failed, or still may. One
+          # that was cancelled, or that got no runner, is "cancelled".
           last=
-          while read -r id status sha; do
+          while read -r id status sha url; do
             [ -n "$id" ] || continue
+            result=unfinished
             if [ "$status" = completed ]; then
-              ran=$(gh api "$api/runs/$id/jobs?per_page=100" --jq '
-                any(.jobs[]; (.name | startswith("macos-")) and .runner_id > 0
-                  and (.conclusion == "success" or .conclusion == "failure"))')
-              [ "$ran" = true ] || continue
+              result=$(gh api "$api/runs/$id/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name | startswith("macos-")) | .conclusion')
             fi
-            last=$sha
-            break
+            case "$result" in
+              success | failure | unfinished) last=$sha; break ;;
+            esac
           done <<< "$runs"
 
           if [ -n "$last" ]; then
             count=$(git rev-list --count --first-parent "$last..$GITHUB_SHA")
             commits=$(git log --first-parent --format='- %h %s' "$last..$GITHUB_SHA")
-            echo "$count of $EVERY merges since the last macOS run, on ${last:0:8}." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "$count of $EVERY merges since the last macOS run ($result), on ${last:0:8}: $url" | tee -a "$GITHUB_STEP_SUMMARY"
             printf '\n%s\n\n' "$commits" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$result" = failure ]; then
+              echo "::warning::the last macOS run on $GITHUB_REF_NAME failed: $url"
+            fi
             [ "$count" -ge "$EVERY" ] || exit 0
           else
             echo "Found no earlier macOS run on $GITHUB_REF_NAME." | tee -a "$GITHUB_STEP_SUMMARY"
