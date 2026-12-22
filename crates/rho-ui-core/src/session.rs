@@ -3108,7 +3108,6 @@ fn opening(event: &SessionEvent) -> Option<Opening> {
 pub struct TurnId(String);
 
 impl TurnId {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn to_wire(&self) -> rho_protocol::TurnId {
         rho_protocol::TurnId::new(self.0.as_str())
     }

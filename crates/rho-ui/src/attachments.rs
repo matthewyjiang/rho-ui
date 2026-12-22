@@ -13,13 +13,39 @@ use gpui_kit::component::attachment::{
     Attachment as Card, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle,
 };
 use gpui_kit::component::Icon;
-use gpui_kit::{rems, App, Axis, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{rems, App, Axis, ParentElement as _, PlatformTarget, SharedString, Styled as _};
 use rho_ui_core::{Attachment, Image, ImageFormat};
 
-#[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{mebibytes, SelectedFile, MAX_ATTACHED_TEXT_CHARS};
 
-use crate::pictures::MAX_SIDE;
+use crate::{machines::MachineId, pictures::MAX_SIDE};
+
+/// A file to attach that hasn't been read yet: its path, or in a browser,
+/// which gives a page none, the file itself.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type Picked = std::path::PathBuf;
+#[cfg(target_family = "wasm")]
+pub(crate) type Picked = SelectedFile;
+
+/// The name of `picked`, for a message about it.
+pub(crate) fn picked_name(picked: &Picked) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    let name = picked.file_name().unwrap_or(picked.as_os_str());
+    #[cfg(target_family = "wasm")]
+    let name = OsStr::new(picked.name());
+    name.to_string_lossy().into_owned()
+}
+
+/// Whether the app runs in a browser, as rho-ui's web build does.
+pub(crate) fn in_page(cx: &App) -> bool {
+    cx.platform_info().target == PlatformTarget::Web
+}
+
+/// Whether a file attached here is on `machine` too, so its agent can read
+/// it by its path: not in a browser, whose computer is another one.
+pub(crate) fn shares_files(machine: &MachineId, cx: &App) -> bool {
+    machine.is_local() && !in_page(cx)
+}
 
 /// The narrowest and widest a tile gets, as width over height: a phone's
 /// 9:19.5 screenshot (0.46) and a 32:9 ultrawide one (3.56) both show
@@ -56,10 +82,7 @@ impl Preview {
                     },
                     None => "Sent by path".into(),
                 },
-                tooltip: file
-                    .path()
-                    .map_or_else(|| file.uri().to_owned(), |path| path.display().to_string())
-                    .into(),
+                tooltip: file.place().into(),
                 icon: file_icon(file.name()),
             }),
         }
@@ -379,7 +402,6 @@ pub(crate) struct ReadFile {
     pub(crate) why_linked: Option<String>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl ReadFile {
     fn whole(attachment: Attachment) -> Self {
         Self {
@@ -430,41 +452,51 @@ pub(crate) fn read(path: &Path) -> Result<ReadFile, String> {
 #[cfg(not(target_family = "wasm"))]
 fn classify(path: &Path) -> Result<ReadFile, String> {
     let mut file = SelectedFile::read(path).map_err(|error| error.to_string())?;
-    let Some(bytes) = file.take_bytes() else {
+    let bytes = file.take_bytes();
+    Ok(sort(file, bytes))
+}
+
+/// The file given to the page as an attachment, as on the desktop.
+///
+/// # Errors
+///
+/// Says why when the browser can't read it.
+#[cfg(target_family = "wasm")]
+pub(crate) async fn read(file: SelectedFile) -> Result<ReadFile, String> {
+    let bytes = file.read().await.map_err(|error| error.to_string())?;
+    Ok(sort(file, bytes))
+}
+
+/// `file` as what its `bytes` make it; `None` for one too large to hold.
+fn sort(file: SelectedFile, bytes: Option<Vec<u8>>) -> ReadFile {
+    let Some(bytes) = bytes else {
         let len = usize::try_from(file.size()).unwrap_or(usize::MAX);
         let why = format!(
             "{}, over the {} a message carries",
             mebibytes(len),
             mebibytes(SelectedFile::INLINE_BYTES)
         );
-        return Ok(ReadFile::linked(file, Some(why)));
+        return ReadFile::linked(file, Some(why));
     };
     if let Sniffed::Image(format) = sniff(&bytes) {
         if dimensions(format, &bytes).is_some() {
-            return Ok(ReadFile::whole(Attachment::Image(Image::new(
-                format, bytes,
-            ))));
+            return ReadFile::whole(Attachment::Image(Image::new(format, bytes)));
         }
         let why = format!("its {} data doesn't read", format.name());
-        return Ok(ReadFile::linked(file, Some(why)));
+        return ReadFile::linked(file, Some(why));
     }
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => {
             let chars = text.chars().count();
             if chars <= MAX_ATTACHED_TEXT_CHARS {
                 let file = file.with_text(text);
-                return Ok(ReadFile::whole(Attachment::File(file)));
+                return ReadFile::whole(Attachment::File(file));
             }
             let why = format!("{chars} characters, over the {MAX_ATTACHED_TEXT_CHARS} sent whole");
-            Ok(ReadFile::linked(file, Some(why)))
+            ReadFile::linked(file, Some(why))
         }
-        _ => Ok(ReadFile::linked(file, None)),
+        _ => ReadFile::linked(file, None),
     }
-}
-
-#[cfg(target_family = "wasm")]
-pub(crate) fn read(_: &Path) -> Result<ReadFile, String> {
-    Err("select files in the desktop app".to_owned())
 }
 
 fn decoder(format: ImageFormat) -> image::ImageFormat {

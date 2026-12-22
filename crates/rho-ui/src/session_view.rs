@@ -66,7 +66,6 @@ mod share;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
-#[cfg(not(target_family = "wasm"))]
 mod uploads;
 mod waiting;
 
@@ -262,9 +261,7 @@ struct SentAt {
 
 /// A prompt on its way to the daemon.
 enum Outgoing {
-    #[cfg(not(target_family = "wasm"))]
     Upload(uploads::Upload),
-    #[cfg(not(target_family = "wasm"))]
     Fork(Rc<Prompt>),
     /// Sent; the daemon has yet to answer.
     Sent(Rc<Prompt>),
@@ -537,7 +534,7 @@ struct Selected {
 
 impl SessionView {
     fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
-        let remote = self.machines.read(cx).remote_label(&self.cwd.machine);
+        let remote = self.machines.read(cx).upload_label(&self.cwd.machine, cx);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         cx.notify();
@@ -556,7 +553,7 @@ impl SessionView {
     ) -> Self {
         let cwd = workspace.read(cx).place().clone();
         let transcript = Transcript::new(&cwd, workspace.table(), cx);
-        let remote = machines.read(cx).remote_label(&cwd.machine);
+        let remote = machines.read(cx).upload_label(&cwd.machine, cx);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
         let settings = cx.new(|cx| {
@@ -1422,7 +1419,6 @@ impl SessionView {
             Loading::Ready if self.awaiting_join() && self.is_busy() => {
                 ComposerMode::Closed("Select this session in the sidebar to join the running turn.")
             }
-            #[cfg(not(target_family = "wasm"))]
             Loading::Ready
                 if matches!(self.outgoing, Some(Outgoing::Upload(_) | Outgoing::Fork(_)))
                     && !self.session.state().is_busy() =>
@@ -1552,7 +1548,6 @@ impl SessionView {
             }
         }
         self.after_change(window, cx);
-        #[cfg(not(target_family = "wasm"))]
         self.check_receipt(window, cx);
         if answered {
             self.send_waiting(window, cx);
@@ -1632,7 +1627,6 @@ impl SessionView {
     pub(crate) fn flowing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.link == Link::Waiting(Hold::Followed) {
             self.set_link(Link::Following, window, cx);
-            #[cfg(not(target_family = "wasm"))]
             self.check_receipt(window, cx);
             self.send_waiting(window, cx);
             self.send_held(window, cx);
@@ -1655,7 +1649,6 @@ impl SessionView {
         if self.link != Link::Following {
             self.command_refresh.cancel_send();
         }
-        #[cfg(not(target_family = "wasm"))]
         if self.link != Link::Following {
             self.interrupt_upload(window, cx);
             self.check_receipt(window, cx);
@@ -2129,8 +2122,7 @@ impl SessionView {
             return;
         }
         let current = self.composer.read(cx).prompt(cx);
-        #[cfg(not(target_family = "wasm"))]
-        if self.needs_upload(&current)
+        if self.needs_upload(&current, cx)
             && (self.link != Link::Following
                 || !self.composer.update(cx, |composer, cx| {
                     composer.accepts(&current, &self.daemon, cx)
@@ -2150,8 +2142,7 @@ impl SessionView {
             return;
         }
         if let Some(question) = side {
-            #[cfg(not(target_family = "wasm"))]
-            if self.needs_upload(&current) && self.settings.read(cx).changing() {
+            if self.needs_upload(&current, cx) && self.settings.read(cx).changing() {
                 self.composer.update(cx, |composer, cx| {
                     composer.refuse("Wait for the settings change, then send again.".into(), cx);
                 });
@@ -2213,21 +2204,14 @@ impl SessionView {
         // stalled: it goes once one follows it again. Its turn runs on the
         // settings the user picked: it goes once they are answered.
         if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
-            || (self.session.is_replaying()
-                && !self.cwd.machine.is_local()
-                && message
-                    .prompt
-                    .attachments()
-                    .iter()
-                    .any(crate::composer::by_path))
+            || (self.session.is_replaying() && self.needs_upload(&message.prompt, cx))
             || self.settings.read(cx).changing()
         {
             self.outgoing = Some(Outgoing::Waiting(message));
             self.after_change(window, cx);
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
-        if self.needs_upload(&message.prompt) {
+        if self.needs_upload(&message.prompt, cx) {
             let action = rho_ui_core::UploadAction::Prompt;
             self.start_upload(message.prompt, action, window, cx);
             return;
@@ -2349,8 +2333,7 @@ impl SessionView {
     /// Adds `steer` to the running turn. It shows above the composer until
     /// the model reads it; a refused steer goes back in the composer.
     fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        if self.needs_upload(&steer) {
+        if self.needs_upload(&steer, cx) {
             if let Some(turn) = self.session.running_turn().cloned() {
                 self.start_upload(steer, rho_ui_core::UploadAction::Steer(turn), window, cx);
             } else {
@@ -2561,7 +2544,6 @@ impl SessionView {
             return;
         }
         // Only its parent stops a subagent's run.
-        #[cfg(not(target_family = "wasm"))]
         if matches!(self.outgoing, Some(Outgoing::Upload(_) | Outgoing::Fork(_)))
             && !self.session.state().is_busy()
         {
@@ -2577,7 +2559,6 @@ impl SessionView {
             return;
         }
         self.stops += 1;
-        #[cfg(not(target_family = "wasm"))]
         if self.preparing() {
             self.cancel_upload(window, cx);
         }

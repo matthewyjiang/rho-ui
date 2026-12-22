@@ -8,7 +8,7 @@ use futures::{
 use rho_ui_core::{PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt};
 
 use super::*;
-use crate::composer::paths;
+use crate::{attachments::shares_files, composer::paths};
 
 pub(super) struct Upload {
     ticket: Rc<()>,
@@ -50,8 +50,25 @@ impl SessionView {
             .then(|| self.composer.clone())
     }
 
-    pub(super) fn needs_upload(&self, prompt: &Prompt) -> bool {
-        !self.cwd.machine.is_local() && paths(prompt).next().is_some()
+    pub(super) fn needs_upload(&self, prompt: &Prompt, cx: &App) -> bool {
+        !shares_files(&self.cwd.machine, cx) && paths(prompt).next().is_some()
+    }
+
+    /// Whether files are attached to the message being written, or to one
+    /// on its way.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn holds_files(&self, cx: &App) -> bool {
+        let outgoing = self.outgoing.as_ref().map(|outgoing| match outgoing {
+            Outgoing::Upload(upload) => &upload.original,
+            Outgoing::Fork(prompt) | Outgoing::Sent(prompt) => &**prompt,
+            Outgoing::Waiting(message) => &message.prompt,
+        });
+        self.composer.read(cx).holds_files()
+            || outgoing
+                .into_iter()
+                .chain(self.opening.as_ref())
+                .chain(self.session.held())
+                .any(|prompt| !prompt.attachments().is_empty())
     }
 
     fn upload(&self) -> Option<&Upload> {
@@ -294,21 +311,21 @@ impl SessionView {
         if self.preparing() {
             self.finish_upload(Err(RemoteSendError::Interrupted), window, cx);
         }
-        if matches!(&self.outgoing,Some(Outgoing::Waiting(message)) if self.needs_upload(&message.prompt))
+        if matches!(&self.outgoing,Some(Outgoing::Waiting(message)) if self.needs_upload(&message.prompt, cx))
         {
             self.give_back_waiting(window, cx);
         }
         if self
             .session
             .held()
-            .is_some_and(|prompt| self.needs_upload(prompt))
+            .is_some_and(|prompt| self.needs_upload(prompt, cx))
         {
             self.take_back_held(window, cx);
         }
         if self
             .opening
             .as_ref()
-            .is_some_and(|prompt| self.needs_upload(prompt))
+            .is_some_and(|prompt| self.needs_upload(prompt, cx))
         {
             self.give_back_opening(window, cx);
         }

@@ -7,10 +7,12 @@ use std::{
     sync::{Arc, Weak},
 };
 
+#[cfg(not(target_family = "wasm"))]
+use rho_protocol::UploadError;
 use rho_protocol::{
-    methods::{self, SessionPromptSentParams, UploadLimit},
+    methods::{self, SessionPromptSentParams, UploadBudget, UploadLimit},
     Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptParams,
-    SessionSteerParams, SessionSteerQuery, UploadError, UploadSource as _,
+    SessionSteerParams, SessionSteerQuery,
 };
 
 use super::{Daemon, DaemonInfo, PromptKey, SessionId};
@@ -51,7 +53,7 @@ pub enum RemoteSendError {
     #[error("upload cancelled")]
     Cancelled,
     /// A named, measured limit, from the client or daemon.
-    #[error("{name}: asked {asked}, limit {limit}")]
+    #[error("{name}: asked {}, limit {}", amount(*asked), amount(*limit))]
     Limit {
         /// A known budget name.
         name: String,
@@ -77,6 +79,34 @@ pub enum RemoteSendError {
     Uncertain,
 }
 
+/// `count` as a person reads it: in MiB from one up, which only a number of
+/// bytes reaches.
+fn amount(count: u64) -> String {
+    match usize::try_from(count) {
+        Ok(count) if count < 1 << 20 => count.to_string(),
+        count => crate::mebibytes(count.unwrap_or(usize::MAX)),
+    }
+}
+
+impl From<UploadLimit> for RemoteSendError {
+    fn from(limit: UploadLimit) -> Self {
+        match limit {
+            UploadLimit::Exceeded { name, asked, limit } => Self::Limit {
+                name: match name {
+                    UploadBudget::Files => "files in one message".to_owned(),
+                    UploadBudget::SessionBytes => "files kept for one session".to_owned(),
+                    UploadBudget::StorageBytes => "room for files on that machine".to_owned(),
+                    name => format!("{name:?}"),
+                },
+                asked,
+                limit,
+            },
+            UploadLimit::Invalid | UploadLimit::Overflow => Self::Refused,
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl From<UploadError> for RemoteSendError {
     fn from(error: UploadError) -> Self {
         match error {
@@ -84,11 +114,7 @@ impl From<UploadError> for RemoteSendError {
             UploadError::Cancelled => Self::Cancelled,
             UploadError::Connection => Self::Interrupted,
             UploadError::Source { file } => Self::Source { files: vec![file] },
-            UploadError::Limit(UploadLimit::Exceeded { name, asked, limit }) => Self::Limit {
-                name: format!("{name:?}"),
-                asked,
-                limit,
-            },
+            UploadError::Limit(limit) => limit.into(),
             _ => Self::Refused,
         }
     }
@@ -163,6 +189,7 @@ impl Daemon {
         if sources.is_empty() {
             return Err(RemoteSendError::Source { files: Vec::new() });
         }
+        #[cfg(not(target_family = "wasm"))]
         let uploaded = self
             .client
             .upload_attachments(id.to_wire(), sources, cancel, |p| {
@@ -171,9 +198,16 @@ impl Daemon {
                     acknowledged: p.acknowledged,
                 });
             })
-            .await;
+            .await
+            .map_err(RemoteSendError::from);
+        #[cfg(target_family = "wasm")]
+        let uploaded =
+            super::page_upload::upload(&self.client, id.to_wire(), &sources, cancel, &mut progress)
+                .await;
         let mut files = match uploaded {
-            Err(UploadError::Source { file }) => return Err(unreadable(original, Some(file)).await),
+            Err(RemoteSendError::Source { files }) => {
+                return Err(unreadable(original, files.first().copied()).await)
+            }
             uploaded => uploaded?.into_iter(),
         };
         let (text, mut attachments) = original.clone().into_parts();
@@ -308,7 +342,7 @@ async fn unreadable(original: &Prompt, stopped_at: Option<u32>) -> RemoteSendErr
     let mut files = Vec::new();
     for (at, file) in (0..).zip(to_upload(original)) {
         let readable = match file.upload() {
-            Some(source) => stopped_at != Some(at) && source.open().await.is_ok(),
+            Some(source) => stopped_at != Some(at) && source.readable().await,
             None => false,
         };
         if !readable {

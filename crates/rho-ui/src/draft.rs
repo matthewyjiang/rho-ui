@@ -73,6 +73,7 @@ use rho_ui_core::{
 
 use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
+    attachments::shares_files,
     auths::Auths,
     composer::{Composer, ComposerMode, ComposerState},
     machines::{MachineId, Machines, Place, SessionKey},
@@ -297,7 +298,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let kind = picker.read(cx).kind(cx);
-        let remote = machines.read(cx).remote_label(&cwd.machine);
+        let remote = machines.read(cx).upload_label(&cwd.machine, cx);
         let composer = if let Some(composer) = recovered {
             composer.update(cx, |composer, cx| composer.restart(remote, cx));
             composer
@@ -318,7 +319,7 @@ impl DraftView {
             // Attachments added or removed.
             cx.observe(&composer, |_, _, cx| cx.notify()),
             cx.observe(machines, |this, machines, cx| {
-                let remote = machines.read(cx).remote_label(&this.cwd.machine);
+                let remote = machines.read(cx).upload_label(&this.cwd.machine, cx);
                 this.composer
                     .update(cx, |composer, cx| composer.set_remote(remote, cx));
                 cx.notify();
@@ -610,7 +611,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let remote = self.machines.read(cx).remote_label(&cwd.machine);
+        let remote = self.machines.read(cx).upload_label(&cwd.machine, cx);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
         if cwd.machine != self.cwd.machine {
@@ -718,7 +719,7 @@ impl DraftView {
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
         self.let_session_go(cx);
-        if !self.cwd.machine.is_local()
+        if !shares_files(&self.cwd.machine, cx)
             && self
                 .queued
                 .as_ref()
@@ -1099,7 +1100,12 @@ impl DraftView {
         window.focus(&self.composer.focus_handle(cx), cx);
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    /// Whether files are attached to the message.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn holds_files(&self, cx: &App) -> bool {
+        self.composer.read(cx).holds_files()
+    }
+
     pub(crate) fn recoverable(&self, cx: &App) -> Option<Entity<ComposerState>> {
         self.composer
             .read(cx)
@@ -1141,7 +1147,6 @@ impl DraftView {
         if !self.composer.read(cx).can_send(cx) {
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
         if let SessionState::Open { daemon, .. } = &self.state {
             if !self
                 .composer

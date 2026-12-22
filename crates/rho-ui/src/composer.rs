@@ -34,7 +34,6 @@ pub(crate) use mcp::McpLink;
 use std::{
     collections::{HashSet, VecDeque},
     ops::{Range, RangeInclusive},
-    path::PathBuf,
     rc::Rc,
 };
 
@@ -52,9 +51,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
     ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Rems,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
     check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
@@ -63,7 +61,7 @@ use rho_ui_core::{
 
 use crate::design::ghost_on_secondary;
 use crate::{
-    attachments::{self, Preview},
+    attachments::{self, Picked, Preview},
     design::{space, CHROME},
     usage::UsageRing,
 };
@@ -92,7 +90,7 @@ pub(crate) struct ComposerState {
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
     /// Serializes batches from successive drops, picks and pastes.
-    files: VecDeque<(u64, PathBuf)>,
+    files: VecDeque<(u64, Picked)>,
     /// The session's slash commands and skills, which the menu offers.
     commands: Vec<CommandInfo>,
     /// What the session's MCP servers offer, and the requests for it.
@@ -107,8 +105,8 @@ pub(crate) struct ComposerState {
     /// over it, as it would take Escape and Enter; typing on opens it.
     put_back: Option<SharedString>,
     _subscription: Subscription,
-    /// The label of the remote machine the message goes to, whose agent
-    /// can't read a file that would go by its path here.
+    /// The label of the machine the message goes to when its agent can't
+    /// read a file by its path here, so one is uploaded.
     remote: Option<SharedString>,
     /// Why the session's runtime takes no attachments, as the daemon says:
     /// Attach stays off, and each file or image is refused with it.
@@ -126,7 +124,6 @@ pub(crate) struct Given {
 }
 
 /// A message given back on connection loss, which may have gone.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) struct Returned {
     given: Given,
     edited: Rc<std::cell::Cell<bool>>,
@@ -266,8 +263,8 @@ enum MenuKey {
 }
 
 impl ComposerState {
-    /// An empty composer for a message to this machine, or with `remote`,
-    /// to the remote machine of that label; see [`Self::set_remote`].
+    /// An empty composer for a message to this machine, or with `remote`, to
+    /// the machine of that label, which files upload to.
     pub(crate) fn new(
         remote: Option<SharedString>,
         window: &mut Window,
@@ -468,14 +465,12 @@ impl ComposerState {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn uncertain(&mut self, cx: &mut Context<'_, Self>) {
         self.delivery =
             Some("Delivery uncertain; check the conversation before sending again.".into());
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn restore_uncertain(
         &mut self,
         original: Prompt,
@@ -499,7 +494,6 @@ impl ComposerState {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn confirmed(
         &mut self,
         returned: &Returned,
@@ -533,12 +527,10 @@ impl ComposerState {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn remote(&self) -> Option<&SharedString> {
         self.remote.as_ref()
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn accepts(
         &mut self,
         prompt: &Prompt,
@@ -557,7 +549,6 @@ impl ComposerState {
         true
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn upload_failed(
         &mut self,
         original: &Prompt,
@@ -593,15 +584,21 @@ impl ComposerState {
                     .filter(|(at, _)| files.contains(at))
                     .map(|(_, name)| name.to_owned().into())
                     .collect();
-                let again = if failed.len() == 1 {
-                    "the original file again, not a shortcut or link"
-                } else {
-                    "the original files again, not shortcuts or links"
-                };
+                let one = failed.len() == 1;
                 let failed = crate::words::listed(&failed);
-                Some(format!(
-                    "Couldn’t upload {failed} to {target}. Attach {again}."
-                ))
+                Some(if attachments::in_page(cx) {
+                    let them = if one { "it" } else { "them" };
+                    format!(
+                        "Couldn’t read {failed}, changed or deleted since. Attach {them} again."
+                    )
+                } else {
+                    let again = if one {
+                        "the original file again, not a shortcut or link"
+                    } else {
+                        "the original files again, not shortcuts or links"
+                    };
+                    format!("Couldn’t upload {failed} to {target}. Attach {again}.")
+                })
             }
             _ => Some(format!(
                 "Couldn’t send to {target}: {error}. Check the session and send again."
@@ -632,13 +629,18 @@ impl ComposerState {
         self.next_id
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn has_upload(&self) -> bool {
         !self.files.is_empty()
             || self
                 .attachments
                 .iter()
                 .any(|item| by_path(&item.attachment))
+    }
+
+    /// Whether anything is attached, or being read to be.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn holds_files(&self) -> bool {
+        !self.files.is_empty() || !self.attachments.is_empty()
     }
 
     pub(crate) fn restart(&mut self, remote: Option<SharedString>, cx: &mut Context<'_, Self>) {
@@ -830,9 +832,17 @@ impl ComposerState {
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
-    /// Asks the desktop's file chooser for files to attach.
+    /// Asks the browser's file picker for files to attach. Call it as the
+    /// person clicks: a browser opens none otherwise.
+    #[cfg(target_family = "wasm")]
     fn choose_files(cx: &mut Context<'_, Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
+        crate::web::files::choose(cx.weak_entity(), cx);
+    }
+
+    /// Asks the desktop's file chooser for files to attach.
+    #[cfg(not(target_family = "wasm"))]
+    fn choose_files(cx: &mut Context<'_, Self>) {
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
@@ -841,7 +851,7 @@ impl ComposerState {
         cx.spawn(async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(paths))) => this.attach_paths(paths, cx),
+                Ok(Ok(Some(paths))) => this.attach_files(paths, cx),
                 // Cancelled, or the chooser went away.
                 Ok(Ok(None)) | Err(_) => {}
                 Ok(Err(error)) => {
@@ -853,18 +863,18 @@ impl ComposerState {
         .detach();
     }
 
-    /// Reads the files at `paths` off the UI thread, then attaches each, in
-    /// order. Those that can't go are refused, each saying why.
-    fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<'_, Self>) {
+    /// Reads `picked` off the UI thread, then attaches each, in order.
+    /// Those that can't go are refused, each saying why.
+    pub(crate) fn attach_files(&mut self, picked: Vec<Picked>, cx: &mut Context<'_, Self>) {
         if let Some(why) = &self.attach_refused {
             self.refusal = Some(why.clone());
             cx.notify();
             return;
         }
         let started = self.files.is_empty();
-        for path in paths {
+        for file in picked {
             self.next_id += 1;
-            self.files.push_back((self.next_id, path));
+            self.files.push_back((self.next_id, file));
         }
         if !started {
             return;
@@ -877,21 +887,20 @@ impl ComposerState {
         cx.spawn(async move |this, cx| {
             let mut refused = Vec::new();
             loop {
-                let (id, path) = selected;
-                let (path, read) = cx
-                    .background_spawn(async move {
-                        let read = attachments::read(&path);
-                        (path, read)
-                    })
-                    .await;
+                let (id, file) = selected;
+                let name = attachments::picked_name(&file);
+                let read = cx.background_spawn(async move {
+                    #[cfg(not(target_family = "wasm"))]
+                    let read = attachments::read(&file);
+                    #[cfg(target_family = "wasm")]
+                    let read = attachments::read(file).await;
+                    read
+                });
+                let read = read.await;
                 let next = this.update(cx, |this, cx| {
                     if let Err(why) = read.and_then(|read| {
                         this.insert(id, read.attachment, read.why_linked.as_deref())
                     }) {
-                        let name = path
-                            .file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy();
                         refused.push(format!("Couldn't attach {name}: {why}."));
                     }
                     this.files.pop_front();
@@ -927,7 +936,7 @@ impl ComposerState {
             ClipboardEntry::Image(_) | ClipboardEntry::String(_) => None,
         });
         if let Some(files) = files {
-            self.attach_paths(files.paths().to_vec(), cx);
+            self.attach_files(external(files), cx);
         } else if let Some(image) = entries.iter().find_map(|entry| match entry {
             ClipboardEntry::Image(image) => Some(image),
             ClipboardEntry::ExternalPaths(_) | ClipboardEntry::String(_) => None,
@@ -1039,7 +1048,6 @@ pub(crate) enum ComposerMode {
     Send,
     /// The session is being created: the box is disabled and Send spins.
     Starting,
-    #[cfg(not(target_family = "wasm"))]
     Uploading,
     /// A turn is running: Stop replaces Send, and Enter steers the turn.
     Stop,
@@ -1300,7 +1308,7 @@ impl Composer {
         Some(v_flex().gap(space::PART).children(rows))
     }
 
-    /// The button that opens the desktop's file chooser, off while the
+    /// The button that opens the desktop's or browser's file chooser, off while the
     /// session is being created.
     fn render_attach(&self, cx: &App) -> Button {
         let state = self.state.clone();
@@ -1537,9 +1545,7 @@ impl RenderOnce for Composer {
             h_flex()
                 .size_full()
                 .gap(gap)
-                // A browser's file chooser gives the page's files, not
-                // the machine's paths a prompt names; paste still works.
-                .children(cfg!(not(target_family = "wasm")).then_some(attach))
+                .child(attach)
                 // Never narrower than the leading controls: the trailing
                 // ones give way instead.
                 .child(
@@ -1585,8 +1591,8 @@ impl RenderOnce for Composer {
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
                 if takes_input {
-                    let paths = paths.paths().to_vec();
-                    drop_into.update(cx, |composer, cx| composer.attach_paths(paths, cx));
+                    let files = external(paths);
+                    drop_into.update(cx, |composer, cx| composer.attach_files(files, cx));
                 }
             })
             .relative()
@@ -1597,6 +1603,19 @@ impl RenderOnce for Composer {
             .child(footer);
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }
+}
+
+/// The files dropped or pasted as `paths`. A browser tells a page no paths,
+/// so there they are the files it was last given.
+fn external(paths: &ExternalPaths) -> Vec<Picked> {
+    #[cfg(not(target_family = "wasm"))]
+    let files = paths.paths().to_vec();
+    #[cfg(target_family = "wasm")]
+    let files = {
+        let _ = paths;
+        crate::web::files::take_dropped()
+    };
+    files
 }
 
 /// `text` without the blank lines around it, its first line keeping its
@@ -1633,7 +1652,6 @@ fn with_quotes<'a>(quotes: impl IntoIterator<Item = &'a str>, text: &str) -> Str
     blocks.join("\n\n")
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn paths(prompt: &Prompt) -> impl Iterator<Item = &str> {
     prompt.attachments().iter().filter_map(path_name)
 }

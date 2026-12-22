@@ -10,6 +10,8 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+pub(crate) mod files;
+
 use std::{borrow::Cow, rc::Rc};
 
 use gpui_kit::AsyncApp;
@@ -109,7 +111,10 @@ pub(crate) fn main() {
     };
     run(&origin, async move |cx| {
         let (db, settings, custom) = shared_state(&server).await;
-        cx.update(|cx| open_app(launch, &db, settings, CustomThemes::Files(custom), cx));
+        cx.update(|cx| {
+            open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
+            files::listen(cx);
+        });
     });
 }
 
