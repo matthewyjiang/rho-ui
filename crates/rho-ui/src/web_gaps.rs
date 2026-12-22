@@ -3,8 +3,8 @@
 //!
 //! Where nothing in the page does a control's job, the control stays and
 //! says why ([`Gap`]). Else the page leaves it out (`LEFT_OUT`). CI fails
-//! when the page lacks any other control the desktop app has
-//! (`tests/browser/compare_views.py`).
+//! when the page lacks any other control the desktop app has, in the views
+//! of `tests/browser/views.json`.
 
 use gpui_kit::component::{notification::NotificationType, WindowExt as _};
 use gpui_kit::{App, Window};
@@ -49,7 +49,8 @@ impl Gap {
             return false;
         }
         let notice = failure::closed_by_tap(NotificationType::Info, self.why(), None, |_, _| None)
-            .id1::<Told>(self.why());
+            .id1::<Told>(self.why())
+            .autohide(false);
         window.push_notification(notice, cx);
         true
     }
@@ -71,6 +72,15 @@ pub(crate) const LEFT_OUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Custom themes come from the themes folder on the server's machine. A browser can't open or change it.",
+        &[
+            "import-theme",
+            "open-themes-folder",
+            "customize-theme",
+            "Open in your editor",
+        ],
+    ),
+    (
         "Scrolling follows your browser and system, so Settings has no Smooth scrolling.",
         &["scroll-system", "scroll-on", "scroll-off"],
     ),
@@ -82,6 +92,7 @@ const NO_CONTROL: &[&str] = &[
     "Browsers on iPhone and Chrome on Android don't let a page send notifications.",
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
+    "Signing in to an MCP server on a remote machine takes a browser on that machine.",
     "Screen readers can't read the page.",
     "Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai text shows as boxes.",
     "An input method's list of words opens in the window's top left corner, not at the cursor.",

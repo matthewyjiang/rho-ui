@@ -69,15 +69,12 @@ impl SettingsView {
                 .map_or(Shown::Unknown, Shown::Remote)
         };
         let field = |field, state| field_row(field, id, state, cx);
-        let (mut rows, removable): (Vec<AnyElement>, bool) = match shown {
+        let mut rows = match shown {
             Shown::Unknown => return vec![head],
-            Shown::Local => (
-                vec![
-                    field(Field::Name, &self.machines.local_name),
-                    field(Field::CloneFolder, &self.machines.local_clone_folder),
-                ],
-                false,
-            ),
+            Shown::Local => vec![
+                field(Field::Name, &self.machines.local_name),
+                field(Field::CloneFolder, &self.machines.local_clone_folder),
+            ],
             Shown::Remote(fields) => {
                 let mut rows = vec![field(Field::Name, &fields.name)];
                 match &fields.reached {
@@ -102,7 +99,7 @@ impl SettingsView {
                     }
                 }
                 rows.push(field(Field::CloneFolder, &fields.clone_folder));
-                (rows, true)
+                rows
             }
         };
         // First, as its card in the graph says so.
@@ -113,7 +110,7 @@ impl SettingsView {
             rows,
         )
         .into_any_element();
-        let remove = removable.then(|| {
+        let remove = (!id.is_local()).then(|| {
             let remove_id = id.clone();
             h_flex()
                 .child(

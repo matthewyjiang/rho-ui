@@ -39,6 +39,9 @@ fn every_view_shows_its_controls() {
     for name in views.keys() {
         let home = tempfile::tempdir().expect("a folder for the session's");
         let mut ui = open(&home.path().join("tally"));
+        // As the desktop app does once open: some controls need the folder.
+        let themes = home.path().join("themes");
+        ui.act(|_, cx| crate::themes::folder::watch(themes, cx));
         go_to(&mut ui, &views, name);
         let controls = json!(settled(&mut ui)).to_string();
         std::fs::write(out.join(format!("{name}.json")), controls).expect("write the view");

@@ -41,13 +41,12 @@ def main(desktop, page):
             if not {id, label} & left_out:
                 problems.append(
                     f'{view}: "{label or id}" ({id or "no id"}): the desktop app has {wanted[name]} '
-                    f"and {resting[name]} disabled, the page {enabled[name]} and {disabled[name]} disabled"
+                    f"and {resting[name]} disabled, the page {enabled[name]} and {disabled[name]} disabled. "
+                    "Make it work in the page, or add it to LEFT_OUT in crates/rho-ui/src/web_gaps.rs"
                 )
         for id, label in enabled + disabled:
             if {id, label} & left_out:
-                problems.append(f'{view}: the page has "{label or id}", which web_gaps.rs says it leaves out')
-    if problems:
-        problems.append("Make a missing control work in the page, or give it a Gap (crates/rho-ui/src/web_gaps.rs)")
+                problems.append(f'{view}: the page has "{label or id}", so take it out of LEFT_OUT in web_gaps.rs')
     print("\n".join(problems) or "the page has every control the desktop app has")
     return bool(problems)
 

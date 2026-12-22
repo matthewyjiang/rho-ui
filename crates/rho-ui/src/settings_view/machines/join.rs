@@ -188,8 +188,8 @@ fn machine_row(
             .outline()
             .small()
             .label("Pair manually…")
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, SettingsView::pair_bridge_machine);
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.pair_bridge_machine(window, cx));
             })
             .into_any_element(),
     });
