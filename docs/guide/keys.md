@@ -8,7 +8,7 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 
 | Key | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette, on desktop. <kbd>Escape</kbd> clears its search, then closes it |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Command palette. <kbd>Escape</kbd> clears its search, then closes it |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Filter sessions by title or name. The arrows and <kbd>Enter</kbd> open one; <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key opens its menu |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Focus the main prompt |
 | <kbd>Alt</kbd>+<kbd>Left</kbd>, or <kbd>Cmd</kbd>+<kbd>[</kbd> on macOS | Back from a child session |

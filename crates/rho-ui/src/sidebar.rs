@@ -2317,9 +2317,7 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
-                    .when(!cfg!(target_family = "wasm"), |row| {
-                        row.child(commands_button())
-                    })
+                    .child(commands_button())
                     .child(self.limits_button(cx)),
             )
     }
