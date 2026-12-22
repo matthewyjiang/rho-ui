@@ -535,7 +535,7 @@ fn starters(parents: &[Option<usize>]) -> Vec<Option<usize>> {
 mod tests {
     use std::{collections::HashSet, path::Path};
 
-    use web_time::Instant;
+    use crate::TurnInstant;
 
     use super::*;
     use crate::{
@@ -576,14 +576,14 @@ mod tests {
             parent: Some(id("lead")),
             ..job("w2", JobActivity::Working, None)
         };
-        list.set_jobs(&here(), vec![running], Instant::now(), 5);
+        list.set_jobs(&here(), vec![running], TurnInstant::now(), 5);
         rebuild(&mut list, 5);
         assert_eq!(list.family(&id("lead")), [id("lead"), id("w1")]);
         assert!(list.pinned_with(&id("lead")).is_empty(), "active");
 
         // Snoozed as it was moved, the family's Restore, or its pin, leaves
         // Merge out.
-        list.set_jobs(&here(), Vec::new(), Instant::now(), 6);
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 6);
         for snoozed in ["lead", "w1"] {
             mark(&mut list, snoozed, SessionMark::Snoozed { until: 100 });
         }
@@ -662,13 +662,13 @@ mod tests {
         // The top session represents even the grandchild that's waiting.
         let root = id("lead");
         let waiting = |text| job(text, JobActivity::Waiting, None);
-        list.set_jobs(&here(), vec![waiting("leaf")], Instant::now(), 6);
+        list.set_jobs(&here(), vec![waiting("leaf")], TurnInstant::now(), 6);
         rebuild(&mut list, 6);
         assert_eq!(list.only_request(&root), Some(&id("leaf")));
         list.set_jobs(
             &here(),
             vec![waiting("leaf"), waiting("w2")],
-            Instant::now(),
+            TurnInstant::now(),
             7,
         );
         rebuild(&mut list, 7);
@@ -721,7 +721,7 @@ mod tests {
             ..job("w3", JobActivity::Waiting, None)
         };
         let writes = job("w1", JobActivity::Working, None);
-        list.set_jobs(&here(), vec![asks, writes], Instant::now(), 11);
+        list.set_jobs(&here(), vec![asks, writes], TurnInstant::now(), 11);
         rebuild(&mut list, 11);
         assert_eq!(shown(&list), ["Lead", "Other", "~", "[Settled 1]", "Solo"]);
         assert_eq!(
@@ -739,7 +739,7 @@ mod tests {
         // both, and Done ranks the family over Other at rest.
         let testing = || job("w2", JobActivity::Working, None);
         list.set_last_turns(&here(), ended(&["w1"]));
-        list.set_jobs(&here(), vec![testing()], Instant::now(), 12);
+        list.set_jobs(&here(), vec![testing()], TurnInstant::now(), 12);
         rebuild(&mut list, 12);
         assert_eq!(shown(&list)[..2], ["Lead", "Other"]);
         assert_eq!(
@@ -757,7 +757,7 @@ mod tests {
             parent: Some(id("lead")),
             ..job(text, JobActivity::Waiting, None)
         };
-        list.set_jobs(&here(), vec![ask("w1"), ask("w2")], Instant::now(), 13);
+        list.set_jobs(&here(), vec![ask("w1"), ask("w2")], TurnInstant::now(), 13);
         rebuild(&mut list, 13);
         assert_eq!(list.agent_counts(&id("lead")).expect("agents").waiting, 2);
         assert_eq!(list.only_request(&id("lead")), None);
@@ -784,9 +784,9 @@ mod tests {
         );
         // Test's turn ends off screen, then its pull request merges.
         let testing = || job("w2", JobActivity::Working, None);
-        list.set_jobs(&here(), vec![testing()], Instant::now(), 60);
+        list.set_jobs(&here(), vec![testing()], TurnInstant::now(), 60);
         list.set_last_turns(&here(), ended(&["w2"]));
-        list.set_jobs(&here(), Vec::new(), Instant::now(), 60);
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 60);
         mark(&mut list, "w2", SessionMark::Done { at: 70 });
         rebuild(&mut list, 100);
         assert_eq!(shown(&list), ["Other", "Lead"]);
@@ -810,8 +810,8 @@ mod tests {
         list.set_query("");
         rebuild(&mut list, 200);
         assert_eq!(list.family(&id("lead")), [id("lead"), id("w3"), id("w1")]);
-        list.set_jobs(&here(), vec![testing()], Instant::now(), 210);
-        list.set_jobs(&here(), Vec::new(), Instant::now(), 211);
+        list.set_jobs(&here(), vec![testing()], TurnInstant::now(), 210);
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 211);
         rebuild(&mut list, 211);
         assert_eq!(shown(&list), ["Lead", "Other"]);
 
@@ -831,7 +831,7 @@ mod tests {
             mark(&mut list, snoozed, SessionMark::Snoozed { until: 1000 });
         }
         let writes = job("w1", JobActivity::Working, None);
-        list.set_jobs(&here(), vec![writes], Instant::now(), 310);
+        list.set_jobs(&here(), vec![writes], TurnInstant::now(), 310);
         rebuild(&mut list, 310);
         assert_eq!(shown(&list), ["Lead", "Other"]);
         assert_eq!(
@@ -885,7 +885,7 @@ mod tests {
         assert_eq!(counts.machines[&here()], 5, "filters list each match");
 
         let writes = job("w1", JobActivity::Working, None);
-        list.set_jobs(&here(), vec![writes], Instant::now(), 11);
+        list.set_jobs(&here(), vec![writes], TurnInstant::now(), 11);
         rebuild(&mut list, 11);
         assert_eq!(shown(&list), listed);
         // Write's turn ends off screen, and a session Lead starts asks.
@@ -894,21 +894,21 @@ mod tests {
             ..job("w2", JobActivity::Waiting, None)
         };
         list.set_last_turns(&here(), ended(&["w1"]));
-        list.set_jobs(&here(), vec![asks], Instant::now(), 12);
+        list.set_jobs(&here(), vec![asks], TurnInstant::now(), 12);
         rebuild(&mut list, 12);
         assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
-        list.set_jobs(&here(), Vec::new(), Instant::now(), 13);
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 13);
         rebuild(&mut list, 13);
         assert_eq!(shown(&list), listed);
         // Lead's own turn ends off screen.
         list.set_jobs(
             &here(),
             vec![job("lead", JobActivity::Working, None)],
-            Instant::now(),
+            TurnInstant::now(),
             14,
         );
         list.set_last_turns(&here(), ended(&["w1", "lead"]));
-        list.set_jobs(&here(), Vec::new(), Instant::now(), 15);
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 15);
         rebuild(&mut list, 15);
         assert_eq!(shown(&list)[..3], ["[Leads]", "Lead", "Next"]);
 
@@ -960,7 +960,7 @@ mod tests {
             waits("third", "plain"),
             waits("sub", "plain"),
         ];
-        list.set_jobs(&here(), jobs, Instant::now(), 10);
+        list.set_jobs(&here(), jobs, TurnInstant::now(), 10);
         rebuild(&mut list, 10);
         let mut leads: Vec<&str> = list.leads().map(|row| row.id.id.as_str()).collect();
         leads.sort_unstable();
@@ -1001,7 +1001,7 @@ mod tests {
             list.toggle_section(section);
         }
 
-        list.set_jobs(&here(), Vec::new(), Instant::now(), 11);
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 11);
         list.set_saved(
             &here(),
             vec![
@@ -1097,7 +1097,7 @@ mod tests {
         // their own ranks.
         list.set_query("");
         let asks = job("w2", JobActivity::Waiting, None);
-        list.set_jobs(&here(), vec![asks], Instant::now(), 10);
+        list.set_jobs(&here(), vec![asks], TurnInstant::now(), 10);
         let mut filter = Filter::default();
         filter.toggle_project(&Place::new(here(), "/w"));
         list.set_filter(filter.clone());
@@ -1160,7 +1160,7 @@ mod tests {
             );
             list.set_last_turns(&here(), [(id("lead"), turn), (id("w1"), turn)].into());
             let jobs = does.map(|does| job("w1", does, None));
-            list.set_jobs(&here(), jobs.into_iter().collect(), Instant::now(), 3);
+            list.set_jobs(&here(), jobs.into_iter().collect(), TurnInstant::now(), 3);
             let watching: &[&str] = if watches { &["w1"] } else { &[] };
             rebuild_watching(&mut list, 3, watching);
             let audience = |list: &SessionList, text| list.row(&id(text)).map(Row::audience);
@@ -1210,7 +1210,7 @@ mod tests {
             subagent("a3", JobActivity::Working, "gone"),
             subagent("a4", JobActivity::Waiting, "a3"),
         ];
-        list.set_jobs(&here(), jobs, Instant::now(), 13);
+        list.set_jobs(&here(), jobs, TurnInstant::now(), 13);
         rebuild(&mut list, 13);
         assert_eq!(shown(&list), ["Lead", "Other"]);
         assert_eq!(
@@ -1243,7 +1243,7 @@ mod tests {
         list.set_saved(&here(), vec![saved("lead", Some("Lead"), 10)]);
         mark(&mut list, "lead", SessionMark::Done { at: 20 });
         let kept = subagent("a2", JobActivity::Ended(RunEnd::Done), "lead");
-        list.set_jobs(&here(), vec![kept], Instant::now(), 30);
+        list.set_jobs(&here(), vec![kept], TurnInstant::now(), 30);
         rebuild(&mut list, 30);
         assert_eq!(
             list.row(&id("lead")).map(|row| row.shelf),
