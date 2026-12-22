@@ -1,0 +1,275 @@
+//! Installing the program a runtime's sessions run, Claude Code's adapter,
+//! from the model list, where the daemon offers to
+//! ([`rho_ui_core::RuntimeInfo::install`]): the installs on each connection
+//! ([`RuntimeInstalls`]), and the row that starts one and says how it went.
+//!
+//! An install is the machine's, not one picker's, so every picker on a
+//! connection shows the same one. Its end alone doesn't say that sessions
+//! can run there: the runtimes are listed again, and the pickers take that
+//! list as the install ends. One whose connection drops goes on in the
+//! daemon: the next connection starts from what its own list says.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
+    h_flex,
+    list::{ListItem, ListState},
+    ActiveTheme as _, Disableable as _, Sizable as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global,
+    InteractiveElement as _, KeyBinding, MouseButton, NoAction, ParentElement as _, SharedString,
+    Styled as _,
+};
+use rho_ui_core::{Connection, Daemon, DaemonError, Runtime};
+
+use super::model_list::{lane, runtime_id, ModelList};
+use super::{Availability, Fetched};
+use crate::design::{space, TOOL};
+use crate::previews;
+
+/// The key context of the install row's buttons.
+const CONTEXT: &str = "RuntimeInstall";
+
+/// Leaves Enter on the row's buttons to the button: the list around them
+/// would confirm its selected row, and pick a model.
+pub(crate) fn bind_keys(cx: &mut App) {
+    let secondary = if cx.platform_info().is_mac() {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    cx.bind_keys(["enter", secondary].map(|key| KeyBinding::new(key, NoAction, Some(CONTEXT))));
+}
+
+/// How an install goes, from its start until a list shows what came of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Attempt {
+    Running,
+    Failed(Failure),
+}
+
+/// Why an install failed, in the daemon's words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Failure {
+    /// Its first line, for people.
+    pub(super) why: SharedString,
+    /// The end of what the installer printed, if anything.
+    pub(super) output: Option<SharedString>,
+}
+
+impl Failure {
+    fn new(message: &str) -> Self {
+        let message = message.trim();
+        let (why, output) = message.split_once('\n').unwrap_or((message, ""));
+        let output = output.trim();
+        Self {
+            why: why.trim_end().to_owned().into(),
+            output: (!output.is_empty()).then(|| output.to_owned().into()),
+        }
+    }
+}
+
+struct Install {
+    on: Connection,
+    runtime: Runtime,
+    attempt: Attempt,
+}
+
+/// The installs on every connection. One is gone once it worked, or lost
+/// its connection.
+#[derive(Default)]
+pub(super) struct RuntimeInstalls(Vec<Install>);
+
+struct Shared(Entity<RuntimeInstalls>);
+
+impl Global for Shared {}
+
+/// An install on `on` started or ended.
+pub(super) struct InstallChanged {
+    pub(super) on: Connection,
+    /// The runtimes as listed after an install that worked.
+    pub(super) listed: Option<Fetched>,
+}
+
+impl EventEmitter<InstallChanged> for RuntimeInstalls {}
+
+impl RuntimeInstalls {
+    /// The app's.
+    pub(super) fn shared(cx: &mut App) -> Entity<Self> {
+        if let Some(Shared(installs)) = cx.try_global() {
+            return installs.clone();
+        }
+        let installs = cx.new(|_| Self::default());
+        cx.set_global(Shared(installs.clone()));
+        installs
+    }
+
+    /// The installs on `daemon`'s connection.
+    pub(super) fn attempts(&self, daemon: &Daemon) -> Vec<(Runtime, Attempt)> {
+        self.0
+            .iter()
+            .filter(|install| install.on.is_of(daemon))
+            .map(|install| (install.runtime, install.attempt.clone()))
+            .collect()
+    }
+
+    fn attempt_mut(&mut self, daemon: &Daemon, runtime: Runtime) -> Option<&mut Attempt> {
+        self.0
+            .iter_mut()
+            .find(|install| install.runtime == runtime && install.on.is_of(daemon))
+            .map(|install| &mut install.attempt)
+    }
+
+    /// Has `daemon` install `runtime`'s program, unless it is at it.
+    pub(super) fn start(&mut self, runtime: Runtime, daemon: Daemon, cx: &mut Context<'_, Self>) {
+        self.0.retain(|install| !install.on.is_gone());
+        match self.attempt_mut(&daemon, runtime) {
+            Some(Attempt::Running) => return,
+            Some(attempt) => *attempt = Attempt::Running,
+            None => self.0.push(Install {
+                on: daemon.connection(),
+                runtime,
+                attempt: Attempt::Running,
+            }),
+        }
+        cx.emit(InstallChanged {
+            on: daemon.connection(),
+            listed: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let ended = match daemon.install_runtime(runtime).await {
+                Ok(()) => match Fetched::read(&daemon).await {
+                    // Trying again lists them again: the install is there.
+                    Fetched::Failed(error) => Err(error),
+                    listed => Ok(listed),
+                },
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.0
+                    .retain(|install| !(install.runtime == runtime && install.on.is_of(&daemon)));
+                let listed = match ended {
+                    Ok(listed) => Some(listed),
+                    // The connection went, not the install.
+                    Err(DaemonError::Closed | DaemonError::Stopping(_)) => None,
+                    Err(error) => {
+                        this.0.push(Install {
+                            on: daemon.connection(),
+                            runtime,
+                            attempt: Attempt::Failed(Failure::new(&error.to_string())),
+                        });
+                        None
+                    }
+                };
+                cx.emit(InstallChanged {
+                    on: daemon.connection(),
+                    listed,
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+/// What the list offers to install, and how the last try went, if any.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Offer {
+    pub(super) runtime: Runtime,
+    /// What a person runs to install it by hand.
+    pub(super) command: SharedString,
+    pub(super) attempt: Option<Attempt>,
+}
+
+/// Whether the list shows what a failed install printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Output {
+    Shown,
+    Hidden,
+}
+
+/// The keyboard's places in the install row.
+pub(super) struct InstallFocus {
+    /// All its buttons.
+    pub(super) row: FocusHandle,
+    /// The one that starts an install, there in every state.
+    pub(super) start: FocusHandle,
+}
+
+/// The row that installs `offer`'s runtime, on the rows' text lane. Enter
+/// on the row, which the list confirms, does as its first button does;
+/// `focus` keeps the keyboard on that button as the row moves. A click
+/// counts on the buttons alone.
+pub(super) fn install_item(
+    offer: &Offer,
+    availability: Availability,
+    focus: &InstallFocus,
+    output: Output,
+    cx: &Context<'_, ListState<ModelList>>,
+) -> ListItem {
+    let runtime = offer.runtime;
+    let id = |part: &str| SharedString::from(format!("{part}-{}", runtime_id(runtime)));
+    let name = previews::label(runtime, cx);
+    let (label, says) = match &offer.attempt {
+        None => ("Install", format!("Install {name}")),
+        Some(Attempt::Running) => ("Installing…", format!("Installing {name}…")),
+        Some(Attempt::Failed(_)) => ("Try again", format!("Try to install {name} again")),
+    };
+    let running = offer.attempt == Some(Attempt::Running);
+    let start = Button::new(id("runtime-install"))
+        .outline()
+        .with_size(TOOL)
+        .icon(match offer.attempt {
+            Some(Attempt::Failed(_)) => Lucide::RotateCw,
+            None | Some(Attempt::Running) => Lucide::Download,
+        })
+        .label(label)
+        .accessibility_label(says.clone())
+        .track_focus(&focus.start)
+        .loading(running)
+        .disabled(running || availability == Availability::Disabled)
+        .on_click(cx.listener(move |list, _, _, cx| list.delegate().install(runtime, cx)));
+    let failure = match &offer.attempt {
+        Some(Attempt::Failed(failure)) => Some(failure),
+        None | Some(Attempt::Running) => None,
+    };
+    let buttons = h_flex()
+        .key_context(CONTEXT)
+        // Tells whether one of its buttons has the keyboard; a press beside
+        // them leaves the keyboard where it is.
+        .track_focus(&focus.row)
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
+        .gap(space::PART)
+        .child(start)
+        .when_some(failure, |row, failure| {
+            row.child(
+                Clipboard::new(id("runtime-install-copy"))
+                    .with_size(TOOL)
+                    .label("Copy command")
+                    .value(offer.command.clone()),
+            )
+            .when(failure.output.is_some(), |row| {
+                row.child(
+                    Button::new(id("runtime-install-output"))
+                        .ghost()
+                        .with_size(TOOL)
+                        .label("Details")
+                        .aria_expanded(output == Output::Shown)
+                        .on_click(cx.listener(|list, _, window, cx| {
+                            list.delegate_mut().toggle_install_output(window, cx);
+                            cx.notify();
+                        })),
+                )
+            })
+        });
+    let row = ListItem::new(id("model-install"))
+        .rounded(cx.theme().radius)
+        .accessibility_label(says)
+        .py_0()
+        .child(lane(None, buttons));
+    gpui_kit::InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}

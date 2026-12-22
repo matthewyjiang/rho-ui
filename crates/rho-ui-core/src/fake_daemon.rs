@@ -16,7 +16,9 @@
 //!   [`runtimes::ANTIGRAVITY_UNAVAILABLE`] says, with no models listed.
 //!   Once a test puts Claude Code's adapter in one folder
 //!   ([`FakeDaemon::install_claude_code`]), Claude Code is available only
-//!   to a request whose environment's PATH names that folder.
+//!   to a request whose environment's PATH names that folder. Once a test
+//!   takes the adapter away ([`FakeDaemon::lose_claude_code`]), the list
+//!   offers `rho/runtime/install`, which does what [`FakeInstall`] says.
 //!   [`FakeDaemon::runtime_lists`] counts the requests. With
 //!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
 //!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
@@ -515,7 +517,8 @@ pub use reports::{ProjectHooks, ReportMethod};
 pub use rho_protocol::{LimitsReadParams, LimitsScope, LimitsSection, LimitsSectionId};
 pub use rho_protocol::{UsageHistoryReadResponse, UsagePeriod, UsageProvider, UsageSeries};
 pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
-pub use runtimes::{Antigravity, ClaudeCode, RuntimeMethods};
+use runtimes::ClaudeAdapter;
+pub use runtimes::{Antigravity, ClaudeCode, FakeInstall, RuntimeMethods};
 use secrets::FakeSecrets;
 pub use secrets::StoredSecretCopies;
 use service::Fake;
@@ -4163,9 +4166,8 @@ struct State {
     devin: DevinOptions,
     /// The mode the latest `rho/session/new` asked for, if it asked.
     asked_mode: Option<PermissionMode>,
-    /// The one folder its machine has Claude Code's adapter in; `None`
-    /// where every PATH finds it.
-    claude_adapter: Option<PathBuf>,
+    /// Where its machine has Claude Code's adapter.
+    claude_adapter: ClaudeAdapter,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
     /// How many `rho/runtime/list` requests it got, each refusal one.

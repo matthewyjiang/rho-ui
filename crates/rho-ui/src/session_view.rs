@@ -1585,6 +1585,7 @@ impl SessionView {
     pub(crate) fn reattach(
         &mut self,
         daemon: Daemon,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Follow> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1611,8 +1612,9 @@ impl SessionView {
         self.busy_since = None;
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.forget_turn(drawn, cx);
-        self.settings
-            .update(cx, |settings, _| settings.set_daemon(daemon.clone()));
+        self.settings.update(cx, |settings, cx| {
+            settings.set_daemon(daemon.clone(), window, cx);
+        });
         self.added_dirs
             .update(cx, |dirs, _| dirs.set_daemon(daemon.clone()));
         self.processes

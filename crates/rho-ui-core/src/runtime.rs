@@ -126,6 +126,7 @@ impl fmt::Display for ModeUnsupported {
 pub struct RuntimeInfo {
     runtime: Runtime,
     unavailable: Option<String>,
+    install: Option<String>,
     models: RuntimeModels,
     preview: bool,
     permission_modes: Option<Vec<PermissionMode>>,
@@ -142,6 +143,13 @@ impl RuntimeInfo {
     /// `None` when it can.
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
+    }
+
+    /// The command that installs its program by hand, while the program is
+    /// missing and [`crate::Daemon::install_runtime`] can install it; never
+    /// from a daemon that can't.
+    pub fn install(&self) -> Option<&str> {
+        self.install.as_deref()
     }
 
     /// The models a session on it may run.
@@ -201,6 +209,7 @@ impl RuntimeInfo {
         Some(Self {
             runtime,
             unavailable: info.unavailable.clone(),
+            install: info.install.as_ref().map(|install| install.command.clone()),
             models,
             preview: info.preview,
             permission_modes: info.permission_modes.as_ref().map(|modes| {

@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
     },
     time::Duration,
 };
@@ -1020,6 +1020,23 @@ pub struct Daemon {
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
 }
 
+/// Which connection something was asked on, kept without holding the
+/// connection open ([`Daemon::connection`]).
+#[derive(Clone, Debug)]
+pub struct Connection(Weak<Client>);
+
+impl Connection {
+    /// Whether `daemon` is this connection, not one made since.
+    pub fn is_of(&self, daemon: &Daemon) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&daemon.client))
+    }
+
+    /// Whether nothing holds the connection any more.
+    pub fn is_gone(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
 /// The machine the daemon runs on, as the sessions this client opens see it.
 #[derive(Debug)]
 pub(crate) struct Machine {
@@ -1437,6 +1454,11 @@ impl Daemon {
         Arc::ptr_eq(&self.client, &other.client)
     }
 
+    /// Which connection this is, to tell it from another later.
+    pub fn connection(&self) -> Connection {
+        Connection(Arc::downgrade(&self.client))
+    }
+
     /// Who answered `rho/hello`.
     pub fn info(&self) -> &DaemonInfo {
         &self.info
@@ -1707,6 +1729,26 @@ impl Daemon {
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Installs the program `runtime`'s sessions run on the daemon's
+    /// machine, where [`RuntimeInfo::install`] offers it, and waits until
+    /// the install is over, which can take minutes. One under way is
+    /// joined. [`Self::list_runtimes`] then says whether a session can run
+    /// there: the program may still lack something it needs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the install does, saying why in the message's first line,
+    /// then how the installer's output ended. With
+    /// [`DaemonError::Closed`] or [`DaemonError::Stopping`] the connection
+    /// went first: an install the daemon still runs goes on.
+    pub async fn install_runtime(&self, runtime: Runtime) -> Result<(), DaemonError> {
+        let params = rho_protocol::RuntimeInstallParams::new(runtime.to_wire());
+        self.client
+            .request::<methods::RuntimeInstallMethod>(&params)
+            .await?;
+        Ok(())
     }
 
     /// Opens a new session as [`LEAD_AGENT`] in `cwd`, the lead's own
