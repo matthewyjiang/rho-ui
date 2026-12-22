@@ -74,7 +74,7 @@ use crate::{
         StartedReasoning, StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
-    runtime::{OptionsListed, Runtime, RuntimeInfo},
+    runtime::{ModeUnsupported, OptionsListed, Runtime, RuntimeInfo},
     server::{self, ServerTarget},
     session::{
         Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
@@ -286,6 +286,10 @@ pub enum DaemonError {
     /// message.
     #[error("{0}")]
     HandoffFailed(String),
+    /// The runtime a session would open on, or switch to, can't run its
+    /// permission mode, so it did neither.
+    #[error("{0}")]
+    ModeUnsupported(ModeUnsupported),
     /// The connection is gone.
     #[error("the Rho daemon closed the connection")]
     Closed,
@@ -331,6 +335,12 @@ impl From<ClientError> for DaemonError {
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
                 Some(ErrorCode::DaemonStopping) => Self::Stopping(error.message),
                 Some(ErrorCode::HandoffFailed) => Self::HandoffFailed(error.message),
+                Some(ErrorCode::PermissionModeUnsupported) => {
+                    match ModeUnsupported::from_wire(&error) {
+                        Some(refusal) => Self::ModeUnsupported(refusal),
+                        None => Self::Refused(error.message),
+                    }
+                }
                 _ => Self::Refused(error.message),
             },
             ClientError::VersionMismatch(mismatch) => Self::Incompatible(mismatch),

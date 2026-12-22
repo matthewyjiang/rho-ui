@@ -57,6 +57,7 @@ use gpui_kit::component::{
     list::{ListDelegate, ListEvent, ListItem, ListState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
     Size,
 };
@@ -1476,6 +1477,33 @@ impl ProjectList {
             .into_any_element()
     }
 
+    /// A warning on the row `row_id` of `workspace`, whose folder its machine
+    /// couldn't look at, with why on hover; `None` for one it could.
+    fn unread_mark(&self, workspace: &Workspace, row_id: &str, cx: &App) -> Option<AnyElement> {
+        let mut why = format!("Couldn't read this folder: {}.", workspace.unread()?);
+        // A folder found on its machine isn't from another, nor removable.
+        if !self.projects.read(cx).is_found(workspace.place()) {
+            why.push_str(" If it's from another system, remove it from the list.");
+        }
+        let why = SharedString::from(why);
+        let mark = div()
+            .id(SharedString::from(format!("{row_id}-unread")))
+            .test_support()
+            .flex_shrink_0()
+            .aria_label(why.clone())
+            .tooltip(move |window, cx| {
+                Tooltip::new(why.clone())
+                    .max_w(rems(UNREAD_TIP_REMS))
+                    .build(window, cx)
+            })
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .text_color(cx.theme().warning),
+            );
+        Some(mark.into_any_element())
+    }
+
     /// A project with no checkout on the lead's draft's machine, on one
     /// line: its checkout `ix` on another machine, which its tag names,
     /// with Clone to the draft's machine for a repository with an origin,
@@ -1492,6 +1520,8 @@ impl ProjectList {
                 .into_any_element(),
         };
         let tag = self.machine_tag(held, self.presence(held, cx), cx);
+        let row_id = elsewhere_id(workspace.place());
+        let unread = self.unread_mark(workspace, &row_id, cx);
         let (projects, root) = (self.projects.clone(), workspace.place().clone());
         // In the badges' column, after the checkboxes' room: it has none.
         let tile = h_flex()
@@ -1500,7 +1530,7 @@ impl ProjectList {
             .child(div().size(rems(CHECKBOX_REMS)))
             .child(Badge::new(workspace.mark(), rems(LINE_TILE_REMS)))
             .into_any_element();
-        ListItem::new(elsewhere_id(workspace.place()))
+        ListItem::new(row_id)
             .accessibility_label(workspace.name.clone())
             .child(
                 line(tile, workspace.name.clone(), workspace.path.clone(), cx)
@@ -1513,6 +1543,7 @@ impl ProjectList {
                             .gap_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
+                            .children(unread)
                             .child(tag)
                             .child(trailing),
                     )
@@ -1761,6 +1792,11 @@ fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
         })
 }
 
+/// The widest [`ProjectList::unread_mark`]'s tooltip gets, in rems: under
+/// half of rho-ui's narrowest window, 720 px, at a 16 px rem, so it fits
+/// beside the pointer.
+const UNREAD_TIP_REMS: f32 = 20.;
+
 /// Tile side shared by project badges and folder tiles in picker rows.
 const TILE_REMS: f32 = 1.75;
 /// Tile side in the project window's one-line rows: 20 px at a 16 px rem,
@@ -1796,7 +1832,8 @@ fn line(tile: gpui_kit::AnyElement, name: SharedString, path: SharedString, cx: 
         .gap(space::SIBLING)
         .py_0p5()
         .child(tile)
-        .child(Label::new(name).text_sm().flex_shrink_0())
+        // Whole beside any path, and cut only once it fills the line itself.
+        .child(Label::new(name).text_sm().min_w_0().truncate())
         .child(
             div()
                 .flex_1()

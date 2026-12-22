@@ -26,7 +26,7 @@ fn guest_prompt_survives_a_poll_and_rejection() {
     };
     let mut cx = HeadlessAppContext::with_platform(
         crate::ui_tests::text_system(),
-        Arc::new(crate::Assets::new("")),
+        Arc::new(crate::Assets),
         renderer,
     );
     let opening = cx.update(|cx| {
