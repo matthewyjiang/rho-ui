@@ -126,6 +126,13 @@ impl<K: PartialEq, C: Copy> Changes<K, C> {
         });
     }
 
+    /// Drops what the last change said to each key that `outdated` picks,
+    /// once something else outdates it.
+    pub(super) fn forget(&mut self, outdated: impl Fn(&K) -> bool) {
+        self.0
+            .retain(|it| matches!(it.stage, Stage::Asked) || !outdated(&it.key));
+    }
+
     /// The daemon answered change `id`, which read number `read` shows;
     /// `said` says what it came to, for each thing it changed.
     pub(super) fn answer(&mut self, id: u64, read: u64, said: impl Fn(&K) -> Outcome) {

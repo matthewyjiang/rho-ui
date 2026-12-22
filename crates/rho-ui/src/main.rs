@@ -365,6 +365,8 @@ gpui_kit::assets::icon_assets!(
         Triangle,
         Hexagon,
         Diamond,
+        // Settings' Prompts page.
+        ScrollText,
         // The folder chooser's messages: no match, a machine away.
         SearchX,
         Unplug,

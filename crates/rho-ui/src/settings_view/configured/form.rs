@@ -1,5 +1,5 @@
-//! What the page's add and edit dialogs, an MCP server's and a hook's,
-//! share: the line under a field saying what it lacks, which lines show,
+//! What the add and edit dialogs of an MCP server, a hook and a prompt
+//! template share: the line under a field saying what it lacks, which lines show,
 //! and the alert saying why the daemon refused a save. Rows share the
 //! confirmation of a removal, and the page its alerts ([`alerted`]).
 
@@ -21,7 +21,7 @@ use crate::design::problem_line;
 /// Whether the user tried to save (or, in the MCP dialog, to test), after
 /// which a field left empty says so too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tried {
+pub(in crate::settings_view) enum Tried {
     Not,
     Yes,
 }
@@ -60,7 +60,11 @@ impl<S: Copy + Eq> Lines<S> {
 
 /// `field`, with what it lacks, if anything, under it in the danger color,
 /// in a line `id`.
-pub(super) fn lined(field: Field, problem: Option<String>, id: &'static str) -> Field {
+pub(in crate::settings_view) fn lined(
+    field: Field,
+    problem: Option<String>,
+    id: &'static str,
+) -> Field {
     let Some(problem) = problem else {
         return field;
     };

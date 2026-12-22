@@ -15,7 +15,7 @@ use rho_ui_core::{
     HookTrust, HooksConfigScope, HooksFileRead,
 };
 
-use super::{ChangeState, Changes, Configured, MachineConfig, Outcome};
+use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
 use crate::{machines::MachineId, settings};
 
 /// A hook, by its file and its name there.
@@ -174,14 +174,13 @@ impl Configured {
         revision: ConfigRevision,
         text: String,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Outcome>> {
+    ) -> Option<Task<Result<(), Unsaved>>> {
         if self.hooks_busy(machine) {
             return None;
         }
         let daemon = self.entry(machine)?.daemon.clone();
         let saved = async move { daemon.set_hooks_file(revision, Some(text)).await };
-        let changed = "The file changed on disk since this opened.";
-        Some(Self::save_file(machine, (None, changed), saved, cx))
+        Some(Self::save_file(machine, None, saved, cx))
     }
 
     /// Runs `run` on `machine`'s daemon for `change` to hook `key`

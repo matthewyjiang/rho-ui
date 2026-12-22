@@ -277,6 +277,13 @@ pub use rho_protocol::{
     HookConfigEntry, HooksConfigGetResponse, HooksConfigScope, McpConfigGetResponse,
     McpProbeOutcome, McpServerEntry,
 };
+/// The global instructions and prompt templates, as
+/// [`Daemon::instructions_file`] and [`Daemon::prompt_templates`] read them,
+/// as rho-protocol has them.
+pub use rho_protocol::{
+    InstructionsFileGetResponse, PromptTemplate, PromptTemplateFile, PromptTemplateOverride,
+    PromptTemplateSource, PromptTemplateStatus, PromptTemplatesListResponse,
+};
 /// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
 pub use rho_protocol::{
     LimitsFailure, LimitsOrigin, LimitsProxyKind, LimitsProxyProvider, LimitsProxyWindow,
