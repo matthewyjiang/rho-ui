@@ -43,7 +43,11 @@ use std::{
     time::Duration,
 };
 
-use axum::{extract::Query, routing::get, Router};
+use axum::{
+    extract::Query,
+    routing::{any, get},
+    Router,
+};
 use rho_ui_core::{
     platform, server::wire, AppOffer, DaemonError, Network, SshLink, SshTarget, MCP_CALLBACK_PATH,
 };
@@ -202,7 +206,9 @@ fn router(
             get(async move |Query(at), upgrade| script::open(at, upgrade, scripts)),
         )
         .route(wire::SOCKET, get(socket::open))
-        .route(wire::PULSE, get(pulse::open))
+        // Any method: to one that a route doesn't take, axum adds `Allow`, on
+        // the refusals too.
+        .route(wire::PULSE, any(pulse::open))
         .route(
             wire::STATE,
             get(move |Query(resumed), upgrade| {

@@ -110,8 +110,13 @@ impl Server {
     /// returns the response's status line and headers. It reads only to
     /// the headers' end: the connection stays open, kept alive or upgraded.
     fn http(&self, request: &str) -> String {
+        self.http_at(&self.address, request)
+    }
+
+    /// [`Self::http`], with `host` as the `Host` it names.
+    fn http_at(&self, host: &str, request: &str) -> String {
         let mut stream = TcpStream::connect(&self.address).expect("the server listens");
-        write!(stream, "{request}\r\nHost: {}\r\n\r\n", self.address).expect("a request");
+        write!(stream, "{request}\r\nHost: {host}\r\n\r\n").expect("a request");
         let mut response = Vec::new();
         let mut byte = [0];
         while !response.ends_with(b"\r\n\r\n") {
@@ -296,18 +301,6 @@ fn only_a_page_holding_the_token_reaches_the_server() {
             .expect_err("the server refuses the token");
         assert_eq!(refused.redial(), Redial::Cut, "{refused:?}");
     }
-    // A browser doesn't say that a WebSocket was refused, so a page asks.
-    let asked = |token: &str, version: &str| {
-        let answer = server.http(&format!(
-            "HEAD /pulse HTTP/1.1\r\nAuthorization: Bearer {token}\r\n{}: {version}",
-            wire::VERSION_HEADER
-        ));
-        answer["HTTP/1.1 ".len()..][..3].to_owned()
-    };
-    assert_eq!(asked("wrong", VERSION), "401");
-    assert_eq!(asked(&server.token, "0.0.1"), "409");
-    let taken = asked(&server.token, VERSION);
-    assert!(!["401", "409"].contains(&taken.as_str()), "{taken}");
     // The page tries a server that is away again, and one that refused it
     // only when asked.
     let target = DaemonTarget::Server(server.target());
@@ -346,6 +339,83 @@ fn the_page_a_sign_in_comes_back_to_repeats_nothing() {
     }
     let posted = server.http("POST /oauth/callback HTTP/1.1\r\nContent-Length: 0");
     assert!(posted.starts_with("HTTP/1.1 405"), "{posted}");
+}
+
+/// A browser doesn't say why a WebSocket was refused, so a page asks. With
+/// the key it hears that a proxy changed `Host`, before anything of the
+/// version, and then whether its version is the server's.
+#[test]
+fn a_page_with_the_key_hears_why_it_cant_connect() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let server = Server::start(&dir.path().join("home"));
+    let answer = |host: &str, version: &str| {
+        let request = format!(
+            "POST /pulse HTTP/1.1\r\nContent-Length: 0\r\nOrigin: http://{}\r\n\
+             Authorization: Bearer {}\r\n{}: {version}",
+            server.address,
+            server.token,
+            wire::VERSION_HEADER
+        );
+        server.http_at(host, &request).to_ascii_lowercase()
+    };
+    let asked =
+        |host: &str, version: &str| answer(host, version)["http/1.1 ".len()..][..3].to_owned();
+    assert_eq!(asked("backend:8765", VERSION), "403");
+    assert_eq!(asked("backend:8765", "0.0.1"), "403");
+    assert_eq!(asked(&server.address, "0.0.1"), "409");
+    assert_eq!(asked(&server.address, VERSION), "204");
+    // Or a proxy's own 403 would pass for it.
+    let marked = answer("backend:8765", VERSION);
+    assert!(marked.contains(wire::HOST_HEADER), "{marked}");
+    // Only a page of another version hears which databases the server reads.
+    let schema = |host: &str, version: &str| answer(host, version).contains(wire::SCHEMA_HEADER);
+    assert!(schema(&server.address, "0.0.1"));
+    assert!(!schema("backend:8765", "0.0.1"));
+    assert!(!schema(&server.address, VERSION));
+}
+
+/// Whoever lacks the key gets one and the same answer from `/pulse`,
+/// whatever origin, `Host` or version they name, so it tells them nothing
+/// of a proxy, nor the machine's version, name or address. No other site's
+/// page may read even that.
+#[test]
+fn pulse_tells_whoever_lacks_the_key_nothing_more() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let server = Server::start(&dir.path().join("home"));
+    let undated = |answer: String| {
+        let lines = answer.lines();
+        let kept = lines.filter(|line| !line.to_ascii_lowercase().starts_with("date:"));
+        kept.collect::<Vec<_>>().join("\n")
+    };
+    let ours = format!("http://{}", server.address);
+    let mut answers = Vec::new();
+    for key in ["", "Authorization: Bearer wrong\r\n"] {
+        for method in ["POST", "GET", "OPTIONS"] {
+            for host in [&*server.address, "backend:8765"] {
+                for origin in [&*ours, "https://evil.example", "null"] {
+                    for version in [VERSION, "0.0.1"] {
+                        let answer = server.http_at(
+                            host,
+                            &format!(
+                                "{method} /pulse HTTP/1.1\r\n{key}Origin: {origin}\r\n{}: {version}",
+                                wire::VERSION_HEADER
+                            ),
+                        );
+                        answers.push(undated(answer));
+                    }
+                }
+            }
+        }
+    }
+    let first = answers[0].to_ascii_lowercase();
+    assert!(first.starts_with("http/1.1 401"), "{first}");
+    assert!(!first.contains("access-control-"), "{first}");
+    assert!(!first.contains(VERSION), "{first}");
+    for told in [wire::SCHEMA_HEADER, wire::HOST_HEADER] {
+        assert!(!first.contains(told), "{first}");
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:#?}");
 }
 
 /// How long a download may take to begin or end before a test fails: a
