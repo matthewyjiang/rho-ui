@@ -2577,6 +2577,10 @@ impl SessionView {
             return;
         }
         self.stops += 1;
+        #[cfg(not(target_family = "wasm"))]
+        if self.preparing() {
+            self.cancel_upload(window, cx);
+        }
         self.take_back_held(window, cx);
         if self.is_stopping() {
             return;

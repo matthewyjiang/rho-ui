@@ -322,6 +322,30 @@ fn a_held_upload_goes_when_its_turn_ends_but_not_when_it_is_stopped() {
     }
 }
 
+/// A prompt still uploading as another turn runs comes back when that turn
+/// is stopped, and starts none once the upload would have ended.
+#[test]
+fn stop_takes_back_a_prompt_still_uploading() {
+    let remote = FakeDaemon::start(Script::default());
+    remote.enable_uploads();
+    remote.hold(Answers::Uploads);
+    let mut ui = workstation(&remote);
+    ui.click("session-workstation-s1");
+    ui.wait_for_session("ready", |s| s.state() == &RunState::Idle);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, report) = notes_and_report(dir.path());
+    attach(&mut ui, &[report]);
+    ui.send("review this");
+    ui.wait_until("preparing", |_, _, _| remote.waiting(Answers::Uploads) == 1);
+    remote.pose("s1", rho_ui_core::fake_daemon::Pose::Working);
+    ui.wait_for_session("another turn", |s| s.running_turn().is_some());
+    ui.click("composer-stop");
+    assert_eq!(returned(&mut ui, 1).text(), "review this");
+    remote.release(Answers::Uploads);
+    ui.wait_for_session("the turn over", |s| !s.state().is_busy());
+    assert_eq!(remote.prompts("s1"), 0);
+}
+
 #[test]
 fn a_lost_answer_is_looked_up_without_sending_or_uploading_again() {
     let remote = FakeDaemon::start(Script {
