@@ -80,6 +80,27 @@ bool annex_b(Packet src, const Track &track, bool first, BYTE *dest, DWORD &writ
     return true;
 }
 
+// Both planes use the same pitch. UV starts after all coded Y rows, not
+// just the visible ones. The aperture origin is in luma pixels.
+struct Nv12 {
+    size_t stride, rows, left, top;
+
+    size_t bytes() const { return stride * (rows + rows / 2); }
+
+    void copy(BYTE *dest, const BYTE *src, size_t width, size_t height) const {
+        if (stride == width && rows == height) {
+            memcpy(dest, src, bytes());
+            return;
+        }
+        const BYTE *y = src + top * stride + left;
+        const BYTE *uv = src + (rows + top / 2) * stride + left;
+        for (size_t i = 0; i < height; ++i)
+            memcpy(dest + i * width, y + i * stride, width);
+        for (size_t i = 0; i < height / 2; ++i)
+            memcpy(dest + (height + i) * width, uv + i * stride, width);
+    }
+};
+
 struct Decoder {
     const Platform &api;
     const Track &track;
@@ -89,6 +110,7 @@ struct Decoder {
     size_t used = 0;
     uint16_t width, height;
     OutputError *error;
+    Nv12 layout{};
     // Names the step for an error and for a call that doesn't return.
     void enter(const char *stage) const {
         error->stage = stage;
@@ -136,6 +158,51 @@ struct Decoder {
         return output_type();
     }
 
+    HRESULT video_layout(IMFMediaType *type) {
+        error->stride = 0;
+        enter("frame dimensions");
+        UINT64 size;
+        TRY(type->GetUINT64(MF_MT_FRAME_SIZE, &size));
+        const UINT32 columns = UINT32(size >> 32), rows = UINT32(size);
+        if ((columns | rows) & 1) return reject("frame dimensions");
+
+        MFVideoArea area{};
+        auto aperture = [&](const GUID &key) {
+            UINT32 n;
+            HRESULT rc = type->GetBlob(key, reinterpret_cast<BYTE *>(&area), sizeof area, &n);
+            return SUCCEEDED(rc) && n != sizeof area ? E_INVALIDARG : rc;
+        };
+        HRESULT rc = aperture(MF_MT_MINIMUM_DISPLAY_APERTURE);
+        if (rc == MF_E_ATTRIBUTENOTFOUND) rc = aperture(MF_MT_GEOMETRIC_APERTURE);
+        if (rc == MF_E_ATTRIBUTENOTFOUND) {
+            if (columns != width || rows != height) return reject("frame dimensions");
+        } else {
+            TRY(rc);
+            if (area.Area.cx != width || area.Area.cy != height) return reject("frame dimensions");
+        }
+        const auto x = area.OffsetX, y = area.OffsetY;
+        if (x.fract || y.fract || x.value < 0 || y.value < 0 || ((x.value | y.value) & 1) ||
+            UINT32(x.value) + width > columns || UINT32(y.value) + height > rows)
+            return reject("frame aperture");
+
+        enter("frame stride");
+        UINT32 stride;
+        rc = type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride);
+        if (rc == MF_E_ATTRIBUTENOTFOUND) {
+            stride = columns;
+        } else {
+            TRY(rc);
+            error->stride = stride;
+        }
+        // Stride is a signed pitch; NV12 is top-down. A locked buffer's
+        // length is a DWORD, including the half-height plane.
+        if (stride < columns || stride > INT32_MAX ||
+            UINT64(stride) * (UINT64(rows) + rows / 2) > UINT32_MAX)
+            return reject("frame stride");
+        layout = {stride, rows, size_t(x.value), size_t(y.value)};
+        return S_OK;
+    }
+
     HRESULT output_type() {
         for (DWORD i = 0;; ++i) {
             ComPtr<IMFMediaType> type;
@@ -145,9 +212,6 @@ struct Decoder {
             TRY(type->GetGUID(MF_MT_SUBTYPE, &subtype));
             if (video()) {
                 if (subtype != MFVideoFormat_NV12) continue;
-                UINT64 size;
-                TRY(type->GetUINT64(MF_MT_FRAME_SIZE, &size));
-                if (size != ((UINT64(width)<<32) | height)) return reject("frame dimensions");
             } else {
                 if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16 ||
                     MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != 1 ||
@@ -160,8 +224,7 @@ struct Decoder {
                 ComPtr<IMFMediaType> current;
                 if (track.stopped()) return E_ABORT;
                 TRY(transform->GetOutputCurrentType(0, &current));
-                error->stride = MFGetAttributeUINT32(current.Get(), MF_MT_DEFAULT_STRIDE, 0);
-                if (error->stride && error->stride != width) return mismatch(width, error->stride);
+                return video_layout(current.Get());
             }
             return S_OK;
         }
@@ -197,6 +260,22 @@ struct Decoder {
         if (track.stopped()) return E_ABORT;
         enter("ProcessInput");
         return transform->ProcessInput(0, sample.Get(), 0);
+    }
+
+    HRESULT append(const BYTE *data, DWORD n) {
+        const size_t remaining = capacity - used;
+        if (video()) {
+            if (n != layout.bytes()) return mismatch(layout.bytes(), n);
+            const size_t packed = size_t(width) * height * 3 / 2;
+            if (packed > remaining) return mismatch(remaining, packed);
+            layout.copy(dest + used, data, width, height);
+            used += packed;
+        } else {
+            if (!n || n > remaining) return mismatch(remaining, n);
+            memcpy(dest + used, data, n);
+            used += n;
+        }
+        return S_OK;
     }
 
     HRESULT pull(bool draining) {
@@ -242,15 +321,9 @@ struct Decoder {
         BYTE *data;
         DWORD n;
         TRY(buffer->Lock(&data, nullptr, &n));
-        const size_t remaining = capacity - used;
-        const size_t limit = video() && n <= remaining ? size_t(width)*height*3/2 : remaining;
-        bool valid = n && n <= remaining && (!video() || n == limit);
-        if (valid) {
-            memcpy(dest + used, data, n);
-            used += n;
-        }
+        rc = append(data, n);
         TRY(buffer->Unlock());
-        return valid ? S_OK : mismatch(limit, n);
+        return rc;
     }
 
     HRESULT decode(size_t period) {

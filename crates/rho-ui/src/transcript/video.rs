@@ -359,13 +359,21 @@ fn lacking(component: Component) -> &'static str {
 }
 
 fn message(error: Error) -> Failure {
+    let decode_failure = |reason: &str| {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "rho-ui: couldn’t decode video: {error:?}"
+        );
+        format!("Couldn’t decode this video ({reason}).").into()
+    };
     Failure::Other(match error {
         Error::Unavailable(component) => return Failure::Unavailable(component),
         Error::Unsupported => "This video format isn’t supported.".into(),
         Error::Invalid => "Invalid or incomplete MP4.".into(),
-        Error::Worker | Error::Output { .. } | Error::Decode(_) => {
-            "Couldn’t decode this video.".into()
-        }
+        Error::Output { stage, .. } => decode_failure(stage),
+        Error::Decode(code) => decode_failure(&format!("error {code}")),
+        Error::Worker => decode_failure(&error.to_string()),
         Error::Allocation | Error::Budget { .. } | Error::Busy | Error::Cancelled => {
             error.to_string().into()
         }
