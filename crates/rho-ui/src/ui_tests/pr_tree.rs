@@ -324,6 +324,8 @@ fn a_resting_child_is_listed_less_often() {
     use PullRequestState::{Merged, Open};
     let home = tempfile::tempdir().expect("a rho home");
     let daemon = a_lead(&home);
+    // Only its job lists it, as once its worktree is gone.
+    daemon.take_folder("deleted");
     let merged = link(4, "Lex integers", Merged, Passing);
     links(&daemon, "w1", vec![merged.clone()]);
     links(&daemon, "orch", vec![link(3, "Lex signs", Open, Passing)]);
