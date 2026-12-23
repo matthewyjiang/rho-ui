@@ -829,7 +829,9 @@ impl RhoApp {
             window,
             |this, _, event: &InstallsEvent, window, cx| match event {
                 InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
-                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
+                InstallsEvent::Updated(machine, waits) => {
+                    this.updated(machine, waits.clone(), window, cx);
+                }
             },
         )
     }
@@ -1881,17 +1883,28 @@ impl RhoApp {
 
     /// rho-ui updated `machine`'s rho. A daemon still connected may restart
     /// into it once nothing would be cut short, so it is asked what waits,
-    /// which has its restart expected if one does: one that already
-    /// restarted while rho updated waits for nothing. One that went away
+    /// unless it ran the update and said so (`waits`), which has its restart
+    /// expected if one does: one that already restarted while rho updated
+    /// waits for nothing. One that went away
     /// meanwhile, or refused rho-ui for its protocol, is connected to
     /// again, quietly while it may still be restarting into the new rho;
     /// one that stopped stays stopped. One the update replaced, as
     /// `rho update` does once it installed rho to another path (mise),
     /// leaves the next client to start the new program: rho-ui is that
     /// client, so it starts it now rather than wait for another.
-    fn updated(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn updated(
+        &mut self,
+        machine: &MachineId,
+        waits: Option<PendingUpgrade>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.daemon(machine).is_some() {
-            self.ask_upgrade(machine, cx);
+            if waits.is_some() {
+                self.set_upgrade(machine, waits, cx);
+            } else {
+                self.ask_upgrade(machine, cx);
+            }
             return;
         }
         let replaced = self

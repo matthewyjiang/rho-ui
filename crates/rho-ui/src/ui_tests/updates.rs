@@ -476,6 +476,28 @@ fn this_machines_rho_updates_through_its_daemon() {
     ui.shot("updated");
 }
 
+/// A busy daemon that ran the update waits for its tasks before it
+/// restarts, which the row says at once: the daemon's status doesn't know
+/// yet when the update ends.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_busy_daemon_that_updated_rho_waits_to_restart() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let update = FakeUpdate::installs_when_idle("3.2.0", 2);
+    let mut ui = open_on_scoop("update-busy-daemon", dir.path(), update);
+    let row = UpdateItem::Rho(MachineId::local());
+    open_updates(&mut ui);
+    let offered = row.clone();
+    ui.wait_until("Update", move |_, cx, app| {
+        matches!(row_state(app, &offered, cx), Some(RowState::Available))
+    });
+    ui.click("updates-update");
+    ui.wait_until("it waits for 2 tasks", move |_, cx, app| {
+        matches!(row_state(app, &row, cx), Some(RowState::Waits { tasks: 2 }))
+    });
+    ui.shot("waits");
+}
+
 /// Update… beside a message that Rho there is too old opens the Updates
 /// dialog on that machine: its row first, and back in the run it was left
 /// out of, which then updates it.

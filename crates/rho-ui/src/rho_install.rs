@@ -124,8 +124,9 @@ pub(crate) enum InstallsEvent {
     Installed(MachineId),
     /// rho was updated under the machine's daemon, which may restart in
     /// place, or stop for the next client to start the new rho, if it
-    /// hasn't while rho updated ([`Installs::updating`]).
-    Updated(MachineId),
+    /// hasn't while rho updated ([`Installs::updating`]); with what the
+    /// daemon said it waits for first, if it ran the update.
+    Updated(MachineId, Option<PendingUpgrade>),
 }
 
 /// How a daemon's update of rho is coming along.
@@ -160,6 +161,8 @@ struct Changed {
     /// What is now known of rho there, when the change said; else a check
     /// finds out.
     check: Option<RhoCheck>,
+    /// What the daemon said it waits for before it moves.
+    waits: Option<PendingUpgrade>,
 }
 
 impl Changed {
@@ -167,13 +170,24 @@ impl Changed {
     const MOVED: Self = Self {
         moved: true,
         check: None,
+        waits: None,
     };
 
     /// What an update through a daemon did, which it says.
     fn by_daemon(update: &DaemonUpdate) -> Self {
+        let waits = match update {
+            DaemonUpdate::Installed { to, waiting_for } if *waiting_for > 0 => {
+                Some(PendingUpgrade {
+                    version: to.clone(),
+                    waiting_for: *waiting_for,
+                })
+            }
+            _ => None,
+        };
         Self {
             moved: matches!(update, DaemonUpdate::Installed { .. }),
             check: Some(update.check()),
+            waits,
         }
     }
 }
@@ -612,7 +626,11 @@ impl Installs {
         self.tasks.remove(machine);
         self.progress.remove(machine);
         match changed {
-            Ok(Changed { moved, check }) => {
+            Ok(Changed {
+                moved,
+                check,
+                waits,
+            }) => {
                 let found = check.is_some();
                 if let Some(check) = check {
                     let at = Instant::now();
@@ -623,7 +641,7 @@ impl Installs {
                 if moved {
                     cx.emit(match change {
                         Change::Install => InstallsEvent::Installed(machine.clone()),
-                        Change::Update => InstallsEvent::Updated(machine.clone()),
+                        Change::Update => InstallsEvent::Updated(machine.clone(), waits),
                     });
                 }
                 if !found {

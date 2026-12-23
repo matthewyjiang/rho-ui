@@ -800,7 +800,10 @@ fn an_update_through_the_server_goes_through_the_daemon_and_needs_the_key() {
 
     let (updated, said) = update(server.target());
     let to = "99.0.0".to_owned();
-    assert_eq!(updated, Ok(Some(DaemonUpdate::Installed { to })));
+    assert_eq!(
+        updated,
+        Ok(Some(DaemonUpdate::Installed { to, waiting_for: 0 }))
+    );
     assert_eq!(said, [UpdateProgress::Said("Downloading rho".to_owned())]);
     assert_eq!(runs(), "daemon status --json\n", "rho update never ran");
 }

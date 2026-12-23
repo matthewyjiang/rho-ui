@@ -132,6 +132,7 @@ fn an_update_over_ssh_goes_through_the_daemon_that_can() {
     };
     let by_daemon = (
         Some(DaemonUpdate::Installed {
+            waiting_for: 0,
             to: "99.0.0".to_owned(),
         }),
         vec![UpdateProgress::Said("Downloading rho".to_owned())],

@@ -105,11 +105,15 @@ pub enum Update {
 /// What updating rho through its daemon did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DaemonUpdate {
-    /// rho `to` is installed, and the daemon moves onto it: now, or once
-    /// what is in progress there ends, as its status then says.
+    /// rho `to` is installed, and the daemon moves onto it.
     Installed {
         /// The version installed.
         to: String,
+        /// How many things in progress the daemon waits for before it
+        /// restarts onto it: 0 for one that restarts now, or stops for
+        /// the next client to start it. Its status says so too, but only
+        /// from its next look at its program, up to a second on.
+        waiting_for: u64,
     },
     /// The newest rho runs already.
     UpToDate {
@@ -133,7 +137,7 @@ impl DaemonUpdate {
     #[must_use]
     pub fn check(&self) -> RhoCheck {
         let (current, update) = match self {
-            Self::Installed { to } => (to.clone(), Update::UpToDate),
+            Self::Installed { to, .. } => (to.clone(), Update::UpToDate),
             Self::UpToDate { current } => (current.clone(), Update::UpToDate),
             Self::InTerminal {
                 current,

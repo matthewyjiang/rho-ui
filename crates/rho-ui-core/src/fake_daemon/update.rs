@@ -14,10 +14,9 @@
 
 use base64::Engine as _;
 use rho_protocol::{
-    methods::PendingUpgrade, Caller, DaemonUpdateCheck, DaemonUpdateParams, DaemonUpdateResponse,
-    DaemonUpdateResult, DaemonUpdateResultParams, ErrorCode, HostStreamCloseResponse,
-    HostStreamEnd, HostStreamId, HostStreamReadResponse, RpcError, UpdateMethod, UpdateOutcome,
-    UpdateRestarting,
+    Caller, DaemonUpdateCheck, DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResult,
+    DaemonUpdateResultParams, ErrorCode, HostStreamCloseResponse, HostStreamEnd, HostStreamId,
+    HostStreamReadResponse, RpcError, UpdateMethod, UpdateOutcome, UpdateRestarting,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, Lines};
@@ -64,8 +63,9 @@ impl FakeUpdate {
     }
 
     /// Installs rho `to`, which the daemon moves onto once `waiting_for`
-    /// things in progress end: on an accepted connection its status says
-    /// so; a daemon that refused the client restarts onto it once
+    /// things in progress end: its status says so only once a test has it
+    /// ([`super::FakeDaemon::replace_program`]), as rho's does up to a second
+    /// after the update's answer; a daemon that refused the client restarts onto it once
     /// [`super::Answers::Updates`] lets it.
     pub fn installs_when_idle(to: &str, waiting_for: u64) -> Self {
         Self {
@@ -191,25 +191,17 @@ impl Fake {
     }
 
     /// What the update did; one that installed a rho moves the daemon
-    /// onto it, after this answer, as rho's does: it restarts.
+    /// onto it, after this answer, as rho's does: it restarts, unless it
+    /// waits for something in progress.
     pub(super) fn finish_update(
         &self,
         _: &DaemonUpdateResultParams,
     ) -> Result<DaemonUpdateResult, RpcError> {
         let (outcome, installed) = self.update_over()?;
-        match installed {
-            Some((to, 0)) => {
-                self.lock().version = to;
-                // The connection answers what it has read before it closes.
-                self.restart_now();
-            }
-            Some((version, waiting_for)) => {
-                self.lock().upgrade = Some(PendingUpgrade {
-                    version,
-                    waiting_for,
-                });
-            }
-            None => {}
+        if let Some((to, 0)) = installed {
+            self.lock().version = to;
+            // The connection answers what it has read before it closes.
+            self.restart_now();
         }
         Ok(DaemonUpdateResult::new(outcome))
     }

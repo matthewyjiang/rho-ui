@@ -583,7 +583,7 @@ impl Ran {
         progress: &UnboundedSender<UpdateProgress>,
     ) -> DaemonUpdate {
         let Self {
-            update,
+            mut update,
             moves,
             updater,
         } = self;
@@ -594,11 +594,14 @@ impl Ran {
             }
             // A refused connection is rho-ui's one way to hear it restart.
             Moves::Waits(waiting_for) if refused => {
-                if let DaemonUpdate::Installed { to } = &update {
+                if let DaemonUpdate::Installed { to, .. } = &update {
                     let to = to.clone();
                     let _ = progress.unbounded_send(UpdateProgress::Restarts { to, waiting_for });
                 }
                 closed.await;
+                if let DaemonUpdate::Installed { waiting_for, .. } = &mut update {
+                    *waiting_for = 0;
+                }
             }
             Moves::Waits(_) | Moves::Stays => {}
         }
@@ -835,17 +838,21 @@ fn read_outcome(
     Ok(match outcome {
         UpdateOutcome::UpToDate => (DaemonUpdate::UpToDate { current: from }, Moves::Stays),
         UpdateOutcome::Installed { to, restart, .. } => {
-            let moves = match restart {
+            let moves = match &restart {
                 UpdateRestarting::WhenIdle { waiting_for, .. }
                 | UpdateRestarting::Replaced {
                     waiting_for: Some(waiting_for),
                     ..
-                } if waiting_for > 0 => Moves::Waits(waiting_for),
+                } if *waiting_for > 0 => Moves::Waits(*waiting_for),
                 // A restart this rho-ui doesn't know is taken as now: a
                 // reconnect then finds the daemon as it is.
                 _ => Moves::Now,
             };
-            (DaemonUpdate::Installed { to }, moves)
+            let waiting_for = match restart {
+                UpdateRestarting::WhenIdle { waiting_for, .. } => waiting_for,
+                _ => 0,
+            };
+            (DaemonUpdate::Installed { to, waiting_for }, moves)
         }
         UpdateOutcome::NeedsTerminal {
             latest, command, ..
