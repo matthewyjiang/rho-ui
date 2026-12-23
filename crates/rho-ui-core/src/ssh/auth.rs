@@ -363,25 +363,24 @@ pub(super) async fn sign_in(
     // is a refusal, as is a host with no way left to sign in: trying again
     // would spend all of those tries each time, and may get the user's
     // address blocked.
-    let link_failed =
-        ended && matches!(handle.await, Err(Refusal::Ssh(error)) if is_link_failure(&error));
-    let why = match closed {
-        Some(error) if link_failed || !ended => {
-            format!("the connection to {host} closed while signing in: {error}")
+    if ended {
+        if let Err(Refusal::Ssh(error)) = handle.await {
+            if is_link_failure(&error) {
+                return Err(DaemonError::Offline(format!(
+                    "the connection to {host} closed while signing in: {error}"
+                )));
+            }
         }
-        _ => {
-            return Err(DaemonError::Ssh(crate::SshFailure::KeyRejected {
-                host: host.to_owned(),
-                detail: tried.failure(host, user, identities),
-                offered: !tried.files.is_empty() || tried.agent_offered > tried.unsigned.len(),
-            }))
-        }
-    };
-    Err(if link_failed {
-        DaemonError::Offline(why)
-    } else {
-        DaemonError::Unreachable(why)
-    })
+    } else if let Some(error) = closed {
+        return Err(DaemonError::Unreachable(format!(
+            "the connection to {host} closed while signing in: {error}"
+        )));
+    }
+    Err(DaemonError::Ssh(crate::SshFailure::KeyRejected {
+        host: host.to_owned(),
+        detail: tried.failure(host, user, identities),
+        offered: !tried.files.is_empty() || tried.agent_offered > tried.unsigned.len(),
+    }))
 }
 
 /// The key agent `setting` names, bound to the connection on `handle`,
