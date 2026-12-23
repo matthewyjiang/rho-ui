@@ -4405,12 +4405,16 @@ impl Render for SessionView {
             .on_prepaint({
                 let view = cx.entity().downgrade();
                 move |bounds, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if this.height != bounds.size.height {
-                            this.height = bounds.size.height;
-                            cx.notify();
-                        }
+                    let height = bounds.size.height;
+                    let changed = view.update(cx, |this, _| {
+                        std::mem::replace(&mut this.height, height) != height
                     });
+                    // A notify while the window is drawn schedules no frame.
+                    if changed.unwrap_or_default() {
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        });
+                    }
                 }
             })
     }
