@@ -451,6 +451,15 @@ impl Row {
         }
     }
 
+    /// Dates it by its turn that just ended, at `now` on this machine's
+    /// clock, before the daemon's list does: new activity, so a settled
+    /// session stays settled only if nothing happened since. The list may
+    /// have dated that end already, by a clock ahead of this one: the later
+    /// date stands, or the row would drop until the next list.
+    fn turn_ended(&mut self, now: i64) {
+        self.updated = self.updated.max(now);
+    }
+
     /// The name of the outside agent's MCP server token, for the row of a
     /// holder ([`Self::holder`]); `None` for a session's row.
     pub fn holder(&self) -> Option<&str> {
@@ -914,10 +923,8 @@ impl SessionList {
             row.placeholder = live.placeholder;
             row.kind = live.kind.unwrap_or(row.kind);
             row.runtime = live.runtime.or(row.runtime);
-            // A turn that just ended is new activity, so a settled session
-            // stays settled only if nothing happened since.
             if !row.activity.is_idle() && live.activity.is_idle() {
-                row.updated = now;
+                row.turn_ended(now);
             }
             self.rows[ix].activity = self.activity(&live.id);
         } else {
@@ -1152,10 +1159,8 @@ impl SessionList {
             row.runtime = row.runtime.or(runtime);
             row.started_by = row.started_by.take().or(started_by);
             let activity = self.activity(&self.rows[ix].id);
-            // As in `set_live`: a turn that just ended is new activity,
-            // before the daemon's list dates the session by it.
             if !self.rows[ix].activity.is_idle() && activity.is_idle() {
-                self.rows[ix].updated = now_unix;
+                self.rows[ix].turn_ended(now_unix);
             }
             self.rows[ix].activity = activity;
         }
@@ -2357,6 +2362,38 @@ mod tests {
         list.set_live(live("a", None, Activity::Idle), 0, None, 50);
         rebuild(&mut list, 50);
         assert_eq!(list.count(Shelf::Active), 1, "the turn is new activity");
+    }
+
+    /// A turn's end leaves a session above one the daemon dates earlier,
+    /// though the daemon's clock is ahead of this one's, whether its jobs
+    /// or its open view says the turn ended.
+    #[test]
+    fn a_turns_end_never_dates_a_session_earlier() {
+        type Says = fn(&mut SessionList, bool);
+        let by_job: Says = |list, works| {
+            let job = works.then(|| job("a", JobActivity::Working, None));
+            let jobs = job.into_iter().collect();
+            list.set_jobs(&here(), jobs, TurnInstant::now(), 90);
+        };
+        let by_view: Says = |list, works| {
+            let activity = if works {
+                Activity::Working(None)
+            } else {
+                Activity::Idle
+            };
+            list.set_live(live("a", None, activity), 0, None, 90);
+        };
+        for (case, says) in [("its job", by_job), ("its view", by_view)] {
+            let mut list = SessionList::default();
+            says(&mut list, true);
+            list.set_saved(
+                &here(),
+                vec![saved("a", Some("a"), 100), saved("b", Some("b"), 99)],
+            );
+            says(&mut list, false);
+            rebuild(&mut list, 90);
+            assert_eq!(shown(&list), ["a", "b"], "{case}");
+        }
     }
 
     /// Drafts come first, then pinned sessions, the latest pinned first,
