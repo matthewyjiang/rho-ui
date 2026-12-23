@@ -4,8 +4,9 @@
 //! No paths or URLs cross the media boundary. Parsing
 //! and system codecs run off the caller's thread, **not** in a sandbox.
 //!
-//! Linux x86-64 dynamically resolves the system `FFmpeg` 6.1 or 4.4 ABI
-//! pair. Neither development headers nor a player executable are required.
+//! Linux x86-64 loads the system's `FFmpeg` 4 to 9 and `PulseAudio` client
+//! libraries when a clip is played. Neither development headers nor a player
+//! executable are required.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 pub mod audio;
@@ -42,6 +43,21 @@ fn checkpoint(cancel: &AtomicBool) -> Result<(), Error> {
     }
 }
 
+/// What this system lacks to decode any clip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Component {
+    /// An adapter for this processor. Linux has one for x86-64 only.
+    Adapter,
+    /// Linux: `FFmpeg`'s libraries, in a version this crate knows.
+    Ffmpeg,
+    /// An H.264 decoder. On Linux, `FFmpeg` is there without one.
+    H264,
+    /// An AAC decoder. On Linux, `FFmpeg` is there without one.
+    Aac,
+    /// Windows: the Media Foundation platform.
+    MediaFoundation,
+}
+
 /// Why a clip could not be decoded. No partial output is returned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -67,7 +83,7 @@ pub enum Error {
         limit: usize,
     },
     /// Missing OS component, distinct from a decoder rejecting the input.
-    Unavailable(&'static str),
+    Unavailable(Component),
     /// A transform failed or did not fill the required format or presentation range.
     Output {
         /// Transform operation or local validation step that failed.
@@ -111,7 +127,7 @@ impl fmt::Display for Error {
                 requested,
                 limit,
             } => write!(f, "{payload}: requested {requested}, limit {limit}"),
-            Self::Unavailable(component) => write!(f, "{component} unavailable"),
+            Self::Unavailable(component) => write!(f, "{component:?} unavailable"),
             Self::Output { stage, stream, .. } => write!(f, "{stream} decoder failed at {stage}"),
             Self::Decode(code) => write!(f, "system decoder failed ({code})"),
         }
