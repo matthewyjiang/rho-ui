@@ -1,5 +1,6 @@
-//! Scrolling something the keyboard went to into view, inside a scroll area
-//! that draws all it holds: [`InView`] notes where each thing is drawn.
+//! Scrolling something the keyboard went to into view ([`scroll_to`]). In a
+//! scroll area that draws all it holds, [`InView`] notes where each thing
+//! is drawn.
 
 use std::{cell::RefCell, collections::HashMap, hash::Hash, rc::Rc};
 

@@ -79,21 +79,20 @@ fn is_above(ui: &mut Harness, above: u32, below: u32) -> bool {
     ui.bounds_of(row(above)).top() < ui.bounds_of(row(below)).top()
 }
 
-/// A lead's panel lists its whole tree's PRs once each, the most pressing
-/// first, folds the quiet drafts and each workstream's merged ones, and
-/// says what it can't list. What it does to a worker's PR goes to that
-/// worker, and Back returns to the list as it was.
-#[test]
-fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
+/// [`a_lead`] with PRs, one of them linked by three sessions, which don't
+/// all spell it alike. "gone" lost its folder and "deleted" is deleted.
+fn a_lead_with_prs(home: &tempfile::TempDir) -> FakeDaemon {
     use PullRequestRollup::{Failing, Passing, Pending};
     use PullRequestState::{Draft, Merged, Open};
-    let home = tempfile::tempdir().expect("a rho home");
-    let daemon = a_lead(&home);
+    let daemon = a_lead(home);
     let shared = link(12, "Lex floats", Open, Passing);
+    let mut spelled_otherwise = shared.clone();
+    spelled_otherwise.id.owner = "Acme".to_owned();
+    spelled_otherwise.url = shared.url.replace("acme", "Acme");
     links(
         &daemon,
         "lead",
-        vec![link(1, "Release", Open, Pending), shared.clone()],
+        vec![link(1, "Release", Open, Pending), spelled_otherwise],
     );
     links(
         &daemon,
@@ -102,7 +101,7 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
             link(2, "Lex exponents", Draft, Passing),
             link(3, "Lex signs", Open, Failing),
             link(4, "Lex integers", Merged, Passing),
-            shared,
+            shared.clone(),
         ],
     );
     links(
@@ -110,19 +109,35 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         "gone",
         vec![link(5, "Lex escapes", Merged, Passing), unread(6)],
     );
-    links(&daemon, "deleted", vec![link(7, "Lost", Open, Passing)]);
+    links(
+        &daemon,
+        "deleted",
+        vec![link(7, "Lost", Open, Passing), shared],
+    );
     daemon.take_folder("gone");
     daemon.delete_keeping_job("deleted");
+    daemon
+}
+
+/// A lead's panel lists its whole tree's PRs once each, the most pressing
+/// first, folds the quiet drafts and each workstream's merged ones, and
+/// says what it can't list. What it does to a worker's PR goes to that
+/// worker, and Back returns to the list as it was.
+#[test]
+fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
+    let home = tempfile::tempdir().expect("a rho home");
+    let daemon = a_lead_with_prs(&home);
     let machines = Machines {
         rho_home: Some(home.path().to_path_buf()),
         ..Machines::default()
     };
     let mut ui = Harness::open_with("pr-tree", daemon.target(), Some(daemon), machines);
     open_panel(&mut ui, "session-local-lead");
-    ui.wait_for_label(
-        "pr-missing",
-        "Not listed: 1 deleted session and the lead “Rewrite the docs”.",
-    );
+    // Only the second list to leave it out says that it is deleted.
+    let missing = "Not listed: 1 deleted session and the lead “Rewrite the docs”.";
+    advance_until(&mut ui, Duration::from_secs(5), missing, |ui| {
+        ui.label("pr-missing").as_deref() == Some(missing)
+    });
     ui.wait_until("the open PRs", |window, _, _| {
         [1, 3, 12]
             .iter()
@@ -188,6 +203,21 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
     ui.wait_until("the merged PR alone", |window, _, _| {
         is_visible(window, row(4)) && !is_visible(window, row(3))
     });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+
+    // On the board, the merged lane folds.
+    ui.click("pr-layout");
+    ui.wait_until("the open lane", |window, _, _| {
+        is_visible(window, "pr-board") && is_visible(window, row(3)) && !is_visible(window, row(4))
+    });
+    ui.click("pr-lane-Merged");
+    ui.wait_until("the merged ones", |window, _, _| {
+        window.try_find(row(4)).is_some() && window.try_find(row(5)).is_some()
+    });
+    shots(&mut ui, "board");
 }
 
 /// A worker's PR on another machine is read and unlinked through that
@@ -286,19 +316,16 @@ fn tab_goes_through_a_list_longer_than_the_panel() {
 }
 
 /// A child at rest whose PRs all ended is listed every few minutes, not
-/// every minute; one it links in a turn of its own is there at the next
-/// list all the same.
+/// every minute, once it had time to show what its last work opened; one
+/// at work is in the next list.
 #[test]
 fn a_resting_child_is_listed_less_often() {
     use PullRequestRollup::Passing;
     use PullRequestState::{Merged, Open};
     let home = tempfile::tempdir().expect("a rho home");
     let daemon = a_lead(&home);
-    links(
-        &daemon,
-        "w1",
-        vec![link(4, "Lex integers", Merged, Passing)],
-    );
+    let merged = link(4, "Lex integers", Merged, Passing);
+    links(&daemon, "w1", vec![merged.clone()]);
     links(&daemon, "orch", vec![link(3, "Lex signs", Open, Passing)]);
     let machines = Machines {
         rho_home: Some(home.path().to_path_buf()),
@@ -306,44 +333,50 @@ fn a_resting_child_is_listed_less_often() {
     };
     let mut ui = Harness::open_with("pr-tree-rest", daemon.target(), Some(daemon), machines);
     open_panel(&mut ui, "session-local-lead");
-    let known = |ui: &mut Harness, session: &str, number: u32| {
-        let key = SessionKey::local(session);
-        ui.cx.update(|cx| {
-            let prs = ui.app.read(cx).pull_requests().read(cx);
-            prs.of(&key)
-                .is_some_and(|set| set.linked.iter().any(|link| link.id.number == number))
-        })
+    let knows = |cx: &App, app: &RhoApp, session: &str, number: u32| {
+        let prs = app.pull_requests().read(cx);
+        prs.of(&SessionKey::local(session))
+            .is_some_and(|set| set.linked.iter().any(|link| link.id.number == number))
     };
-    advance_until(&mut ui, Duration::from_secs(1), "both links", |ui| {
-        known(ui, "w1", 4) && known(ui, "orch", 3)
+    ui.wait_until("both links", |_, cx, app| {
+        knows(cx, app, "w1", 4) && knows(cx, app, "orch", 3)
     });
-    let lists = |ui: &Harness, session: &str| ui.fake().pull_request_lists_of(&session.into());
-    let minute = Duration::from_mins(1);
-    let (rests, open) = (lists(&ui, "w1"), lists(&ui, "orch"));
-    advance_until(&mut ui, minute, "four lists of the open one", |ui| {
-        lists(ui, "orch") >= open + 4
-    });
-    assert_eq!(lists(&ui, "w1"), rests, "nothing of it can change");
-    advance_until(&mut ui, minute, "its next list", |ui| {
-        lists(ui, "w1") > rests
-    });
+    let lists = |fake: &FakeDaemon, session: &str| fake.pull_request_lists_of(&session.into());
+    // One list a minute, each answered before the next minute.
+    let minute = |ui: &mut Harness| {
+        let before = lists(ui.fake(), "orch");
+        ui.cx.advance_clock(Duration::from_mins(1));
+        ui.wait_for_daemon("the minute's list", |fake| lists(fake, "orch") > before);
+        ui.wait_until("its answer", |_, cx, app| {
+            !app.pull_requests().read(cx).is_listing(&MachineId::local())
+        });
+    };
+    let first = lists(ui.fake(), "w1");
+    for _ in 0..5 {
+        minute(&mut ui);
+    }
+    assert!(
+        lists(ui.fake(), "w1") >= first + 5,
+        "its last work may show yet"
+    );
+    // Past that it is in one list of five.
+    for _ in 0..3 {
+        minute(&mut ui);
+    }
+    let rests = lists(ui.fake(), "w1");
+    for _ in 0..10 {
+        minute(&mut ui);
+    }
+    assert_eq!(lists(ui.fake(), "w1"), rests + 2);
 
-    let before = lists(&ui, "orch");
     ui.fake()
         .pose("w1", rho_ui_core::fake_daemon::Pose::Working);
+    ui.wait_for_label("session-local-lead-activity", "1 working · 1 of 2 merged");
     links(
         ui.fake(),
         "w1",
-        vec![
-            link(4, "Lex integers", Merged, Passing),
-            link(9, "Lex hex", Open, Passing),
-        ],
+        vec![merged, link(9, "Lex hex", Open, Passing)],
     );
-    advance_until(&mut ui, Duration::from_secs(10), "its new link", |ui| {
-        known(ui, "w1", 9)
-    });
-    assert!(
-        lists(&ui, "orch") <= before + 2,
-        "within the next list or two"
-    );
+    minute(&mut ui);
+    ui.wait_until("its new link", |_, cx, app| knows(cx, app, "w1", 9));
 }

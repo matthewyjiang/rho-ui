@@ -1125,7 +1125,7 @@ impl SidebarView {
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
         let active = self.list.on_active_shelf();
-        // Its Pull request panel lists those under it too, however deep.
+        // The panel of the session on screen lists those under it too.
         let panel = self
             .list
             .on_screen()
@@ -1143,7 +1143,7 @@ impl SidebarView {
             )
         });
         let leads = self.list.leads().map(|row| &row.id);
-        let busy: HashSet<&SessionKey> = self
+        let closely: HashSet<&SessionKey> = self
             .list
             .rows()
             .filter(|row| !row.is_idle_child())
@@ -1156,11 +1156,10 @@ impl SidebarView {
             .iter()
             .chain(leads)
             .chain(drawn)
-            .chain(self.list.on_screen())
             .chain(panel.iter().map(|member| &member.id));
         for id in ids {
             if seen.insert(id) {
-                let follow = if busy.contains(id) {
+                let follow = if closely.contains(id) {
                     Follow::Closely
                 } else {
                     Follow::Loosely

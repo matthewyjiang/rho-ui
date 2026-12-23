@@ -1,13 +1,13 @@
 //! A session's PR overview, with the PRs of every session under it
-//! ([`tree`]), and the selected PR's detail. Only the latter watches a PR. It shows what the PR is ([`header`]), its
-//! checks ([`checks`]), its description, and its threads on the code and
-//! conversation, with a box to comment in ([`conversation`]); the images
-//! in its text show as a message's do ([`pictures`]), fetched from the
-//! web on the session's machine. It asks the
-//! daemon to keep reading the PR only while it shows; the session's turn
-//! ending reads it again, and so does Refresh. What it shows is
-//! [`PullRequests::reading`]'s to say; the surface draws it. It scrolls
-//! under Kit's scrollbar, with a way back to its top ([`scroll`]).
+//! ([`tree`]), and the selected PR's detail. Only the latter watches a PR.
+//! It shows what the PR is ([`header`]), its checks ([`checks`]), its
+//! description, and its threads on the code and conversation, with a box
+//! to comment in ([`conversation`]); the images in its text show as a
+//! message's do ([`pictures`]), fetched from the web on the session's
+//! machine. It asks the daemon to keep reading the PR only while it shows;
+//! the session's turn ending reads it again, and so does Refresh. What it
+//! shows is [`PullRequests::reading`]'s to say; the surface draws it. It
+//! scrolls under Kit's scrollbar, with a way back to its top ([`scroll`]).
 
 mod actions;
 mod checks;
@@ -44,14 +44,16 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary, PullRequestTrouble};
+use rho_ui_core::{
+    PrKey, PullRequestDetail, PullRequestId, PullRequestSummary, PullRequestTrouble,
+};
 
 use self::{
     actions::Acting,
     checks::{check_counts, checks},
     conversation::{open_threads, Posting},
     diagrams::DiagramState,
-    header::{identity, link_another, toolbar},
+    header::{identity, link_another, toolbar, unlink_button},
     link::{link_button, LinkForm, Unlinking},
     scroll::PageScroll,
 };
@@ -62,7 +64,7 @@ use crate::{
     design::IconLine,
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
-    pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
+    pull_requests::{self, every_post, PullRequests, Seen, Selection, Shown, Which},
     settings_view::AddForge,
     time,
     updates::UpdateRho,
@@ -222,7 +224,11 @@ impl PullRequestSurface {
         let Some(selected) = &self.selected else {
             return;
         };
-        let Some(set) = self.prs.read(cx).of(&selected.session) else {
+        let prs = self.prs.read(cx);
+        if prs.is_gone(&selected.session) {
+            return self.select(None, cx);
+        }
+        let Some(set) = prs.of(&selected.session) else {
             return;
         };
         if matches!(selected.pr, Selection::Branch(_))
@@ -282,7 +288,7 @@ impl PullRequestSurface {
                 this.visibility == Visibility::Shown
                     && this
                         .shown_pr(cx)
-                        .is_some_and(|shown| pull_requests::same(&shown, &id))
+                        .is_some_and(|shown| rho_ui_core::same_pr(&shown, &id))
             });
             if let Some(why) = why.filter(|_| !seen.unwrap_or(false)) {
                 let _ = cx.update(|window, cx| {
@@ -415,7 +421,7 @@ impl PullRequestSurface {
                 let linked = prs.read(cx).at_url(&session, url);
                 let on_screen = linked
                     .zip(shown.as_ref())
-                    .is_some_and(|(linked, shown)| pull_requests::same(&linked, shown));
+                    .is_some_and(|(linked, shown)| rho_ui_core::same_pr(&linked, shown));
                 if on_screen && web_link::opens(event) {
                     web_link::open(url, event, window, cx);
                 } else {
@@ -462,13 +468,14 @@ impl PullRequestSurface {
         Some(div().text_sm().child(view).into_any_element())
     }
 
-    /// The PR: what it is, then once its detail is read, its checks and
+    /// The PR: what it is and whose, then once its detail is read, its checks and
     /// description, each under a rule. With `trouble` shown above, no
     /// detail is on its way.
     fn render_pr(
         &self,
         summary: &PullRequestSummary,
         detail: Option<&PullRequestDetail>,
+        owner: Option<AnyElement>,
         trouble: Option<&SharedString>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
@@ -476,7 +483,7 @@ impl PullRequestSurface {
             v_flex()
                 .gap_2()
                 .child(identity(summary, detail, cx))
-                .children(self.owner_line(cx)),
+                .children(owner),
         );
         let Some(detail) = detail else {
             if trouble.is_some() {
@@ -605,7 +612,8 @@ impl Render for PullRequestSurface {
         let cx = &*cx;
         // A PR is linked by hand to the panel's own session alone.
         let own = shown.session == self.session;
-        let linkers = self.linkers(cx);
+        let tree = self.tree(cx);
+        let linkers = self.linkers(&tree, cx);
         let prs = self.prs.read(cx);
         let reading = prs.reading(&shown);
         // Why what shows may be stale: what this surface was just refused
@@ -651,7 +659,10 @@ impl Render for PullRequestSurface {
             )),
             Seen::Pr(summary) => {
                 let detail = prs.detail(&self.at().machine, &summary.id);
-                Some(self.render_pr(summary, detail, reading.trouble.as_ref(), cx))
+                Some({
+                    let owner = self.owner_line(&tree, cx);
+                    self.render_pr(summary, detail, owner, reading.trouble.as_ref(), cx)
+                })
             }
         };
         v_flex()
@@ -661,8 +672,8 @@ impl Render for PullRequestSurface {
             .child(toolbar(
                 &reading,
                 &shown.which,
-                &linkers,
                 own.then(|| link_another(cx)),
+                unlink_button(&linkers, self.pr().map(|pr| &pr.unlinking), cx),
                 IconLine::of(rems(0.75), window, cx),
                 cx,
             ))

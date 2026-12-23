@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
 use rho_ui_core::{
     session_list::{Check, Naming, Standing},
-    PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
+    LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
 };
 
 use super::{header::full_name, rows::RowKeys, *};
@@ -42,7 +42,8 @@ pub(super) enum Fold {
     Drafts,
     /// Those whose summary couldn't be read.
     Unread,
-    /// The merged and closed ones of a session and those under it.
+    /// The merged and closed ones of a workstream, by the session that
+    /// heads it, or of all.
     Ended(SessionKey),
     /// A board's lane.
     Lane(StatusGroup),
@@ -105,7 +106,7 @@ impl Filters {
         self,
         mut menu: PopupMenu,
         view: &WeakEntity<PullRequestSurface>,
-        work: Option<Work>,
+        agent: AgentLinks,
         cx: &App,
     ) -> PopupMenu {
         let choice = |label: &'static str, next: Self| {
@@ -119,7 +120,7 @@ impl Filters {
                 });
             })
         };
-        if work.is_some() || self.work.is_some() {
+        if agent == AgentLinks::Some || self.work.is_some() {
             menu = menu.label("Working status");
             for (label, stage) in [
                 ("Needs you", Work::NeedsYou),
@@ -199,7 +200,7 @@ impl Overview {
 
     fn controls(
         &self,
-        work: Option<Work>,
+        agent: AgentLinks,
         cx: &Context<'_, PullRequestSurface>,
     ) -> impl IntoElement {
         let filters = self.filters;
@@ -244,7 +245,7 @@ impl Overview {
                     .accessibility_label(label)
                     .tooltip(label)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        filters.menu(menu, &view, work, cx)
+                        filters.menu(menu, &view, agent, cx)
                     }),
             )
             .child(
@@ -282,8 +283,8 @@ impl PullRequestSurface {
             session: self.session.clone(),
             which: Which::Branch,
         });
-        let tree = self.sidebar.read(cx).list().pr_tree(&self.session);
-        let (work, list) = if tree.is_lone() {
+        let tree = self.tree(cx);
+        let (agent, list) = if tree.is_lone() {
             self.own_list(&overview, &query, cx)
         } else {
             self.tree_list(&overview, &tree, &query, cx)
@@ -299,7 +300,7 @@ impl PullRequestSurface {
             .id("pr-overview")
             .test_support()
             .size_full()
-            .child(overview.controls(work, cx))
+            .child(overview.controls(agent, cx))
             .children(self.link_form(cx))
             .when_some(reading.trouble, |this, why| {
                 this.child(Alert::warning("trouble", why).small())
@@ -320,17 +321,17 @@ impl PullRequestSurface {
     }
 
     /// The PRs of the panel's session, as one with no other under it shows
-    /// them, and how it works on those its agent links.
+    /// them.
     fn own_list(
         &self,
         overview: &Overview,
         query: &str,
         cx: &Context<'_, Self>,
-    ) -> (Option<Work>, Listed) {
+    ) -> (AgentLinks, Listed) {
         let choices = self.prs.read(cx).choices(&self.session);
         let list = self.sidebar.read(cx).list();
         let work = list.row(&self.session).map(Work::of);
-        let work = work.filter(|_| choices.iter().any(agent_link));
+        let agent = AgentLinks::of(choices.iter().filter_map(|pr| pr.link));
         let rows: Vec<PrRow<'_>> = choices
             .iter()
             .filter(|pr| overview.shows(pr, query, || work))
@@ -340,6 +341,7 @@ impl PullRequestSurface {
                 naming: Naming::Full,
                 whose: None,
                 shape: Shape::Row,
+                standing: Standing::of(pr.summary, pr.link.and_then(|link| link.trouble.as_ref())),
                 focus: None,
             })
             .collect();
@@ -351,7 +353,7 @@ impl PullRequestSurface {
             let rows = rows.iter().map(|row| card(row, &self.under_way, cx));
             Listed::Rows(v_flex().px_2().children(rows).into_any_element())
         };
-        (work, list)
+        (agent, list)
     }
 
     /// Has the daemon of `session` read its linked PR `id`, whose summary
@@ -422,13 +424,30 @@ impl Overview {
             && self
                 .filters
                 .work
-                .is_none_or(|stage| agent_link(pr) && work() == Some(stage))
+                .is_none_or(|stage| pr.link.is_some_and(agent_link) && work() == Some(stage))
     }
 }
 
-pub(super) fn agent_link(pr: &Choice<'_>) -> bool {
-    pr.link
-        .is_some_and(|link| link.watched || link.origin == PullRequestLinkOrigin::Agent)
+/// Whether an agent links any of the PRs, for which there is a working
+/// status to filter by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AgentLinks {
+    Some,
+    None,
+}
+
+impl AgentLinks {
+    pub(super) fn of<'a>(mut links: impl Iterator<Item = &'a LinkedPullRequest>) -> Self {
+        if links.any(agent_link) {
+            Self::Some
+        } else {
+            Self::None
+        }
+    }
+}
+
+fn agent_link(link: &LinkedPullRequest) -> bool {
+    link.watched || link.origin == PullRequestLinkOrigin::Agent
 }
 
 pub(super) fn group(pr: &Choice<'_>) -> StatusGroup {
@@ -489,6 +508,7 @@ pub(super) struct PrRow<'a> {
     /// The session or workstream it is of, where that isn't clear.
     pub(super) whose: Option<SharedString>,
     pub(super) shape: Shape,
+    pub(super) standing: Standing,
     /// Its keyboard focus, where the list keeps it.
     pub(super) focus: Option<FocusHandle>,
 }
@@ -578,8 +598,7 @@ pub(super) fn card(
     let (state, ..) = look(group(pr), cx);
     let title = title(pr);
     let trouble = pr.link.and_then(|link| link.trouble.as_ref());
-    let check = Standing::of(pr.summary, trouble).check;
-    let check = check.map(|check| check_shown(check, cx));
+    let check = row.standing.check.map(|check| check_shown(check, cx));
     let mut label = format!("{}  {title} · {state}", full_name(&id));
     if let Some((words, ..)) = check {
         label.push_str(" · ");

@@ -10,8 +10,9 @@ use std::{
 };
 
 use crate::{
-    LinkedPullRequest, PullRequestId, PullRequestLinkOrigin, PullRequestRollup, PullRequestState,
-    PullRequestSummary, PullRequestTrouble, SessionKey, SessionPullRequests,
+    pr_set::set_prs, LinkedPullRequest, PrKey, PullRequestId, PullRequestLinkOrigin,
+    PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble, SessionKey,
+    SessionPullRequests, SetPr,
 };
 
 use super::{lead_tree::read_priority, plain_title, Row, SessionList};
@@ -73,14 +74,13 @@ pub struct TreePr<'a> {
     pub standing: Standing,
 }
 
-/// How a pull request stands: what its row says of it, and where that puts
-/// it. [`Self::of`] alone decides both.
+/// How a pull request stands: what its row says beside its state's icon, and
+/// where that puts it. [`Self::of`] alone decides both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Standing {
     /// Where it goes in a list.
     pub urgency: Urgency,
-    /// What its row says beside its state; `None` for one that ended, whose
-    /// checks are history, and one with no checks.
+    /// What its row says; `None` for nothing.
     pub check: Option<Check>,
 }
 
@@ -107,7 +107,7 @@ pub enum Urgency {
     Ended,
 }
 
-/// What an open pull request's row says of its checks.
+/// How an open pull request's checks stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check {
     /// One failed.
@@ -116,8 +116,25 @@ pub enum Check {
     Running,
     /// All passed.
     Passed,
-    /// The forge couldn't tell.
+    /// The forge couldn't tell, or a value a newer rho sends.
     Unknown,
+}
+
+impl Check {
+    /// `pr`'s, while they say something: one that ended has them as
+    /// history, and one with no checks has none to show.
+    pub fn of(pr: &PullRequestSummary) -> Option<Self> {
+        if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
+            return None;
+        }
+        match pr.rollup {
+            PullRequestRollup::Failing => Some(Self::Failing),
+            PullRequestRollup::Pending => Some(Self::Running),
+            PullRequestRollup::Passing => Some(Self::Passed),
+            PullRequestRollup::None => None,
+            _ => Some(Self::Unknown),
+        }
+    }
 }
 
 impl Standing {
@@ -131,14 +148,7 @@ impl Standing {
                 check: None,
             };
         };
-        let check = match pr.rollup {
-            PullRequestRollup::Failing => Some(Check::Failing),
-            PullRequestRollup::Pending => Some(Check::Running),
-            PullRequestRollup::Passing => Some(Check::Passed),
-            PullRequestRollup::None => None,
-            // The forge couldn't tell, or a value a newer rho sends.
-            _ => Some(Check::Unknown),
-        };
+        let check = Check::of(pr);
         let urgency = match (pr.state, check) {
             (PullRequestState::Open, Some(Check::Failing)) => Urgency::Failing,
             (PullRequestState::Open, Some(Check::Running)) => Urgency::Running,
@@ -148,22 +158,8 @@ impl Standing {
             (PullRequestState::Merged | PullRequestState::Closed, _) => Urgency::Ended,
             _ => Urgency::Unknown,
         };
-        let live = matches!(pr.state, PullRequestState::Open | PullRequestState::Draft);
-        Self {
-            urgency,
-            check: check.filter(|_| live),
-        }
+        Self { urgency, check }
     }
-}
-
-/// `id` however its case is spelled: two sessions may spell one pull
-/// request two ways.
-fn folded(id: &PullRequestId) -> PullRequestId {
-    let mut id = id.clone();
-    id.host.make_ascii_lowercase();
-    id.owner.make_ascii_lowercase();
-    id.name.make_ascii_lowercase();
-    id
 }
 
 /// How strongly a session claims a pull request, strongest last: it is its
@@ -187,63 +183,51 @@ impl PrTree {
         &self,
         sets: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
     ) -> Vec<TreePr<'a>> {
-        let mut at: HashMap<PullRequestId, usize> = HashMap::new();
-        let mut found: Vec<(TreePr<'a>, Claim)> = Vec::new();
+        let mut at: HashMap<PrKey, usize> = HashMap::new();
+        let mut found: Vec<(Claim, usize, SetPr<'a>)> = Vec::new();
         for (owner, member) in self.members.iter().enumerate() {
-            let Some(set) = sets(&member.id) else {
-                continue;
-            };
-            let branch = set.branch_pull_request();
-            let of_branch = branch.map(|pr| folded(&pr.id));
-            let mut add = |id: &'a PullRequestId,
-                           summary: Option<&'a PullRequestSummary>,
-                           link: Option<&'a LinkedPullRequest>| {
-                let key = folded(id);
+            for pr in sets(&member.id).into_iter().flat_map(set_prs) {
                 let claim = (
-                    of_branch.as_ref() == Some(&key)
-                        || link.is_some_and(|link| link.origin == PullRequestLinkOrigin::Branch),
+                    pr.of_branch
+                        || pr
+                            .link
+                            .is_some_and(|link| link.origin == PullRequestLinkOrigin::Branch),
                     member.depth,
-                    Reverse(link.map_or(u64::MAX, |link| link.linked_at)),
+                    Reverse(pr.link.map_or(u64::MAX, |link| link.linked_at)),
                 );
-                let trouble = link.and_then(|link| link.trouble.as_ref());
-                let pr = TreePr {
+                let ix = *at.entry(PrKey::of(pr.id)).or_insert(found.len());
+                let Some(kept) = found.get_mut(ix) else {
+                    found.push((claim, owner, pr));
+                    continue;
+                };
+                let newest = match (kept.2.summary, pr.summary) {
+                    (Some(a), Some(b)) if read_priority(b) > read_priority(a) => Some(b),
+                    (a, b) => a.or(b),
+                };
+                if claim > kept.0 {
+                    *kept = (claim, owner, pr);
+                }
+                kept.2.summary = newest;
+            }
+        }
+        let mut prs: Vec<TreePr<'a>> = found
+            .into_iter()
+            .map(
+                |(
+                    _,
+                    owner,
+                    SetPr {
+                        id, summary, link, ..
+                    },
+                )| TreePr {
                     owner,
                     id,
                     summary,
                     link,
-                    standing: Standing::of(summary, trouble),
-                };
-                let Some(&ix) = at.get(&key) else {
-                    at.insert(key, found.len());
-                    found.push((pr, claim));
-                    return;
-                };
-                let (kept, held) = &mut found[ix];
-                let newest = match (kept.summary, summary) {
-                    (Some(a), Some(b)) if read_priority(b) > read_priority(a) => Some(b),
-                    (a, b) => a.or(b),
-                };
-                if claim > *held {
-                    (*kept, *held) = (pr, claim);
-                }
-                kept.summary = newest;
-                let trouble = kept.link.and_then(|link| link.trouble.as_ref());
-                kept.standing = Standing::of(newest, trouble);
-            };
-            if let Some(pr) = branch {
-                let link = set
-                    .linked
-                    .iter()
-                    .find(|link| Some(folded(&link.id)) == of_branch);
-                add(&pr.id, Some(pr), link);
-            }
-            for link in &set.linked {
-                if Some(folded(&link.id)) != of_branch {
-                    add(&link.id, link.summary.as_ref(), Some(link));
-                }
-            }
-        }
-        let mut prs: Vec<TreePr<'a>> = found.into_iter().map(|(pr, _)| pr).collect();
+                    standing: Standing::of(summary, link.and_then(|link| link.trouble.as_ref())),
+                },
+            )
+            .collect();
         prs.sort_by(|a, b| {
             let ended = |pr: &TreePr<'a>| {
                 let summary = pr.summary.filter(|_| pr.standing.urgency == Urgency::Ended);
@@ -270,15 +254,12 @@ pub enum Naming {
 impl Naming {
     /// How to name each of `prs`.
     pub fn of(prs: &[TreePr<'_>]) -> Self {
-        let repos: HashSet<PullRequestId> = prs
+        let lower = |text: &str| text.to_ascii_lowercase();
+        let repos: HashSet<_> = prs
             .iter()
-            .map(|pr| {
-                let mut repo = folded(pr.id);
-                repo.number = 0;
-                repo
-            })
+            .map(|pr| (lower(&pr.id.name), lower(&pr.id.owner), lower(&pr.id.host)))
             .collect();
-        let names: HashSet<&str> = repos.iter().map(|repo| repo.name.as_str()).collect();
+        let names: HashSet<&String> = repos.iter().map(|(name, ..)| name).collect();
         if repos.len() <= 1 {
             Self::Number
         } else if names.len() == repos.len() {
@@ -431,14 +412,6 @@ impl SessionList {
             stream,
             listed,
         }
-    }
-}
-
-impl Row {
-    /// Whether it is under another session and does nothing now, so its
-    /// pull requests change only from elsewhere.
-    pub fn is_idle_child(&self) -> bool {
-        self.folds_under().is_some() && self.activity.is_idle()
     }
 }
 
@@ -680,14 +653,12 @@ mod tests {
         let folds = |fold| {
             let prs = tree.pull_requests(|session| sets.get(session));
             let list = PrList::of(prs, &tree, fold);
-            let mut open = numbers(&list.open);
-            // Two that tie, in the order of their sessions.
-            open[2..4].sort_unstable();
-            assert_eq!(open, [8, 4, 5, 9, 1]);
+            // Two tie: in the order of their sessions.
+            assert_eq!(numbers(&list.open), [8, 4, 5, 9, 1]);
             assert_eq!(numbers(&list.drafts), [3]);
             assert_eq!(numbers(&list.unread), [20]);
             assert!(list.loading);
-            let mut ended: Vec<_> = list
+            let ended: Vec<_> = list
                 .ended
                 .iter()
                 .map(|ended| {
@@ -695,7 +666,6 @@ mod tests {
                     (stream, numbers(&ended.prs), ended.loading)
                 })
                 .collect();
-            ended.sort();
             ended
         };
         assert_eq!(

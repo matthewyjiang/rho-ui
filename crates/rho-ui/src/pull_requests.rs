@@ -17,9 +17,10 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, Image, SharedString, Task};
 
 use rho_ui_core::{
-    BranchLookup, Daemon, ForgePullRequestAction, PullRequestDetail, PullRequestError,
-    PullRequestId, PullRequestRead, PullRequestState, PullRequestSummary, PullRequestTarget,
-    SessionId, SessionPullRequestShowResponse, SessionPullRequests,
+    same_pr, set_prs, BranchLookup, Daemon, ForgePullRequestAction, LinkedPullRequest,
+    PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
+    PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
+    SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
@@ -47,22 +48,26 @@ const SHOW_EVERY: Duration = Duration::from_secs(30);
 /// How often a machine's listed sessions are listed again while the window
 /// has the focus. A `list` reads no GitHub: it answers from the daemon's
 /// last read and runs `git` twice a session, 3 to 4 ms each, so about
-/// 0.2 s of `git` a minute for 30 rows; [`ENDED_EVERY`] spares it most
-/// of a lead's tree. Nothing pushes a change to a
-/// session rho-ui lists but doesn't follow, so this is how far a row
-/// trails the daemon's read; it renews the daemon's 5-minute lease five
-/// times over. Unfocused, only a change in the work lists
-/// ([`PullRequests::work_changed`]).
+/// 0.2 s of `git` a minute for 30 rows; [`ENDED_EVERY`] spares it most of
+/// a lead's tree. Nothing pushes a change to a session rho-ui lists but
+/// doesn't follow, so this is how far a row trails the daemon's read; it
+/// renews the daemon's 10-minute lease ten times over. Unfocused, only a
+/// change in the work lists ([`PullRequests::work_changed`]).
 const LIST_EVERY: Duration = Duration::from_secs(60);
 
-/// How often a session followed [`Follow::Loosely`] is listed while its pull
-/// requests have all ended. In a lead's tree of 224 sessions that is 161,
-/// which spares rho 3.31 half its work for the list: 165 ms of CPU a minute
-/// instead of 353. Under the daemon's lease
-/// of 10 minutes (rho's `LISTED_POLL`, twice), so it goes on reading them
-/// every 5: one reopened shows within about 11 minutes, and one linked
+/// How often a session that rests is listed ([`MachinePrs::rests`]). In a
+/// lead's tree of 224 sessions 161 do, which spares rho 3.31 half its work
+/// for the list: 165 ms of CPU a minute instead of 353. It is within the
+/// daemon's lease of 10 minutes, so the daemon goes on reading them every
+/// 5: a pull request reopened shows within about 11 minutes, and one linked
 /// from elsewhere within about 6.
 const ENDED_EVERY: Duration = Duration::from_mins(5);
+
+/// How long a session is listed every [`LIST_EVERY`] after its last work,
+/// before it may rest: the daemon looks its branch up only every 5 minutes
+/// (rho's `LISTED_POLL`), so a pull request the work opened may take that
+/// long to be found, and a list more to show.
+const RESTS_AFTER: Duration = Duration::from_mins(7);
 
 /// How often a machine is listed again instead of [`LIST_EVERY`] while
 /// its last answer holds a listed session still looking, with no trouble:
@@ -88,8 +93,8 @@ pub(crate) enum Which {
 pub(crate) enum Follow {
     /// Every [`LIST_EVERY`].
     Closely,
-    /// It does nothing now, and no row of its own shows its mark: every
-    /// [`ENDED_EVERY`] once its pull requests have all ended.
+    /// It does nothing now, and it isn't on screen nor a main session:
+    /// every [`ENDED_EVERY`] once it rests ([`MachinePrs::rests`]).
     Loosely,
 }
 
@@ -304,7 +309,7 @@ impl Selection {
     }
 
     pub(crate) fn same_pr(&self, other: &Self) -> bool {
-        same(self.id(), other.id())
+        same_pr(self.id(), other.id())
     }
 
     pub(crate) fn which(&self) -> Which {
@@ -318,7 +323,7 @@ impl Selection {
 pub(crate) struct Choice<'a> {
     pub(crate) id: &'a PullRequestId,
     pub(crate) summary: Option<&'a PullRequestSummary>,
-    pub(crate) link: Option<&'a rho_ui_core::LinkedPullRequest>,
+    pub(crate) link: Option<&'a LinkedPullRequest>,
     /// Why the link's summary may be out of date, or absent, as a person
     /// reads it.
     pub(crate) trouble: Option<SharedString>,
@@ -328,7 +333,7 @@ impl<'a> Choice<'a> {
     pub(crate) fn new(
         id: &'a PullRequestId,
         summary: Option<&'a PullRequestSummary>,
-        link: Option<&'a rho_ui_core::LinkedPullRequest>,
+        link: Option<&'a LinkedPullRequest>,
         machine: &MachineId,
     ) -> Self {
         Self {
@@ -338,29 +343,6 @@ impl<'a> Choice<'a> {
             trouble: link.and_then(|link| reading::link_trouble(link, machine)),
         }
     }
-}
-
-/// Which PR an id names, however its case is spelled, as a map's key: a
-/// branch's lookup and a link may spell one PR two ways.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PrKey(PullRequestId);
-
-impl PrKey {
-    pub(crate) fn of(id: &PullRequestId) -> Self {
-        let mut id = id.clone();
-        id.host.make_ascii_lowercase();
-        id.owner.make_ascii_lowercase();
-        id.name.make_ascii_lowercase();
-        Self(id)
-    }
-}
-
-/// Whether `a` and `b` name one PR.
-pub(crate) fn same(a: &PullRequestId, b: &PullRequestId) -> bool {
-    a.number == b.number
-        && a.host.eq_ignore_ascii_case(&b.host)
-        && a.owner.eq_ignore_ascii_case(&b.owner)
-        && a.name.eq_ignore_ascii_case(&b.name)
 }
 
 /// What is said of a machine that isn't connected.
@@ -421,11 +403,12 @@ struct MachinePrs {
     failed: Option<SharedString>,
     /// Reissues `list` for this machine's listed sessions.
     list: Cadence<()>,
-    /// When the last `list` that answered for each session was sent; not
-    /// for one whose [`Follow`] changed since.
+    /// When the last `list` that answered for each session was sent.
     listed_at: HashMap<SessionId, Instant>,
-    /// The listed sessions its daemon has nothing under: they were deleted.
-    absent: HashSet<SessionId>,
+    /// The listed sessions its last `list` left out, and how many in a row
+    /// did. One can be a lookup that failed; [`Self::is_gone`] waits for
+    /// another.
+    left_out: HashMap<SessionId, u32>,
     /// Events taken from this connection, and the count at each session's
     /// last: see [`Self::answered`].
     events: u64,
@@ -468,15 +451,34 @@ impl MachinePrs {
         })
     }
 
-    /// Whether a `list` sent `now` asks for `session`.
-    fn lists(&self, session: &SessionId, follow: Follow, now: Instant) -> bool {
-        let rests = follow == Follow::Loosely
-            && (self.absent.contains(session) || self.sessions.get(session).is_some_and(all_ended));
-        !rests
-            || self
-                .listed_at
-                .get(session)
-                .is_none_or(|&at| now >= at + ENDED_EVERY)
+    /// Whether `session`, which has done nothing since `idle`, needs no
+    /// `list` sent `now`: its pull requests have all ended, it had time to
+    /// show another, and it was listed within [`ENDED_EVERY`].
+    fn rests(&self, session: &SessionId, idle: Instant, now: Instant) -> bool {
+        now >= idle + RESTS_AFTER
+            && self.sessions.get(session).is_some_and(all_ended)
+            && (self.listed_at.get(session)).is_some_and(|&at| now < at + ENDED_EVERY)
+    }
+
+    /// Whether the daemon has nothing under `session`: it was deleted.
+    fn is_gone(&self, session: &SessionId) -> bool {
+        self.left_out.get(session).is_some_and(|&lists| lists > 1)
+    }
+
+    /// Notes whether a `list` that asked for `session` `told` of it. Whether
+    /// that changes whether it is gone.
+    fn noted(&mut self, session: &SessionId, told: &HashSet<&SessionId>) -> bool {
+        let was = self.is_gone(session);
+        if told.contains(session) {
+            self.left_out.remove(session);
+        } else {
+            *self.left_out.entry(session.clone()).or_default() += 1;
+        }
+        let gone = self.is_gone(session);
+        if gone {
+            self.sessions.remove(session);
+        }
+        gone != was
     }
 
     /// A request sent now.
@@ -577,6 +579,8 @@ pub(crate) struct PullRequests {
     connections: u64,
     /// The sidebar's sessions, and the one on screen with those under it.
     listed: Vec<(SessionKey, Follow)>,
+    /// Since when each of those followed [`Follow::Loosely`] is.
+    idle: HashMap<SessionKey, Instant>,
     shown: Option<Shown>,
     /// The surface that asked for `shown`: two may show the same, and only
     /// the one that asked last can stop it.
@@ -607,6 +611,7 @@ impl PullRequests {
             machines: HashMap::new(),
             connections: 0,
             listed: Vec::new(),
+            idle: HashMap::new(),
             shown: None,
             shown_by: None,
             show: Cadence::new(),
@@ -639,7 +644,7 @@ impl PullRequests {
                 failed: None,
                 list: Cadence::new(),
                 listed_at: HashMap::new(),
-                absent: HashSet::new(),
+                left_out: HashMap::new(),
                 events: 0,
                 last_event: HashMap::new(),
             },
@@ -731,10 +736,7 @@ impl PullRequests {
 
     /// Lists `listed` for the sidebar: its sessions, and the one on screen
     /// with those under it, each on its machine. A machine that gained one
-    /// is listed at once. One followed
-    /// otherwise than before is in the next list,
-    /// however short the turn that changed it was: it may have linked a
-    /// pull request.
+    /// is listed at once.
     pub(crate) fn set_listed(
         &mut self,
         listed: Vec<(SessionKey, Follow)>,
@@ -743,25 +745,21 @@ impl PullRequests {
         if self.listed == listed {
             return;
         }
-        let before: HashMap<&SessionKey, Follow> = self
-            .listed
+        let before: HashSet<&SessionKey> = self.listed.iter().map(|(session, _)| session).collect();
+        let gained: HashSet<MachineId> = listed
             .iter()
-            .map(|(session, follow)| (session, *follow))
+            .filter(|(session, _)| !before.contains(session))
+            .map(|(session, _)| session.machine.clone())
             .collect();
-        let mut gained: HashSet<MachineId> = HashSet::new();
-        for (session, follow) in &listed {
-            match before.get(session) {
-                None => {
-                    gained.insert(session.machine.clone());
-                }
-                Some(before) if before != follow => {
-                    if let Some(entry) = self.machines.get_mut(&session.machine) {
-                        entry.listed_at.remove(&session.id);
-                    }
-                }
-                Some(_) => {}
-            }
-        }
+        let now = cx.background_executor().now();
+        self.idle = listed
+            .iter()
+            .filter(|(_, follow)| *follow == Follow::Loosely)
+            .map(|(session, _)| {
+                let since = self.idle.get(session).copied().unwrap_or(now);
+                (session.clone(), since)
+            })
+            .collect();
         self.listed = listed;
         for machine in gained {
             self.list_now(&machine, cx);
@@ -866,10 +864,21 @@ impl PullRequests {
     }
 
     /// Whether `session`'s daemon has nothing under it: it was deleted.
-    pub(crate) fn is_absent(&self, session: &SessionKey) -> bool {
+    pub(crate) fn is_gone(&self, session: &SessionKey) -> bool {
         self.machines
             .get(&session.machine)
-            .is_some_and(|entry| entry.absent.contains(&session.id))
+            .is_some_and(|entry| entry.is_gone(&session.id))
+    }
+
+    /// `session`'s link to PR `id`, as its daemon last said, whichever way
+    /// either spells it.
+    pub(crate) fn link_to(
+        &self,
+        session: &SessionKey,
+        id: &PullRequestId,
+    ) -> Option<&LinkedPullRequest> {
+        let linked = &self.of(session)?.linked;
+        linked.iter().find(|link| same_pr(&link.id, id))
     }
 
     /// The summary of what `shown` names, once the daemon found or read
@@ -933,38 +942,17 @@ impl PullRequests {
     /// Resolve a specific target to its daemon spelling and read route.
     pub(crate) fn target(&self, session: &SessionKey, id: &PullRequestId) -> Option<Selection> {
         let set = self.of(session)?;
-        if let Some(pr) = set.branch_pull_request().filter(|pr| same(&pr.id, id)) {
+        if let Some(pr) = set.branch_pull_request().filter(|pr| same_pr(&pr.id, id)) {
             return Some(Selection::Branch(pr.id.clone()));
         }
-        let link = set.linked.iter().find(|link| same(&link.id, id))?;
+        let link = self.link_to(session, id)?;
         Some(Selection::Linked(link.id.clone()))
     }
 
     /// Branch first, then links in the order linked, including unread ones.
     pub(crate) fn choices(&self, session: &SessionKey) -> Vec<Choice<'_>> {
-        let Some(set) = self.of(session) else {
-            return Vec::new();
-        };
-        let branch = set.branch_pull_request();
-        let linked = set
-            .linked
-            .iter()
-            .filter(|link| branch.is_none_or(|pr| !same(&pr.id, &link.id)))
-            .map(|link| {
-                Choice::new(
-                    &link.id,
-                    link.summary.as_ref(),
-                    Some(link),
-                    &session.machine,
-                )
-            });
-        branch
-            .map(|pr| {
-                let link = set.linked.iter().find(|link| same(&pr.id, &link.id));
-                Choice::new(&pr.id, Some(pr), link, &session.machine)
-            })
-            .into_iter()
-            .chain(linked)
+        let set = self.of(session).into_iter().flat_map(set_prs);
+        set.map(|pr| Choice::new(pr.id, pr.summary, pr.link, &session.machine))
             .collect()
     }
 
@@ -1019,18 +1007,14 @@ impl PullRequests {
         id: &PullRequestId,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
+        // The link's own `url`, never `owner/name#N`, which the daemon
+        // reads as github.com.
+        let text = self.link_to(session, id).map(|link| link.url.clone());
         let entry = match self.served(&session.machine) {
             Ok(entry) => entry,
             Err(why) => return Task::ready(Err(why)),
         };
-        // The link's own `url`, never `owner/name#N`, which the daemon
-        // reads as github.com.
-        let Some(text) = entry
-            .sessions
-            .get(&session.id)
-            .and_then(|set| set.link(id))
-            .map(|link| link.url.clone())
-        else {
+        let Some(text) = text else {
             // Unlinked already.
             return Task::ready(Ok(()));
         };
@@ -1297,18 +1281,29 @@ impl PullRequests {
         }
     }
 
+    /// Whether a `list` is under way on `machine`.
+    #[cfg(test)]
+    pub(crate) fn is_listing(&self, machine: &MachineId) -> bool {
+        self.machines
+            .get(machine)
+            .is_some_and(|entry| entry.list.is_running())
+    }
+
     /// How often `machine` is listed: [`LOOKING_EVERY`] while its last
-    /// answer holds a listed session still looking, else [`LIST_EVERY`].
+    /// answer holds a listed session still looking, or leaves one out for
+    /// the first time, else [`LIST_EVERY`].
     fn list_period(&self, machine: &MachineId) -> Duration {
         let Some(entry) = self.machines.get(machine) else {
             return LIST_EVERY;
         };
-        let looking = self
+        let mut listed = self
             .listed
             .iter()
-            .filter(|(session, _)| session.machine == *machine)
-            .filter_map(|(session, _)| entry.sessions.get(&session.id))
-            .any(still_looking);
+            .filter(|(session, _)| session.machine == *machine);
+        let looking = listed.any(|(session, _)| {
+            entry.sessions.get(&session.id).is_some_and(still_looking)
+                || entry.left_out.get(&session.id) == Some(&1)
+        });
         if looking {
             LOOKING_EVERY
         } else {
@@ -1365,7 +1360,10 @@ impl PullRequests {
             return;
         }
         let sessions: Vec<SessionId> = listed
-            .filter(|(session, follow)| entry.lists(&session.id, *follow, now))
+            .filter(|(session, _)| {
+                let idle = self.idle.get(session);
+                !idle.is_some_and(|&idle| entry.rests(&session.id, idle, now))
+            })
             .map(|(session, _)| session.id.clone())
             .collect();
         let (daemon, asked) = (entry.daemon.clone(), entry.asked());
@@ -1408,11 +1406,7 @@ impl PullRequests {
             let told: HashSet<&SessionId> = sets.iter().map(|(session, _)| session).collect();
             for session in named {
                 entry.listed_at.insert(session.clone(), sent);
-                gone |= if told.contains(session) {
-                    entry.absent.remove(session)
-                } else {
-                    entry.absent.insert(session.clone())
-                };
+                gone |= entry.noted(session, &told);
             }
         }
         let sets = answered.unwrap_or_default();

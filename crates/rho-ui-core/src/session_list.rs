@@ -491,6 +491,12 @@ impl Row {
         parent.child.folds(self.kind).then_some(&parent.id)
     }
 
+    /// Whether it is under another session and does nothing now, so its
+    /// pull requests change only from elsewhere.
+    pub fn is_idle_child(&self) -> bool {
+        self.folds_under().is_some() && self.activity.is_idle()
+    }
+
     /// The session it runs a subagent for, whose Agents tab alone lists it.
     pub fn subagent_of(&self) -> Option<&SessionKey> {
         let parent = self.parent.as_ref()?;

@@ -56,7 +56,7 @@ fn refusal(error: ClientError) -> PullRequestError {
 
 impl Daemon {
     /// The pull requests of each of `sessions`, as the daemon last read
-    /// them, in the order asked, and a 5-minute lease on each, so the
+    /// them, in the order asked, and a 10-minute lease on each, so the
     /// daemon keeps reading them. A session the daemon has nothing under,
     /// or could not look up, is left out. Asks nothing for no sessions.
     ///

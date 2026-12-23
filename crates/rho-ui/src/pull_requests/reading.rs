@@ -4,7 +4,7 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest, PullRequestId,
+    same_pr, BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest, PullRequestId,
     PullRequestSummary, PullRequestTrouble,
 };
 
@@ -89,7 +89,7 @@ impl PullRequests {
                 };
                 let link = set
                     .branch_pull_request()
-                    .and_then(|pr| set.linked.iter().find(|link| super::same(&pr.id, &link.id)));
+                    .and_then(|pr| set.linked.iter().find(|link| same_pr(&pr.id, &link.id)));
                 (seen, branch.trouble.as_ref(), link)
             }
             Which::Linked(id) => {

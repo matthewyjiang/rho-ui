@@ -10,7 +10,7 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     tag::Tag,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary};
 
-use super::PullRequestSurface;
+use super::{link::Unlinking, PullRequestSurface};
 use crate::design::space;
 use crate::{
     design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
@@ -39,8 +39,13 @@ pub(super) struct Linker {
 }
 
 /// Unlinks the PR from the one session that links it, or asks from which
-/// of several. It says when that ends an agent's watch too.
-fn unlink_button(linkers: &[Linker], cx: &Context<'_, PullRequestSurface>) -> Option<AnyElement> {
+/// of several, off while the last it asked of doesn't answer (`unlinking`).
+/// It says when that ends an agent's watch too.
+pub(super) fn unlink_button(
+    linkers: &[Linker],
+    unlinking: Option<&Unlinking>,
+    cx: &Context<'_, PullRequestSurface>,
+) -> Option<AnyElement> {
     let button = |label: SharedString| {
         Button::new("pull-request-unlink")
             .ghost()
@@ -80,22 +85,21 @@ fn unlink_button(linkers: &[Linker], cx: &Context<'_, PullRequestSurface>) -> Op
                     (linker.session.clone(), label.into())
                 })
                 .collect();
-            let menu = button("Unlink from…".into()).dropdown_menu_with_anchor(
-                Anchor::TopRight,
-                move |menu, _, _| {
-                    let menu = menu.label("Unlink from");
-                    items.iter().fold(menu, |menu, (session, label)| {
-                        let (view, session) = (view.clone(), session.clone());
-                        menu.item(PopupMenuItem::new(label.clone()).on_click(
-                            move |_, window, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.unlink(session.clone(), window, cx);
-                                });
-                            },
-                        ))
-                    })
-                },
-            );
+            let asking = matches!(unlinking, Some(Unlinking::Asking));
+            let button = button("Unlink from…".into()).disabled(asking);
+            let menu = button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let menu = menu.label("Unlink from");
+                items.iter().fold(menu, |menu, (session, label)| {
+                    let (view, session) = (view.clone(), session.clone());
+                    menu.item(
+                        PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.unlink(session.clone(), window, cx);
+                            });
+                        }),
+                    )
+                })
+            });
             Some(menu.into_any_element())
         }
     }
@@ -113,12 +117,12 @@ pub(super) fn link_another(cx: &Context<'_, PullRequestSurface>) -> Button {
 }
 
 /// Back to the session's PRs, the current identity and its actions:
-/// `link_another`, if it has one, and Unlink, from `linkers`.
+/// `link_another`, if it has one, and `unlink`, if something can.
 pub(super) fn toolbar(
     reading: &Reading<'_>,
     which: &Which,
-    linkers: &[Linker],
     link_another: Option<Button>,
+    unlink: Option<AnyElement>,
     line: IconLine,
     cx: &Context<'_, PullRequestSurface>,
 ) -> impl IntoElement {
@@ -153,7 +157,7 @@ pub(super) fn toolbar(
             )
         })
         .when(asks, |this| this.children(link_another))
-        .when(asks, |this| this.children(unlink_button(linkers, cx)))
+        .when(asks, |this| this.children(unlink))
         .when(asks, |this| this.child(refresh_button(cx)));
     h_flex()
         .flex_shrink_0()

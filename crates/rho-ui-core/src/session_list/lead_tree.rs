@@ -468,17 +468,14 @@ pub(super) fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
 /// Distinct links, including those without a read yet.
 #[derive(Default)]
 struct Links<'a> {
-    distinct: HashMap<crate::PullRequestId, Option<&'a crate::PullRequestSummary>>,
+    distinct: HashMap<crate::PrKey, Option<&'a crate::PullRequestSummary>>,
 }
 
 impl<'a> Links<'a> {
     fn extend(&mut self, sets: impl Iterator<Item = &'a SessionPullRequests>) {
         for link in sets.flat_map(|set| &set.linked) {
-            let mut id = link.id.clone();
-            id.host.make_ascii_lowercase();
-            id.owner.make_ascii_lowercase();
-            id.name.make_ascii_lowercase();
-            let summary = self.distinct.entry(id).or_insert(None);
+            let key = crate::PrKey::of(&link.id);
+            let summary = self.distinct.entry(key).or_insert(None);
             let Some(read) = &link.summary else { continue };
             if summary.is_none_or(|prev| read_priority(read) > read_priority(prev)) {
                 *summary = Some(read);
@@ -487,8 +484,8 @@ impl<'a> Links<'a> {
     }
 
     fn states(self) -> impl Iterator<Item = PrState> + 'a {
-        self.distinct.into_iter().map(|(id, summary)| PrState {
-            number: id.number,
+        self.distinct.into_iter().map(|(key, summary)| PrState {
+            number: key.number(),
             state: summary.map_or(PullRequestState::Unknown, |pr| pr.state),
             checks: summary.map_or(PullRequestRollup::None, |pr| pr.rollup),
         })

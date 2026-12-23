@@ -19,7 +19,7 @@ use rho_ui_core::{
 use super::{
     header::Linker,
     overview::{
-        agent_link, board_of, card, group, lane, look, Filters, Fold, Listed, Nothing, Overview,
+        board_of, card, group, lane, look, AgentLinks, Filters, Fold, Listed, Nothing, Overview,
         PrRow, Shape, Work, GROUPS,
     },
     *,
@@ -65,35 +65,29 @@ impl Drawn<'_> {
 }
 
 impl PullRequestSurface {
-    fn tree(&self, cx: &App) -> PrTree {
+    /// The panel's session and those under it.
+    pub(super) fn tree(&self, cx: &App) -> PrTree {
         self.sidebar.read(cx).list().pr_tree(&self.session)
     }
 
-    /// The PRs of `tree` that `query` and the filters show, and that some
-    /// agent works on any, if one links any.
+    /// The PRs of `tree` that `query` and the filters show.
     pub(super) fn tree_list(
         &self,
         overview: &Overview,
         tree: &PrTree,
         query: &str,
         cx: &Context<'_, Self>,
-    ) -> (Option<Work>, Listed) {
+    ) -> (AgentLinks, Listed) {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
         let gone: HashSet<&SessionKey> = tree
             .members
             .iter()
-            .filter(|member| member.listed != Listing::Row && prs.is_absent(&member.id))
+            .filter(|member| member.listed != Listing::Row && prs.is_gone(&member.id))
             .map(|member| &member.id)
             .collect();
-        let mut found = tree.pull_requests(|id| {
-            let known = !gone.contains(id);
-            known.then(|| prs.of(id)).flatten()
-        });
-        let work = found
-            .iter()
-            .any(|pr| agent_link(&choice_of(pr, tree)))
-            .then_some(Work::InProgress);
+        let mut found = tree.pull_requests(|id| prs.of(id));
+        let agent = AgentLinks::of(found.iter().filter_map(|pr| pr.link));
         let drawn = Drawn {
             tree,
             overview,
@@ -120,7 +114,7 @@ impl PullRequestSurface {
             self.missing(tree, &gone, cx)
         };
         if found.is_empty() && missing.is_none() {
-            return (work, Listed::Nothing(Nothing::of(count)));
+            return (agent, Listed::Nothing(Nothing::of(count)));
         }
         let rows = if overview.board {
             self.tree_board(&found, &drawn, cx)
@@ -128,7 +122,7 @@ impl PullRequestSurface {
             self.tree_rows(found, &drawn, cx)
         };
         let content = v_flex().child(rows).children(missing);
-        (work, Listed::Rows(content.into_any_element()))
+        (agent, Listed::Rows(content.into_any_element()))
     }
 
     /// `pr` as a card of the board.
@@ -139,6 +133,7 @@ impl PullRequestSurface {
             naming: drawn.naming,
             whose: drawn.whose(pr),
             shape: Shape::Card,
+            standing: pr.standing,
             focus: None,
         };
         card(&row, &self.under_way, cx)
@@ -161,6 +156,7 @@ impl PullRequestSurface {
                 naming: drawn.naming,
                 whose: whose(pr),
                 shape: Shape::Row,
+                standing: pr.standing,
                 focus: Some(focus.clone()),
             };
             let row = card(&row, &self.under_way, cx);
@@ -296,8 +292,9 @@ impl PullRequestSurface {
             .into_any_element()
     }
 
-    /// What of `tree` isn't listed, in one line, with those `gone`
-    /// deleted, beside the way to update a Rho too old to list any.
+    /// A line that says what of `tree` isn't listed, `gone` being its
+    /// deleted sessions, over a way to update each Rho too old to list its
+    /// own.
     fn missing(
         &self,
         tree: &PrTree,
@@ -312,12 +309,14 @@ impl PullRequestSurface {
             let machine = &member.id.machine;
             let why = match prs.serving(machine) {
                 None => "not connected",
-                Some(Serving::Unserved) => "its Rho is too old",
+                Some(Serving::Unserved) => {
+                    if !outdated.contains(&machine) {
+                        outdated.push(machine);
+                    }
+                    "its Rho is too old"
+                }
                 Some(Serving::Asking | Serving::Served) => continue,
             };
-            if why != "not connected" && !outdated.contains(&machine) {
-                outdated.push(machine);
-            }
             let name: SharedString = match &member.listed {
                 Listing::Heard(name) => name.to_string().into(),
                 Listing::Row | Listing::Job => pull_requests::on(machine).into(),
@@ -365,15 +364,14 @@ impl PullRequestSurface {
 
     /// The sessions of the tree that link the PR on screen, but as their
     /// branch's, which nothing unlinks: the one it shows as first.
-    pub(super) fn linkers(&self, cx: &App) -> Vec<Linker> {
+    pub(super) fn linkers(&self, tree: &PrTree, cx: &App) -> Vec<Linker> {
         let Some(shown) = &self.selected else {
             return Vec::new();
         };
         let prs = self.prs.read(cx);
-        let mut linkers: Vec<Linker> = self
-            .tree(cx)
+        let mut linkers: Vec<Linker> = tree
             .members
-            .into_iter()
+            .iter()
             .filter_map(|member| {
                 let target = prs.target(&member.id, shown.pr.id())?;
                 let Selection::Linked(id) = target else {
@@ -381,8 +379,8 @@ impl PullRequestSurface {
                 };
                 let link = prs.of(&member.id)?.link(&id)?;
                 Some(Linker {
-                    title: (member.depth > 0).then_some(member.title),
-                    session: member.id,
+                    title: (member.depth > 0).then(|| Arc::clone(&member.title)),
+                    session: member.id.clone(),
                     watched: link.watched,
                 })
             })
@@ -393,12 +391,11 @@ impl PullRequestSurface {
 
     /// Whose the PR on screen is, as a link to that session, unless it is
     /// the panel's own.
-    pub(super) fn owner_line(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    pub(super) fn owner_line(&self, tree: &PrTree, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let shown = self.selected.as_ref()?;
         if shown.session == self.session {
             return None;
         }
-        let tree = self.tree(cx);
         let member = tree
             .members
             .iter()
