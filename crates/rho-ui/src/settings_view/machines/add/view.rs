@@ -76,6 +76,7 @@ fn also_add(
     };
     let view = view.clone();
     Checkbox::new("new-machine-also-add")
+        .disabled(fields.connecting.is_some())
         .checked(fields.also_add)
         .label(label)
         .child(

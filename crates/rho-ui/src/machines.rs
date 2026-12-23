@@ -33,6 +33,7 @@ use crate::{machine_icon::MachineIcon, settings::Settings, workspaces::reads_her
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
+mod add;
 #[cfg(not(target_family = "wasm"))]
 mod client_id;
 pub(crate) mod fit;
@@ -40,6 +41,7 @@ mod joins;
 mod link_all;
 mod links;
 mod presence;
+pub(crate) use add::{AddError, Verified};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;

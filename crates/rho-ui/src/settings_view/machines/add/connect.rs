@@ -10,7 +10,7 @@ use rho_ui_core::{
 use super::super::bridge::{self, Note, Unkept};
 use super::AddFields;
 use crate::app::ProbeRemote;
-use crate::machines::{self, KnownDaemons, Reach, RemoteMachine, Targets};
+use crate::machines::{Reach, RemoteMachine, Targets, Verified};
 use crate::settings::Settings;
 use crate::web_gaps::Gap;
 
@@ -57,41 +57,8 @@ pub(super) enum Action {
 }
 
 pub(super) struct Candidate {
-    pub machine: RemoteMachine,
+    pub verified: Verified,
     pub join: bool,
-    pub token: Option<BridgeToken>,
-    pub daemon: Option<DaemonId>,
-}
-
-impl Candidate {
-    pub(super) fn available(&self, cx: &App) -> Result<(), Problem> {
-        let settings = cx.global::<Settings>();
-        let same_address = match &self.machine.reach {
-            Reach::Ssh { host, .. } => super::ssh_host_problem(host, None, settings).is_some(),
-            Reach::Bridge { address, .. } => settings.bridge_machine_at(address).is_some(),
-        };
-        if same_address
-            || settings.machine(self.machine.id.as_str()).is_some()
-            || self
-                .daemon
-                .as_ref()
-                .is_some_and(|id| KnownDaemons::all(cx).iter().any(|(_, other)| other == id))
-        {
-            return Err(Note::says("That machine is on the list.").into());
-        }
-        Ok(())
-    }
-
-    pub(super) fn keep(
-        &self,
-        cx: &App,
-    ) -> Result<Task<Result<(), rho_ui_core::KeychainError>>, Problem> {
-        self.available(cx)?;
-        Ok(match &self.token {
-            Some(token) => machines::keep_token(&self.machine.id, token.secret().to_owned(), cx),
-            None => Task::ready(Ok(())),
-        })
-    }
 }
 
 impl AddFields {
@@ -115,9 +82,11 @@ impl AddFields {
             let unkept = self.unkept.clone();
             return Ok(cx.background_spawn(async move {
                 let answer = ssh(&host, targets, action).await.map(|daemon| Candidate {
-                    machine,
-                    daemon,
-                    token: None,
+                    verified: Verified {
+                        machine,
+                        daemon,
+                        token: None,
+                    },
                     join: false,
                 });
                 (answer, unkept)
@@ -161,9 +130,11 @@ impl AddFields {
             let answer = bridge_hello(&machine, token.clone())
                 .await
                 .map(|daemon| Candidate {
-                    machine,
-                    daemon,
-                    token: Some(token),
+                    verified: Verified {
+                        machine,
+                        daemon,
+                        token: Some(token),
+                    },
                     join,
                 });
             (answer, unkept)

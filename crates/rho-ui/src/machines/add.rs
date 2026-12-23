@@ -1,0 +1,105 @@
+//! One writer for new machines, whether from Connect or a linked machine.
+//! Serializing keychain calls alone leaves a gap: another addition can take
+//! the same account before its owner appears in settings.
+
+use std::rc::Rc;
+
+use futures::{channel::oneshot, lock::Mutex};
+use gpui_kit::{App, AppContext as _, Global, Task};
+use rho_ui_core::{BridgeToken, DaemonId, KeychainError};
+
+use super::{KnownDaemons, MachineId, RemoteMachine};
+use crate::settings::{update, Settings};
+
+#[derive(Default)]
+struct Writer(Rc<Mutex<()>>);
+impl Global for Writer {}
+
+pub(crate) enum AddError {
+    Duplicate,
+    Keychain(KeychainError),
+}
+
+pub(crate) struct Verified {
+    pub machine: RemoteMachine,
+    pub token: Option<BridgeToken>,
+    pub daemon: Option<DaemonId>,
+}
+
+impl Verified {
+    fn available(&self, cx: &App) -> bool {
+        let settings = cx.global::<Settings>();
+        !settings.machines.iter().any(|other| {
+            other.id == self.machine.id || other.reach.address() == self.machine.reach.address()
+        }) && !self
+            .daemon
+            .as_ref()
+            .is_some_and(|id| KnownDaemons::all(cx).iter().any(|(_, known)| known == id))
+    }
+
+    /// Once the keychain write starts, finish or clean it up even if the
+    /// settings window closes while the keychain waits to be unlocked.
+    pub(crate) fn save(self, cx: &mut App) -> Task<Result<MachineId, AddError>> {
+        let writer = cx.default_global::<Writer>().0.clone();
+        let (send, receive) = oneshot::channel();
+        cx.spawn(async move |cx| {
+            let _guard = writer.lock().await;
+            let result = self.commit(cx).await;
+            let _ = send.send(result);
+        })
+        .detach();
+        cx.spawn(async move |_| {
+            receive
+                .await
+                .expect("the machine writer completes before the app closes")
+        })
+    }
+
+    async fn commit(mut self, cx: &mut gpui_kit::AsyncApp) -> Result<MachineId, AddError> {
+        let id = self.machine.id();
+        let credential = self.token.take();
+        if let Some(token) = &credential {
+            let keep = cx
+                .update(|cx| {
+                    self.available(cx)
+                        .then(|| super::keep_token(&id, token.secret().to_owned(), cx))
+                })
+                .ok_or(AddError::Duplicate)?;
+            keep.await.map_err(AddError::Keychain)?;
+        }
+        let saved = cx.update(|cx| {
+            if !self.available(cx) {
+                return false;
+            }
+            update(cx, |settings| settings.machines.push(self.machine));
+            KnownDaemons::set(&id, self.daemon.as_ref(), cx);
+            true
+        });
+        if saved {
+            return Ok(id);
+        }
+        // An existing machine's first hello can reveal a duplicate while
+        // the keychain is open. Never delete another owner's token.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(token) = credential {
+            let cleanup = cx.update(|cx| {
+                let account = id.token_account();
+                cx.global::<Settings>()
+                    .machine(id.as_str())
+                    .is_none()
+                    .then(|| {
+                        super::AppKeychain::run(cx, move |keys| {
+                            if keys.get(&account)?.as_deref() == Some(token.secret()) {
+                                keys.delete(&account)?;
+                            }
+                            Ok(())
+                        })
+                    })
+            });
+            if let Some(cleanup) = cleanup {
+                cleanup.await.map_err(AddError::Keychain)?;
+            }
+        }
+        Err(AddError::Duplicate)
+    }
+}

@@ -208,6 +208,11 @@ pub(super) async fn sign_in(
     .map_err(|error| match error {
         OpenError::Add(problem) => problem,
         OpenError::Connection(DaemonError::Ssh(crate::SshFailure::Windows)) => SshProblem::Windows,
+        OpenError::Connection(DaemonError::Ssh(crate::SshFailure::KeyRejected {
+            offered: false,
+            detail,
+            ..
+        })) => SshProblem::Failed(detail),
         OpenError::Connection(DaemonError::Ssh(crate::SshFailure::KeyRejected { .. })) => {
             SshProblem::Rejected
         }

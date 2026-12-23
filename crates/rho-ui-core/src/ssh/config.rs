@@ -87,6 +87,7 @@ pub(crate) struct Resolved {
     pub(crate) known_hosts: Vec<PathBuf>,
     /// Only the standard user file, and only if SSH uses it first.
     pub(crate) trust_file: Option<PathBuf>,
+    pub(crate) hash_known_hosts: bool,
     /// The name the host's key is filed under there (`HostKeyAlias`), in
     /// place of its hostname and port.
     pub(crate) host_key_alias: Option<String>,
@@ -250,6 +251,7 @@ fn parse(
     let mut agent_keys = AgentKeys::All;
     let mut identity_agent = IdentityAgent::Default;
     let mut user_known = Vec::new();
+    let mut hash_known_hosts = false;
     let mut global_known = Vec::new();
     let mut host_key_alias = None;
     let mut revoked_host_keys = Vec::new();
@@ -271,6 +273,7 @@ fn parse(
             "identitiesonly" if value == "yes" => agent_keys = AgentKeys::Configured,
             "identityagent" => identity_agent = agent_setting(value, home),
             "userknownhostsfile" => user_known = paths(value, home),
+            "hashknownhosts" => hash_known_hosts = value == "yes" || value == "true",
             "globalknownhostsfile" => global_known = paths(value, home),
             "hostkeyalias" => host_key_alias = Some(value.to_owned()),
             "revokedhostkeys" => revoked_host_keys = paths(value, home),
@@ -320,6 +323,7 @@ fn parse(
         .filter(|path| user_known.first() == Some(path));
     Ok(Resolved {
         trust_file,
+        hash_known_hosts,
         identity_files,
         certificate_files,
         skipped,
@@ -500,11 +504,9 @@ fn defaults(host: &str, local: &Local) -> Resolved {
         agent_keys: AgentKeys::All,
         identity_agent: IdentityAgent::Default,
         known_hosts: in_ssh_dir(&["known_hosts", "known_hosts2"]),
-        trust_file: local
-            .home
-            .as_ref()
-            .filter(|home| home.is_absolute())
-            .map(|home| home.join(".ssh/known_hosts")),
+        // Without ssh -G we can't check global and configured revocations.
+        trust_file: None,
+        hash_known_hosts: false,
         host_key_alias: None,
         revoked_host_keys: Vec::new(),
     }
@@ -560,6 +562,7 @@ mod tests {
                 agent_keys: AgentKeys::Configured,
                 identity_agent: IdentityAgent::Path(PathBuf::from("/run/agent.sock")),
                 trust_file: home.is_absolute().then(|| home.join(".ssh/known_hosts")),
+                hash_known_hosts: false,
                 known_hosts: vec![
                     PathBuf::from("/home/me/.ssh/known_hosts"),
                     PathBuf::from("/home/me/.ssh/known_hosts2"),
@@ -697,6 +700,7 @@ mod tests {
     fn without_ssh_the_destination_names_the_user() {
         let local = local();
         let named = defaults("admin@box", &local);
+        assert!(named.trust_file.is_none());
         assert_eq!(
             (named.user.as_str(), named.hostname.as_str()),
             ("admin", "box")

@@ -8,10 +8,10 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
 use rho_ui_core::{BridgePaste, LocalNetwork};
 
-use self::connect::{Action, Candidate, Problem};
+use self::connect::{Action, Problem};
 use super::bridge::{keychain_note, read_paste, Note, Unkept};
-use super::{ssh_host_problem, update, Inspected, SettingsView};
-use crate::machines::KnownDaemons;
+use super::{ssh_host_problem, Inspected, SettingsView};
+use crate::machines::{AddError, MachineId};
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
@@ -135,24 +135,31 @@ impl SettingsView {
         add.problem = None;
         add.connecting = Some(cx.spawn_in(window, async move |this, cx| {
             let (answer, unkept) = probe.await;
-            let result = async {
-                let candidate = answer?;
-                let keep = cx
-                    .update(|_, cx| candidate.keep(cx))
-                    .map_err(|_| Note::says("Window closed"))??;
-                keep.await.map_err(|why| Note::says(keychain_note(&why)))?;
-                Ok::<_, Problem>(candidate)
-            }
-            .await;
+            let result = match answer {
+                Err(problem) => Err(problem),
+                Ok(candidate) => {
+                    let Ok(save) = cx.update(|_, cx| candidate.verified.save(cx)) else {
+                        return;
+                    };
+                    save.await
+                        .map(|id| (id, candidate.join))
+                        .map_err(|why| match why {
+                            AddError::Duplicate => {
+                                Note::says("That machine is on the list.").into()
+                            }
+                            AddError::Keychain(why) => Note::says(keychain_note(&why)).into(),
+                        })
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 let add = &mut this.machines.add;
                 add.connecting = None;
-                match result.and_then(|candidate| candidate.available(cx).map(|()| candidate)) {
+                match result {
                     Err(problem) => {
                         add.unkept = unkept;
                         add.problem = Some(problem);
                     }
-                    Ok(candidate) => this.connected(candidate, window, cx),
+                    Ok((id, join)) => this.connected(id, join, window, cx),
                 }
                 cx.notify();
             });
@@ -160,16 +167,13 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn connected(&mut self, candidate: Candidate, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Candidate {
-            machine,
-            daemon,
-            join,
-            ..
-        } = candidate;
-        let id = machine.id();
-        update(cx, |settings| settings.machines.push(machine));
-        KnownDaemons::set(&id, daemon.as_ref(), cx);
+    fn connected(
+        &mut self,
+        id: MachineId,
+        join: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if join {
             self.machine_list
                 .update(cx, |machines, cx| machines.start_join(&id, cx));
@@ -191,6 +195,9 @@ impl SettingsView {
     }
 
     fn toggle_also_add(&mut self, cx: &mut Context<'_, Self>) {
+        if self.machines.add.connecting.is_some() {
+            return;
+        }
         self.machines.add.also_add = !self.machines.add.also_add;
         cx.notify();
     }

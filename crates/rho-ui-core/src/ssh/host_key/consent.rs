@@ -61,7 +61,12 @@ pub(super) fn verify(
     // Other aliases and processes may be adding this same host. Recheck
     // all the files under the append lock, including revocations.
     if !known(route, key)? {
-        append(&mut file, &offer.name, key).map_err(failed)?;
+        let name = if route.hash_known_hosts {
+            hashed_name(&offer.name).map_err(failed)?
+        } else {
+            offer.name
+        };
+        append(&mut file, &name, key).map_err(failed)?;
     }
     Ok(())
 }
@@ -153,6 +158,27 @@ fn open(directory: &Path, path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// OpenSSH's `|1|` host record: a fresh digest-sized salt per entry.
+fn hashed_name(name: &str) -> io::Result<String> {
+    use base64::Engine as _;
+    use ring::{
+        hmac,
+        rand::{SecureRandom as _, SystemRandom},
+    };
+    let algorithm = hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY;
+    let mut salt = vec![0; algorithm.digest_algorithm().output_len()];
+    SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(|_| io::Error::other("couldn't generate a salt"))?;
+    let tag = hmac::sign(&hmac::Key::new(algorithm, &salt), name.as_bytes());
+    let engine = base64::engine::general_purpose::STANDARD;
+    Ok(format!(
+        "|1|{}|{}",
+        engine.encode(salt),
+        engine.encode(tag.as_ref())
+    ))
+}
+
 fn append(file: &mut File, name: &str, key: &PublicKey) -> io::Result<()> {
     let mut last = [b'\n'];
     if file.metadata()?.len() != 0 {
@@ -192,6 +218,7 @@ mod tests {
             identity_agent: IdentityAgent::Off,
             known_hosts: vec![path.clone(), system.clone()],
             trust_file: Some(path.clone()),
+            hash_known_hosts: false,
             host_key_alias: None,
             revoked_host_keys: vec![],
         };
@@ -224,8 +251,16 @@ mod tests {
         fs::write(&system, "# no entries").expect("system file");
         verify(&route, &offered, Some(&approval("box"))).expect("create the user file");
         assert_eq!(
-            fs::read_to_string(path).expect("saved"),
+            fs::read_to_string(&path).expect("saved"),
             format!("{}\n", line("box", &offered))
         );
+        route.hostname = "private.example".into();
+        route.hash_known_hosts = true;
+        verify(&route, &offered, Some(&approval("private.example"))).expect("hash the name");
+        assert!(!fs::read_to_string(&path)
+            .expect("saved")
+            .contains("private.example"));
+        let listed = super::super::read(&route).expect("ordinary verifier");
+        assert_eq!(verdict(&listed, &offered), Verdict::Known);
     }
 }
