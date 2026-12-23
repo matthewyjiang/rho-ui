@@ -252,7 +252,11 @@ const COPIED_FOR: Duration = Duration::from_secs(2);
 /// A code block's corner in a message or card: its language, and a button
 /// that copies its code. Kit drops its own language name once a block has
 /// actions, so this sets it, as Kit does.
-fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn code_actions(
+    block: &CodeBlock,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let copied = window.use_keyed_state("copy-code-copied", cx, |_, _| false);
     let shows_check = *copied.read(cx);
     let code = block.code();

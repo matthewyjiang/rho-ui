@@ -8,7 +8,6 @@ use gpui_kit::component::{
     separator::Separator,
     spinner::Spinner,
     tab::{Tab, TabBar},
-    text::TextViewStyle,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,6 +22,8 @@ use rho_ui_core::surface::{
 use super::{emit, icons::lucide, Carries, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::{
     design::{self, space},
+    figures,
+    transcript::{code_actions, message_style},
     web_link,
 };
 
@@ -102,21 +103,8 @@ impl SurfacePanel {
     fn render_text(&self, text: &Text, panel: &Handle, cx: &App) -> AnyElement {
         let view =
             crate::decoded::markdown(self.id(Part::Control(&text.target)), text.text.clone())
-                .when(text.style == TextStyle::Body, |view| {
-                    view.style(
-                        TextViewStyle {
-                            heading_base_font_size: cx.theme().font_size,
-                            ..TextViewStyle::default()
-                        }
-                        .heading_font_size(|level, em| {
-                            if level <= 3 {
-                                em * 1.125
-                            } else {
-                                em
-                            }
-                        }),
-                    )
-                })
+                .markdown_extensions(figures::extensions())
+                .code_block_actions(code_actions)
                 .on_link_click({
                     let panel = panel.clone();
                     move |url, event, _, cx| {
@@ -127,7 +115,11 @@ impl SurfacePanel {
                 })
                 .selectable(true);
         match text.style {
-            TextStyle::Body => div().min_w_0().text_sm().child(view).into_any_element(),
+            TextStyle::Body => div()
+                .min_w_0()
+                .text_sm()
+                .child(view.style(message_style(cx.theme().font_size, cx)))
+                .into_any_element(),
             // A style of its own would override the inherited caption color.
             TextStyle::Caption => div()
                 .min_w_0()
@@ -262,7 +254,13 @@ impl SurfacePanel {
                     {
                         0.
                     }
-                    Node::Field(_) | Node::Choices(_) | Node::Slider(_) | Node::Stack(_) => 10.,
+                    // A title shares the row with controls. Wrap the text
+                    // inside its share before moving an action off the line.
+                    Node::Text(_)
+                    | Node::Field(_)
+                    | Node::Choices(_)
+                    | Node::Slider(_)
+                    | Node::Stack(_) => 10.,
                     _ if child.weight.is_some() => 10.,
                     _ => return item,
                 };
