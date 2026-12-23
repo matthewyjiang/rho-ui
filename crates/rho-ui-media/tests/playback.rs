@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::sync::Arc;
 
 mod decoder;
-use decoder::{decode, serial, started, BARS};
+use decoder::{decode, decoded, serial, started, BARS};
 
 /// The slot also bounds the host read and storage retained by playback.
 #[test]
@@ -51,16 +51,8 @@ fn rejects_external_references_instead_of_resolving_them() {
 #[test]
 fn system_avc_aac_timeline_or_diagnosed_missing_component() {
     let _serial = started();
-    let clip = match decode(BARS) {
-        Err(error @ Error::Unavailable(_)) => {
-            writeln!(
-                std::io::stderr(),
-                "AVC/AAC NOT DECODED: {error:?}; verified unavailable path"
-            )
-            .unwrap();
-            return;
-        }
-        result => result.expect("requires the system H.264 and AAC decoders"),
+    let Some(clip) = decoded(BARS) else {
+        return;
     };
     let playback = Arc::clone(&clip);
     drop(clip);
@@ -87,12 +79,8 @@ fn high_profile_level_1_1_timeline() {
         assert_eq!(&bytes[start + 1..start + 4], &[100, 0, 9]);
         bytes[start + 3] = 11;
     }
-    let clip = match decode(&bytes) {
-        Err(error @ Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Level 1.1 NOT DECODED: {error:?}").unwrap();
-            return;
-        }
-        result => result.expect("High profile Level 1.1"),
+    let Some(clip) = decoded(&bytes) else {
+        return;
     };
     assert_timeline(&clip);
     writeln!(
@@ -107,12 +95,8 @@ fn high_profile_level_1_1_timeline() {
 #[test]
 fn preserves_nv12_chroma_order() {
     let _serial = started();
-    let clip = match decode(include_bytes!("chroma.mp4")) {
-        Err(error @ Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Chroma NOT DECODED: {error:?}").unwrap();
-            return;
-        }
-        result => result.unwrap(),
+    let Some(clip) = decoded(include_bytes!("chroma.mp4")) else {
+        return;
     };
     for frame in 0..8 {
         let uv = &clip.at(frame * 6000).unwrap().nv12[128 * 96..];
@@ -128,12 +112,8 @@ fn preserves_nv12_chroma_order() {
 #[test]
 fn packs_visible_rows_of_both_nv12_planes() {
     let _serial = started();
-    let clip = match decode(include_bytes!("aperture.mp4")) {
-        Err(error @ Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Aperture NOT DECODED: {error:?}").unwrap();
-            return;
-        }
-        result => result.unwrap(),
+    let Some(clip) = decoded(include_bytes!("aperture.mp4")) else {
+        return;
     };
     assert_eq!(clip.dimensions(), (134, 104));
     for frame in 0..3 {
