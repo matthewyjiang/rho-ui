@@ -178,3 +178,7 @@
 /rho-ui/guide/browser-limits.html
 /rho-ui/guide/skills
 /rho-ui/guide/skills.html
+/rho-ui/guide/devin
+/rho-ui/guide/devin.html
+/rho-ui/guide/kiro
+/rho-ui/guide/kiro.html

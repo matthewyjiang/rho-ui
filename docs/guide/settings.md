@@ -15,6 +15,10 @@ Rho's own settings, as each machine's daemon describes them. Depending on the se
 
 A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
 
+## Experimental
+
+**Settings → Experimental** switches on features still being tested: [Kiro](./kiro) and [Devin](./devin). Switching one off hides it from the model picker and first-run setup. Whatever already uses it stays.
+
 ## More settings
 
 <!-- Each id below is an old section anchor of this page, kept so old links land near what they meant: keep them. -->
