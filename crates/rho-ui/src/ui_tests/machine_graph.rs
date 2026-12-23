@@ -785,7 +785,11 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
     );
     ui.click("machines-sync");
     ui.settle();
-    assert_eq!(ui.bounds_of("machine-graph").top(), view.top());
+    let panel = ui.bounds_of("machine-inspector");
+    assert!(
+        panel.top() >= view.top() && panel.top() < view.bottom(),
+        "Sync starts in view, {panel:?} in {view:?}"
+    );
 }
 
 #[test]
@@ -823,4 +827,45 @@ fn a_full_tray_clears_the_controls_with_an_inspector() {
             );
         }
     });
+}
+
+#[test]
+fn toolbar_panels_open_in_view() {
+    let local = FakeDaemon::start(linking());
+    let _bridge = FakeBridge::set_up(&local, TOKEN);
+    let remote = FakeDaemon::start(linking());
+    let mut ui = open_machines(
+        "graph-panels",
+        &local,
+        &[("box", Some(&remote))],
+        size(px(1200.), px(800.)),
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the graph", |window, _, _| is_visible(window, node("box")));
+    ui.click("machines-pair");
+    ui.wait_until("pairing", |window, _, _| {
+        window.try_find("pairing-qr-local").is_some()
+    });
+    ui.settle();
+    shots(&mut ui, "pair");
+    let in_view = |ui: &mut Harness, id: &'static str| {
+        let panel = ui.bounds_of(id);
+        let view = ui.bounds_of("machine-graph-view");
+        assert!(
+            panel.top() >= view.top()
+                && panel.bottom() <= view.bottom()
+                && panel.left() >= view.left()
+                && panel.right() <= view.right(),
+            "{id} at {panel:?} outside {view:?}"
+        );
+    };
+    in_view(&mut ui, "pairing-qr-local");
+    ui.click("machines-sync");
+    ui.wait_until("sync", |window, _, _| {
+        window.try_find("machine-picker-from").is_some()
+    });
+    ui.settle();
+    shots(&mut ui, "sync");
+    in_view(&mut ui, "machine-picker-from");
+    in_view(&mut ui, "machine-picker-to");
 }

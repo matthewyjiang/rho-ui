@@ -291,6 +291,7 @@ impl Connection {
             client::connect_stream(Arc::new(config), stream, verifier)
                 .await
                 .map_err(|refusal| match refusal {
+                    Refusal::Windows => DaemonError::Ssh(crate::SshFailure::Windows),
                     Refusal::HostKey(why) => DaemonError::Unreachable(why),
                     Refusal::Ssh(error) => {
                         let why = format!("couldn't open an ssh connection to {host}: {error}");

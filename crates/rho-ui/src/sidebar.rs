@@ -2295,7 +2295,9 @@ impl SidebarView {
                 alert_with("newer", alert, Vec::new())
             }
             // Only a new link helps, not another try.
-            MachineStatus::Failed(why) if server::refused_token(why) => {
+            MachineStatus::Failed(crate::machines::Failure { why, .. })
+                if server::refused_token(why) =>
+            {
                 let id = SharedString::from(format!("machine-error-{machine}"));
                 alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
             }

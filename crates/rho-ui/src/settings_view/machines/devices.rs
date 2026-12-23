@@ -1,7 +1,7 @@
 //! The devices paired with each machine, on the Machines page: phones and
 //! other apps that reach the machine's daemon over its bridge with a token
 //! of their own. The list nests each machine's devices under its row
-//! ([`nested`]); the inspector lists them with Revoke ▾, then the pairing the
+//! ([`nested`]); the inspector shows them with Revoke ▾ below the pairing the
 //! toolbar's Pair device… opened ([`pairing`]),
 //! [`SettingsView::device_sections`].
 //!
@@ -391,8 +391,7 @@ impl SettingsView {
     }
 
     /// What the inspector shows of `machine`'s devices, under its head:
-    /// its devices, or why there are none to show, then the pairing open
-    /// for it.
+    /// the pairing open for it, then its devices, or why there are none to show.
     pub(super) fn device_sections(
         &self,
         machine: &MachineId,
@@ -497,7 +496,7 @@ impl SettingsView {
             .into_any_element()
         });
         let pairing = pairing.map(|pairing| pairing.section(&label, &view, cx));
-        listed.into_iter().chain(pairing).collect()
+        pairing.into_iter().chain(listed).collect()
     }
 }
 

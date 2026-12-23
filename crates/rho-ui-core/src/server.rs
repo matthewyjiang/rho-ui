@@ -133,6 +133,10 @@ impl ServerLink {
             .unwrap_or(&self.target.address)
     }
 
+    pub(crate) fn over_ssh(&self) -> bool {
+        self.target.machine.is_some()
+    }
+
     /// How long the server had been silent when the daemon connection
     /// stalled, now and as it changes; see [`Link::stalls`].
     pub(crate) fn stalls(&self) -> Option<watch::Receiver<Option<Duration>>> {
@@ -217,6 +221,10 @@ impl ServerLink {
                                     "rho-ui serve said something else: {error}"
                                 ))
                             })?;
+                        #[cfg(feature = "ssh")]
+                        if let Some(failure) = end.ssh {
+                            return Err(ScriptError::Session(DaemonError::Ssh(failure)));
+                        }
                         let ending = match end.ending {
                             wire::Ending::Exited(code) => Ending::Exited(code),
                             wire::Ending::Killed(signal) => Ending::Killed(signal),
@@ -307,6 +315,7 @@ pub(crate) fn script_end(
         Ending::Cut => return None,
     };
     let end = wire::ScriptEnd {
+        ssh: None,
         ending,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         offline: false,
