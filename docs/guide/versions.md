@@ -27,4 +27,4 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [syncing settings](./machines#syncing-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 
-Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.
+Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists an older one once an update is out.

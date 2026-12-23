@@ -64,8 +64,9 @@ pub(crate) enum Change {
 /// What is known of one machine's rho.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
-    /// A check is under way.
-    Checking,
+    /// A check is under way, after `last`, none for the first: what that
+    /// found holds until this one ends.
+    Checking { last: Option<Box<State>> },
     /// What the last check found, and when.
     Checked { check: RhoCheck, at: Instant },
     /// The check failed, as when ssh can't reach the machine, which its
@@ -225,14 +226,8 @@ impl Installs {
     /// terminal.
     pub(crate) fn offers_daemon_update(&self, machine: &MachineId, cx: &App) -> bool {
         let found = matches!(
-            self.states.get(machine),
-            Some(State::Checked {
-                check: RhoCheck::Installed {
-                    update: Update::UpToDate | Update::InTerminal { .. },
-                    ..
-                },
-                ..
-            })
+            self.found(machine),
+            Some((_, Update::UpToDate | Update::InTerminal { .. }))
         );
         !found && self.updates_through_daemon(machine, cx)
     }
@@ -318,33 +313,47 @@ impl Installs {
 
     /// Whether a check of `machine`'s rho is under way.
     pub(crate) fn checking(&self, machine: &MachineId) -> bool {
-        self.states.get(machine) == Some(&State::Checking)
+        matches!(self.states.get(machine), Some(State::Checking { .. }))
+    }
+
+    /// Whether the first check of `machine`'s rho is under way, so nothing
+    /// is known of it yet.
+    pub(crate) fn checking_first(&self, machine: &MachineId) -> bool {
+        matches!(
+            self.states.get(machine),
+            Some(State::Checking { last: None })
+        )
+    }
+
+    /// The rho installed on `machine` and what its update is, as the last
+    /// check that ended found.
+    fn found(&self, machine: &MachineId) -> Option<(&str, &Update)> {
+        let state = match self.states.get(machine)? {
+            State::Checking { last } => last.as_deref()?,
+            state => state,
+        };
+        match state {
+            State::Checked {
+                check: RhoCheck::Installed { current, update },
+                ..
+            } => Some((current, update)),
+            _ => None,
+        }
     }
 
     /// The version of the rho installed on `machine`, once a check found it.
     pub(crate) fn installed(&self, machine: &MachineId) -> Option<&str> {
-        match self.states.get(machine) {
-            Some(State::Checked {
-                check: RhoCheck::Installed { current, .. },
-                ..
-            }) => Some(current),
-            _ => None,
-        }
+        self.found(machine).map(|(current, _)| current)
     }
 
     /// The newest rho out for `machine`, once a check there told:
     /// the one installed if no newer one is out.
     pub(crate) fn newest(&self, machine: &MachineId) -> Option<&str> {
-        match self.states.get(machine) {
-            Some(State::Checked {
-                check: RhoCheck::Installed { current, update },
-                ..
-            }) => match update {
-                Update::UpToDate => Some(current),
-                Update::Available { latest } | Update::InTerminal { latest, .. } => Some(latest),
-                Update::Unknown(_) => None,
-            },
-            _ => None,
+        let (current, update) = self.found(machine)?;
+        match update {
+            Update::UpToDate => Some(current),
+            Update::Available { latest } | Update::InTerminal { latest, .. } => Some(latest),
+            Update::Unknown(_) => None,
         }
     }
 
@@ -352,13 +361,8 @@ impl Installs {
     /// daemon runs another version, `running`: what a restart of the daemon
     /// would run instead. A restart into the same version changes nothing.
     pub(crate) fn restart_runs(&self, machine: &MachineId, running: &str) -> Option<&str> {
-        match self.states.get(machine) {
-            Some(State::Checked {
-                check: RhoCheck::Installed { current, .. },
-                ..
-            }) if current != running => Some(current),
-            _ => None,
-        }
+        self.installed(machine)
+            .filter(|installed| *installed != running)
     }
 
     /// Checks `machine`'s rho unless a check or change is under way, or a
@@ -457,7 +461,14 @@ impl Installs {
                     return;
                 }
             };
-        self.states.insert(machine.clone(), State::Checking);
+        // What was found before a change says nothing of the rho it left.
+        let last = self
+            .states
+            .remove(machine)
+            .filter(|state| !matches!(state, State::Changing(_)))
+            .map(Box::new);
+        self.states
+            .insert(machine.clone(), State::Checking { last });
         cx.notify();
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -607,7 +618,7 @@ impl Installs {
 /// changed since, as when the user updated it in a terminal.
 fn is_fresh(state: Option<&State>, running: Option<&str>) -> bool {
     match state {
-        Some(State::Checking | State::Changing(_)) => true,
+        Some(State::Checking { .. } | State::Changing(_)) => true,
         Some(State::Checked {
             check: RhoCheck::Installed { current, .. },
             at,
@@ -865,8 +876,12 @@ mod tests {
         };
         let cases = [
             (None, None, None),
-            (Some(State::Checking), None, None),
-            (Some(State::Checking), Some(&upgrade), Some(restart.clone())),
+            (Some(State::Checking { last: None }), None, None),
+            (
+                Some(State::Checking { last: None }),
+                Some(&upgrade),
+                Some(restart.clone()),
+            ),
             (
                 Some(State::Changing(Change::Update)),
                 Some(&upgrade),
@@ -903,7 +918,7 @@ mod tests {
         let ready = MachineStatus::Ready {
             version: "3.1.0".into(),
             pid: 7,
-            another_build: false,
+            fit: crate::machines::Fit::Fits,
             serves: crate::machines::Serves::Host,
             updates_rho: true,
         };

@@ -97,7 +97,7 @@ use crate::{
     forge::Forges,
     kinetic::Kinetic,
     machines::{
-        local_label, DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId,
+        local_label, DaemonAction, Fit, JoinToast, KnownDaemons, Listing, Machine, MachineId,
         MachineStatus, Machines, Place, ServerName, Serves, SessionKey, Targets,
     },
     motion::{self, Anchor, Pace},
@@ -430,6 +430,16 @@ fn after_close(closing: Closing) -> AfterClose {
         Ending::Unexpected if route == Route::Network => AfterClose::Redial,
         Ending::Unexpected if says => AfterClose::Exited,
         Ending::Unexpected | Ending::Stop => AfterClose::Closed,
+    }
+}
+
+/// Why `daemon`'s connection, which ended, did, if rho-ui ended it for
+/// something in it that rho-ui can't read, as a newer Rho may send: a
+/// request on it fails at once with why.
+fn unread(daemon: &Daemon) -> Option<DaemonError> {
+    match futures::FutureExt::now_or_never(daemon.status()) {
+        Some(Err(error @ DaemonError::Unreachable(_))) => Some(error),
+        _ => None,
     }
 }
 
@@ -1161,7 +1171,7 @@ impl RhoApp {
         let status = MachineStatus::Ready {
             version: info.version().to_owned().into(),
             pid: info.pid(),
-            another_build: info.skew().is_some(),
+            fit: Fit::of(info),
             serves: Serves::of(info),
             updates_rho: info.updates_rho(),
         };
@@ -1249,6 +1259,12 @@ impl RhoApp {
         if let Some(connection) = self.connection_mut(machine) {
             connection.daemon = None;
             connection.jobs = None;
+            // They stop by themselves only at a connection that closed, not
+            // at one that ended on what rho-ui can't read.
+            connection.jobs_task = Task::ready(());
+            connection.links_task = Task::ready(());
+            connection.sessions_task = Task::ready(());
+            connection.sessions_read = SessionsRead::Idle;
             let then = connection.awaited.take().map(|awaited| awaited.then);
             if then == Some(Unanswered::Stopped) {
                 connection.ending = Ending::Stop;
@@ -1803,10 +1819,9 @@ impl RhoApp {
         let Some(connection) = self.connection(machine) else {
             return;
         };
-        let says = connection
-            .daemon
-            .as_ref()
-            .is_some_and(|daemon| daemon.info().says_how_it_ends());
+        let daemon = connection.daemon.as_ref();
+        let says = daemon.is_some_and(|daemon| daemon.info().says_how_it_ends());
+        let unread = daemon.and_then(unread);
         let updating = self.installs.read(cx).updating(machine);
         let route = match self.target(machine, cx) {
             Some(target) if target.is_direct() => Route::Direct,
@@ -1818,6 +1833,11 @@ impl RhoApp {
             updating,
             route,
         };
+        // Another connection would get what rho-ui couldn't read again.
+        if let Some(unread) = unread.filter(|_| closing.ending == Ending::Unexpected) {
+            self.failed(machine, &unread, window, cx);
+            return;
+        }
         match after_close(closing) {
             AfterClose::Await { wait, start, then } => {
                 self.await_back(machine, wait, start, then, window, cx);

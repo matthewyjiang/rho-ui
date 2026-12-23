@@ -338,6 +338,7 @@
 //!   ([`FakeDaemon::stops`]), and the next connection is served as a daemon
 //!   started afresh would be. [`FakeDaemon::attaches`] counts each
 //!   session's attaches.
+//! - [`FakeDaemon::run_version`] has the daemon say it runs another rho.
 //! - [`FakeDaemon::run_another_build`] has the daemon answer every hello
 //!   as another build than the client's, until it restarts or stops.
 //!   [`FakeDaemon::speak_older_protocol`] has it refuse every hello as a
@@ -1323,6 +1324,11 @@ impl FakeDaemon {
     /// heard nothing of it.
     pub fn run_another_build(&self, cost: RestartCost) {
         self.service.lock().skew = Some(cost);
+    }
+
+    /// Has the daemon say it runs rho `version` in each hello, from now on.
+    pub fn run_version(&self, version: &str) {
+        version.clone_into(&mut self.service.lock().version);
     }
 
     /// Has the daemon refuse each hello as a daemon of an older protocol

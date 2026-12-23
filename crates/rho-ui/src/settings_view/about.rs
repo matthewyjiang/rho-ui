@@ -3,7 +3,7 @@
 //! then Rho on each machine: its daemon's version and process ID, with
 //! Restart and Stop, or why there is none to show yet, with what would fix
 //! it, and under it an install of rho it needs; then whether the sidebar
-//! warns of a daemon of another build.
+//! warns of a development build.
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
@@ -23,7 +23,7 @@ use super::{value, Tone};
 use crate::design::space;
 use crate::{
     machine_icon::MachineIcon,
-    machines::{self, DaemonAction, MachineId, MachineStatus, Machines},
+    machines::{self, DaemonAction, Fit, MachineId, MachineStatus, Machines},
     rho_install::{render_install, Installs, Offer},
     settings::{self, Settings},
     updates::{self, UpdateRho, Updates},
@@ -79,10 +79,7 @@ pub(super) fn about_page(
             };
             let item = match machines_read.status(id) {
                 Some(MachineStatus::Ready {
-                    version,
-                    pid,
-                    another_build,
-                    ..
+                    version, pid, fit, ..
                 }) => {
                     let stop = DaemonButton {
                         name: "stop",
@@ -91,12 +88,13 @@ pub(super) fn about_page(
                         action: DaemonAction::Stop(id.clone()),
                     };
                     let field = controls(machines, id, "".into(), vec![restart(), stop]);
-                    let pid = if *another_build {
-                        format!("Process {pid}, another build than Rho UI's")
-                    } else {
-                        format!("Process {pid}")
+                    let rho = match fit {
+                        Fit::Fits => format!("Rho {version}"),
+                        Fit::Older => format!("Rho {version}, older than Rho UI needs"),
+                        Fit::NewerMajor => format!("Rho {version}, newer than Rho UI"),
+                        Fit::Unordered => format!("Rho {version}, another build than Rho UI's"),
                     };
-                    row(field, Some(format!("Rho {version} · {pid}").into()))
+                    row(field, Some(format!("{rho} · Process {pid}").into()))
                 }
                 Some(MachineStatus::Stopped) => {
                     let start = DaemonButton {
@@ -195,10 +193,11 @@ fn updates_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App
     .description(summary)
 }
 
-/// The switch for whether the sidebar warns of a daemon of another build.
+/// The switch for whether the sidebar warns of a development build of
+/// either side ([`Fit::Unordered`]).
 fn warn_item() -> SettingItem {
     SettingItem::new(
-        "Warn about other builds",
+        "Warn about development builds",
         SettingField::switch(
             |cx: &App| cx.global::<Settings>().warn_other_builds,
             |warn: bool, cx: &mut App| {

@@ -35,12 +35,14 @@ pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
 #[cfg(not(target_family = "wasm"))]
 mod client_id;
+pub(crate) mod fit;
 mod joins;
 mod link_all;
 mod links;
 mod presence;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
+pub(crate) use fit::Fit;
 pub(crate) use joins::{JoinStore, JoinToast, ViaJoin};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
@@ -448,9 +450,8 @@ pub(crate) enum MachineStatus {
     Ready {
         version: SharedString,
         pid: u32,
-        /// Whether the daemon is another build than rho-ui's, so a request
-        /// may fail until it restarts.
-        another_build: bool,
+        /// How that Rho fits rho-ui.
+        fit: Fit,
         serves: Serves,
         /// Whether it updates the rho it runs from, for rho-ui (rho 3.11
         /// on).
@@ -1220,10 +1221,10 @@ impl Machines {
     }
 
     /// Each machine with something wrong: its ID, how its connection is
-    /// doing, and each listing its daemon refused, with why. A daemon of
-    /// another build is something wrong, and so is a link that is down.
-    /// In a browser, what keeps the page from its server keeps it from
-    /// every machine, so only the server's own then has it.
+    /// doing, and each listing its daemon refused, with why. A Rho that
+    /// doesn't fit rho-ui ([`Fit`]) is something wrong, and so is a link
+    /// that is down. In a browser, what keeps the page from its server keeps
+    /// it from every machine, so only the server's own then has it.
     pub(crate) fn troubles(
         &self,
     ) -> impl Iterator<Item = (&MachineId, &MachineStatus, Vec<(Listing, &SharedString)>)> {
@@ -1235,13 +1236,7 @@ impl Machines {
             .into_iter()
             .filter_map(|(listing, error)| Some((listing, error?)))
             .collect();
-            let ready = matches!(
-                entry.status,
-                MachineStatus::Ready {
-                    another_build: false,
-                    ..
-                }
-            );
+            let ready = matches!(entry.status, MachineStatus::Ready { fit: Fit::Fits, .. });
             let fine = ready && entry.outage.is_none() && refused.is_empty();
             (!fine && !self.is_cut_off_with_server(entry)).then_some((
                 &entry.machine.id,
@@ -1369,7 +1364,7 @@ mod tests {
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             pid: 7,
-            another_build: false,
+            fit: Fit::Fits,
             serves: Serves::Host,
             updates_rho: true,
         };
@@ -1426,7 +1421,7 @@ mod tests {
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             pid: 7,
-            another_build: false,
+            fit: Fit::Fits,
             serves: Serves::Host,
             updates_rho: true,
         };

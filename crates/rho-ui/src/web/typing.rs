@@ -1,7 +1,8 @@
 //! Puts right what GPUI's web platform does with a key that also types in
 //! the hidden text box it takes text from. Delete this, `keys.rs`'s
-//! `browser_types` and `Composing`, and the terminal's exception for Enter,
-//! once `gpui_platform_web` handles these itself.
+//! `browser_types` and `Composing`, the terminal's exception for Enter, and
+//! what `web/index.html` does on `beforeinput` and `input`, each once
+//! `gpui_platform_web` handles it itself.
 
 use std::{cell::Cell, rc::Rc};
 
