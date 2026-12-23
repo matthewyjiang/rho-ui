@@ -115,8 +115,8 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
 fn an_update_over_ssh_goes_through_the_daemon_that_can() {
     use futures::{channel::mpsc, StreamExt as _};
     use rho_ui_core::{
-        fake_daemon::{FakeDaemon, FakeUpdate, HostMethods, RestartCost, Script},
-        DaemonUpdate, RhoInstall, UpdateProgress,
+        fake_daemon::{FakeDaemon, FakeUpdate, HostMethods, Script},
+        DaemonUpdate, RestartCost, RhoInstall, UpdateProgress,
     };
 
     let update = |home: &std::path::Path, fake: &FakeDaemon| {
