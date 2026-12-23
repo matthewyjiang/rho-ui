@@ -2,7 +2,9 @@
 title: Requirements
 ---
 
-- **Linux:** x86_64 with glibc 2.28 or later (Ubuntu 20.04, Debian 10, RHEL 8, Amazon Linux 2023 or newer), and Wayland or X11 with a working Vulkan driver. A server without a desktop, for [`rho-ui serve`](./browser), still needs `libxcb`, `libxkbcommon` and `libxkbcommon-x11` installed; without them the install script stops and names the command that installs them.
+- **Linux:** x86_64 with glibc 2.28 or later, and the `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries. Without them the install script stops and names the command that installs them.
+  - **[`rho-ui serve`](./browser)** needs nothing more. It was tried on Amazon Linux 2023, AlmaLinux 8, Debian 10 and Ubuntu 20.04.
+  - **The desktop window** also needs Wayland or X11, and a recent enough graphics driver. It was tried, drawing in software, on Ubuntu 24.04, Amazon Linux 2023 and Rocky Linux 8. Rocky Linux also needed `mesa-libEGL` and `mesa-dri-drivers`. Ubuntu 20.04's own software driver is too old: the window doesn't open, and `rho-ui` run in a terminal says "No GPU adapter found that can configure the display surface".
 - **macOS:** Apple silicon.
 - **Windows:** x86_64.
 - **Other platforms:** build from source (see [Other platforms](./install#from-source)).
