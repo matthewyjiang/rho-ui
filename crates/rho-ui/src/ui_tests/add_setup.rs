@@ -7,7 +7,8 @@ use rho_ui_core::{AwayReason, DaemonId, Grant, LinkState, ListenRefusal};
 
 use super::machine_graph::WIDE;
 use super::machine_links::{node, open_machines, two_hours_ago};
-use super::machines::open_add_machine;
+use super::machines::{open_add_machine, open_sync};
+use super::sync::click_revealed;
 use super::*;
 
 /// A fake machine on rho 3.19 named `name`.
@@ -254,7 +255,7 @@ fn a_machine_unlinked_while_awaited_stays_unlinked() {
 }
 
 /// A copy that fails halfway says so, keeps what landed and copies the
-/// rest on Retry. The Set up step can be left before it does anything, and
+/// rest on Retry, and Revert undoes both parts. The Set up step can be left before it does anything, and
 /// opened again from the machine's page.
 #[test]
 fn a_copy_that_stops_halfway_goes_on() {
@@ -299,6 +300,14 @@ fn a_copy_that_stops_halfway_goes_on() {
     ui.click("setup-finish");
     ui.wait_until("node0's page, with nothing left", |window, _, _| {
         window.try_find("machine-name-node0").is_some() && says(window, &copy).is_none()
+    });
+
+    open_sync(&mut ui);
+    click_revealed(&mut ui, "sync-revert");
+    click_revealed(&mut ui, "sync-revert-submit");
+    ui.wait_until("both parts put back", |_, _, _| {
+        node0.agent_setting("general.auto_compact") == Some(SettingValue::Bool(true))
+            && node0.hooks_file().as_deref() != Some(hooks)
     });
 }
 

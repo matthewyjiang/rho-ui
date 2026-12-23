@@ -546,27 +546,16 @@ impl SettingsView {
         let target = machines.label(&setup.machine);
         let sync = setup.sync().map(|sync| sync.read(cx));
         let outcome = sync.and_then(SettingsSync::outcome);
-        // Before this run of it, too.
-        let mut landed_some = setup.has_copied();
         let why = match (sync, outcome.map(|outcome| &outcome.ran)) {
             (Some(sync), _)
                 if sync.busy().is_some() || matches!(sync.compare(), Compare::Reading) =>
             {
                 return Line::new(ID, Mark::Busy, "Copying settings");
             }
-            (
-                _,
-                Some(Ran::Written {
-                    stale: true,
-                    landed,
-                    ..
-                }),
-            ) => {
-                landed_some |= *landed > 0;
+            (_, Some(Ran::Written { stale: true, .. })) => {
                 Some(format!("{target} changed while copying."))
             }
-            (_, Some(Ran::Written { landed, failed, .. })) => {
-                landed_some |= *landed > 0;
+            (_, Some(Ran::Written { failed, .. })) => {
                 let more = failed.len().saturating_sub(1);
                 failed.first().map(|failure| {
                     let first = format!("{}: {}", failure.item.label(), failure.reason);
@@ -586,7 +575,7 @@ impl SettingsView {
             },
             (None, None) => None,
         };
-        let title = if landed_some {
+        let title = if setup.has_copied() {
             "Settings not fully copied"
         } else {
             "Settings not copied"
@@ -737,7 +726,7 @@ fn connected_line(id: &MachineId, machine_list: &Entity<Machines>, cx: &App) -> 
 /// The MCP servers that came without the secrets they read.
 fn left_behind(setup: &Setup, cx: &App) -> Vec<Line> {
     let target = list::label(&setup.machine, cx);
-    (setup.left_secrets().iter())
+    (setup.left.iter())
         .map(|left| {
             let title = format!("{} copied without {}", left.server, secret_names(left));
             let id = format!("setup-row-left-{}", left.server);
@@ -808,24 +797,11 @@ fn link_lines(
                 .detail(why.clone())
                 .control(retry()),
             Step::Waiting => {
-                if peer.is_some_and(|peer| links.waits_for_via(newcomer, peer, machines)) {
-                    let newcomer = machines.label(newcomer);
-                    return Line::new(id, Mark::Pending, format!("Link to {name} pending")).detail(
-                        format!("{newcomer} can't reach {via_name}. Links automatically."),
-                    );
-                }
                 let away = waits_on(newcomer, links, peer, machines, cx);
                 let asked = peer.is_some_and(Peer::was_asked);
                 match away {
-                    Some((who, asleep)) => {
-                        let (mark, why) = if asleep {
-                            (Mark::Asleep, format!("{who} is asleep"))
-                        } else {
-                            (Mark::Pending, format!("Can't reach {who}"))
-                        };
-                        Line::new(id, mark, format!("Link to {name} pending"))
-                            .detail(format!("{why}. Links automatically."))
-                    }
+                    Some((mark, why)) => Line::new(id, mark, format!("Link to {name} pending"))
+                        .detail(format!("{why}. Links automatically.")),
                     None if asked && !links.is_busy() => Line::new(id, Mark::Problem, not_linked)
                         .detail(format!("{name} didn't answer"))
                         .control(retry()),
@@ -848,17 +824,24 @@ fn link_lines(
     shown
 }
 
-/// The machine a link of `newcomer`'s waits for, and whether it is asleep:
-/// itself, the one vouching for it, or `peer`. `None` with all there.
+/// Why a link of `newcomer`'s waits: itself, the one vouching for it or
+/// `peer` is away, or the first two don't reach each other. `None` with
+/// all there.
 fn waits_on(
     newcomer: &MachineId,
     links: &Links,
     peer: Option<&Peer>,
     machines: &Machines,
     cx: &App,
-) -> Option<(String, bool)> {
+) -> Option<(Mark, String)> {
     let away = |name: String, presence: Presence| {
-        (presence != Presence::Online).then(|| (name, presence.is_asleep()))
+        (presence != Presence::Online).then(|| {
+            if presence.is_asleep() {
+                (Mark::Asleep, format!("{name} is asleep"))
+            } else {
+                (Mark::Pending, format!("Can't reach {name}"))
+            }
+        })
     };
     let of = |id: &MachineId| {
         let presence = machines.presence(id, KnownDaemons::of(id, cx).as_ref());
@@ -874,6 +857,12 @@ fn waits_on(
         if let Some(waits) = of(&links.via.machine) {
             return Some(waits);
         }
+    }
+    if links.waits_for_via(newcomer, peer, machines) {
+        return of(&links.via.machine).or_else(|| {
+            let [from, to] = [newcomer, &links.via.machine].map(|id| machines.label(id));
+            Some((Mark::Pending, format!("{from} can't reach {to}")))
+        });
     }
     let listed = machines.live_links(&links.via.machine);
     let said = (listed.iter())

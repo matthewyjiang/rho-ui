@@ -39,6 +39,10 @@ pub(crate) struct Setup {
     pub(crate) picks: Picks,
     /// The sync the copy ran as, which the rest of it joins.
     copied_as: Option<SyncId>,
+    /// The stored secrets that didn't come with the MCP servers copied, as
+    /// this run saw.
+    #[serde(skip)]
+    pub(crate) left: Vec<LeftSecrets>,
     #[serde(skip)]
     copying: Option<Copying>,
 }
@@ -94,8 +98,6 @@ struct Copying {
     asked: Option<(Diff, BTreeSet<RowKey>)>,
     /// The rest is copied once the machines are compared again.
     retrying: bool,
-    /// The stored secrets that didn't come with the servers copied.
-    left: Vec<LeftSecrets>,
     _subscription: Subscription,
 }
 
@@ -138,6 +140,7 @@ impl Setup {
             sign_ins: Vec::new(),
             picks: Picks::default(),
             copied_as: None,
+            left: Vec::new(),
             copying: None,
         }
     }
@@ -145,12 +148,6 @@ impl Setup {
     /// The copy, once this run compared the two machines.
     pub(crate) fn sync(&self) -> Option<&Entity<SettingsSync>> {
         self.copying.as_ref().map(|copying| &copying.sync)
-    }
-
-    /// The stored secrets that didn't come with the MCP servers copied this
-    /// run.
-    pub(crate) fn left_secrets(&self) -> &[LeftSecrets] {
-        (self.copying.as_ref()).map_or(&[], |copying| &copying.left)
     }
 
     /// Whether some of the copy landed.
@@ -294,7 +291,6 @@ impl Setups {
                 sync,
                 asked: None,
                 retrying: false,
-                left: Vec::new(),
                 _subscription: subscription,
             });
         }
@@ -409,8 +405,8 @@ impl Setups {
             setup.copied_as = sync.joins().cloned();
             if let Some(Ran::Written { left, .. }) = sync.outcome().map(|outcome| &outcome.ran) {
                 for left in left {
-                    copying.left.retain(|known| known.server != left.server);
-                    copying.left.push(left.clone());
+                    setup.left.retain(|known| known.server != left.server);
+                    setup.left.push(left.clone());
                 }
             }
             let whole = sync.outcome().is_some_and(|outcome| {

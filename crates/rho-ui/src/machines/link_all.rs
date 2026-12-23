@@ -4,10 +4,11 @@
 //! 3.19), so each daemon applies its own restrictions. One the vouching
 //! machine isn't linked with is linked directly, while Rho UI reaches it.
 //! A machine asleep, or that didn't answer, is asked again once a read of
-//! the vouching machine's links ([`Machines::read_links`]) finds it online
-//! since a time it wasn't asked at. [`Setups`] keeps what still waits
-//! across runs. What a round makes shows in a toast ([`JoinToast`]), but
-//! for the first of the Set up step, which its own page shows.
+//! the links ([`Machines::read_links`]) finds it, or the vouching machine,
+//! back online since it was asked ([`Peer::is_due`]). [`Setups`] keeps
+//! what still waits across runs. What a round makes shows in a toast
+//! ([`JoinToast`]), but for the first of the Set up step, which its own
+//! page shows.
 
 use gpui_kit::{App, AsyncApp, Context, Task};
 use rho_ui_core::{
@@ -29,10 +30,6 @@ pub(crate) struct Links {
     /// Whether that link was read, so its going is the person's unlinking.
     seen: bool,
     pub(crate) peers: Vec<Peer>,
-    /// Since when that link was online as it was last asked through, and
-    /// found down: the peers are asked again once it is back.
-    #[serde(skip)]
-    down_at: Option<u64>,
     /// The request on its way: it ends with these links, so its answer is
     /// never taken for that of others.
     #[serde(skip)]
@@ -60,8 +57,10 @@ pub(crate) struct Peer {
     pub(crate) name: String,
     pub(crate) step: Step,
     route: Route,
+    /// Since when the link with the vouching machine, and that one's with
+    /// this machine, were online as it was last asked for, this run.
     #[serde(skip)]
-    asked: Asked,
+    asked: Option<(u64, Option<u64>)>,
 }
 
 /// How a machine is linked with. It stays as offered: one the vouching
@@ -74,23 +73,6 @@ enum Route {
     Direct,
 }
 
-/// When a machine was last asked for its link, this run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Asked {
-    #[default]
-    Never,
-    /// While the vouching machine didn't say it was online.
-    Away,
-    /// While it was online since this time, as the vouching machine said.
-    OnlineSince(u64),
-}
-
-impl Asked {
-    fn at(online_since: Option<u64>) -> Self {
-        online_since.map_or(Self::Away, Self::OnlineSince)
-    }
-}
-
 impl Peer {
     /// One the vouching machine is linked with.
     pub(crate) fn waiting(id: DaemonId, name: String) -> Self {
@@ -99,12 +81,19 @@ impl Peer {
             name,
             step: Step::Waiting,
             route: Route::Through,
-            asked: Asked::Never,
+            asked: None,
         }
     }
 
     pub(crate) fn was_asked(&self) -> bool {
-        self.asked != Asked::Never
+        self.asked.is_some()
+    }
+
+    /// Whether to ask for it, online since `since`, through the vouching
+    /// machine, online since `via`: not again until one of them came back.
+    fn is_due(&self, via: u64, since: Option<u64>) -> bool {
+        self.asked
+            .is_none_or(|(last_via, last)| via != last_via || (since.is_some() && since != last))
     }
 }
 
@@ -199,26 +188,14 @@ impl Links {
         machines: &Machines,
     ) -> bool {
         let links = machines.live_links(newcomer);
-        let with_via = live(&links, &self.via.daemon);
         peer.route == Route::Through
-            && self.seen
-            && with_via.is_none_or(|link| online_since(link).is_none())
+            && live(&links, &self.via.daemon).is_some_and(|link| online_since(link).is_none())
     }
 
     fn is_closed(&self, ends: [&Daemon; 2]) -> bool {
         self.closed
             .iter()
             .any(|[a, b]| a.is_same_connection(ends[0]) && b.is_same_connection(ends[1]))
-    }
-
-    /// Has each machine still waited for asked anew once it can be.
-    fn ask_again(&mut self) {
-        self.down_at = None;
-        for peer in &mut self.peers {
-            if peer.step == Step::Waiting {
-                peer.asked = Asked::Never;
-            }
-        }
     }
 
     fn peer_mut(&mut self, id: &DaemonId) -> Option<&mut Peer> {
@@ -380,7 +357,6 @@ impl Setups {
             seen: false,
             peers,
             running: None,
-            down_at: None,
             closed: Vec::new(),
             tell: Tell::Nothing,
         };
@@ -408,7 +384,6 @@ impl Setups {
                 seen: false,
                 peers,
                 running: None,
-                down_at: None,
                 closed: Vec::new(),
                 tell: Tell::First,
             });
@@ -432,12 +407,11 @@ impl Setups {
             return;
         };
         links.closed.clear();
-        links.down_at = None;
         match peer {
             Some(id) => {
                 if let Some(peer) = links.peer_mut(id) {
                     peer.step = Step::Waiting;
-                    peer.asked = Asked::Never;
+                    peer.asked = None;
                 }
             }
             None => links.step = Step::Waiting,
@@ -476,12 +450,7 @@ impl Setups {
             return;
         };
         let with_via = live(&read.links, &via.daemon);
-        let is_online = with_via.is_some_and(|link| online_since(link).is_some());
-        let is_back = links.down_at.is_some()
-            && with_via.is_some_and(|link| {
-                let since = online_since(link);
-                since.is_some() && since != links.down_at
-            });
+        let via_since = with_via.and_then(online_since);
         let unlinked = with_via.is_none() && links.seen;
         // What another daemon now at its address lists says nothing.
         let listed = (KnownDaemons::of(&via.machine, cx).as_ref() == Some(&via.daemon))
@@ -506,10 +475,7 @@ impl Setups {
                     None => gone.push(peer.id.clone()),
                     Some(link) => {
                         let since = online_since(link);
-                        let due = is_back
-                            || peer.asked == Asked::Never
-                            || (since.is_some() && peer.asked != Asked::at(since));
-                        if due && is_online {
+                        if via_since.is_some_and(|via| peer.is_due(via, since)) {
                             through.push((peer.id.clone(), since));
                         }
                     }
@@ -529,7 +495,8 @@ impl Setups {
         }
         let is_read = with_via.is_some();
         // The first round is over: the rest wait for a machine to wake.
-        let waits = is_online && listed.is_some() && through.is_empty() && direct.is_none();
+        let waits =
+            via_since.is_some() && listed.is_some() && through.is_empty() && direct.is_none();
         let Some(links) = self
             .get_mut(newcomer)
             .and_then(|setup| setup.links.as_mut())
@@ -537,15 +504,12 @@ impl Setups {
             return;
         };
         links.seen |= is_read;
-        if is_back {
-            links.ask_again();
-        }
         links.peers.retain(|peer| !gone.contains(&peer.id));
         if waits && links.tell == Tell::Nothing {
             links.tell = Tell::Changes;
         }
-        if !through.is_empty() {
-            self.ask(newcomer, daemon, via.daemon, through, cx);
+        if let (Some(since), false) = (via_since, through.is_empty()) {
+            self.ask(newcomer, daemon, (via.daemon, since), through, cx);
         } else if let Some((peer, other)) = direct {
             self.link_with(newcomer, End::Peer(peer), [other, daemon], cx);
         }
@@ -654,7 +618,7 @@ impl Setups {
         &mut self,
         newcomer: &MachineId,
         daemon: Daemon,
-        via: DaemonId,
+        (via, via_since): (DaemonId, u64),
         due: Vec<(DaemonId, Option<u64>)>,
         cx: &mut Context<'_, Self>,
     ) {
@@ -666,7 +630,7 @@ impl Setups {
         };
         for (id, since) in &due {
             if let Some(peer) = links.peer_mut(id) {
-                peer.asked = Asked::at(*since);
+                peer.asked = Some((via_since, *since));
             }
         }
         let due: Vec<DaemonId> = due.into_iter().map(|(id, _)| id).collect();
@@ -691,7 +655,6 @@ impl Setups {
     ) {
         let machines = self.machines.clone();
         let label = machines.read(cx).label(newcomer);
-        let mesh = machines.read(cx).live_links(newcomer);
         let Some(links) = self
             .get_mut(newcomer)
             .and_then(|setup| setup.links.as_mut())
@@ -699,7 +662,6 @@ impl Setups {
             return;
         };
         links.running = None;
-        let with_via = live(&mesh, &links.via.daemon).and_then(online_since);
         let via = machines.read(cx).label(&links.via.machine).to_string();
         let mut toast = None;
         match answered {
@@ -707,19 +669,16 @@ impl Setups {
                 links.closed.push([daemon.clone(), daemon.clone()]);
                 for peer in &mut links.peers {
                     if due.contains(&peer.id) {
-                        peer.asked = Asked::Never;
+                        peer.asked = None;
                     }
                 }
             }
-            // The two aren't connected after all, or one was slow.
+            // The two aren't connected after all, or one was slow: they are
+            // due again once one came back.
             Err(MeshError::Refused {
                 refusal: VouchRefusal::Unavailable { .. } | VouchRefusal::NoAnswer,
                 ..
-            }) => match with_via {
-                Some(since) => links.down_at = Some(since),
-                // Read as down already: they are due once it is online.
-                None => links.ask_again(),
-            },
+            }) => {}
             Err(why) => {
                 // The new machine itself lets the vouching one do less.
                 let step = match &why {
@@ -845,6 +804,22 @@ pub(crate) fn link_problem(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine that couldn't be linked is asked again once it, or the
+    /// link it is asked through, came back, and not before.
+    #[test]
+    fn a_machine_is_asked_again_only_once_something_came_back() {
+        let id = DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a UUID");
+        let asked = |since| Peer {
+            asked: Some((10, since)),
+            ..Peer::waiting(id.clone(), "Mac".into())
+        };
+        assert!(!asked(None).is_due(10, None), "still asleep");
+        assert!(asked(None).is_due(10, Some(12)), "awake");
+        assert!(!asked(Some(5)).is_due(10, Some(5)), "nothing changed");
+        assert!(!asked(Some(5)).is_due(10, None), "gone meanwhile");
+        assert!(asked(Some(5)).is_due(11, Some(5)), "the way there is back");
+    }
 
     /// Each way linking fails says on which machine, and what to do there.
     #[test]
