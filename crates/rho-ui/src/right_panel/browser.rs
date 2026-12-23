@@ -633,6 +633,7 @@ impl BrowserSurface {
                     .test_support()
                     .relative()
                     .size_full()
+                    .overflow_hidden()
                     .child(content),
             )
             .when(typing, |page| page.child(keyboard_ring(cx)));

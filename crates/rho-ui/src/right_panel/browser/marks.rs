@@ -10,8 +10,8 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    div, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Rems, Styled as _, Window,
+    black, div, white, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Styled as _, Window,
 };
 use rho_ui_core::MarkAt;
 
@@ -76,7 +76,7 @@ impl BrowserSurface {
                     .px(space::PART)
                     .rounded(theme.radius)
                     .bg(theme.info)
-                    .text_color(theme.info_foreground)
+                    .text_color(ink(theme))
                     .text_xs()
                     .line_height(LABEL)
                     .font_family(theme.mono_font_family.clone())
@@ -105,8 +105,18 @@ impl BrowserSurface {
     }
 }
 
-/// A mark with corners of `radius`, ringed in two colors, one of which reads
-/// on any page: the page's colors aren't the theme's.
+/// Black or white, whichever is further from the theme's mark color, which a
+/// theme may have pale or dark.
+fn ink(theme: &Theme) -> Hsla {
+    if theme.info.l > 0.5 {
+        black()
+    } else {
+        white()
+    }
+}
+
+/// A mark with corners of `radius`, ringed in the mark color with a line of
+/// [`ink`] inside, as the page under it may be as pale or dark as either.
 fn ringed(radius: Pixels, theme: &Theme) -> Div {
     div()
         .absolute()
@@ -119,7 +129,7 @@ fn ringed(radius: Pixels, theme: &Theme) -> Div {
                 .inset_0()
                 .rounded(radius)
                 .border_1()
-                .border_color(theme.info_foreground),
+                .border_color(ink(theme)),
         )
 }
 
