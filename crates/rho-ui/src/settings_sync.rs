@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::DateTime;
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task, WeakEntity};
 use rho_ui_core::{
     sync::{
         self, Diff, Failure, GroupKind, LeftSecrets, Pass, Plan, RevertReview, RowKey, Snapshot,
@@ -226,6 +226,9 @@ pub(crate) struct SettingsSync {
     outcome: Option<Outcome>,
     revert: Option<Revert>,
     busy: Option<Busy>,
+    /// The target was just added: its rows start checked as
+    /// [`Diff::checked_for_new_machine`] says.
+    new_machine: bool,
     /// The target's settings moved their revision while the comparison
     /// read them: read again once it is done.
     read_again: bool,
@@ -254,6 +257,17 @@ enum Checks {
 enum Job {
     Plan(Plan),
     Retry(Box<Failure>),
+}
+
+/// What [`SettingsSync::copy_rest`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rest {
+    /// It copies, or reads the machines first.
+    Going,
+    /// Nothing was left to copy.
+    Nothing,
+    /// Something changed that the user should see before it is copied.
+    Changed,
 }
 
 /// A run under way: what it is to the target's snapshot, to which
@@ -287,6 +301,12 @@ struct Shared(Entity<SettingsSync>);
 
 impl Global for Shared {}
 
+/// The copies to machines just added ([`SettingsSync::to_new_machine`]).
+#[derive(Default)]
+struct ToNewMachines(Vec<WeakEntity<SettingsSync>>);
+
+impl Global for ToNewMachines {}
+
 impl SettingsSync {
     /// The app's sync, between the machines `machines` lists, through the
     /// daemons `rho_settings` holds.
@@ -303,6 +323,74 @@ impl SettingsSync {
         sync
     }
 
+    /// A copy of its own from `from` to `to`, a machine just added, so two
+    /// machines added at once don't wait on each other. It reads the two
+    /// once both are connected ([`Self::catch_up`]).
+    pub(crate) fn to_new_machine(
+        machines: &Entity<Machines>,
+        rho_settings: &Entity<RhoSettings>,
+        from: MachineId,
+        to: MachineId,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let sync = cx.new(|_| Self {
+            from,
+            to: Some(to),
+            new_machine: true,
+            ..Self::new(machines.clone(), rho_settings.clone())
+        });
+        let all = &mut cx.default_global::<ToNewMachines>().0;
+        all.retain(|sync| sync.upgrade().is_some());
+        all.push(sync.downgrade());
+        sync
+    }
+
+    /// Reads the two machines once both are connected, if they weren't when
+    /// last asked, keeping what the last run came to.
+    pub(crate) fn catch_up(&mut self, cx: &mut Context<'_, Self>) {
+        let connected = |id: &MachineId| self.daemon(id, cx).is_some();
+        let both = connected(&self.from) && self.to.as_ref().is_some_and(connected);
+        if both && matches!(self.compare, Compare::Idle) && self.busy.is_none() {
+            let checks = match self.outcome {
+                Some(_) => Checks::AfterRun,
+                None => Checks::Fresh,
+            };
+            self.read(checks, cx);
+        }
+    }
+
+    /// Copies what is left of `asked`, the comparison and its checked rows
+    /// as the user started the copy. One that couldn't be compared is read
+    /// again.
+    pub(crate) fn copy_rest(
+        &mut self,
+        asked: &(Diff, BTreeSet<RowKey>),
+        cx: &mut Context<'_, Self>,
+    ) -> Rest {
+        if matches!(self.compare, Compare::Failed(_)) {
+            self.read(Checks::AfterRun, cx);
+        }
+        let Compare::Ready { diff, checked } = &mut self.compare else {
+            return Rest::Going;
+        };
+        let (was, keys) = asked;
+        let mut rest = diff.still_checked_for_new_machine(was, keys);
+        rest.retain(|key| keys.contains(key));
+        let left = diff
+            .rows()
+            .filter(|row| keys.contains(&row.key) && row.is_copyable())
+            .count();
+        if rest.len() < left {
+            return Rest::Changed;
+        }
+        if rest.is_empty() {
+            return Rest::Nothing;
+        }
+        *checked = rest;
+        self.sync(cx);
+        Rest::Going
+    }
+
     /// From this machine; to none until the page opens and picks one.
     fn new(machines: Entity<Machines>, rho_settings: Entity<RhoSettings>) -> Self {
         Self {
@@ -316,6 +404,7 @@ impl SettingsSync {
             outcome: None,
             revert: None,
             busy: None,
+            new_machine: false,
             read_again: false,
             read_task: Task::ready(()),
             run_task: Task::ready(()),
@@ -323,7 +412,8 @@ impl SettingsSync {
     }
 
     /// Takes in `changed`, a change to `machine`'s rho settings, for the
-    /// app's sync, once Settings has opened it. A change to the target's
+    /// app's sync, once Settings has opened it, and each copy to a machine
+    /// just added. A change to the target's
     /// that moves only their revision, such as an agent model's auth profile, leaves what
     /// differs alone, but a write at the revision read before it would stop
     /// as stale: the comparison reads both machines again, keeping the
@@ -337,20 +427,23 @@ impl SettingsSync {
         if !changed.moves_no_value() {
             return;
         }
-        let Some(Shared(sync)) = cx.try_global::<Shared>() else {
-            return;
-        };
-        sync.clone().update(cx, |sync, cx| {
-            // Writes go only to the target, at its revisions.
-            if sync.to.as_ref() != Some(machine) {
-                return;
-            }
-            match sync.compare {
-                Compare::Ready { .. } => sync.read(sync.kept_checks(), cx),
-                Compare::Reading => sync.read_again = true,
-                Compare::Idle | Compare::Failed(_) => {}
-            }
-        });
+        let mut syncs: Vec<Entity<Self>> = cx
+            .try_global::<ToNewMachines>()
+            .map_or_default(|all| all.0.iter().filter_map(WeakEntity::upgrade).collect());
+        syncs.extend(cx.try_global::<Shared>().map(|shared| shared.0.clone()));
+        for sync in syncs {
+            sync.update(cx, |sync, cx| {
+                // Writes go only to the target, at its revisions.
+                if sync.to.as_ref() != Some(machine) {
+                    return;
+                }
+                match sync.compare {
+                    Compare::Ready { .. } => sync.read(sync.kept_checks(), cx),
+                    Compare::Reading => sync.read_again = true,
+                    Compare::Idle | Compare::Failed(_) => {}
+                }
+            });
+        }
     }
 
     pub(crate) fn from(&self) -> &MachineId {
@@ -572,8 +665,12 @@ impl SettingsSync {
                 this.compare = match compared {
                     Ok(diff) => {
                         let checked = match checks {
+                            Checks::Fresh if this.new_machine => diff.checked_for_new_machine(),
                             Checks::Fresh => diff.initially_checked(),
                             Checks::AfterRun => BTreeSet::new(),
+                            Checks::Kept { was, checked } if this.new_machine => {
+                                diff.still_checked_for_new_machine(&was, &checked)
+                            }
                             Checks::Kept { was, checked } => diff.still_checked(&was, &checked),
                         };
                         Compare::Ready { diff, checked }
@@ -632,6 +729,10 @@ impl SettingsSync {
         };
         let pass = match self.saved(cx) {
             Some(kept) if kept.is_unfinished() => Pass::More,
+            // The rest of a copy to a machine just added.
+            Some(_) if self.new_machine && self.outcome.as_ref().is_some_and(|ran| ran.owns) => {
+                Pass::More
+            }
             _ => Pass::Sync,
         };
         self.run(pass, to, Job::Plan(plan), cx);

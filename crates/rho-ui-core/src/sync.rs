@@ -132,6 +132,13 @@ pub struct RowKey {
     pub id: String,
 }
 
+impl RowKey {
+    /// Whether it is the user's global instructions.
+    pub fn is_instructions(&self) -> bool {
+        self.kind == GroupKind::Prompts && self.id == prompts::INSTRUCTIONS
+    }
+}
+
 /// What syncing a row does to the target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -231,6 +238,25 @@ impl Row {
             }
             Copy::Write(_) => RowState::Checked,
         }
+    }
+
+    /// Whether syncing it overwrites something the target holds of its own,
+    /// not a default.
+    pub fn replaces(&self) -> bool {
+        match &self.copy {
+            Copy::Write(Change::Setting { before, .. }) => before.is_set(),
+            Copy::Write(_) => self.action == Action::Change,
+            Copy::Cannot(_) => false,
+        }
+    }
+
+    /// Whether syncing it lets agents on the target do more without asking.
+    fn loosens(&self) -> bool {
+        matches!(
+            &self.copy,
+            Copy::Write(Change::Setting { key, before, after })
+                if settings::loosens(key, before, after)
+        )
     }
 
     /// The stored secrets syncing it leaves behind, for a view to warn of.
@@ -573,6 +599,47 @@ impl Diff {
             .filter(|row| row.state() == RowState::Checked)
             .map(|row| row.key.clone())
             .collect()
+    }
+
+    /// The rows that start checked for a machine just added:
+    /// [`Self::initially_checked`] but any that lets agents there do more
+    /// without asking. A switch to Auto goes with the model that decides in
+    /// it, so it stays too while the two machines' models differ: rho
+    /// refuses Auto without one.
+    pub fn checked_for_new_machine(&self) -> BTreeSet<RowKey> {
+        let mut checked = self.initially_checked();
+        let loosening: Vec<&Row> = self.rows().filter(|row| row.loosens()).collect();
+        let classifier = loosening
+            .iter()
+            .any(|row| settings::is_classifier(&row.key.id));
+        for row in self.rows() {
+            let to_auto = matches!(
+                &row.copy,
+                Copy::Write(Change::Setting { key, after, .. })
+                    if settings::is_auto(key, after)
+            );
+            if row.loosens() || (classifier && to_auto) {
+                checked.remove(&row.key);
+            }
+        }
+        checked
+    }
+
+    /// [`Self::still_checked`] for a machine just added: a row that now lets
+    /// agents there do more without asking stays checked only as the user
+    /// checked it.
+    pub fn still_checked_for_new_machine(
+        &self,
+        was: &Self,
+        checked: &BTreeSet<RowKey>,
+    ) -> BTreeSet<RowKey> {
+        let mut still = self.still_checked(was, checked);
+        for row in self.rows().filter(|row| row.loosens()) {
+            if !checked.contains(&row.key) || !was.rows().any(|old| old == row) {
+                still.remove(&row.key);
+            }
+        }
+        still
     }
 
     /// The rows to leave checked once the machines were read again, given

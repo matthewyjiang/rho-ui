@@ -39,6 +39,7 @@ use self::devices::DeviceFields;
 use self::link_inspector::GrantPickers;
 use self::links::LinkFields;
 use self::mcp::McpFields;
+use self::setup::SetupFields;
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
     design::space,
@@ -75,6 +76,7 @@ mod removal;
 mod rename;
 mod rho;
 mod rows;
+mod setup;
 mod spread;
 mod sync;
 
@@ -92,6 +94,7 @@ pub(super) struct MachineFields {
     local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
     add: AddFields,
+    setup: SetupFields,
     remote: Vec<RemoteFields>,
     devices: DeviceFields,
     links: LinkFields,
@@ -176,6 +179,8 @@ pub(super) enum Inspected {
     Link([graph::Item; 2]),
     /// The form to add a machine.
     AddMachine,
+    /// Setting up a machine just added.
+    SetUp(MachineId),
     /// Settings sync between two machines.
     Sync,
     /// The client that last called a machine's MCP server with a token, by
@@ -190,7 +195,7 @@ impl Inspected {
     fn machine(&self) -> Option<&MachineId> {
         match self {
             Self::Machine(id) | Self::Client(id, _) | Self::Clients(id) => Some(id),
-            Self::Peer(_) | Self::Link(_) | Self::AddMachine | Self::Sync => None,
+            Self::Peer(_) | Self::Link(_) | Self::AddMachine | Self::SetUp(_) | Self::Sync => None,
         }
     }
 }
@@ -369,6 +374,7 @@ impl MachineFields {
             local_name,
             local_clone_folder,
             add: AddFields::new(window, cx),
+            setup: SetupFields::new(cx),
             remote: Vec::new(),
             devices: DeviceFields::new(rho_settings, cx),
             links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
@@ -457,13 +463,11 @@ impl SettingsView {
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
-        if self
-            .machines
-            .inspected
-            .as_ref()
-            .and_then(Inspected::machine)
-            .is_some_and(|id| !id.is_local() && !kept(id))
-        {
+        let shown = match &self.machines.inspected {
+            Some(Inspected::SetUp(id)) => Some(id),
+            other => other.as_ref().and_then(Inspected::machine),
+        };
+        if shown.is_some_and(|id| !id.is_local() && !kept(id)) {
             self.inspect(None, cx);
         }
         for machine in machines {
@@ -602,6 +606,13 @@ impl SettingsView {
     /// below it where that is too narrow, or below the fitted network.
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
+        if let Some(Inspected::SetUp(id)) = self.machines.inspected.clone() {
+            if let Some(setup) = self.setup_section(&id, window, cx) {
+                return setup;
+            }
+            // Its setup ended, as when another machine answers there now.
+            self.machines.inspected = Some(Inspected::Machine(id));
+        }
         let inspected = self.machines.inspected.clone();
         if inspected == Some(Inspected::AddMachine) {
             return self.add_section(window, cx).into_any_element();
@@ -622,7 +633,7 @@ impl SettingsView {
         let across = rems(dialog.width / rem - beside_view);
         let inspector = inspected
             .clone()
-            .and_then(|inspected| self.inspector(inspected, &entity, cx));
+            .and_then(|inspected| self.inspector(inspected, &entity, window, cx));
         let view = match shown {
             View::List => {
                 let beside =
@@ -717,13 +728,14 @@ impl SettingsView {
         &mut self,
         inspected: Inspected,
         entity: &WeakEntity<Self>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<ObservedElement<Stateful<Div>>> {
         let sections = match inspected {
-            Inspected::Machine(id) => self.machine_inspector(&id, cx),
+            Inspected::Machine(id) => self.machine_inspector(&id, window, cx),
             Inspected::Peer(id) => self.linked_sections(Some(&id), cx),
             Inspected::Link(ends) => self.link_inspector(&ends, cx),
-            Inspected::AddMachine => return None,
+            Inspected::AddMachine | Inspected::SetUp(_) => return None,
             Inspected::Sync => self.sync_sections(cx),
             Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
             Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),

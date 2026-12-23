@@ -22,6 +22,19 @@ pub(super) struct Held {
 }
 
 impl Held {
+    /// Whether the machine's file sets it.
+    pub(super) fn is_set(&self) -> bool {
+        self.set
+    }
+
+    /// Its value, for a setting that takes text.
+    fn text(&self) -> Option<&str> {
+        match &self.value {
+            Some(SettingValue::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+
     /// The write that makes `key` hold this.
     pub(super) fn write(&self, key: &SettingKey) -> SettingChange {
         match (&self.value, self.set) {
@@ -32,6 +45,43 @@ impl Held {
             _ => SettingChange::Reset { key: key.clone() },
         }
     }
+}
+
+/// Which tool calls run without asking.
+const PERMISSION_MODE: &str = "behavior.permission_mode";
+
+/// The model that decides that in Auto, and with `.reasoning` after it, how
+/// hard it thinks.
+const CLASSIFIER: &str = "internal_agents.permission-classifier";
+
+/// The permission modes, from least to most permissive, as rho orders them.
+const MODES: [&str; 5] = ["plan", "supervised", "allow_edits", "auto", "bypass"];
+
+/// Whether writing `after` over `before` lets agents do more without
+/// asking: a more permissive mode, or one this rho-ui can't place, or any
+/// change to who decides in Auto.
+pub(super) fn loosens(key: &SettingKey, before: &Held, after: &Held) -> bool {
+    let key = key.to_string();
+    if is_classifier(&key) {
+        return true;
+    }
+    let rank = |held: &Held| MODES.iter().position(|mode| Some(*mode) == held.text());
+    key == PERMISSION_MODE
+        && match (rank(before), rank(after)) {
+            (Some(before), Some(after)) => after > before,
+            _ => true,
+        }
+}
+
+/// Whether `key` says who decides in Auto.
+pub(super) fn is_classifier(key: &str) -> bool {
+    key.strip_prefix(CLASSIFIER)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Whether writing `after` to `key` turns Auto on.
+pub(super) fn is_auto(key: &SettingKey, after: &Held) -> bool {
+    key.to_string() == PERMISSION_MODE && after.text() == Some("auto")
 }
 
 /// The settings whose value differs, in the source's order of pages and

@@ -43,7 +43,7 @@ use crate::{
 /// machines' sign-ins, for the rows that sign the target in.
 pub(in crate::settings_view) struct SyncFields {
     sync: Entity<SettingsSync>,
-    auths: Entity<Auths>,
+    pub(super) auths: Entity<Auths>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -334,7 +334,7 @@ fn left_row(
 }
 
 /// "its secret TOKEN", or "its secrets KEY and TOKEN".
-fn secret_names(left: &LeftSecrets) -> String {
+pub(super) fn secret_names(left: &LeftSecrets) -> String {
     let names: Vec<SharedString> = left.names.iter().map(Into::into).collect();
     let secrets = if names.len() == 1 {
         "secret"
@@ -346,7 +346,7 @@ fn secret_names(left: &LeftSecrets) -> String {
 
 /// Why a server's stored secrets don't come to `target` with it, how to
 /// put that right, and where a value `target` has already would go.
-fn left_words(left: &LeftSecrets, target: &str) -> String {
+pub(super) fn left_words(left: &LeftSecrets, target: &str) -> String {
     let (it, a_value, goes) = if left.names.len() == 1 {
         ("it", "a value", "it now goes")
     } else {
@@ -441,14 +441,14 @@ fn outcome_title(outcome: &Outcome, target: &str) -> Option<(String, Option<Stri
 
 /// The machine a sync writes to: its name, and its sign-ins, for the rows
 /// that offer one.
-struct Target<'a> {
-    machine: &'a MachineId,
-    label: &'a str,
-    auths: &'a Entity<Auths>,
+pub(super) struct Target<'a> {
+    pub(super) machine: &'a MachineId,
+    pub(super) label: &'a str,
+    pub(super) auths: &'a Entity<Auths>,
 }
 
 /// One kind's rows, under a header that checks or unchecks them all.
-fn diff_section(
+pub(super) fn diff_section(
     group: &Group,
     checked: &BTreeSet<RowKey>,
     target: &Target<'_>,

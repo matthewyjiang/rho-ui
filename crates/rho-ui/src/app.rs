@@ -747,6 +747,7 @@ impl RhoApp {
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
         let auths = cx.new(|_| Auths::default());
+        crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, &db, cx);
         let onboarding = cx.new(|cx| {
             Onboarding::new(
                 rho_settings.clone(),
@@ -895,6 +896,7 @@ impl RhoApp {
             self.installs
                 .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
             crate::machines::JoinStore::forget(&gone.machine, cx);
+            crate::machines::Setups::forget(&gone.machine, cx);
             SetupAgents::set(&gone.machine, None, cx);
             self.workspaces
                 .update(cx, |spaces, _| spaces.forget(&gone.machine));
