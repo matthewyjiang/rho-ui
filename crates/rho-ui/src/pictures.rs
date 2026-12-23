@@ -1028,7 +1028,7 @@ impl Plugin {
         match load {
             Load::Read(preview) => {
                 let (widest, aspect) = wanted.room(preview.pixels(), window);
-                let image = decoded::source(&preview.image());
+                let image = preview.image();
                 let shown = div()
                     .w_full()
                     .max_w(widest)
@@ -1036,8 +1036,10 @@ impl Plugin {
                     .rounded(theme.radius)
                     .overflow_hidden()
                     .child(
-                        decoded::near(|| gpui_kit::img(image).size_full().into_any_element())
-                            .size_full(),
+                        decoded::near(move || {
+                            decoded::playing(&image, |img| img).into_any_element()
+                        })
+                        .size_full(),
                     );
                 row.child(div().w_full().max_w(widest).child(lightbox::opens(
                     "picture",
