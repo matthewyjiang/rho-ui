@@ -123,8 +123,7 @@ impl Scroll {
             return;
         }
         if !self.keep_first(cx) {
-            self.scroller
-                .update(cx, |scroller, cx| scroller.remeasure(cx));
+            self.scroller.update(cx, MessageScrollerState::remeasure);
         }
     }
 
@@ -239,7 +238,7 @@ impl Scroll {
         self.above.set(None);
         self.held.set(None);
         self.scroller
-            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+            .update(cx, MessageScrollerState::scroll_to_end);
         self.rests(cx);
     }
 

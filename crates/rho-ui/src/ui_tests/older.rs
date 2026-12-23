@@ -130,7 +130,7 @@ fn wheel_as_a_page_lands(ui: &mut Harness, up: Pixels) {
     let turned = Rc::clone(&landed);
     let _wheel = ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
-        cx.observe(&view.clone(), move |view, cx| {
+        cx.observe(&view, move |view, cx| {
             if view.read(cx).session().entries().len() == loaded || turned.replace(true) {
                 return;
             }

@@ -4,6 +4,8 @@
 //! and what was read jumped by the difference. This one moves what is read
 //! by the share of the way the thumb went, from where it is.
 
+use std::cmp::Ordering;
+
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::{point, App, Bounds, ListOffset, Pixels, Point, Size};
 
@@ -67,12 +69,12 @@ impl Scroll {
             // A press on the track goes there.
             None => (asked.min(most), asked >= most),
             Some(drag) => {
-                let to = if asked < drag.at {
-                    now * (asked / drag.at)
-                } else if asked > drag.at {
-                    now + (most - now) * ((asked - drag.at) / (drag.most - drag.at))
-                } else {
-                    now
+                let to = match asked.cmp(&drag.at) {
+                    Ordering::Less => now * (asked / drag.at),
+                    Ordering::Equal => now,
+                    Ordering::Greater => {
+                        now + (most - now) * ((asked - drag.at) / (drag.most - drag.at))
+                    }
                 };
                 (to, asked >= drag.most)
             }

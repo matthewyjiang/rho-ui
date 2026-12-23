@@ -3378,18 +3378,9 @@ impl SessionView {
         .into_any_element()
     }
 
-    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        // A replaying session may have entries already, but no rows yet.
-        if self
-            .loading
-            .drawn(&self.session)
-            .is_none_or(<[Entry]>::is_empty)
-        {
-            return self.render_placeholder(cx);
-        }
-
-        let view = cx.entity().downgrade();
-        let handlers = Rc::new(Self::transcript_handlers(&view));
+    /// What builds the transcript's items, as the scroller shows them.
+    fn item_builder(view: &WeakEntity<Self>) -> BuildItem {
+        let handlers = Rc::new(Self::transcript_handlers(view));
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
@@ -3406,24 +3397,36 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
-        let build: BuildItem = {
-            let view = view.clone();
-            Rc::new(move |ix, _, cx| match view.upgrade() {
-                Some(view) => {
-                    let this = view.read(cx);
-                    let row = this.transcript.render_item(
-                        ix,
-                        this.loading.drawn(&this.session).unwrap_or_default(),
-                        &this.surfaces,
-                        &handlers,
-                        &content,
-                        cx,
-                    );
-                    this.transcript.pad_ends(ix, row)
-                }
-                None => div().into_any_element(),
-            })
-        };
+        let view = view.clone();
+        Rc::new(move |ix, _, cx| match view.upgrade() {
+            Some(view) => {
+                let this = view.read(cx);
+                let row = this.transcript.render_item(
+                    ix,
+                    this.loading.drawn(&this.session).unwrap_or_default(),
+                    &this.surfaces,
+                    &handlers,
+                    &content,
+                    cx,
+                );
+                this.transcript.pad_ends(ix, row)
+            }
+            None => div().into_any_element(),
+        })
+    }
+
+    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        // A replaying session may have entries already, but no rows yet.
+        if self
+            .loading
+            .drawn(&self.session)
+            .is_none_or(<[Entry]>::is_empty)
+        {
+            return self.render_placeholder(cx);
+        }
+
+        let view = cx.entity().downgrade();
+        let build = Self::item_builder(&view);
         let near_top = {
             let view = view.clone();
             move |window: &mut Window, cx: &mut App| {
