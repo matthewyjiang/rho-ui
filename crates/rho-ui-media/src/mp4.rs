@@ -9,11 +9,15 @@ pub(super) struct Movie<'a> {
     pub width: u16,
     pub height: u16,
     pub avcc: Avc<'a>,
-    pub audio_config: &'a [u8],
     pub video: Vec<&'a [u8]>,
-    pub audio: Vec<&'a [u8]>,
+    pub audio: Option<Aac<'a>>,
     pub samples_per_frame: usize,
     pub duration: usize,
+}
+
+pub(super) struct Aac<'a> {
+    pub config: &'a [u8],
+    pub packets: Vec<&'a [u8]>,
     pub priming: usize,
 }
 
@@ -61,7 +65,7 @@ struct Track<'a> {
 
 impl<'a> Track<'a> {
     fn parse(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
-        // We present both tracks, so both must be enabled and part of the movie.
+        // Every track must be enabled and part of the movie.
         let flags = word(child(cancel, bytes, b"tkhd")?, 0)?;
         if flags & 0x03 != 0x03 {
             return Err(Unsupported);
@@ -259,10 +263,7 @@ impl<'a> Movie<'a> {
             }
         }
         let video_track = v.ok_or(Unsupported)?;
-        let audio_track = a.ok_or(Unsupported)?;
         let video = video_track.packets(data, base, cancel, SECONDS * 60)?;
-        // One extra 1024-sample AAC packet covers encoder priming.
-        let audio = audio_track.packets(data, base, cancel, MAX_SAMPLES.div_ceil(1024) + 1)?;
         let entry = child(cancel, video_track.description, b"avc1")?;
         let avcc = video_config(child(cancel, tail(entry, 78)?, b"avcC")?)?;
         let width = u16::from_be_bytes([entry[24], entry[25]]);
@@ -272,38 +273,69 @@ impl<'a> Movie<'a> {
         }
         check("long edge pixels", usize::from(width.max(height)), 1920)?;
         check("short edge pixels", usize::from(width.min(height)), 1080)?;
-        let audio_config = audio_config(child(cancel, audio_track.description, b"mp4a")?, cancel)?;
-        let (samples_per_frame, duration) = timeline(
-            &video_track,
-            &audio_track,
-            scale,
-            video.len(),
-            audio.len(),
-            cancel,
-        )?;
-        let priming = audio_track.start;
+        let (samples_per_frame, duration) = timeline(&video_track, scale, video.len(), cancel)?;
+        let audio = if let Some(track) = a {
+            let config = audio_config(child(cancel, track.description, b"mp4a")?, cancel)?;
+            // One extra 1024-sample AAC packet covers encoder priming.
+            let packets = track.packets(data, base, cancel, MAX_SAMPLES.div_ceil(1024) + 1)?;
+            check_audio(&track, video_track.length, duration, packets.len(), cancel)?;
+            Some(Aac {
+                config,
+                packets,
+                priming: track.start,
+            })
+        } else {
+            if word(header, 16)? != video_track.length {
+                return Err(Unsupported);
+            }
+            None
+        };
         Ok(Self {
             width,
             height,
             avcc,
-            audio_config,
             video,
             audio,
             samples_per_frame,
             duration,
-            priming,
         })
     }
 }
 
 fn timeline(
     video_track: &Track<'_>,
-    audio_track: &Track<'_>,
     scale: usize,
     frames: usize,
-    packets: usize,
     cancel: &AtomicBool,
 ) -> Result<(usize, usize)> {
+    let timing = child(cancel, video_track.table, b"stts")?;
+    let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
+    let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
+    if samples_per_frame == 0
+        || ticks % video_track.scale != 0
+        || word(timing, 4)? != 1
+        || word(timing, 8)? != frames
+        || video_track.start != 0
+    {
+        return Err(Unsupported);
+    }
+    let duration = samples_per_frame.checked_mul(frames).ok_or(Invalid)?;
+    check("presentation samples", duration, MAX_SAMPLES)?;
+    if video_track.length.checked_mul(48000).ok_or(Invalid)?
+        != duration.checked_mul(scale).ok_or(Invalid)?
+    {
+        return Err(Unsupported);
+    }
+    Ok((samples_per_frame, duration))
+}
+
+fn check_audio(
+    audio_track: &Track<'_>,
+    video_length: usize,
+    duration: usize,
+    packets: usize,
+    cancel: &AtomicBool,
+) -> Result<()> {
     let times = rows(child(cancel, audio_track.table, b"stts")?, 4, 8)?;
     let mut remaining = packets;
     let mut samples = 0usize;
@@ -325,24 +357,9 @@ fn timeline(
     if remaining != 0 {
         return Err(Invalid);
     }
-    let timing = child(cancel, video_track.table, b"stts")?;
-    let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
-    let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
-    if samples_per_frame == 0
-        || ticks % video_track.scale != 0
-        || word(timing, 4)? != 1
-        || word(timing, 8)? != frames
-        || video_track.start != 0
-    {
-        return Err(Unsupported);
-    }
-    let duration = samples_per_frame.checked_mul(frames).ok_or(Invalid)?;
-    check("presentation samples", duration, MAX_SAMPLES)?;
     let priming = audio_track.start;
     if audio_track.scale != 48000
-        || audio_track.length != video_track.length
-        || audio_track.length.checked_mul(48000).ok_or(Invalid)?
-            != duration.checked_mul(scale).ok_or(Invalid)?
+        || audio_track.length != video_length
         || duration.checked_add(priming).ok_or(Invalid)?.div_ceil(1024) != packets
     {
         return Err(Unsupported);
@@ -350,5 +367,39 @@ fn timeline(
     if priming.checked_add(duration).ok_or(Invalid)? > samples {
         return Err(Invalid);
     }
-    Ok((samples_per_frame, duration))
+    Ok(())
+}
+
+/// Only an absent sound track is silent. A bad track or a picture whose
+/// edit disagrees with the movie must still fail before any codec runs.
+#[test]
+fn rejects_bad_audio_and_inconsistent_silent_timing() {
+    let bars = crate::test_decoder::BARS;
+    let last = |name: &[u8]| {
+        bars.windows(name.len())
+            .rposition(|tag| tag == name)
+            .unwrap()
+    };
+    let asc = last(&[0x11, 0x88, 0x56, 0xe5, 0]);
+    let cancel = AtomicBool::new(false);
+    for (offset, value, error) in [
+        (asc, [0x11, 0x90], Unsupported), // stereo
+        (asc, [0x12, 0x08], Unsupported), // 44.1 kHz
+        (last(b"mp4a"), *b"XX", Unsupported),
+        (last(b"elst") + 14, [0, 0], Unsupported),
+        (last(b"stts") + 14, [0, 0], Invalid),
+    ] {
+        let mut bytes = bars.to_vec();
+        bytes[offset..offset + 2].copy_from_slice(&value);
+        assert_eq!(
+            Movie::parse(&bytes, &cancel).err(),
+            Some(error),
+            "at {offset}"
+        );
+    }
+    let mut silent = bars.to_vec();
+    let audio = last(b"trak");
+    silent[audio..audio + 4].copy_from_slice(b"free");
+    silent[last(b"mvhd") + 23] = 0;
+    assert_eq!(Movie::parse(&silent, &cancel).err(), Some(Unsupported));
 }

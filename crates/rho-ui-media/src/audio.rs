@@ -1,9 +1,10 @@
-//! Local output for a supervised clip. Playback owns the device on a dedicated
-//! thread. Redraw from the confirmed sample, not from time since the click.
+//! Local output for a supervised clip. Redraw from the confirmed sample, not
+//! from time since the click. Only a clip with sound opens a device.
 
 mod native;
 #[cfg(any(test, feature = "test-support"))]
 mod offline;
+mod silent;
 
 use crate::Clip;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -125,13 +126,16 @@ impl Drop for Admission {
 }
 
 impl Playback {
-    /// Open local system output on the audio thread after explicit Play.
+    /// Start playback, opening local system output only for a sound track.
     ///
     /// # Errors
     /// Fails for concurrent playback or a thread start failure. Device errors
     /// arrive asynchronously as [`State::Failed`].
     pub fn play(clip: Arc<Clip>) -> Result<Self, AudioError> {
-        Self::start(clip, |_| native::Output::open())
+        match clip.sound {
+            crate::Sound::Recorded => Self::start(clip, |_| native::Output::open()),
+            crate::Sound::Silent => Self::start(clip, |_| Ok(silent::Silent::new())),
+        }
     }
 
     fn start<O: Output>(
@@ -304,6 +308,7 @@ impl Shared {
             } else {
                 pcm.len().min(presented + AHEAD)
             };
+            let now = Instant::now();
             let (accepted, position) = output.step((!draining).then_some(&pcm[written..end]))?;
             if accepted > end - written || position < presented || position > written + accepted {
                 return Err(AudioError::Interrupted);
@@ -311,9 +316,9 @@ impl Shared {
             written += accepted;
             if position > presented {
                 progress = Instant::now();
-            } else if progress.elapsed() >= STALL {
+            } else if now.duration_since(progress) >= STALL {
                 return Err(AudioError::Stalled {
-                    elapsed: progress.elapsed(),
+                    elapsed: now.duration_since(progress),
                     limit: STALL,
                 });
             }

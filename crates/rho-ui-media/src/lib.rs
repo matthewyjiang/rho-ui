@@ -1,4 +1,4 @@
-//! One short, self-contained AVC + mono AAC clip at a time. Reserve on Play,
+//! One short, self-contained AVC clip with optional mono AAC. Reserve on Play,
 //! read at most [`INPUT_LIMIT`] bytes, then await [`Permit::decode`]'s job.
 //! Start [`audio::Playback`] explicitly with the resulting shared clip.
 //! No paths or URLs cross the media boundary. Parsing
@@ -71,7 +71,7 @@ pub enum Error {
     Allocation,
     /// Truncated or inconsistent container.
     Invalid,
-    /// Not the supported self-contained AVC + AAC profile.
+    /// Not the supported self-contained AVC profile with optional AAC.
     Unsupported,
     /// A clip budget was exceeded.
     Budget {
@@ -147,10 +147,16 @@ fn check(payload: &'static str, requested: usize, limit: usize) -> Result<(), Er
     Ok(())
 }
 
+enum Sound {
+    Silent,
+    Recorded,
+}
+
 /// One contiguous 48 kHz mono timeline, with constant-rate video.
 pub struct Clip {
     video: Vec<u8>,
     pcm: Vec<i16>,
+    sound: Sound,
     width: u16,
     height: u16,
     samples_per_frame: usize,
@@ -161,7 +167,7 @@ pub struct Clip {
 pub struct Position<'a> {
     /// Packed NV12 (full Y plane followed by interleaved half-resolution UV).
     pub nv12: &'a [u8],
-    /// Signed mono samples remaining, starting at the requested offset.
+    /// Signed mono samples remaining, zero-filled for a clip without sound.
     pub pcm: &'a [i16],
 }
 
@@ -182,17 +188,16 @@ impl fmt::Debug for Position<'_> {
     }
 }
 
-fn storage(pixels: usize, frames: usize, aac_packets: usize) -> Result<(usize, usize), Error> {
+fn storage(pixels: usize, frames: usize, audio_samples: usize) -> Result<usize, Error> {
     let video_size = (pixels + pixels / 2)
         .checked_mul(frames)
         .ok_or(Error::Invalid)?;
-    let audio_samples = aac_packets.checked_mul(1024).ok_or(Error::Invalid)?;
     let size = audio_samples
         .checked_mul(2)
         .and_then(|n| video_size.checked_add(n))
         .ok_or(Error::Invalid)?;
     check("decoded bytes", size, DECODED_LIMIT)?;
-    Ok((video_size, audio_samples))
+    Ok(video_size)
 }
 
 /// At 24 fps this 2.25 s picture sequence fits alone, but the decoder also
@@ -200,7 +205,7 @@ fn storage(pixels: usize, frames: usize, aac_packets: usize) -> Result<(usize, u
 #[test]
 fn charges_padded_audio_against_the_same_budget_as_video() {
     assert_eq!(
-        storage(1920 * 1078, 54, 107),
+        storage(1920 * 1078, 54, 107 * 1024),
         Err(Error::Budget {
             payload: "decoded bytes",
             requested: 167_650_560 + 107 * 2048,
@@ -221,7 +226,11 @@ impl Request {
         progress::enter("file", "parse");
         let movie = mp4::Movie::parse(&self.bytes, cancel)?;
         let pixels = usize::from(movie.width) * usize::from(movie.height);
-        let (video_size, audio_samples) = storage(pixels, movie.video.len(), movie.audio.len())?;
+        let audio_samples = movie
+            .audio
+            .as_ref()
+            .map_or(movie.duration, |aac| aac.packets.len() * 1024);
+        let video_size = storage(pixels, movie.video.len(), audio_samples)?;
         checkpoint(cancel)?;
         let mut video = Vec::new();
         video
@@ -236,15 +245,21 @@ impl Request {
             .map_err(|_| Error::Allocation)?;
         pcm.resize(audio_samples, 0);
         checkpoint(cancel)?;
-        native::audio(&movie, &mut pcm, cancel)?;
-        checkpoint(cancel)?;
-        pcm.copy_within(movie.priming.., 0);
-        pcm.truncate(movie.duration);
+        let sound = if let Some(aac) = movie.audio {
+            native::audio(&aac, &mut pcm, cancel)?;
+            checkpoint(cancel)?;
+            pcm.copy_within(aac.priming.., 0);
+            pcm.truncate(movie.duration);
+            Sound::Recorded
+        } else {
+            Sound::Silent
+        };
         progress::enter("clip", "decoded and held");
         Ok(Clip {
             _permit: self.permit,
             video,
             pcm,
+            sound,
             width: movie.width,
             height: movie.height,
             samples_per_frame: movie.samples_per_frame,
