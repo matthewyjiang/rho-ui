@@ -369,6 +369,25 @@ fn problem(
     }
 }
 
+fn already_linked(mesh: &Mesh, ends: &[Item; 2], cx: &App) -> String {
+    mesh.between(&ends[0], &ends[1])
+        .and_then(|link| {
+            link.halves
+                .iter()
+                .flatten()
+                .find(|half| matches!(half.link.state, LinkState::Unlinked { .. }))
+        })
+        .map_or_else(
+            || "Already linked.".to_owned(),
+            |half| {
+                format!(
+                    "Unlink on {} before linking again.",
+                    list::spoken_label(&half.keeper, cx)
+                )
+            },
+        )
+}
+
 impl Render for LinkDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -391,23 +410,7 @@ impl Render for LinkDialog {
         let mesh = self.mesh(cx);
         let linked = self.linked_already(&mesh);
         let already = linked.as_ref().map(|ends| {
-            let text = mesh
-                .between(&ends[0], &ends[1])
-                .and_then(|link| {
-                    link.halves
-                        .iter()
-                        .flatten()
-                        .find(|half| matches!(half.link.state, LinkState::Unlinked { .. }))
-                })
-                .map_or_else(
-                    || "Already linked.".to_owned(),
-                    |half| {
-                        format!(
-                            "Unlink on {} before linking again.",
-                            list::spoken_label(&half.keeper, cx)
-                        )
-                    },
-                );
+            let text = already_linked(&mesh, ends, cx);
             div()
                 .id("link-already")
                 .test_support()

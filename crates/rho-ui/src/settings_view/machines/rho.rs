@@ -190,6 +190,19 @@ struct Names {
     copy: SharedString,
 }
 
+// What the row says, after `lead`: an icon or a spinner.
+fn line(id: String, lead: Option<AnyElement>, text: SharedString, color: Hsla) -> impl IntoElement {
+    h_flex()
+        .id(SharedString::from(id))
+        .test_support()
+        .aria_label(text.clone())
+        .gap_1()
+        .text_sm()
+        .text_color(color)
+        .children(lead)
+        .child(text)
+}
+
 fn render(
     shown: &Shown,
     machine: &MachineId,
@@ -209,18 +222,6 @@ fn render(
             .on_click(move |_, _, cx| {
                 installs.update(cx, |installs, cx| installs.update(&machine, cx));
             })
-    };
-    // What the row says, after `lead`: an icon or a spinner.
-    let line = |id: String, lead: Option<AnyElement>, text: SharedString, color: Hsla| {
-        h_flex()
-            .id(SharedString::from(id))
-            .test_support()
-            .aria_label(text.clone())
-            .gap_1()
-            .text_sm()
-            .text_color(color)
-            .children(lead)
-            .child(text)
     };
     let id = format!("machine-rho-{machine}");
     let status = |icon: Option<Lucide>, text: SharedString, color: Hsla| {
