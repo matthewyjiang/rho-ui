@@ -106,7 +106,11 @@ impl DaemonError {
 #[serde(rename_all = "snake_case")]
 pub enum SshFailure {
     #[error("{host} rejected your SSH key")]
-    KeyRejected { host: String, detail: String },
+    KeyRejected {
+        host: String,
+        detail: String,
+        offered: bool,
+    },
     #[error("{0}")]
     Offline(String),
     #[error("Rho isn't installed on {0}")]

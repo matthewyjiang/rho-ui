@@ -378,8 +378,11 @@ fn signing_in_with_no_accepted_key_names_the_key_that_needs_a_passphrase() {
     let error = block_on(Daemon::connect(DaemonTarget::Ssh(target)))
         .map(|_| ())
         .expect_err("no accepted key");
-    let rho_ui_core::SshFailure::KeyRejected { detail: why, .. } =
-        rho_ui_core::SshFailure::of("box", &error, rho_ui_core::Circumstances::default())
+    let rho_ui_core::SshFailure::KeyRejected {
+        detail: why,
+        offered: true,
+        ..
+    } = rho_ui_core::SshFailure::of("box", &error, rho_ui_core::Circumstances::default())
     else {
         panic!("expected a rejected key, got {error:?}")
     };

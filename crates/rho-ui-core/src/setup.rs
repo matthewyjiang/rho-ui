@@ -64,9 +64,9 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
             let why = match error {
                 ScriptError::Session(error) => return error,
                 ScriptError::TimedOut(_) => {
-                    return Err(DaemonError::Offline(format!(
+                    return DaemonError::Offline(format!(
                         "Can't reach {host}. Check that it's awake and online."
-                    )))
+                    ))
                 }
                 ScriptError::NoSlot { waited, at_once } => format!(
                     "couldn't start Rho: {}",
