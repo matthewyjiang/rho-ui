@@ -818,7 +818,10 @@ fn check_failed_text(why: &str, label: &str) -> SharedString {
     let why = CHECK_FAILED
         .iter()
         .fold(why, |why, lead| why.strip_prefix(lead).unwrap_or(why));
-    if why.starts_with("HTTP status client error (429") {
+    if why.trim().is_empty() {
+        // As when it was killed.
+        "The check stopped without saying why.".into()
+    } else if why.starts_with("HTTP status client error (429") {
         "GitHub allows no more requests from this network for now. Try again later.".into()
     } else if why.starts_with("HTTP status client error (403") {
         "GitHub refused the check. It allows 60 an hour from one network, so try again later."
@@ -967,6 +970,7 @@ mod tests {
             own
         );
         assert_eq!(program(own), own);
+        assert!(!check_failed_text("", "box").is_empty(), "it was killed");
     }
 
     /// A recent check goes stale once the daemon runs another version than
