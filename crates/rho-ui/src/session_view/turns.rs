@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{AnyElement, Context, SharedString, Task, Window};
-use rho_ui_core::{Capability, SessionTree, TreeError};
+use rho_ui_core::{Capability, SessionTree};
 
 use super::{subagent::Writer, Loading, SessionView};
 use crate::transcript::{Beside, RailSource};
@@ -29,24 +29,14 @@ enum Ask {
     Wanted,
     /// Dropped, which cancels it, once its answer would be stale.
     Reading { _read: Task<()> },
-    /// It was answered, or can't be for now.
+    /// It was answered or refused.
     Done,
-    /// The daemon never gives this session's tree: asked again only once it
-    /// is followed again, as after an upgrade.
-    Refused,
 }
 
 impl RailTree {
-    /// The view follows the session anew.
-    pub(super) fn followed(&mut self) {
+    /// The view follows the session anew, or a turn it only watches ended.
+    pub(super) fn ask_again(&mut self) {
         self.ask = Ask::Wanted;
-    }
-
-    /// A turn the view only watches ended.
-    pub(super) fn stale(&mut self) {
-        if !matches!(self.ask, Ask::Refused) {
-            self.ask = Ask::Wanted;
-        }
     }
 
     /// `tree` was read just now.
@@ -61,19 +51,20 @@ impl SessionView {
     /// reads it: at rest, a view that holds the session reads it for the
     /// messages' moves ([`Self::read_history`]).
     pub(super) fn read_rail_tree(&mut self, cx: &mut Context<'_, Self>) {
+        let engine = self.session.engine();
+        if engine.unavailable(Capability::Rewind).is_some() {
+            // One read before a handoff would never be replaced, and lacks
+            // the turns since.
+            self.rail = RailTree::default();
+            return;
+        }
         let alone = match self.writer {
             Writer::Observer => true,
             Writer::User => self.is_busy(),
             Writer::Run | Writer::Observing { .. } | Writer::Joining { .. } => false,
         };
         let caught_up = matches!(self.loading, Loading::Ready) && !self.session.is_replaying();
-        let engine = self.session.engine();
-        if !alone
-            || !caught_up
-            || !matches!(self.rail.ask, Ask::Wanted)
-            || self.is_subagent()
-            || engine.unavailable(Capability::Rewind).is_some()
-        {
+        if !alone || !caught_up || !matches!(self.rail.ask, Ask::Wanted) || self.is_subagent() {
             return;
         }
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
@@ -82,9 +73,6 @@ impl SessionView {
             let _ = this.update(cx, |this, cx| {
                 match tree {
                     Ok(tree) => this.rail.read(Rc::new(tree)),
-                    Err(TreeError::Unserved | TreeError::Refused(_)) => {
-                        this.rail.ask = Ask::Refused;
-                    }
                     Err(_) => this.rail.ask = Ask::Done,
                 }
                 cx.notify();

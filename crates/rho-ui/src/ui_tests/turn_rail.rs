@@ -481,19 +481,15 @@ fn a_session_opened_at_work_asks_for_its_turns() {
 
 /// Starts the app again on `ui`'s daemon, which reads trees as `reads` says.
 /// The app reopens "old", whose tree waits for a release.
-fn start_again(mut ui: Harness, name: &'static str, reads: TreeReads) -> Harness {
-    let (target, state) = (ui.target.clone(), ui.state.clone());
-    let daemon = ui.daemon.take();
-    drop(ui);
+fn start_again(ui: Harness, name: &'static str, reads: TreeReads) -> Harness {
     let machines = Machines {
         dir: Some(LaunchDir::Default(None)),
         ..Machines::default()
     };
-    let fake = daemon.as_ref().expect("the harness has its daemon");
-    fake.tree_reads(reads);
-    fake.hold(Answers::HistoryPages);
-    fake.hold(Answers::Trees);
-    let mut ui = Harness::open_on(name, target, daemon, machines, state);
+    ui.fake().tree_reads(reads);
+    ui.fake().hold(Answers::HistoryPages);
+    ui.fake().hold(Answers::Trees);
+    let mut ui = ui.reopen_on(name, machines);
     set(&mut ui, |settings| {
         settings.smooth_scroll = SmoothScroll::Off;
     });
@@ -519,8 +515,8 @@ fn assert_observed(ui: &mut Harness, attaches: usize) {
 
 /// The session the app reopens as it starts, which it only observes, has all
 /// its turns on the rail if its rho reads the tree of one it hasn't loaded,
-/// and a click goes to any without joining the session. An older rho refuses
-/// once, and leaves the loaded ones.
+/// and a click goes to any without joining the session. An older rho refuses,
+/// which leaves the loaded ones.
 #[test]
 fn the_session_reopened_at_launch_has_its_turns_without_joining() {
     for reads in [TreeReads::Always, TreeReads::BetweenTurns] {
@@ -554,12 +550,10 @@ fn the_session_reopened_at_launch_has_its_turns_without_joining() {
             play(&mut ui);
             assert_landed(&mut ui, 2);
         } else {
-            ui.fake().hold(Answers::Trees);
             for _ in 0..3 {
                 play(&mut ui);
             }
             assert_eq!(turns(&mut ui), Some(few));
-            assert_eq!(ui.fake().waiting(Answers::Trees), 0, "asked again");
         }
         assert_observed(&mut ui, attaches);
     }
@@ -629,6 +623,16 @@ fn a_watched_turn_that_ends_has_the_tree_read_again() {
     ui.wait_for_daemon("the refusal", |fake| fake.waiting(Answers::Trees) == 0);
     play(&mut ui);
     assert_eq!(turns(&mut ui), Some(few));
+
+    // What else happens in the turn has nothing asked again.
+    ui.fake().hold(Answers::Trees);
+    ui.fake().notice(&SessionId::from("old"), "Connected");
+    ui.wait_for_session("the notice", |session| {
+        matches!(session.entries().last(), Some(Entry::Notice(_)))
+    });
+    play(&mut ui);
+    assert_eq!(ui.fake().waiting(Answers::Trees), 0, "asked again");
+    ui.fake().release(Answers::Trees);
 
     let target = ui.target.clone();
     ui.cx.update(|cx| {

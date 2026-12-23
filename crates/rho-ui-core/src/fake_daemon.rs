@@ -4204,8 +4204,7 @@ fn grep_lines(n: usize) -> Vec<String> {
 /// how the fake answers, and how often it was asked.
 #[derive(Debug)]
 struct OnDemand {
-    /// Whether `rho/session/tree` answers while a turn runs
-    /// ([`FakeDaemon::tree_reads`]).
+    /// When `rho/session/tree` answers ([`FakeDaemon::tree_reads`]).
     tree: TreeReads,
     /// Whether `rho/session/history` answers ([`FakeDaemon::history_pages`]).
     history: HistoryPages,

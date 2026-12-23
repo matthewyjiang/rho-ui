@@ -575,6 +575,7 @@ pub(crate) struct SessionView {
     /// The session's conversation tree, and the moves along it that its
     /// messages offer; see [`history`].
     history: history::History,
+    /// The conversation tree as the turn rail shows it.
     rail: turns::RailTree,
 }
 
