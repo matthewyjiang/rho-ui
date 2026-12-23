@@ -346,7 +346,10 @@ impl Viewer {
 fn message(error: Error) -> Failure {
     let decode_failure = |reason: &str| {
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), "rho-ui: couldn’t decode video: {error:?}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "rho-ui: couldn’t decode video: {error:?}"
+        );
         format!("Couldn’t decode this video ({reason}).").into()
     };
     Failure::Other(match error {
