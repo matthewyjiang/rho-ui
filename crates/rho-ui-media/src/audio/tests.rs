@@ -32,7 +32,7 @@ fn silent_video_plays_without_a_device() {
     bytes[audio..audio + 4].copy_from_slice(b"free");
     let clip = match test_decoder::decode(&bytes) {
         Err(error @ crate::Error::Unavailable(crate::Component::Aac)) => panic!("{error}"),
-        Err(error @ crate::Error::Unavailable(_)) => {
+        Err(error @ crate::Error::Unavailable(_)) if !test_decoder::required() => {
             writeln!(std::io::stderr(), "Silent AVC NOT DECODED: {error}").unwrap();
             return;
         }
@@ -62,12 +62,8 @@ fn silent_video_plays_without_a_device() {
 #[test]
 fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay() {
     let _slot = test_decoder::started();
-    let clip = match test_decoder::decode(test_decoder::BARS) {
-        Err(error @ crate::Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Offline AVC/AAC NOT PLAYED: {error}").unwrap();
-            return;
-        }
-        result => result.expect("fixture decode"),
+    let Some(clip) = test_decoder::decoded(test_decoder::BARS) else {
+        return;
     };
     let capture = Arc::new(Mutex::new(Vec::new()));
     let samples = Arc::clone(&capture);

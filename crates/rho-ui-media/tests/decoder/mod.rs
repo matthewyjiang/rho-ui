@@ -2,6 +2,7 @@
 //! test at a time: the process has one decode slot.
 use super::{progress, reserve, Clip, Error};
 use std::future::Future;
+use std::io::Write as _;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
@@ -13,6 +14,12 @@ pub(super) const BARS: &[u8] = include_bytes!("../bars.mp4");
 pub(super) fn serial() -> MutexGuard<'static, ()> {
     static SLOT: Mutex<()> = Mutex::new(());
     SLOT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a missing decoder or sound library fails the tests. CI sets it, as
+/// it has both everywhere; without it, tests pass where there is none.
+pub(super) fn required() -> bool {
+    std::env::var("RHO_UI_REQUIRE_MEDIA").as_deref() == Ok("1")
 }
 
 /// [`serial`], for a test that times a decode: it decodes a clip first. A
@@ -32,6 +39,23 @@ pub(super) fn started() -> MutexGuard<'static, ()> {
 pub(super) fn decode(bytes: &[u8]) -> Result<Arc<Clip>, Error> {
     // Match the core test tripwire; decoding all local fixtures took 40 ms.
     decode_within(Duration::from_secs(10), bytes)
+}
+
+/// [`decode`], for a test that needs the clip. `None`, and a line in the log,
+/// where there is no decoder and none is [`required`]: the test then ends.
+#[track_caller]
+pub(super) fn decoded(bytes: &[u8]) -> Option<Arc<Clip>> {
+    match decode(bytes) {
+        Ok(clip) => Some(clip),
+        Err(error @ Error::Unavailable(_)) if !required() => {
+            let thread = std::thread::current();
+            let test = thread.name().unwrap_or_default();
+            let mut log = std::io::stderr();
+            writeln!(log, "{test} NOT DECODED: {error:?}").expect("stderr");
+            None
+        }
+        Err(error) => panic!("{error:?}; decoder: {}", progress()),
+    }
 }
 
 fn decode_within(limit: Duration, bytes: &[u8]) -> Result<Arc<Clip>, Error> {
