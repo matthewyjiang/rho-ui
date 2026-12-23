@@ -3,20 +3,21 @@
 use gpui_kit::Point;
 
 use super::*;
+use Frame::{Blue, Red};
 
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// A GIF of a red frame with no delay, which shows for 100 ms, and a blue
 /// one of 200 ms.
 fn red_then_blue() -> Vec<u8> {
-    let frame = |color, delay| {
-        let picture = image::RgbaImage::from_pixel(320, 160, image::Rgba(color));
+    let picture = |color, delay| {
+        let pixels = image::RgbaImage::from_pixel(320, 160, image::Rgba(color));
         let delay = image::Delay::from_numer_denom_ms(delay, 1);
-        image::Frame::from_parts(picture, 0, 0, delay)
+        image::Frame::from_parts(pixels, 0, 0, delay)
     };
     let mut bytes = Vec::new();
     image::codecs::gif::GifEncoder::new(&mut bytes)
-        .encode_frames([frame(RED, 0), frame(BLUE, 200)])
+        .encode_frames([picture(RED, 0), picture(BLUE, 200)])
         .expect("encode a GIF");
     bytes
 }
@@ -29,8 +30,14 @@ fn pass(ui: &mut Harness, time: u64) {
     }
 }
 
-/// Whether the red frame shows at `at`, or the blue one.
-fn is_red(ui: &mut Harness, at: Point<Pixels>) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Frame {
+    Red,
+    Blue,
+}
+
+/// The frame of the GIF that shows at `at`.
+fn frame(ui: &mut Harness, at: Point<Pixels>) -> Frame {
     let scale = ui
         .cx
         .update_window(ui.window, |_, window, _| window.scale_factor())
@@ -48,7 +55,24 @@ fn is_red(ui: &mut Harness, at: Point<Pixels>) -> bool {
     let device = |side: Pixels| (f32::from(side) * scale) as u32;
     let [red, _, blue, _] = shown.get_pixel(device(at.x), device(at.y)).0;
     assert_ne!(red, blue, "a frame of the GIF shows at {at:?}");
-    red > blue
+    if red > blue {
+        Red
+    } else {
+        Blue
+    }
+}
+
+/// Waits for the GIF at `at` to show `next`.
+fn wait_for_frame(ui: &mut Harness, at: Point<Pixels>, next: Frame) {
+    ui.poll(
+        WAIT,
+        "the GIF's next frame",
+        |ui| {
+            pass(ui, 10);
+            frame(ui, at) == next
+        },
+        |_| format!("not {next:?}"),
+    );
 }
 
 /// A GIF in a reply plays, each frame for its own delay, and one enlarged
@@ -97,16 +121,16 @@ fn a_gif_plays_only_while_it_can_be_seen() {
     let at = in_reply(&mut ui);
 
     assert_eq!(asked_in_a_second(&mut ui), 0, "the window isn't active");
-    assert!(is_red(&mut ui, at));
+    assert_eq!(frame(&mut ui, at), Red);
 
     ui.act(|window, _| window.activate_window());
-    let frames: Vec<bool> = (0..7)
+    let frames: Vec<Frame> = (0..7)
         .map(|_| {
             pass(&mut ui, 50);
-            is_red(&mut ui, at)
+            frame(&mut ui, at)
         })
         .collect();
-    assert_eq!(frames, [true, false, false, false, false, true, true]);
+    assert_eq!(frames, [Red, Blue, Blue, Blue, Blue, Red, Red]);
     asked.set(0);
     pass(&mut ui, 3000);
     // Two in each 300 ms, but for those due as the caret blinks, which
@@ -114,19 +138,11 @@ fn a_gif_plays_only_while_it_can_be_seen() {
     let asks = asked.get();
     assert!((15..=20).contains(&asks), "it asked {asks} times");
 
-    ui.poll(
-        WAIT,
-        "the blue frame",
-        |ui| {
-            pass(ui, 10);
-            !is_red(ui, at)
-        },
-        |_| "the red one".to_owned(),
-    );
+    wait_for_frame(&mut ui, at, Blue);
     shots(&mut ui, "second-frame");
     ui.cx.update(|cx| cx.set_reduce_motion(true));
     assert_eq!(asked_in_a_second(&mut ui), 0, "reduced motion");
-    assert!(is_red(&mut ui, at));
+    assert_eq!(frame(&mut ui, at), Red);
     ui.cx.update(|cx| cx.set_reduce_motion(false));
     assert!(asked_in_a_second(&mut ui) > 0);
 
@@ -146,16 +162,8 @@ fn a_gif_plays_only_while_it_can_be_seen() {
     });
     pass(&mut ui, 1000);
     let enlarged = ui.bounds_of("lightbox-picture").center();
-    let was_red = is_red(&mut ui, enlarged);
-    ui.poll(
-        WAIT,
-        "the enlarged GIF's next frame",
-        |ui| {
-            pass(ui, 10);
-            is_red(ui, enlarged) != was_red
-        },
-        |_| "the same frame".to_owned(),
-    );
+    wait_for_frame(&mut ui, enlarged, Red);
+    wait_for_frame(&mut ui, enlarged, Blue);
     shots(&mut ui, "enlarged");
     ui.act(|window, cx| window.press("escape", cx));
     pass(&mut ui, 1000);
