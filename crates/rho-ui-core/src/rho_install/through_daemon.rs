@@ -39,7 +39,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(local)]
 use tokio::{io::ReadBuf, sync::watch};
 
-use super::{cant_check, CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
+use super::{CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
 use crate::{
     bridge, daemon, exec,
     host::{self, HostError, READ_BYTES},
@@ -122,9 +122,9 @@ pub(super) async fn update_through_local(
 /// The daemon looks it up on GitHub at each ask, so a caller asks when the
 /// user looks, never on a timer. A daemon that accepted rho-ui answers
 /// what a check of rho there finds, as `rho update --check` over ssh does:
-/// [`Update::Unknown`] when its lookup failed, or it can't check, as rho
-/// 3.11.0. One that refused rho-ui for being older answers `None` when it
-/// can't check, as it names no rho version.
+/// [`Update::Unknown`] when its lookup failed, [`Update::CantCheck`] when it
+/// can't, as rho 3.11.0. One that refused rho-ui for being older answers
+/// `None` when it can't check, as it names no rho version.
 ///
 /// # Errors
 ///
@@ -170,9 +170,9 @@ async fn check(hello: Hello) -> Result<Option<RhoCheck>, DaemonError> {
         _ => None,
     };
     let Some(checker) = Updater::of(hello, Asks::Check) else {
-        return Ok(current.map(|current| {
-            let update = cant_check(&current);
-            RhoCheck::Installed { current, update }
+        return Ok(current.map(|current| RhoCheck::Installed {
+            current,
+            update: Update::CantCheck,
         }));
     };
     match (checker.check().await, current) {

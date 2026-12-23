@@ -1,6 +1,6 @@
-//! A bridge machine's Rho row in the Machines page's inspector: the version its daemon
-//! runs, with Update unless its check found nothing newer. Update has the
-//! daemon update rho itself
+//! A bridge machine's Rho row in the Machines page's inspector: the version
+//! its daemon runs, with Update, unless its check found nothing newer, or
+//! failed: then why, and Retry. Update has the daemon update rho itself
 //! ([`Installs::update`]), as the machine has no ssh to run `rho update`
 //! over. The update's progress, failure and the daemon's restart into the
 //! new rho show in the row, in the Updates dialog's words. A daemon too old
@@ -22,7 +22,9 @@ use super::{list, CONTROL_REMS};
 use crate::{
     design::space,
     machines::{MachineId, MachineStatus, Machines, Serves},
-    rho_install::{last_lines, render_by_hand, Change, Installs, Offer, Progress},
+    rho_install::{
+        last_lines, render_by_hand, render_check_failed, Change, Installs, Offer, Progress,
+    },
     updates::tasks,
 };
 
@@ -152,7 +154,7 @@ pub(super) fn ssh_update(
     (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
 }
 
-/// `machine`'s Rho row and, after a failed update, what it said, each
+/// `machine`'s Rho row and, after a failed update or check, why, each
 /// control named after the machine as `machines` call it.
 pub(super) fn rho_rows(
     machine: &MachineId,
@@ -162,10 +164,6 @@ pub(super) fn rho_rows(
 ) -> Vec<AnyElement> {
     let Some(shown) = shown(machine, machines, installs.read(cx), cx) else {
         return Vec::new();
-    };
-    let failure = match &shown {
-        Shown::Failed { why } => Some(failure(machine, why)),
-        _ => None,
     };
     let names = Names {
         update: list::control_name("Update", machine, cx),
@@ -177,7 +175,26 @@ pub(super) fn rho_rows(
         Shown::Available { latest } => format!("Rho {latest}"),
         _ => "Rho".to_owned(),
     };
-    let row = Row::new(title, render(&shown, machine, installs, &names, cx));
+    let unchecked = installs.read(cx).check_failure(machine).map(|why| {
+        let label = machines.label(machine);
+        render_check_failed(installs, machine, &label, why, names.retry.clone(), cx)
+            .id("machine-rho-unchecked")
+            .test_support()
+    });
+    let (control, failure) = match (&shown, unchecked) {
+        (Shown::Failed { why }, _) => (None, Some(failure(machine, why))),
+        // In place of Update, which would fail as the check did.
+        (Shown::Required, Some(unchecked)) => {
+            let unchecked = unchecked.w(rems(CONTROL_REMS)).max_w_full();
+            (Some(unchecked.into_any_element()), None)
+        }
+        (Shown::Runs { .. } | Shown::Older { .. }, Some(unchecked)) => {
+            (None, Some(unchecked.into_any_element()))
+        }
+        _ => (None, None),
+    };
+    let control = control.unwrap_or_else(|| render(&shown, machine, installs, &names, cx));
+    let row = Row::new(title, control);
     std::iter::once(row.into_any_element())
         .chain(failure)
         .collect()

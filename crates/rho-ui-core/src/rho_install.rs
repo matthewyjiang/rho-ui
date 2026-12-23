@@ -93,9 +93,12 @@ pub enum Update {
         /// The command that installs it.
         command: String,
     },
-    /// rho couldn't tell, as when GitHub is out of reach, or it is from
-    /// before `rho update --check`. Why, in rho's words.
+    /// rho couldn't tell, as when GitHub is out of reach. Why, in rho's
+    /// words.
     Unknown(String),
+    /// rho can't look: it is from before `update --check`, or, through its
+    /// daemon, before `rho/daemon/update/check`. It may be the newest.
+    CantCheck,
 }
 
 /// What updating rho through its daemon did.
@@ -566,13 +569,6 @@ impl CheckJson {
     }
 }
 
-/// Why `current` can't tell whether a newer rho is out: from before
-/// `update --check`, or, through its daemon, before
-/// `rho/daemon/update/check`.
-fn cant_check(current: &str) -> Update {
-    Update::Unknown(format!("Rho {current} can't check for updates"))
-}
-
 /// What a check here found, `found`, with how a newer rho it found
 /// installs as `daemon` says, when it tells: the daemon runs the update, and
 /// may install unattended what `rho update` can't, as a Scoop install
@@ -631,7 +627,7 @@ fn read_check(code: Option<i32>, version: &str, said: &str) -> Result<RhoCheck, 
     let update = match code {
         // clap's exit status for an option it doesn't know: a rho from
         // before `update --check`. It may still be the newest release.
-        Some(2) => cant_check(&current),
+        Some(2) => Update::CantCheck,
         _ => Update::Unknown(said.strip_prefix("Error: ").unwrap_or(said).to_owned()),
     };
     Ok(RhoCheck::Installed { current, update })

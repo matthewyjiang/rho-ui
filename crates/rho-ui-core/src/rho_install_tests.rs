@@ -46,9 +46,7 @@ fn the_check_reads_every_way_rho_answers() {
         ),
         (
             checked("2", "error: unexpected argument '--check' found"),
-            installed(Update::Unknown(
-                "Rho 3.1.0 can't check for updates".to_owned(),
-            )),
+            installed(Update::CantCheck),
         ),
         (
             checked(
