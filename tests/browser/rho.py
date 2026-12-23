@@ -67,7 +67,15 @@ class Machine:
         rho = self.home / ".local/bin/rho"
         rho.parent.mkdir(parents=True)
         status = json.dumps({"pid": 7, "socket": self.daemon.socket})
-        rho.write_text(f"#!/bin/sh\ncase \"$*\" in 'daemon status --json') echo '{status}' ;; esac\n")
+        # One that can't check for a newer Rho, so no view says that a check
+        # failed: the desktop's half of `views.json` has no `rho` to ask.
+        rho.write_text(f"""#!/bin/sh
+case "$*" in
+  'daemon status --json') echo '{status}' ;;
+  --version) echo 'rho 9.9.9' ;;
+  update*) exit 2 ;;
+esac
+""")
         rho.chmod(0o755)
         self.server = subprocess.Popen(
             [built() / "rho-ui", "serve", "--port", "0", "--web", ROOT / "target/web-test"],
