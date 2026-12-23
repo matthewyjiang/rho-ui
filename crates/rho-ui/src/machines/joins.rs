@@ -536,6 +536,20 @@ async fn join_failure(
     (why, None)
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn registered_addresses(cx: &App) -> Vec<rho_ui_core::BridgeAddress> {
+    use super::Reach;
+
+    cx.global::<crate::settings::Settings>()
+        .machines
+        .iter()
+        .filter_map(|machine| match &machine.reach {
+            Reach::Bridge { address, .. } => Some(address.clone()),
+            Reach::Ssh { .. } => None,
+        })
+        .collect()
+}
+
 /// Adds each machine of `due` through `via`'s `daemon`, one after
 /// another, keeps its token, and says how it went in the join through
 /// `via`.
@@ -579,16 +593,7 @@ fn add(
                 networks = original;
                 Ok(added)
             } else if daemon.info().joins_once() {
-                let registered = cx.update(|cx| {
-                    cx.global::<Settings>()
-                        .machines
-                        .iter()
-                        .filter_map(|machine| match &machine.reach {
-                            Reach::Bridge { address, .. } => Some(address.clone()),
-                            Reach::Ssh { .. } => None,
-                        })
-                        .collect::<Vec<_>>()
-                });
+                let registered = cx.update(|cx| registered_addresses(cx));
                 add_through_checked(&daemon, &link, &client, &name, &networks, &registered).await
             } else {
                 Err(NotAdded::PairDirectly.into())
