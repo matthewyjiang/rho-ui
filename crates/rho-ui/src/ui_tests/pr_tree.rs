@@ -241,6 +241,50 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
     );
 }
 
+/// Only the rows in view are drawn, yet Tab goes through all of them, and
+/// each comes into view as it does.
+#[test]
+fn tab_goes_through_a_list_longer_than_the_panel() {
+    const ALL: u32 = 40;
+    let home = tempfile::tempdir().expect("a rho home");
+    let daemon = a_lead(&home);
+    let open = |number| {
+        let title = format!("Part {number}");
+        linked_pr("github.com", number, &title, PullRequestLinkOrigin::Agent)
+    };
+    links(&daemon, "w1", (1..=ALL).map(open).collect());
+    let machines = Machines {
+        rho_home: Some(home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("pr-tree-keys", daemon.target(), Some(daemon), machines);
+    open_panel(&mut ui, "session-local-lead");
+    ui.wait_until("the first row", |window, _, _| is_visible(window, row(1)));
+    ui.act(|window, _| {
+        assert!(window.try_find(row(ALL / 2)).is_none(), "it is out of view");
+    });
+    ui.click("pr-search");
+    // Past the filter and the layout, to the first row.
+    for _ in 0..2 {
+        ui.act(|window, cx| window.press("tab", cx));
+    }
+    let page = ui.bounds_of("pr-results");
+    for number in 1..=ALL {
+        ui.act(|window, cx| window.press("tab", cx));
+        ui.settle();
+        let at = ui.bounds_of(row(number));
+        assert!(
+            at.top() >= page.top() && at.bottom() <= page.bottom(),
+            "#{number} is in view, at {at:?}"
+        );
+    }
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the last one read", |fake| {
+        let shown = fake.pull_requests_shown(&"w1".into());
+        shown.iter().flatten().any(|id| id.number == ALL)
+    });
+}
+
 /// A child at rest whose PRs all ended is listed every few minutes, not
 /// every minute; one it links in a turn of its own is there at the next
 /// list all the same.

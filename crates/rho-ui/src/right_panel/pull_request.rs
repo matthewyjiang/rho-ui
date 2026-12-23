@@ -16,6 +16,7 @@ mod diagrams;
 mod header;
 mod link;
 mod overview;
+mod rows;
 mod scroll;
 mod tree;
 

@@ -122,21 +122,49 @@ impl PullRequestSurface {
         (work, Listed::Rows(content.into_any_element()))
     }
 
-    fn tree_card(
-        &self,
-        pr: &TreePr<'_>,
-        shape: Shape,
-        drawn: &Drawn<'_>,
-        cx: &Context<'_, Self>,
-    ) -> Div {
+    /// `pr` as a card of the board.
+    fn tree_card(&self, pr: &TreePr<'_>, drawn: &Drawn<'_>, cx: &Context<'_, Self>) -> Div {
         let row = PrRow {
             pr: &choice_of(pr, drawn.tree),
             session: &drawn.tree.members[pr.owner].id,
             naming: drawn.naming,
             whose: drawn.whose(pr),
-            shape,
+            shape: Shape::Card,
+            focus: None,
         };
         card(&row, &self.under_way, cx)
+    }
+
+    /// `prs` as rows, which say whose each is where `names` it.
+    fn pr_rows(
+        &self,
+        prs: &[TreePr<'_>],
+        names: bool,
+        drawn: &Drawn<'_>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let keys = &drawn.overview.keys;
+        let rows = prs.iter().map(|pr| {
+            let focus = keys.of(PrKey::of(pr.id), cx);
+            let row = PrRow {
+                pr: &choice_of(pr, drawn.tree),
+                session: &drawn.tree.members[pr.owner].id,
+                naming: drawn.naming,
+                whose: drawn.whose(pr).filter(|_| names),
+                shape: Shape::Row,
+                focus: Some(focus.clone()),
+            };
+            let row = card(&row, &self.under_way, cx);
+            (focus, row.into_any_element())
+        });
+        if prs.iter().all(|pr| pr.summary.is_some()) {
+            let scroll = &drawn.overview.page.scroll;
+            return keys.rows(rows.collect(), scroll).into_any_element();
+        }
+        // Those that say why they couldn't be read are of any height.
+        v_flex()
+            .children(rows.map(|(_, row)| row))
+            .into_any_element()
     }
 
     fn tree_rows(
@@ -151,14 +179,13 @@ impl PullRequestSurface {
             FoldEnded::Together
         };
         let list = PrList::of(found, drawn.tree, ended);
-        let row = |pr: &TreePr<'_>| self.tree_card(pr, Shape::Row, drawn, cx);
         let fold = |fold: Fold, words: SharedString, prs: &[TreePr<'_>]| {
             let open = drawn.is_open(&fold);
             v_flex()
                 .when(!drawn.finding, |this| {
                     this.child(fold_line(&fold, words, open, cx))
                 })
-                .when(open, |this| this.children(prs.iter().map(row)))
+                .when(open, |this| this.child(self.pr_rows(prs, true, drawn, cx)))
         };
         let drafts = (!list.drafts.is_empty()).then(|| {
             let words = match list.drafts.len() {
@@ -183,22 +210,15 @@ impl PullRequestSurface {
                 .child(stream_line(&key, ended, open, drawn, cx))
                 // Its line names the workstream for all.
                 .when(open, |this| {
-                    this.children(ended.prs.iter().map(|pr| {
-                        let row = PrRow {
-                            pr: &choice_of(pr, drawn.tree),
-                            session: &drawn.tree.members[pr.owner].id,
-                            naming: drawn.naming,
-                            whose: None,
-                            shape: Shape::Row,
-                        };
-                        card(&row, &self.under_way, cx)
-                    }))
+                    this.child(self.pr_rows(&ended.prs, false, drawn, cx))
                 })
         });
         v_flex()
             .px_2()
             .pb_3()
-            .children(list.open.iter().map(row))
+            .when(!list.open.is_empty(), |this| {
+                this.child(self.pr_rows(&list.open, true, drawn, cx))
+            })
             .children(drafts)
             .children(unread)
             .when(drawn.lead && above && !list.ended.is_empty(), |this| {
@@ -254,10 +274,7 @@ impl PullRequestSurface {
             let cards = prs
                 .into_iter()
                 .filter(|_| open)
-                .map(|pr| {
-                    self.tree_card(pr, Shape::Card, drawn, cx)
-                        .bg(cx.theme().background)
-                })
+                .map(|pr| self.tree_card(pr, drawn, cx).bg(cx.theme().background))
                 .collect();
             Some(lane(header, cards, cx))
         });
@@ -387,6 +404,7 @@ impl PullRequestSurface {
                 .text()
                 .xsmall()
                 .min_w_0()
+                .flex_shrink(1.)
                 .accessibility_label(title.clone())
                 .child(div().min_w_0().truncate().child(title))
                 .on_click(cx.listener(move |this, _, _, cx| {

@@ -9,13 +9,13 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     Icon, IconName, Selectable as _,
 };
-use gpui_kit::{Anchor, Focusable as _, WeakEntity};
+use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
 use rho_ui_core::{
     session_list::{Check, Naming, Standing},
     PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
 };
 
-use super::{header::full_name, *};
+use super::{header::full_name, rows::RowKeys, *};
 use crate::{
     design::{CHROME, TOOL},
     machines::MachineId,
@@ -29,7 +29,8 @@ pub(super) struct Overview {
     _events: Subscription,
     pub(super) filters: Filters,
     pub(super) board: bool,
-    page: PageScroll,
+    pub(super) page: PageScroll,
+    pub(super) keys: RowKeys,
     /// The folds the user opened.
     open: HashSet<Fold>,
 }
@@ -176,6 +177,7 @@ impl Overview {
             filters: Filters::default(),
             board: false,
             page: PageScroll::new(cx.entity_id(), cx),
+            keys: RowKeys::default(),
             open: HashSet::new(),
         }
     }
@@ -268,10 +270,11 @@ impl PullRequestSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let overview = self
+        let mut overview = self
             .overview
             .take()
             .unwrap_or_else(|| Overview::new(window, cx));
+        overview.keys.follow(window);
         let top = overview.page.back_to_top(window, cx);
         let query = overview.query(cx);
         let prs = self.prs.read(cx);
@@ -337,6 +340,7 @@ impl PullRequestSurface {
                 naming: Naming::Full,
                 whose: None,
                 shape: Shape::Row,
+                focus: None,
             })
             .collect();
         let list = if rows.is_empty() {
@@ -485,6 +489,8 @@ pub(super) struct PrRow<'a> {
     /// The session or workstream it is of, where that isn't clear.
     pub(super) whose: Option<SharedString>,
     pub(super) shape: Shape,
+    /// Its keyboard focus, where the list keeps it.
+    pub(super) focus: Option<FocusHandle>,
 }
 
 /// A PR's row, which opens it: its title, state, name and CI. One whose
@@ -595,6 +601,7 @@ pub(super) fn card(
         .px_2()
         .py_2()
         .rounded(theme.radius)
+        .when_some(row.focus.as_ref(), Button::track_focus)
         .accessibility_label(label.replace('\n', " · "))
         .tooltip(label)
         .child(

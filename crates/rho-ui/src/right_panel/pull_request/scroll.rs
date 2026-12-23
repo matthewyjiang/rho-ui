@@ -68,7 +68,7 @@ pub(crate) fn bind_pull_request_keys(cx: &mut App) {
 /// move redraws.
 pub(super) struct PageScroll {
     view: EntityId,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     /// The page's, which a click on it takes.
     focus: FocusHandle,
 }
