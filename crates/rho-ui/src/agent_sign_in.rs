@@ -236,6 +236,8 @@ impl AgentSignIn {
             } => (machine, runtime, ended),
             AuthsEvent::Disconnected { machine } => {
                 if *machine == self.machine {
+                    // Its check went too, and answers nothing.
+                    self.asked = None;
                     cx.emit(Over::Disconnected);
                 }
                 return;

@@ -258,10 +258,10 @@ impl From<DaemonError> for Ended {
 
 impl From<McpLoginError> for Ended {
     fn from(error: McpLoginError) -> Self {
-        match error {
-            McpLoginError::Daemon(error) => error.into(),
-            error => Self::Failed(error.to_string().into()),
+        if let McpLoginError::Daemon(error) = error {
+            return error.into();
         }
+        Self::Failed(error.to_string().into())
     }
 }
 
