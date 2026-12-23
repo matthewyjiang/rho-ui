@@ -111,6 +111,8 @@ pub enum FakeCheck {
     UpToDate,
     /// The latest release is this version, which the daemon runs or not.
     Latest(String),
+    /// The lookup fails, this being why, in rho's words.
+    Fails(String),
 }
 
 impl FakeDaemon {
@@ -146,6 +148,7 @@ impl Fake {
         let latest = match state.host.check.clone() {
             Some(FakeCheck::UpToDate) => current.clone(),
             Some(FakeCheck::Latest(latest)) => latest,
+            Some(FakeCheck::Fails(why)) => return Err(failed(why)),
             None => {
                 return Err(RpcError::new(
                     ErrorCode::MethodNotFound,

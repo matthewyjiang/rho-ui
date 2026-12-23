@@ -185,7 +185,14 @@ fn a_failed_check_says_why_and_retries() {
         ui.wait_until("the failed check", |_, cx, app| {
             row_state(app, &row, cx).as_ref() == Some(&state)
         });
-        open_updates(&mut ui);
+        // The footer says nothing of a failed check alone; About does.
+        open_settings(&mut ui);
+        open_settings_page(&mut ui, "About");
+        shoot(&mut ui, "about");
+        ui.click("about-updates");
+        ui.wait_until("the Updates dialog", |window, _, _| {
+            is_visible(window, "updates-dialog")
+        });
         ui.act(|window, _| {
             assert!(is_visible(window, place), "{step}");
             assert!(!is_visible(window, "copy-rho-update-local"), "{step}");

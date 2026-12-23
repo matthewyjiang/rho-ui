@@ -123,8 +123,8 @@ pub(super) async fn update_through_local(
 /// user looks, never on a timer. A daemon that accepted rho-ui answers
 /// what a check of rho there finds, as `rho update --check` over ssh does:
 /// [`Update::Unknown`] when its lookup failed, [`Update::CantCheck`] when it
-/// can't, as rho 3.11.0. One that refused rho-ui for being older answers `None` when it
-/// can't check, as it names no rho version.
+/// can't, as rho 3.11.0. One that refused rho-ui for being older answers
+/// `None` when it can't check, as it names no rho version.
 ///
 /// # Errors
 ///

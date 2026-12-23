@@ -727,12 +727,14 @@ fn outdated_item(id: impl Into<SharedString>, text: String, machine: &MachineId)
             .id(id.clone())
             .test_support()
             .w_full()
+            .flex_wrap()
             .justify_between()
             .gap_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            // Wraps, so what updates it keeps its room.
-            .child(div().flex_1().min_w_0().child(text.clone()))
+            // Wraps, so what updates it keeps its room: beside it, or below
+            // where that leaves the text too little.
+            .child(div().flex_1().min_w(rems(12.)).child(text.clone()))
             .child(UpdateRho::new(&id, &machine))
     })
     .keywords(["Status"])

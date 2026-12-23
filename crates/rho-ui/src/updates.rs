@@ -480,7 +480,6 @@ impl Updates {
         let machines = self.machines.read(cx);
         let installs = self.installs.read(cx);
         let mut rows: Vec<Row> = self.app_row(cx).into_iter().collect();
-        let mut unreachable = Vec::new();
         // rho-ui installed its update in this run, so its restart connects
         // to a Rho updated with it.
         let app_installed = self.run.as_ref().is_some_and(|run| run.app)
@@ -557,18 +556,15 @@ impl Updates {
                     rows.extend(self.behind(id, version, cx));
                     continue;
                 }
+                // Also of a machine an earlier run updated.
+                (_, Some(MachineStatus::Ready { .. }))
+                    if installs.check_failure(id).is_some() && !self.settling(id, cx) =>
+                {
+                    RowState::CheckFailed
+                }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,
                 (_, Some(MachineStatus::Offline(_) | MachineStatus::Failed(_))) => {
-                    unreachable.push(Row {
-                        item: Item::Rho(id.clone()),
-                        from,
-                        to,
-                        state: RowState::Unreachable,
-                    });
-                    continue;
-                }
-                (_, Some(MachineStatus::Ready { .. })) if installs.check_failure(id).is_some() => {
-                    RowState::CheckFailed
+                    RowState::Unreachable
                 }
                 _ => continue,
             };
@@ -579,8 +575,9 @@ impl Updates {
                 state,
             });
         }
-        if !rows.is_empty() {
-            rows.extend(unreachable);
+        rows.sort_by_key(|row| row.state == RowState::Unreachable);
+        if (rows.first()).is_some_and(|row| row.state == RowState::Unreachable) {
+            rows.clear();
         }
         rows
     }

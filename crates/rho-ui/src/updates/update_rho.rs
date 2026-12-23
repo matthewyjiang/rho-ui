@@ -2,8 +2,8 @@
 
 use gpui_kit::component::{button::Button, Sizable as _};
 use gpui_kit::{
-    div, App, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, TestSupportExt as _, Window,
+    div, rems, App, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window,
 };
 
 use super::{dialog, Updates};
@@ -11,6 +11,11 @@ use crate::{
     machines::MachineId,
     rho_install::{render_by_hand, render_check_failed},
 };
+
+/// The most room why a check failed takes beside a message: 352 px at a
+/// 16 px rem, which leaves the message 280 px of the settings dialog's row,
+/// and wraps the longest of rho-ui's own reasons once.
+const CHECK_FAILED_REMS: f32 = 22.;
 
 /// The app's updates, for the messages all over it that ask for one.
 pub(crate) struct AppUpdates(pub(crate) Entity<Updates>);
@@ -44,8 +49,7 @@ pub(crate) fn control_name(action: &str, machine: &MachineId, cx: &App) -> Share
 /// Goes with a message that asks to update Rho on a machine: Update…,
 /// which opens the Updates dialog on it, or why the check for a newer one
 /// failed, or where Rho UI can't update it, the command that does; nothing
-/// once it is updated. It redraws the view
-/// it is in as the updates change.
+/// once it is updated. It redraws the view it is in as the updates change.
 #[derive(IntoElement)]
 pub(crate) struct UpdateRho {
     id: SharedString,
@@ -101,6 +105,7 @@ impl RenderOnce for UpdateRho {
                 let updates = updates.read(cx);
                 let label = updates.machines.read(cx).label(&machine);
                 render_check_failed(&updates.installs, &machine, &label, &why, retry, cx)
+                    .max_w(rems(CHECK_FAILED_REMS))
                     .id(id)
                     .test_support()
                     .into_any_element()

@@ -747,6 +747,76 @@ fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
     assert_eq!(remote.updates(), 1);
 }
 
+/// A bridge machine updated from the Updates dialog whose daemon's next
+/// check fails says why in its row, with Retry in place of an update that
+/// would fail as it did. Retry brings the update back.
+#[test]
+fn a_failed_check_of_a_bridge_machine_says_why_and_retries() {
+    let remote = remote(HostMethods::Served);
+    remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
+    remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
+    let Rig {
+        mut ui,
+        remote,
+        bridge: _bridge,
+        keychain: _keychain,
+    } = open(
+        "bridge-check-failed",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        Opens::Devbox("machine-rho-update-devbox"),
+        remote,
+    );
+    ui.wait_until("devbox's update out", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Available { count: 1 })
+    });
+    close_dialogs(&mut ui);
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    let devbox = MachineId::remote(DEVBOX);
+    ui.wait_until("devbox updated", move |_, cx, app| {
+        row_state(app, &UpdateItem::Rho(devbox.clone()), cx) == Some(RowState::Done)
+    });
+    close_dialogs(&mut ui);
+
+    // Another update in a terminal there has the next look check again.
+    remote.answer_update_checks(FakeCheck::Fails(
+        "could not check for a rho update: could not check the latest rho release: HTTP status \
+         client error (403 Forbidden) for url (https://api.github.com/)"
+            .to_owned(),
+    ));
+    remote.run_version("10.0.1");
+    remote.restart();
+    ui.wait_until("the new rho", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::remote(DEVBOX), cx),
+            Some(MachineStatus::Ready { version, .. }) if version == "10.0.1"
+        )
+    });
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
+    ui.wait_until("why, with Retry", |window, _, _| {
+        is_visible(window, "machine-rho-unchecked") && is_usable(window, "retry-check-devbox")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "machine-rho-update-devbox")));
+    ui.shot("failed");
+
+    // Updates says so too, once it no longer shows that update as done.
+    ui.cx.advance_clock(Duration::from_secs(10));
+    ui.wait_until("the failed check in Updates", |_, cx, app| {
+        row_state(app, &UpdateItem::Rho(MachineId::remote(DEVBOX)), cx)
+            == Some(RowState::CheckFailed)
+    });
+
+    remote.answer_update_checks(FakeCheck::Latest("99.0.0".to_owned()));
+    ui.click("retry-check-devbox");
+    ui.wait_until("the update out", |window, _, _| {
+        is_usable(window, "machine-rho-update-devbox")
+            && !is_visible(window, "machine-rho-unchecked")
+    });
+}
+
 /// A bridge machine whose daemon finds its rho the newest offers no
 /// update, and opening Settings again asks the daemon nothing more within
 /// the hour: each ask is a lookup on GitHub.
