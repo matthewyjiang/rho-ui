@@ -179,6 +179,7 @@ impl Transcript {
     /// Scrolls back to `viewport` over `entries`, or to the end when its
     /// entry is gone.
     pub(crate) fn restore_viewport(&self, viewport: Viewport, entries: &[Entry], cx: &mut App) {
+        self.let_scroll();
         let offset = match viewport {
             Viewport::Tail => None,
             Viewport::Reading(anchor) => self.locate_anchor(&anchor, entries),

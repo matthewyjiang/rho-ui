@@ -119,13 +119,15 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    transcript::Beside,
     unsent::DraftId,
     updates::{AppUpdates, Updates},
     window_chrome,
     window_fit::{self, Push, Room},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, OpenSettings, SearchSessions, ToggleRightPanel, ToggleSidebar,
+    FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SearchSessions,
+    ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -2862,6 +2864,16 @@ impl RhoApp {
         self.filter_sessions(window, cx);
     }
 
+    /// Goes to the turn `beside` the one on screen, as from the command
+    /// palette, where no session view has the keyboard.
+    fn step_turn(&mut self, beside: Beside, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let (None, Pane::Session(view)) = (&self.limits, &self.pane) {
+            let view = view.clone();
+            self.uncover(window, cx);
+            view.update(cx, |view, cx| view.step_turn(beside, window, cx));
+        }
+    }
+
     fn filter_sessions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.sidebar.read(cx).is_collapsed() {
             self.toggle_sidebar(window, cx);
@@ -4600,6 +4612,12 @@ impl RhoApp {
                 this.toggle_panel(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
+                this.step_turn(Beside::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
+                this.step_turn(Beside::Next, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {
                 this.search_sessions("", window, cx);
             }))

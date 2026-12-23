@@ -539,7 +539,7 @@ use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
-pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange};
+pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use update::{FakeCheck, FakeUpdate};
 
 /// The session [`Script::tui_job`] runs.
@@ -4227,6 +4227,9 @@ fn grep_lines(n: usize) -> Vec<String> {
 /// how the fake answers, and how often it was asked.
 #[derive(Debug)]
 struct OnDemand {
+    /// Whether `rho/session/tree` answers while a turn runs
+    /// ([`FakeDaemon::tree_reads`]).
+    tree: TreeReads,
     /// Whether `rho/session/history` answers ([`FakeDaemon::history_pages`]).
     history: HistoryPages,
     /// How `rho/session/tool_output` answers ([`FakeDaemon::tool_outputs`]).
@@ -4238,6 +4241,7 @@ struct OnDemand {
 impl Default for OnDemand {
     fn default() -> Self {
         Self {
+            tree: TreeReads::BetweenTurns,
             history: HistoryPages::Served,
             outputs: ToolOutputs::Served,
             output_reads: 0,

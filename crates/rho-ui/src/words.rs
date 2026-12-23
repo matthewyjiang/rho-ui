@@ -1,6 +1,7 @@
 //! How the app puts names and phrases into its sentences.
 
 use gpui_kit::SharedString;
+use rho_ui_core::Attachment;
 
 /// `names` as a sentence lists them: "a", "a and b", "a, b and c".
 pub(crate) fn listed(names: &[SharedString]) -> String {
@@ -12,6 +13,28 @@ pub(crate) fn listed(names: &[SharedString]) -> String {
             format!("{} and {last}", rest.join(", "))
         }
     }
+}
+
+/// How many of `attachments` there are, such as "1 image, 2 files"; nothing
+/// for none.
+pub(crate) fn attached(attachments: &[Attachment]) -> Option<String> {
+    let images = attachments
+        .iter()
+        .filter(|attachment| matches!(attachment, Attachment::Image(_)))
+        .count();
+    let count = |count: usize, one: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{count} {one}s")),
+    };
+    let counts: Vec<_> = [
+        count(images, "image"),
+        count(attachments.len() - images, "file"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!counts.is_empty()).then(|| counts.join(", "))
 }
 
 /// `words` with its first letter in upper case, to lead a sentence.

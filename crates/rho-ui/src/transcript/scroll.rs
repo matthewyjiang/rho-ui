@@ -3,7 +3,12 @@
 //! [`Scroll`] notes how tall the items are, and finds the place that far
 //! away.
 
-use std::{cell::Cell, cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, Ref, RefCell},
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+};
 
 use gpui_kit::base::OngoingScrollExt as _;
 use gpui_kit::component::{
@@ -409,6 +414,23 @@ impl Scroll {
         self.drawn.borrow().contains_key(&item)
     }
 
+    /// The items on screen as last drawn, and where.
+    pub(super) fn drawn(&self) -> Ref<'_, BTreeMap<usize, Bounds<Pixels>>> {
+        self.drawn.borrow()
+    }
+
+    /// How far below the view's top item `item` was last drawn, if it was on
+    /// screen.
+    pub(super) fn drawn_at(&self, item: usize) -> Option<Pixels> {
+        let at = self.drawn.borrow().get(&item)?.top();
+        Some(at - self.view.get().top())
+    }
+
+    /// Whether the list scrolls by itself to stay at its end.
+    pub(super) fn follows(&self, cx: &App) -> bool {
+        self.scroller.read(cx).is_following_tail()
+    }
+
     /// The last item on screen.
     pub(super) fn last(&self) -> Option<usize> {
         self.drawn.borrow().keys().next_back().copied()
@@ -640,6 +662,7 @@ impl Transcript {
 
     /// Scrolls to the top of what is loaded.
     pub(crate) fn scroll_to_top(&self, cx: &mut App) {
+        self.let_scroll();
         self.scroll.to_item(0, cx);
     }
 
@@ -677,6 +700,7 @@ impl Transcript {
         let under = self.under(Rc::clone(&build), on_wheel);
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
         let (scroll, end) = (self.scroll.clone(), self.scroll.clone());
+        let forget_jump = self.jump_forgetter();
         let items = Rc::clone(&self.items);
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
             if item < items.borrow().lead() {
@@ -695,7 +719,12 @@ impl Transcript {
         .with_bottom_fade(cx.theme().background)
         .with_jump_button_style(design::floating_button(cx))
         // Kit's own click leaves an item put somewhere to go there.
-        .with_jump_button_renderer(move |button| button.on_click(move |_, _, cx| end.to_end(cx)))
+        .with_jump_button_renderer(move |button| {
+            button.on_click(move |_, _, cx| {
+                forget_jump();
+                end.to_end(cx);
+            })
+        })
         .size_full();
         div()
             .relative()

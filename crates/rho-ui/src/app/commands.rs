@@ -14,8 +14,8 @@ use gpui_kit::{Action, App, AppContext as _, Context, ParentElement as _, Styled
 use super::{Pane, RhoApp};
 use crate::right_panel::{OpenSurface, Surface};
 use crate::{
-    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, OpenSettings,
-    SearchSessions, ToggleRightPanel, ToggleSidebar,
+    FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextTurn,
+    OpenSettings, PreviousTurn, SearchSessions, ToggleRightPanel, ToggleSidebar,
 };
 
 impl RhoApp {
@@ -64,6 +64,8 @@ impl RhoApp {
         }
         if self.limits.is_none() && matches!(self.pane, Pane::Session(_)) {
             commands.push(("Find in transcript", Box::new(FindInTranscript)));
+            commands.push(("Previous turn", Box::new(PreviousTurn)));
+            commands.push(("Next turn", Box::new(NextTurn)));
         }
         if self.has_prompt(cx) {
             commands.push(("Focus prompt", Box::new(FocusPrompt)));
@@ -96,9 +98,14 @@ impl RhoApp {
                     let items = commands.iter().map(|(label, action)| {
                         let (label, action) = (*label, action.boxed_clone());
                         CommandItem::new().label(label).child(move |window, _| {
-                            h_flex().w_full().justify_between().child(label).children(
-                                Kbd::binding_for_action(action.as_ref(), Some("RhoApp"), window),
-                            )
+                            let key = ["RhoApp", "SessionView"].into_iter().find_map(|context| {
+                                Kbd::binding_for_action(action.as_ref(), Some(context), window)
+                            });
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .child(label)
+                                .children(key)
                         })
                     });
                     let root = root.clone();
