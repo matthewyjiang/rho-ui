@@ -175,6 +175,11 @@ pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 /// How the app reaches a remote machine; `None` for one it can't.
 pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
 
+/// Add machine probes the same target that the saved entry would use.
+pub(crate) struct ProbeRemote(pub(crate) RemoteTargets);
+
+impl gpui_kit::Global for ProbeRemote {}
+
 /// Where new sessions start on this machine when nothing on screen says.
 /// Resumed sessions keep their own directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -712,6 +717,7 @@ impl RhoApp {
         window.focus(&focus_handle, cx);
         #[cfg(not(target_family = "wasm"))]
         cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
+        cx.set_global(ProbeRemote(launch.remote.clone()));
         let workspaces = cx.new(Workspaces::new);
         let projects = cx.new(|_| projects);
         // Empty until `sync_machines` connects to each.

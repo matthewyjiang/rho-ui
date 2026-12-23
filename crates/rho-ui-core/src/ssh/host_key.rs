@@ -1,7 +1,6 @@
 //! Checking a host's key against the user's `known_hosts` files, as OpenSSH
-//! does with `StrictHostKeyChecking yes`: rho-ui has no terminal to ask
-//! whether to trust a new key in, so a key that isn't there stops the
-//! connection, and rho-ui never writes the files. A key in the
+//! does with `StrictHostKeyChecking yes`, except that Add machine can
+//! ask for explicit consent to save a new key. A key in the
 //! `RevokedHostKeys` file stops it too. rho-ui checks plain host keys
 //! only, not host certificates.
 
@@ -14,8 +13,11 @@ use russh::{
     Preferred,
 };
 
+mod consent;
+
 use super::config::Resolved;
 use crate::link::quote;
+use crate::server::wire::{HostKeyOffer, SshProblem};
 
 /// A key the `known_hosts` files list for the host, or the
 /// `RevokedHostKeys` file lists, and where.
@@ -89,6 +91,11 @@ impl Verdict {
     }
 }
 
+pub(super) enum Policy {
+    Strict,
+    Add(Option<HostKeyOffer>),
+}
+
 /// Checks the host's key against what the files list while the
 /// connection opens. russh's client handler.
 pub(super) struct Verifier {
@@ -96,6 +103,7 @@ pub(super) struct Verifier {
     /// The name the host is filed under in `known_hosts`.
     name: String,
     known: Vec<KnownKey>,
+    add: Option<(Resolved, Option<HostKeyOffer>)>,
 }
 
 /// Why a connection didn't open.
@@ -106,6 +114,7 @@ pub(super) enum Refusal {
     Ssh(russh::Error),
     /// rho-ui won't take the host's key; why, for people.
     HostKey(String),
+    Add(SshProblem),
 }
 
 impl From<russh::Error> for Refusal {
@@ -116,22 +125,39 @@ impl From<russh::Error> for Refusal {
 
 impl Verifier {
     /// Checks `host`'s key, reached as `resolved` says, against `known`.
-    pub(super) fn new(host: &str, resolved: &Resolved, known: Vec<KnownKey>) -> Self {
+    pub(super) fn new(
+        host: &str,
+        resolved: &Resolved,
+        known: Vec<KnownKey>,
+        policy: Policy,
+    ) -> Self {
         Self {
             host: host.to_owned(),
             name: lookup_name(resolved),
             known,
+            add: match policy {
+                Policy::Strict => None,
+                Policy::Add(trust) => Some((resolved.clone(), trust)),
+            },
         }
     }
 
     /// Whether the host's key is one the files name for it.
-    fn check(&self, server_public_key: &PublicKeyOrCertificate) -> Result<bool, Refusal> {
+    async fn check(&self, server_public_key: &PublicKeyOrCertificate) -> Result<bool, Refusal> {
         let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
             return Err(Refusal::HostKey(format!(
                 "{} offered a host certificate, and Rho UI checks only plain host keys",
                 self.host
             )));
         };
+        if let Some((resolved, trust)) = self.add.clone() {
+            let key = key.clone();
+            super::read_files(move || consent::verify(&resolved, &key, trust.as_ref()))
+                .await
+                .map_err(|error| Refusal::HostKey(error.to_string()))?
+                .map_err(Refusal::Add)?;
+            return Ok(true);
+        }
         match verdict(&self.known, key).refusal(&self.host, &self.name) {
             None => Ok(true),
             Some(why) => Err(Refusal::HostKey(why)),
@@ -162,11 +188,11 @@ impl client::Handler for Verifier {
         )
     }
 
-    fn check_server_key(
+    async fn check_server_key(
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
-    ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
-        std::future::ready(self.check(server_public_key))
+    ) -> Result<bool, Self::Error> {
+        self.check(server_public_key).await
     }
 }
 
@@ -195,22 +221,28 @@ fn lookup_name(resolved: &Resolved) -> String {
 /// isn't a text list of keys, such as a binary KRL: rho-ui won't connect
 /// without checking it.
 pub(super) fn read(resolved: &Resolved) -> Result<Vec<KnownKey>, String> {
+    read_listings(resolved, false)
+}
+
+fn read_listings(resolved: &Resolved, adding: bool) -> Result<Vec<KnownKey>, String> {
     let name = lookup_name(resolved);
-    let mut known: Vec<KnownKey> = resolved
-        .known_hosts
-        .iter()
-        .flat_map(|file| {
-            let text = std::fs::read(file).unwrap_or_default();
-            entries(&String::from_utf8_lossy(&text), &name)
-                .into_iter()
-                .map(|(line, listing, key)| KnownKey {
-                    key,
-                    listing,
-                    file: file.clone(),
-                    line,
-                })
-        })
-        .collect();
+    let mut known = Vec::new();
+    for file in &resolved.known_hosts {
+        let text = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(_) if !adding => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !file.is_symlink() => continue,
+            Err(e) => return Err(format!("Can't read {}: {e}", file.display())),
+        };
+        let lines = entries(&String::from_utf8_lossy(&text), &name, adding)
+            .map_err(|line| format!("Can't check {}:{line}", file.display()))?;
+        known.extend(lines.into_iter().map(|(line, listing, key)| KnownKey {
+            key,
+            listing,
+            file: file.clone(),
+            line,
+        }));
+    }
     for file in &resolved.revoked_host_keys {
         let refused = |why: String| {
             format!(
@@ -268,8 +300,13 @@ fn revoked(bytes: &[u8]) -> Result<Vec<(usize, PublicKey)>, String> {
 /// line numbers: lines of `[marker] patterns keytype base64 [comment]`.
 /// The patterns are a comma-separated list that may hold `*`, `?` and
 /// negations (`!pattern`), or one hashed name (`|1|salt|hash`). Lines
-/// whose key doesn't parse are left out.
-fn entries(text: &str, name: &str) -> Vec<(usize, Listing, PublicKey)> {
+/// whose key doesn't parse are left out for ordinary connections, but
+/// Add must not infer that a matching, unreadable key is new.
+fn entries(
+    text: &str,
+    name: &str,
+    adding: bool,
+) -> Result<Vec<(usize, Listing, PublicKey)>, usize> {
     text.lines()
         .enumerate()
         .filter_map(|(index, line)| {
@@ -278,15 +315,33 @@ fn entries(text: &str, name: &str) -> Vec<(usize, Listing, PublicKey)> {
             let (listing, patterns) = match first {
                 "@revoked" => (Listing::Revoked, fields.next()?),
                 "@cert-authority" => (Listing::Authority, fields.next()?),
+                marker if adding && marker.starts_with('@') => return Some(Err(index + 1)),
                 marker if marker.starts_with('@') || marker.starts_with('#') => return None,
                 patterns => (Listing::Trusted, patterns),
             };
-            if !hosts_match(patterns, name) {
+            if patterns.starts_with('|') {
+                match patterns
+                    .strip_prefix("|1|")
+                    .and_then(|hash| hashed_match(hash, name))
+                {
+                    Some(true) => {}
+                    None if adding => return Some(Err(index + 1)),
+                    _ => return None,
+                }
+            } else if !hosts_match(patterns, name) {
                 return None;
             }
-            let (algorithm, base64) = (fields.next()?, fields.next()?);
-            let key = PublicKey::from_openssh(&format!("{algorithm} {base64}")).ok()?;
-            Some((index + 1, listing, key))
+            let parsed = fields
+                .next()
+                .zip(fields.next())
+                .and_then(|(algorithm, base64)| {
+                    PublicKey::from_openssh(&format!("{algorithm} {base64}")).ok()
+                });
+            match parsed {
+                Some(key) => Some(Ok((index + 1, listing, key))),
+                None if adding => Some(Err(index + 1)),
+                None => None,
+            }
         })
         .collect()
 }
@@ -294,9 +349,6 @@ fn entries(text: &str, name: &str) -> Vec<(usize, Listing, PublicKey)> {
 /// Whether `name`, in lowercase, matches a `known_hosts` line's host
 /// patterns.
 fn hosts_match(patterns: &str, name: &str) -> bool {
-    if let Some(hashed) = patterns.strip_prefix("|1|") {
-        return hashed_match(hashed, name);
-    }
     let mut matched = false;
     for pattern in patterns.split(',') {
         match pattern.strip_prefix('!') {
@@ -310,16 +362,16 @@ fn hosts_match(patterns: &str, name: &str) -> bool {
 
 /// Whether `salt|hash`, both base64, is HMAC-SHA1 of `name` keyed with
 /// the salt: OpenSSH's `HashKnownHosts`.
-fn hashed_match(hashed: &str, name: &str) -> bool {
+fn hashed_match(hashed: &str, name: &str) -> Option<bool> {
     let engine = base64::engine::general_purpose::STANDARD;
-    let Some((salt, hash)) = hashed.split_once('|') else {
-        return false;
-    };
-    let (Ok(salt), Ok(hash)) = (engine.decode(salt), engine.decode(hash)) else {
-        return false;
-    };
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
-    ring::hmac::verify(&key, name.as_bytes(), &hash).is_ok()
+    let (salt, hash) = hashed.split_once('|')?;
+    let (salt, hash) = (engine.decode(salt).ok()?, engine.decode(hash).ok()?);
+    let algorithm = ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY;
+    if hash.len() != algorithm.digest_algorithm().output_len() {
+        return None;
+    }
+    let key = ring::hmac::Key::new(algorithm, &salt);
+    Some(ring::hmac::verify(&key, name.as_bytes(), &hash).is_ok())
 }
 
 /// Whether `text` matches `pattern`, where `*` matches any run of bytes
@@ -405,14 +457,14 @@ mod tests {
 
     use super::*;
 
-    fn key(algorithm: Algorithm) -> PublicKey {
+    pub(super) fn key(algorithm: Algorithm) -> PublicKey {
         PrivateKey::random(&mut safe_rng(), algorithm)
             .expect("a key")
             .public_key()
             .clone()
     }
 
-    fn line(name: &str, key: &PublicKey) -> String {
+    pub(super) fn line(name: &str, key: &PublicKey) -> String {
         format!("{name} {}", key.to_openssh().expect("an OpenSSH key"))
     }
 
@@ -436,7 +488,8 @@ mod tests {
         ]
         .join("\n");
         let lines = |name: &str| -> Vec<(usize, Listing)> {
-            entries(&text, name)
+            entries(&text, name, false)
+                .expect("lenient read")
                 .into_iter()
                 .map(|(line, listing, _)| (line, listing))
                 .collect()

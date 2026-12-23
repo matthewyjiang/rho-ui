@@ -131,7 +131,7 @@ fn pairing_with_one_machine_adds_the_others() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     open_add_machine(&mut ui);
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
     let at = workstation.bridge.address().to_string();
     let pairing = workstation.bridge.pairing_code(&at, "workstation");
     paste_into(&mut ui, "new-machine-paste", &pairing);
@@ -139,7 +139,6 @@ fn pairing_with_one_machine_adds_the_others() {
         let also = window.find("new-machine-also-add");
         assert_eq!(also.checked(), Some(true));
     });
-    scroll_to_foot_of(&mut ui, &["new-machine-also-add"]);
     shots(&mut ui, "pair");
 
     ui.click("add-machine");

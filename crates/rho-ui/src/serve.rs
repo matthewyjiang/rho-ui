@@ -110,12 +110,42 @@ async fn ssh(host: &str) -> Result<SshLink, DaemonError> {
     SshTarget::new(host).link().await
 }
 
+/// Add machine uses the same SSH client and connection pool as `/script`.
+async fn add_ssh(
+    Query(at): Query<At>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> axum::response::Response {
+    use axum::extract::ws::Message;
+
+    upgrade.on_upgrade(move |mut socket| async move {
+        let Some(Ok(Message::Text(json))) = socket.recv().await else {
+            return;
+        };
+        let Ok(trust) = serde_json::from_str(&json) else {
+            return;
+        };
+        let reply = match at.machine {
+            Some(host) => SshTarget::new(host)
+                .sign_in(trust)
+                .await
+                .map(|_| Vec::new()),
+            None => tokio::task::spawn_blocking(SshTarget::suggestions)
+                .await
+                .map_err(|why| wire::SshProblem::Failed(why.to_string())),
+        };
+        if let Ok(json) = serde_json::to_string(&reply) {
+            let _ = socket.send(Message::Text(json.into())).await;
+        }
+    })
+}
+
 /// The routes: the page's files and the one a sign-in's browser comes back
 /// to, open to anyone, and the endpoints the page uses, behind the token,
 /// `shared` among them.
 fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) -> Router {
     let shared = shared.map(Arc::new);
     Router::new()
+        .route(wire::SSH, get(add_ssh))
         .route(wire::SCRIPT, get(script::open))
         .route(wire::SOCKET, get(socket::open))
         .route(wire::PULSE, get(pulse::open))

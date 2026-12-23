@@ -27,14 +27,15 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use super::{
     auth::{self, Identities},
     config::{self, Resolved},
-    host_key::{self, KnownKey, Refusal, Verifier},
-    read_files,
+    host_key::{self, KnownKey, Policy, Refusal, Verifier},
+    read_files, SshTarget,
 };
 use crate::{
     connection::CONNECT_TIMEOUT,
     daemon::DaemonError,
     exec::io,
     heartbeat::{self, Beating, Clock, Pulse},
+    server::wire::{HostKeyOffer, SshProblem},
 };
 
 /// How often to check a quiet connection is alive, and how many checks
@@ -174,10 +175,59 @@ pub(super) async fn shared(
     route: Option<&Resolved>,
     clock: &Clock,
 ) -> Result<Lease, DaemonError> {
+    acquire(host, route, clock, Policy::Strict)
+        .await
+        .map_err(|error| match error {
+            OpenError::Connection(error) => error,
+            OpenError::Add(_) => DaemonError::Unreachable("SSH verification failed".into()),
+        })
+}
+
+enum OpenError {
+    Connection(DaemonError),
+    Add(SshProblem),
+}
+
+impl From<DaemonError> for OpenError {
+    fn from(error: DaemonError) -> Self {
+        Self::Connection(error)
+    }
+}
+
+pub(super) async fn sign_in(
+    target: &SshTarget,
+    trust: Option<HostKeyOffer>,
+) -> Result<Lease, SshProblem> {
+    acquire(
+        &target.host,
+        target.route.as_deref(),
+        &target.clock,
+        Policy::Add(trust),
+    )
+    .await
+    .map_err(|error| match error {
+        OpenError::Add(problem) => problem,
+        OpenError::Connection(DaemonError::Ssh(crate::SshFailure::Windows)) => SshProblem::Windows,
+        OpenError::Connection(DaemonError::Ssh(crate::SshFailure::KeyRejected { .. })) => {
+            SshProblem::Rejected
+        }
+        OpenError::Connection(DaemonError::Offline(_)) => SshProblem::Offline,
+        OpenError::Connection(error) => SshProblem::Failed(error.to_string()),
+    })
+}
+
+async fn acquire(
+    host: &str,
+    route: Option<&Resolved>,
+    clock: &Clock,
+    policy: Policy,
+) -> Result<Lease, OpenError> {
     let slot = slot(host);
     let mut held = slot.lock().await;
     if let Some(open) = held
         .upgrade()
+        // Consent must never succeed through a cached session.
+        .filter(|_| matches!(policy, Policy::Strict))
         .filter(|connection| !connection.is_closed() && !connection.pulse.is_stalled())
     {
         return Ok(Lease::new(open));
@@ -192,7 +242,7 @@ pub(super) async fn shared(
             .await?
             .map_err(DaemonError::Unreachable)?
     };
-    let connection = Arc::new(Connection::open(host, &resolved, credentials, clock).await?);
+    let connection = Arc::new(Connection::open(host, &resolved, credentials, clock, policy).await?);
     heartbeat::beat(&connection);
     *held = Arc::downgrade(&connection);
     Ok(Lease::new(connection))
@@ -265,7 +315,8 @@ impl Connection {
         resolved: &Resolved,
         credentials: Credentials,
         clock: &Clock,
-    ) -> Result<Self, DaemonError> {
+        policy: Policy,
+    ) -> Result<Self, OpenError> {
         let Credentials { known, identities } = credentials;
         let config = client::Config {
             preferred: Preferred {
@@ -277,7 +328,7 @@ impl Connection {
             keepalive_max: KEEPALIVE_MAX,
             ..client::Config::default()
         };
-        let verifier = Verifier::new(host, resolved, known);
+        let verifier = Verifier::new(host, resolved, known, policy);
         let pulse = Arc::new(Pulse::new(clock.clone()));
         let (hostname, port) = (resolved.hostname.as_str(), resolved.port);
         let reach = async {
@@ -291,14 +342,17 @@ impl Connection {
             client::connect_stream(Arc::new(config), stream, verifier)
                 .await
                 .map_err(|refusal| match refusal {
-                    Refusal::Windows => DaemonError::Ssh(crate::SshFailure::Windows),
-                    Refusal::HostKey(why) => DaemonError::Unreachable(why),
+                    Refusal::Windows => {
+                        OpenError::Connection(DaemonError::Ssh(crate::SshFailure::Windows))
+                    }
+                    Refusal::Add(problem) => OpenError::Add(problem),
+                    Refusal::HostKey(why) => OpenError::Connection(DaemonError::Unreachable(why)),
                     Refusal::Ssh(error) => {
                         let why = format!("couldn't open an ssh connection to {host}: {error}");
                         if is_link_failure(&error) {
-                            DaemonError::Offline(why)
+                            OpenError::Connection(DaemonError::Offline(why))
                         } else {
-                            DaemonError::Unreachable(why)
+                            OpenError::Connection(DaemonError::Unreachable(why))
                         }
                     }
                 })

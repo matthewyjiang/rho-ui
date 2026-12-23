@@ -218,7 +218,29 @@ impl BridgePaste {
     ///
     /// Why `text` reaches no bridge, in words for the user.
     pub fn read(text: &str) -> Result<Self, PasteProblem> {
-        match text.parse::<AnyPairing>() {
+        Self::parse(text, text.parse())
+    }
+
+    /// Reads a device credential without mistaking a machine link for one.
+    ///
+    /// # Errors
+    ///
+    /// Why the paste can't pair this device.
+    pub fn read_device(text: &str) -> Result<Self, String> {
+        let parsed = text.parse();
+        if let Ok(AnyPairing::Code(code)) = &parsed {
+            if matches!(code.intent, rho_protocol::PairingIntent::Link { .. }) {
+                return Err(
+                    "This code links machines. Run `rho machines pair` for a pairing code."
+                        .to_owned(),
+                );
+            }
+        }
+        Self::parse(text, parsed).map_err(|problem| problem.to_string())
+    }
+
+    fn parse(text: &str, parsed: Result<AnyPairing, PairingError>) -> Result<Self, PasteProblem> {
+        match parsed {
             Ok(AnyPairing::Token(pairing)) => Ok(Self::Pairing {
                 address: pairing.url.into(),
                 token: pairing.token,
@@ -1344,6 +1366,10 @@ mod tests {
 
         let code = format!("rho_code_{}", "0b".repeat(16));
         let coded = CodePairing::new(url(), code.parse().expect("a pairing code"), "devbox");
+        let link = coded.clone().for_link(
+            crate::DaemonId::new("00000000-0000-4000-8000-000000000001").expect("daemon id"),
+        );
+        assert!(BridgePaste::read_device(&link.to_string()).is_err());
         let Ok(BridgePaste::Code {
             address,
             code: read,

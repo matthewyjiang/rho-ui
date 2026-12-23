@@ -7,6 +7,7 @@
 
 use rho_ui_core::{
     fake_sshd::{ClientKey, FakeSshd, HostKey},
+    server::wire::SshProblem,
     Daemon, DaemonError, DaemonTarget, SshTarget,
 };
 use smol::block_on;
@@ -366,6 +367,67 @@ fn a_host_key_not_in_known_hosts_stops_the_connection_before_signing_in() {
     let line = format!("{}:2", sshd.known_hosts(HostKey::Changed).display());
     assert!(changed.contains(&line), "{changed}");
     assert_eq!(sshd.key_offers(), 0, "no key went to an unverified host");
+}
+
+/// Add asks before offering the user's key. Approval is specific to both
+/// the lookup name and fingerprint; it isn't an exemption from revocation.
+#[test]
+fn approval_remembers_only_the_ssh_key_the_user_saw() {
+    use std::fs;
+
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let sshd = FakeSshd::start(home.path());
+    let target = sshd.target_with(HostKey::Unknown, &[ClientKey::Accepted]);
+    let path = sshd.known_hosts(HostKey::Unknown);
+    let entry = fs::read_to_string(sshd.known_hosts(HostKey::Known)).expect("the host key");
+    fs::write(&path, "# keep").expect("an unterminated comment");
+    let Err(SshProblem::Trust(offer)) = block_on(target.sign_in(None)) else {
+        panic!("expected the new host key")
+    };
+    assert_eq!(offer.name, format!("[127.0.0.1]:{}", sshd.port()));
+    assert!(offer.fingerprint.starts_with("SHA256:"));
+    let mut wrong_name = offer.clone();
+    wrong_name.name.push('0');
+    let mut wrong_key = offer.clone();
+    wrong_key.fingerprint.push('0');
+    for wrong in [wrong_name, wrong_key.clone()] {
+        assert_eq!(
+            block_on(target.sign_in(Some(wrong))),
+            Err(SshProblem::Changed)
+        );
+    }
+    assert_eq!(fs::read_to_string(&path).expect("no write"), "# keep");
+    let changed = fs::read_to_string(sshd.known_hosts(HostKey::Changed)).expect("another key");
+    for listing in [
+        changed,
+        format!("@revoked {entry}"),
+        format!("@cert-authority {entry}"),
+    ] {
+        fs::write(&path, &listing).expect("a new listing");
+        for trust in [None, Some(offer.clone())] {
+            assert!(matches!(
+                block_on(target.sign_in(trust)),
+                Err(SshProblem::Changed | SshProblem::Failed(_))
+            ));
+        }
+        assert_eq!(fs::read_to_string(&path).expect("no write"), listing);
+    }
+    assert_eq!(sshd.key_offers(), 0);
+    fs::write(&path, "# keep").expect("restore the comment");
+    let link = block_on(target.sign_in(Some(offer))).expect("approved");
+    assert_eq!(
+        fs::read_to_string(&path).expect("saved"),
+        format!("# keep\n{entry}")
+    );
+    assert_eq!(block_on(target.link()).expect("shared session"), link);
+    assert_eq!(
+        block_on(target.sign_in(Some(wrong_key))),
+        Err(SshProblem::Changed)
+    );
+    assert_eq!(sshd.key_offers(), 1);
+    let fresh = sshd.target_with(HostKey::Unknown, &[ClientKey::Refused]);
+    assert_eq!(block_on(fresh.sign_in(None)), Err(SshProblem::Rejected));
+    assert_eq!(sshd.key_offers(), 2);
 }
 
 /// With no key the host accepts, signing in fails, and names a key file

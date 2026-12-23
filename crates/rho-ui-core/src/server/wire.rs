@@ -26,6 +26,29 @@ pub fn token_protocol(token: &str) -> String {
 /// which the server reaches as the desktop app on its machine would.
 pub const MACHINE: &str = "machine";
 
+/// Without `machine`, lists literal SSH aliases. With it, signs in before
+/// setup. The page sends an optional approved key as JSON; the server
+/// answers with the aliases (empty on sign-in), or why it couldn't sign in.
+pub const SSH: &str = "/ssh";
+
+/// A new SSH key, bound to the name under which SSH would remember it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKeyOffer {
+    pub name: String,
+    pub fingerprint: String,
+}
+
+/// What stopped the SSH login in Add machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SshProblem {
+    Trust(HostKeyOffer),
+    Changed,
+    Rejected,
+    Windows,
+    Offline,
+    Failed(String),
+}
+
 /// Runs a POSIX `sh` script, as `sh -s` in the server's home. The client
 /// sends the script's input as one binary message; the server answers
 /// with what it prints to stdout as binary messages, then one text
