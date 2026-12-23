@@ -23,7 +23,7 @@ use tokio::sync::watch;
 
 pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER};
 pub(crate) use self::stream::WsStream;
-pub use self::update::ServerUpdate;
+pub use self::update::{NoUpdate, ServerUpdate};
 use self::ws::{Frame, Unopened};
 use crate::{
     daemon::{handshake, DaemonError, Machine, Reach, Start},
@@ -123,6 +123,7 @@ impl ServerTarget {
                     return DaemonError::Offline(format!("couldn't reach rho-ui serve: {why}"));
                 }
                 Unopened::Page(why) => why,
+                Unopened::Updated(_) => UPDATED,
                 Unopened::Refused(_) if self.token.is_empty() => NO_KEY,
                 Unopened::Refused(_) => OLD_LINK,
             }
@@ -338,6 +339,7 @@ impl ServerLink {
                 Unopened::Away(_) => DaemonError::Offline(why),
                 Unopened::Refused(_) => DaemonError::Unreachable(why),
                 Unopened::Page(why) => DaemonError::Unreachable(why.to_owned()),
+                Unopened::Updated(_) => DaemonError::Unreachable(UPDATED.to_owned()),
             }
         })?;
         let pulse = self

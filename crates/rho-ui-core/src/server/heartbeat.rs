@@ -62,7 +62,7 @@ pub(super) fn start(target: &ServerTarget) -> Arc<Pulse> {
                 Err(Unopened::Away(_)) => {
                     let _ = within(REDIAL_WAIT, future::pending::<()>()).await;
                 }
-                Err(Unopened::Refused(_) | Unopened::Page(_)) => return,
+                Err(Unopened::Refused(_) | Unopened::Page(_) | Unopened::Updated(_)) => return,
             }
         }
     });

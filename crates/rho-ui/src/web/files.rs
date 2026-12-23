@@ -126,7 +126,7 @@ pub(super) fn listen(cx: &App) {
     });
     let window = web_sys::window().expect("rho-ui runs in a browser window");
     listen_to(&window, "beforeunload", move |event: BeforeUnloadEvent| {
-        if app.update(loses_files) {
+        if !super::tab::reloads() && app.update(loses_files) {
             event.prevent_default();
             // What browsers before 2024 ask for.
             event.set_return_value("unsent files");

@@ -152,6 +152,11 @@ pub(crate) fn begin(key: &SharedString, cx: &mut App) -> bool {
     cx.default_global::<Copies>().0.insert(key.clone())
 }
 
+/// Whether a copy or download is on its way.
+pub(crate) fn under_way(cx: &App) -> bool {
+    (cx.try_global::<Copies>()).is_some_and(|copies| !copies.0.is_empty())
+}
+
 /// Sees `copy`, which [`begin`] noted as `key`, through to `done`, showing
 /// `title` and how far along `told` says it is once it has taken
 /// [`QUIET`]. Cancel drops it.
@@ -272,7 +277,7 @@ fn fail(name: &str, why: impl fmt::Display, window: &mut Window, cx: &mut App) {
 }
 
 /// Forgets the copy keyed `key`, and its notice.
-fn end_copy(key: &SharedString, window: &mut Window, cx: &mut App) {
+pub(crate) fn end_copy(key: &SharedString, window: &mut Window, cx: &mut App) {
     cx.default_global::<Copies>().0.remove(key);
     window.remove_notification1::<Copying>(key.clone(), cx);
 }

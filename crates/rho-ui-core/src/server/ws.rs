@@ -7,7 +7,10 @@
 use futures::future::poll_fn;
 
 pub(crate) use self::imp::{Receive, Send};
-use super::{wire::HOST_HEADER, ServerTarget};
+use super::{
+    wire::{HOST_HEADER, SCHEMA_HEADER},
+    ServerTarget,
+};
 use crate::{connection::CONNECT_TIMEOUT, exec::within};
 
 /// Why a WebSocket didn't open, in words for people.
@@ -19,15 +22,21 @@ pub(crate) enum Unopened {
     Refused(String),
     /// The server refuses this page for good: what the page is told.
     Page(&'static str),
+    /// The server is of another version than the page, and reads the state
+    /// databases of this one, if it says ([`SCHEMA_HEADER`]).
+    Updated(Option<i32>),
 }
 
 impl Unopened {
     /// What an answer with `status` tells the page, if the server refuses it
-    /// for good; `has` says whether the answer has a header.
-    fn page(status: u16, has: impl Fn(&str) -> bool) -> Option<Self> {
+    /// for good; `header` gives a header of the answer.
+    fn page(status: u16, header: impl Fn(&str) -> Option<String>) -> Option<Self> {
         match status {
-            403 if has(HOST_HEADER) => Some(Self::Page(super::CHANGED_HOST)),
-            409 => Some(Self::Page(super::UPDATED)),
+            403 if header(HOST_HEADER).is_some() => Some(Self::Page(super::CHANGED_HOST)),
+            409 => {
+                let schema = header(SCHEMA_HEADER);
+                Some(Self::Updated(schema.and_then(|schema| schema.parse().ok())))
+            }
             _ => None,
         }
     }
@@ -38,6 +47,7 @@ impl std::fmt::Display for Unopened {
         f.write_str(match self {
             Self::Away(why) | Self::Refused(why) => why,
             Self::Page(why) => why,
+            Self::Updated(_) => super::UPDATED,
         })
     }
 }
@@ -149,8 +159,11 @@ mod imp {
         );
         let (socket, _) = connect_async(request).await.map_err(|error| match error {
             Error::Http(ref answer) => {
-                let has = |name: &str| answer.headers().contains_key(name);
-                Unopened::page(answer.status().as_u16(), has)
+                let header = |name: &str| {
+                    let value = answer.headers().get(name)?;
+                    Some(value.to_str().unwrap_or_default().to_owned())
+                };
+                Unopened::page(answer.status().as_u16(), header)
                     .unwrap_or_else(|| Unopened::Refused(error.to_string()))
             }
             _ => Unopened::Away(error.to_string()),
@@ -288,8 +301,8 @@ mod imp {
             Some(404 | 405) => dial(url, server).await?.ok_or_else(refused),
             _ => Err(answer
                 .and_then(|answer| {
-                    let has = |name: &str| answer.headers().has(name).unwrap_or(false);
-                    Unopened::page(answer.status(), has)
+                    let header = |name: &str| answer.headers().get(name).ok().flatten();
+                    Unopened::page(answer.status(), header)
                 })
                 .unwrap_or_else(|| Unopened::Away("the browser couldn't connect".to_owned()))),
         }

@@ -1,19 +1,24 @@
 //! Updating rho-ui itself. A release build looks for a newer release at
 //! start and then hourly; the Updates dialog ([`crate::updates`]) installs
 //! it, then restarts into it. [`rho_ui_core::release`] does both; this
-//! keeps the offer the views show.
+//! keeps the offer the views show. In a browser it is the update of the
+//! server the page came from ([`server`]).
+
+mod server;
 
 use gpui_kit::Context;
 #[cfg(test)]
 use gpui_kit::SharedString;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::Task;
-use rho_ui_core::AppOffer;
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{
     release::{self, Installation, Replaced},
     OfferState,
 };
+use rho_ui_core::{server::wire::Check, AppOffer, ServerTarget};
+
+pub(crate) use self::server::{Loses, Restart, Server};
 
 /// Whether this build updates itself: only the release builds, which
 /// `.github/workflows/release.yml` makes with `RHO_UI_RELEASE` set, and
@@ -41,16 +46,27 @@ pub(crate) fn installation() -> Option<Installation> {
 /// rho-ui's own updates.
 pub(crate) struct AppUpdate {
     offer: Option<AppOffer>,
-    /// `None` in a build that doesn't update itself, or one the install
+    source: Source,
+}
+
+/// What finds an update and installs it.
+enum Source {
+    /// Nothing: a build that doesn't update itself, or one the install
     /// scripts didn't put in place.
+    Never,
+    /// This rho-ui.
     #[cfg(not(target_family = "wasm"))]
-    updater: Option<Updater>,
+    Here(Updater),
+    /// The server a page came from, which updates itself for its pages.
+    Server(Server),
 }
 
 /// What installs an update and restarts into it, and the work on it.
 #[cfg(not(target_family = "wasm"))]
 struct Updater {
     installer: Installer,
+    /// How the last check went.
+    check: Check,
     /// Hourly, for as long as rho-ui runs.
     _checks: Task<()>,
     /// The install under way, if one is.
@@ -58,20 +74,34 @@ struct Updater {
 }
 
 impl AppUpdate {
-    /// Starts checking for a newer release in a release build.
-    pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
-        #[cfg(target_family = "wasm")]
-        let _ = cx;
+    /// Starts checking for a newer release in a release build, or follows
+    /// the update of `server`, a page's.
+    pub(crate) fn new(server: Option<ServerTarget>, cx: &mut Context<'_, Self>) -> Self {
         Self {
             offer: None,
-            #[cfg(not(target_family = "wasm"))]
-            updater: Self::updater(cx),
+            source: match server {
+                Some(server) => Source::Server(Server::follow(server, cx)),
+                #[cfg(not(target_family = "wasm"))]
+                None => Self::updater(cx).map_or(Source::Never, Source::Here),
+                #[cfg(target_family = "wasm")]
+                None => Source::Never,
+            },
         }
     }
 
     /// What to offer, if anything.
     pub(crate) fn offer(&self) -> Option<&AppOffer> {
         self.offer.as_ref()
+    }
+
+    /// How the last check for a newer release went, the server's on a page.
+    pub(crate) fn check(&self) -> Check {
+        match &self.source {
+            Source::Never => Check::Never,
+            #[cfg(not(target_family = "wasm"))]
+            Source::Here(updater) => updater.check,
+            Source::Server(server) => server.check(),
+        }
     }
 
     /// Starts the checks, if this build updates itself and the install
@@ -83,25 +113,29 @@ impl AppUpdate {
         }
         Some(Updater {
             installer: Installer::Release(installation()?),
-            _checks: Self::check(cx),
+            check: Check::Pending,
+            _checks: Self::start_checks(cx),
             install: None,
         })
     }
 
     /// Checks now and hourly after, and offers what each check finds.
     #[cfg(not(target_family = "wasm"))]
-    fn check(cx: &mut Context<'_, Self>) -> Task<()> {
+    fn start_checks(cx: &mut Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let timers = cx.background_executor().clone();
             release::watch(
                 env!("CARGO_PKG_VERSION"),
                 |wait| timers.timer(wait),
                 |found| {
-                    let Ok(newer) = found else { return };
                     let _ = this.update(cx, |this, cx| {
-                        if AppOffer::check_found(&mut this.offer, newer) {
-                            cx.notify();
+                        if let Source::Here(updater) = &mut this.source {
+                            updater.check = found.as_ref().map_or(Check::Failed, |_| Check::Done);
                         }
+                        if let Ok(newer) = found {
+                            AppOffer::check_found(&mut this.offer, newer);
+                        }
+                        cx.notify();
                     });
                 },
             )
@@ -109,57 +143,58 @@ impl AppUpdate {
         })
     }
 
-    /// Installs the release on offer over this rho-ui; the running one keeps
-    /// running until [`Self::restart`].
-    #[cfg(not(target_family = "wasm"))]
+    /// Installs the release on offer over this rho-ui, or the server's; the
+    /// running one keeps running until [`Self::restart`].
     pub(crate) fn install(&mut self, cx: &mut Context<'_, Self>) {
         let Some(offer) = self.offer.as_mut().filter(|offer| offer.installable()) else {
             return;
         };
-        let Some(updater) = self.updater.as_mut() else {
-            return;
-        };
-        let source = updater.installer.clone();
-        let latest = offer.latest.clone();
-        offer.state = OfferState::Installing;
+        match &mut self.source {
+            Source::Never => {}
+            #[cfg(not(target_family = "wasm"))]
+            Source::Here(updater) => updater.install(offer, cx),
+            Source::Server(server) => server.install(offer),
+        }
         cx.notify();
-        updater.install = Some(cx.spawn(async move |this, cx| {
-            let installed = source.install(&latest).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(offer) = &mut this.offer {
-                    offer.state = match installed {
-                        Ok(()) => OfferState::Installed,
-                        Err(why) => OfferState::Failed { why, command: None },
-                    };
-                }
-                cx.notify();
-            });
-        }));
     }
 
-    /// Quits, and starts the update installed, as `Installer::restart` says.
-    #[cfg(not(target_family = "wasm"))]
+    /// Quits, and starts the update installed, as `Installer::restart` says,
+    /// or has the server restart into it.
     pub(crate) fn restart(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(updater) = &self.updater {
-            updater.installer.restart(cx);
+        match (&mut self.source, &mut self.offer) {
+            #[cfg(not(target_family = "wasm"))]
+            (Source::Here(updater), _) => updater.installer.restart(cx),
+            (Source::Server(server), Some(offer)) => {
+                server.restart_into(offer);
+                cx.notify();
+            }
+            (Source::Never | Source::Server(_), _) => {}
         }
     }
 
-    /// A page in a browser never updates itself.
-    #[cfg(target_family = "wasm")]
-    #[expect(
-        clippy::unused_self,
-        reason = "the views call the desktop's, which uses it"
-    )]
-    pub(crate) fn install(&mut self, _: &mut Context<'_, Self>) {}
+    /// Has the page follow a server whose asks go to `asks`, and which says
+    /// what the test hands [`Self::pretend_status`].
+    #[cfg(test)]
+    pub(crate) fn pretend_server(
+        &mut self,
+        asks: futures::channel::mpsc::UnboundedSender<rho_ui_core::server::wire::UpdateAsk>,
+    ) {
+        self.source = Source::Server(Server::new(Task::ready(())));
+        self.linked(asks);
+    }
 
-    /// A page in a browser never updates itself.
-    #[cfg(target_family = "wasm")]
-    #[expect(
-        clippy::unused_self,
-        reason = "the views call the desktop's, which uses it"
-    )]
-    pub(crate) fn restart(&mut self, _: &mut Context<'_, Self>) {}
+    /// What that server says next, or why it says nothing.
+    #[cfg(test)]
+    pub(crate) fn pretend_status(
+        &mut self,
+        status: Result<rho_ui_core::server::wire::UpdateStatus, rho_ui_core::server::NoUpdate>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match status {
+            Ok(status) => self.heard(status, cx),
+            Err(missed) => self.missed(missed, std::time::Duration::ZERO, cx),
+        }
+    }
 
     /// Offers rho-ui `latest`, needing Rho `needs_rho`, as a check in a
     /// release build does, with `release` to install it and to restart:
@@ -177,12 +212,35 @@ impl AppUpdate {
             needs_rho: needs_rho.map(|needs| semver::Version::parse(needs).expect("a version")),
             state: OfferState::Available,
         });
-        self.updater = Some(Updater {
+        self.source = Source::Here(Updater {
             installer: Installer::Fake(std::rc::Rc::new(release)),
+            check: Check::Done,
             _checks: Task::ready(()),
             install: None,
         });
         cx.notify();
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Updater {
+    /// Installs `offer` over this rho-ui.
+    fn install(&mut self, offer: &mut AppOffer, cx: &Context<'_, AppUpdate>) {
+        let source = self.installer.clone();
+        let latest = offer.latest.clone();
+        offer.state = OfferState::Installing;
+        self.install = Some(cx.spawn(async move |this, cx| {
+            let installed = source.install(&latest).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(offer) = &mut this.offer {
+                    offer.state = match installed {
+                        Ok(()) => OfferState::Installed,
+                        Err(why) => OfferState::Failed { why, command: None },
+                    };
+                }
+                cx.notify();
+            });
+        }));
     }
 }
 
