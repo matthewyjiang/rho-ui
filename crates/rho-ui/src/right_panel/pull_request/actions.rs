@@ -141,6 +141,7 @@ impl PullRequestSurface {
                 confirm(*method, head, detail, cx)
             }
             (PullRequestState::Open, _) if merge || draft => h_flex()
+                .flex_wrap()
                 .gap(space::SIBLING)
                 .children(merge.then(|| merge_button(detail, running, cx)).flatten())
                 .children(draft.then(|| {

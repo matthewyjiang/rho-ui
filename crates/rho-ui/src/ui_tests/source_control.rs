@@ -35,6 +35,29 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
     ui.fake().release(Answers::ForgeLists);
 }
 
+/// A PR's actions are whole in the narrowest panel.
+#[test]
+fn a_prs_actions_fit_the_narrowest_panel() {
+    let pictures = serve_pictures();
+    let (mut ui, _) = open_pr_surface_with("source-control-narrow", None, |fake, session| {
+        fake.open_pull_request(session, &pictures);
+        fake.edit_pull_request_details(|detail| {
+            detail.actions = vec![PullRequestActionKind::Merge, PullRequestActionKind::Draft];
+        });
+    });
+    ui.wait_until("both actions", |window, _, _| {
+        window.try_find("pull-request-merge").is_some()
+            && window.try_find("pull-request-draft").is_some()
+    });
+    super::pr_overview::resize(&mut ui, 2000.);
+    ui.settle();
+    let panel = ui.bounds_of("right-panel");
+    for action in ["pull-request-merge", "pull-request-draft"] {
+        let at = ui.bounds_of(action);
+        assert!(at.right() <= panel.right(), "{action} is cut off: {at:?}");
+    }
+}
+
 /// What a forge leaves out of a PR is not shown, rather than as zeros, a
 /// bare "@" or an arrow between no branches.
 #[test]
