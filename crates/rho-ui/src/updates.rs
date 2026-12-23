@@ -557,9 +557,10 @@ impl Updates {
                     continue;
                 }
                 // Also of a machine an earlier run updated.
-                (_, Some(MachineStatus::Ready { .. }))
+                (_, Some(MachineStatus::Ready { version, .. }))
                     if installs.check_failure(id).is_some() && !self.settling(id, cx) =>
                 {
+                    (from, to) = (Some(version.clone()), None);
                     RowState::CheckFailed
                 }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,

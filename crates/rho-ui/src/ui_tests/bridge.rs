@@ -805,8 +805,14 @@ fn a_failed_check_of_a_bridge_machine_says_why_and_retries() {
     // Updates says so too, once it no longer shows that update as done.
     ui.cx.advance_clock(Duration::from_secs(10));
     ui.wait_until("the failed check in Updates", |_, cx, app| {
-        row_state(app, &UpdateItem::Rho(MachineId::remote(DEVBOX)), cx)
-            == Some(RowState::CheckFailed)
+        let rows = app.updates().read(cx).rows(cx);
+        rows.iter().any(|row| {
+            // Not the versions of the update that is done.
+            let versions = (row.from.as_deref(), row.to.as_deref());
+            row.item == UpdateItem::Rho(MachineId::remote(DEVBOX))
+                && row.state == RowState::CheckFailed
+                && versions == (Some("10.0.1"), None)
+        })
     });
 
     remote.answer_update_checks(FakeCheck::Latest("99.0.0".to_owned()));
