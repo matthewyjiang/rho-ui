@@ -45,6 +45,12 @@ pub(crate) enum LeadsRunOn {
     ClaudeCode,
 }
 
+/// Whether `settings`, from a file that loads, list `key` with no value.
+fn is_unchosen(settings: &AgentSettings, key: &str) -> bool {
+    let key = SettingKey::new(key);
+    settings.spec(&key).is_some() && settings.value(&key).is_none() && settings.errors().is_empty()
+}
+
 /// What is known of one machine's rho settings.
 pub(crate) enum Loaded {
     /// Being read.
@@ -207,13 +213,9 @@ impl RhoSettings {
         let Some(Loaded::Ready(settings)) = self.loaded(machine) else {
             return Model::Unread;
         };
-        let key = SettingKey::new(CONVERSATION_MODEL);
         // A rho before 3.10 always has a model; a file that doesn't load
         // isn't for the onboarding to fix.
-        let unchosen = settings.spec(&key).is_some()
-            && settings.value(&key).is_none()
-            && settings.errors().is_empty();
-        if unchosen {
+        if is_unchosen(settings, CONVERSATION_MODEL) {
             Model::Unchosen
         } else {
             Model::Chosen
@@ -224,13 +226,10 @@ impl RhoSettings {
     /// model, without which it runs nothing in Auto. Not while its settings
     /// aren't read, don't load, or don't list the model.
     pub(crate) fn lacks_classifier(&self, machine: &MachineId) -> bool {
-        let Some(Loaded::Ready(settings)) = self.loaded(machine) else {
-            return false;
-        };
-        let key = SettingKey::new(PERMISSION_CLASSIFIER);
-        settings.spec(&key).is_some()
-            && settings.value(&key).is_none()
-            && settings.errors().is_empty()
+        matches!(
+            self.loaded(machine),
+            Some(Loaded::Ready(settings)) if is_unchosen(settings, PERMISSION_CLASSIFIER)
+        )
     }
 
     /// Answers once `machine`'s settings are read, or won't be; `None` when

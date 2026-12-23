@@ -73,9 +73,10 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
 }
 
 /// The band under the list: the reasoning level and the mode the sessions
-/// open in, with a warning for a mode the daemon reports as unknown or
-/// can't run, or a runtime that can't run here, and a note while a change waits for the
-/// turn to end. The levels sit as the session's own do, in `width`.
+/// open in, with a warning for a mode the daemon reports as unknown, for
+/// Auto without a classifier model, or for a runtime that can't run here,
+/// and a note while a change waits for the turn to end. The levels sit as
+/// the session's own do, in `width`.
 pub(super) fn render_band(
     shown: &Shown,
     panel: &Panel,

@@ -349,9 +349,11 @@ impl FakeConfig {
     pub(super) fn clear(&mut self, key: &str) {
         let key = SettingKey::new(key);
         let mut values = self.state.borrow().values.clone();
-        let spec = (self.schema.schema.settings.iter()).find(|spec| spec.key == key);
+        let spec = (self.schema.schema.settings.iter())
+            .find(|spec| spec.key == key)
+            .expect("the fake lists the setting");
         let entry = SettingEntry {
-            value: spec.and_then(|spec| spec.default.clone()),
+            value: spec.default.clone(),
             source: ValueSource::Default,
         };
         values.insert(key, entry);

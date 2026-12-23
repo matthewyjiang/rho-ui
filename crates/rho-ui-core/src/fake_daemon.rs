@@ -262,10 +262,13 @@
 //!   `general.title_model` (a model). "Tools" holds `tools.shell_timeout`
 //!   (seconds, 1 to 3600) and `tools.shell` (text). "Agent" holds
 //!   `behavior.agent_concurrency`, a number that also takes no cap, unless
-//!   [`Script::agent_cap`] makes it rho 3.28's. Revisions count the
+//!   [`Script::agent_cap`] makes it rho 3.28's, and, where
+//!   [`Script::permission_classifier`] lists it, [`PERMISSION_CLASSIFIER`]
+//!   (a model), unset at first. Revisions count the
 //!   writes: "r0", "r1", ... A write against an older revision is refused
 //!   as a conflict, unless only its own writer wrote since.
-//!   [`FakeDaemon::edit_agent_setting`] changes one as a hand edit does.
+//!   [`FakeDaemon::edit_agent_setting`] changes one as a hand edit does,
+//!   and [`FakeDaemon::clear_agent_setting`] takes one out.
 //! - `rho/model/list` lists the models a session offers, "fake/small",
 //!   "fake/large" and "fake/huge", and no Claude Code models.
 //!   [`FakeDaemon::set_models`] changes that list, and sends it to each
