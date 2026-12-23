@@ -10,10 +10,12 @@
 //! ([`JoinToast`]), but for the first of the Set up step, which its own
 //! page shows.
 
+use std::collections::HashSet;
+
 use gpui_kit::{App, AsyncApp, Context, Task};
 use rho_ui_core::{
     Daemon, DaemonError, DaemonId, Grant, LinkAllOutcome, LinkError, LinkSide, LinkState,
-    LinkedWith, ListenRefusal, MachineLink, MeshError, VouchRefusal,
+    LinkedWith, ListenRefusal, MachineLink, MeshError, MeshListenResponse, VouchRefusal,
 };
 use serde::{Deserialize, Serialize};
 
@@ -253,10 +255,13 @@ type Came = Option<Step>;
 
 /// Links `other` with `newcomer`, called `names`, unless `other` restricts
 /// `via`, the machine that vouches for `newcomer`, by its daemon and name.
+/// Each that listens for others is given to `listens` as it says so, by
+/// its name: it goes on listening whatever becomes of the link.
 async fn link(
     [other, newcomer]: [Daemon; 2],
     names: [String; 2],
     via: Option<(DaemonId, String)>,
+    mut listens: impl FnMut(&str, &MeshListenResponse),
 ) -> Came {
     if let Some((via, whom)) = via {
         match other.links().await {
@@ -271,14 +276,23 @@ async fn link(
             Err(why) => return Some(Step::Failed(why.to_string())),
         }
     }
+    let [other_name, newcomer_name] = &names;
     let mut refusal = None;
     let linked = other
-        .link_with_listen(&newcomer, |_, reply| refusal = reply.err())
+        .link_with_listen(&newcomer, |side, reply| {
+            let name = match side {
+                LinkSide::From => other_name,
+                LinkSide::To | LinkSide::Either => newcomer_name,
+            };
+            match reply {
+                Ok(on) => listens(name, &on),
+                Err(why) => refusal = Some(why),
+            }
+        })
         .await;
     let Err(error) = linked else {
         return Some(Step::Linked);
     };
-    let [other_name, newcomer_name] = &names;
     match error.error {
         MeshError::Daemon(DaemonError::Closed) => return None,
         MeshError::AlreadyLinked => {
@@ -555,11 +569,24 @@ impl Setups {
         };
         let machine = newcomer.clone();
         links.running = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let came = link(ends.clone(), [name, label], via).await;
+            let listens = |name: &str, on: &MeshListenResponse| {
+                let _ = this.update(cx, |this, cx| this.listens(name, on, cx));
+            };
+            let came = link(ends.clone(), [name, label], via, listens).await;
             let _ = this.update(cx, |this, cx| {
                 this.came(&machine, &end, &ends, came, cx);
             });
         }));
+    }
+
+    /// Says that Rho on the machine called `name` listens for others now,
+    /// and what else is new of it.
+    fn listens(&mut self, name: &str, on: &MeshListenResponse, cx: &mut Context<'_, Self>) {
+        let notes = untold(&mut self.listening_told, name, on);
+        if !notes.is_empty() {
+            let toast = JoinToast::listening(name, notes);
+            self.machines.update(cx, |_, cx| cx.emit(toast));
+        }
     }
 
     /// Takes in what linking `newcomer` with the machine at `end` came to,
@@ -773,6 +800,24 @@ fn step_of(outcome: &LinkAllOutcome, name: &str, via: &str) -> (Step, Option<Str
     (step, Some(message.clone()))
 }
 
+/// What a person must know of `on`, how Rho on `machine` listens for other
+/// machines: that linking turned it on, and what the daemon adds.
+pub(crate) fn listen_notes(machine: &str, on: &MeshListenResponse) -> Vec<String> {
+    (on.started
+        .then(|| format!("Rho is now listening on {machine}.")))
+    .into_iter()
+    .chain(on.notes.iter().map(|note| format!("{machine}: {note}")))
+    .collect()
+}
+
+/// The [`listen_notes`] not in `told` yet, which then holds them, as each
+/// link asks again; all of them where it was turned on.
+fn untold(told: &mut HashSet<String>, machine: &str, on: &MeshListenResponse) -> Vec<String> {
+    let mut notes = listen_notes(machine, on);
+    notes.retain(|note| told.insert(note.clone()) || on.started);
+    notes
+}
+
 /// What to say of `error`, linking `from` with `to`: what failed
 /// on which machine and what to do, then the daemon's own words, where
 /// they add to that.
@@ -833,6 +878,29 @@ mod tests {
         assert!(!asked(Some(5)).is_due(10, Some(5)), "nothing changed");
         assert!(!asked(Some(5)).is_due(10, None), "gone meanwhile");
         assert!(asked(Some(5)).is_due(11, Some(5)), "the way there is back");
+    }
+
+    /// What a machine says of how it listens is told once, not for each of
+    /// its links, but that linking turned it on is told each time.
+    #[test]
+    fn how_a_machine_listens_is_told_once() {
+        let mut told = HashSet::new();
+        let mut tell = |machine: &str, on: &MeshListenResponse| untold(&mut told, machine, on);
+        let unreached = || vec!["blocked by the firewall".to_owned()];
+        let already = MeshListenResponse::already("http://mac:7777").with_notes(unreached());
+        assert_eq!(tell("mac", &already), ["mac: blocked by the firewall"]);
+        assert!(tell("mac", &already).is_empty());
+        assert_eq!(tell("nas", &already), ["nas: blocked by the firewall"]);
+        let started = MeshListenResponse::started("http://mac:7777").with_notes(unreached());
+        for _ in 0..2 {
+            assert_eq!(
+                tell("mac", &started),
+                [
+                    "Rho is now listening on mac.",
+                    "mac: blocked by the firewall"
+                ]
+            );
+        }
     }
 
     /// Each way linking fails says on which machine, and what to do there.

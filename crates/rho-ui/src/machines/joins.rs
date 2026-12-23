@@ -128,7 +128,8 @@ impl JoinStore {
 
 /// A toast saying what a round of joining did: the machines a pairing's
 /// join added through a machine, or a machine's link-all linked it with
-/// ([`super::link_all`]), then a line for each still to come or refused.
+/// ([`super::link_all`]), then a line for each still to come or refused;
+/// or that a machine listens for others now.
 /// [`Machines`] emits it for [`crate::app::RhoApp`], which shows it.
 #[derive(Clone, Debug)]
 pub(crate) struct JoinToast {
@@ -219,6 +220,17 @@ impl JoinToast {
         }
     }
 
+    /// Linking had Rho on `machines` listen for others, or say something of
+    /// how it does ([`super::listen_notes`]): it stays until closed.
+    pub(crate) fn listening(machines: &str, notes: Vec<String>) -> Self {
+        Self {
+            id: format!("listening-{machines}").into(),
+            title: "Machine connections".to_owned(),
+            lines: notes,
+            tone: NotificationType::Info,
+        }
+    }
+
     /// Shows it in `window`'s toasts.
     pub(crate) fn tell(&self, window: &mut Window, cx: &mut App) {
         // Kit's toast says nothing to assistive tech itself: its lines
@@ -240,7 +252,8 @@ impl JoinToast {
             Some(lines.into_any_element())
         })
         // One that says what went wrong stays, as other failures do
-        // ([`crate::failure`]).
+        // ([`crate::failure`]), and so does one that says a machine
+        // accepts connections now.
         .autohide(matches!(self.tone, NotificationType::Success));
         window.push_notification(notification, cx);
     }

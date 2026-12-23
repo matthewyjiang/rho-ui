@@ -93,6 +93,20 @@ fn asleep() -> LinkState {
     }
 }
 
+/// What the notice that linking had Rho on `machine` listen for others
+/// says, while it shows.
+fn listening(window: &Window, machine: &str) -> Option<String> {
+    says(window, &format!("listening-{machine}").into())
+}
+
+/// All of that notice.
+fn now_listening(machine: &str) -> Option<String> {
+    Some(format!(
+        "Machine connections Rho is now listening on {machine}. \
+         {machine}: turned on systemd linger for this user"
+    ))
+}
+
 fn link_row(id: &DaemonId) -> SharedString {
     format!("setup-row-link-{id}").into()
 }
@@ -216,7 +230,8 @@ fn a_new_machine_links_with_the_others_as_they_wake() {
 
 /// A machine in Rho UI that workstation isn't linked with is linked
 /// directly. One waited for through workstation isn't: once a person
-/// unlinks the two, node0 doesn't link with it either.
+/// unlinks the two, node0 doesn't link with it either. Each machine that
+/// linking had listen for others says so, though the step was left.
 #[test]
 fn a_machine_unlinked_while_awaited_stays_unlinked() {
     let (local, node0) = (machine("workstation"), machine("node0"));
@@ -241,10 +256,16 @@ fn a_machine_unlinked_while_awaited_stays_unlinked() {
                 .is_some_and(|link| link.label() == Some("Link to workstation, mac and nas"))
     });
     ui.click("setup-start");
+    leave_setup(&mut ui);
     let mac_row = link_row(&mac.daemon_id());
     ui.wait_until("nas linked, and mac awaited", |window, _, _| {
         node0.grant_to(&nas).is_some()
             && says(window, &mac_row).is_some_and(|row| row.starts_with("Link to mac pending"))
+    });
+    ui.wait_until("who listens now", |window, _, _| {
+        ["workstation", "node0", "nas"]
+            .iter()
+            .all(|machine| listening(window, machine) == now_listening(machine))
     });
     local.unlink_from(&mac);
     ui.cx.advance_clock(crate::app::LINKS_POLL);
@@ -331,7 +352,8 @@ fn a_provider_the_copy_brings_is_signed_in_to() {
 }
 
 /// A machine on no network the others reach links with none of them: one
-/// line says so for all, and what it needs.
+/// line says so for all, and what it needs. The machine that listens for
+/// others since says so until closed, though nothing was linked.
 #[test]
 fn a_machine_out_of_reach_says_what_it_needs_once() {
     let (local, node0) = (machine("workstation"), machine("node0"));
@@ -357,4 +379,16 @@ fn a_machine_out_of_reach_says_what_it_needs_once() {
     });
     all_shots(&mut ui, "done");
     assert_eq!(node0.grant_to(&local), None);
+    ui.click("setup-finish");
+    ui.cx.advance_clock(Duration::from_secs(60));
+    ui.wait_until("node0's page", |window, _, _| {
+        window.try_find("machine-name-node0").is_some()
+    });
+    ui.act(|window, _| {
+        assert_eq!(
+            listening(window, "workstation"),
+            now_listening("workstation")
+        );
+        assert_eq!(listening(window, "node0"), None, "it can't");
+    });
 }

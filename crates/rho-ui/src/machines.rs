@@ -47,7 +47,7 @@ pub(crate) use add::{AddError, Verified};
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;
 pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
-pub(crate) use link_all::{link_problem, Links, Peer, Step, Via};
+pub(crate) use link_all::{link_problem, listen_notes, Links, Peer, Step, Via};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 pub(crate) use setup::{sign_ins, Copied, Phase, Setup, Setups, SignIn};
 

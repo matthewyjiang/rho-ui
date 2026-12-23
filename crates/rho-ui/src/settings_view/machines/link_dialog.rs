@@ -22,7 +22,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
-    notification::NotificationType,
     select::{SearchableVec, Select, SelectEvent, SelectState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
 };
@@ -38,7 +37,7 @@ use super::link_inspector::grant_words;
 use super::links::{machine_ids, Mesh};
 use super::{list, Inspected, SettingsView};
 use crate::confirm::opened_on;
-use crate::machines::{link_problem, MachineId};
+use crate::machines::{link_problem, listen_notes, JoinToast, MachineId};
 use crate::updates::UpdateRho;
 
 /// The dialog's width, 30 rems: two columns of what the link allows.
@@ -268,14 +267,7 @@ impl LinkDialog {
                         LinkSide::To | LinkSide::Either => &labels.1,
                     };
                     match reply {
-                        Ok(on) => {
-                            if on.started {
-                                notes.push(format!("Rho is now listening on {machine}."));
-                            }
-                            for note in on.notes {
-                                notes.push(format!("{machine}: {note}"));
-                            }
-                        }
+                        Ok(on) => notes.extend(listen_notes(machine, &on)),
                         Err(why) => refusal = Some(why),
                     }
                 })
@@ -285,14 +277,9 @@ impl LinkDialog {
                 cx.update(|_, cx| join.start(&unticked, cx)).ok();
             }
             if !notes.is_empty() && (linked.is_ok() || this.upgrade().is_none()) {
-                let notice = crate::failure::closed_by_tap(
-                    NotificationType::Info,
-                    "Machine connections",
-                    Some(notes.join("\n").into()),
-                    |_, _| None,
-                )
-                .autohide(false);
-                let _ = cx.update(|window, cx| window.push_notification(notice, cx));
+                let machines = format!("{}-{}", labels.0, labels.1);
+                let notice = JoinToast::listening(&machines, notes.clone());
+                let _ = cx.update(|window, cx| notice.tell(window, cx));
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 let _ = this.view.update(cx, SettingsView::links_changed);

@@ -4,7 +4,7 @@
 //! with the app, not Settings, so it goes on once the page is left, and
 //! what isn't finished stays across runs ([`Key::MachineSetups`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use rho_ui_core::sync::{Diff, GroupKind, LeftSecrets, RowKey};
@@ -181,6 +181,8 @@ pub(crate) struct Setups {
     pub(super) rho_settings: Entity<RhoSettings>,
     auths: Entity<Auths>,
     pub(super) list: Vec<Setup>,
+    /// What was said of how machines listen, this run.
+    pub(super) listening_told: HashSet<String>,
     /// What the database holds.
     saved: String,
     db: StateDb,
@@ -207,6 +209,7 @@ impl Setups {
             rho_settings: rho_settings.clone(),
             auths: auths.clone(),
             list: serde_json::from_str(&saved).unwrap_or_default(),
+            listening_told: HashSet::new(),
             saved,
             db: db.clone(),
             _subscriptions: [
