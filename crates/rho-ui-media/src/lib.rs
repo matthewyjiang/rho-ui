@@ -15,7 +15,8 @@ mod progress;
 mod supervisor;
 
 #[cfg(test)]
-static TEST_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[path = "../tests/decoder/mod.rs"]
+mod test_decoder;
 
 pub use progress::progress;
 pub use supervisor::{reserve, Decode, Permit};
