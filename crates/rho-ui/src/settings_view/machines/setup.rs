@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    Styled, Subscription, Window,
 };
 use rho_ui_core::sync::{Diff, GroupKind, RowKey};
 use rho_ui_core::{AuthKind, AuthStatus};
@@ -150,12 +150,21 @@ impl Line {
                     .child(detail)
             }));
         let (under, beside) = if below {
-            (self.control, None)
+            let control = self.control.map(|control| {
+                if self.wide {
+                    control
+                } else {
+                    // At its own width.
+                    h_flex().child(control).into_any_element()
+                }
+            });
+            (control, None)
         } else {
             (None, self.control)
         };
+        let at_top = under.is_some();
         h_flex()
-            .when(under.is_some(), gpui_kit::Styled::items_start)
+            .when(at_top, Styled::items_start)
             .id(self.id)
             .aria_label(SharedString::from(said))
             .test_support()
@@ -163,7 +172,13 @@ impl Line {
             .min_h(rems(2.75))
             .py_2()
             .gap_3()
-            .child(div().flex_shrink_0().child(self.mark.icon(cx)))
+            // Level with the title.
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(at_top, Styled::pt_0p5)
+                    .child(self.mark.icon(cx)),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -269,15 +284,17 @@ fn with_setups<R>(
 }
 
 impl SettingsView {
-    /// The step of setting a machine up, while one shows. Once its setup
-    /// ended, as when another machine answers there now, the machine does.
-    pub(super) fn setup_step(
+    /// The step of Add machine that shows, if one does. Once a setup ended,
+    /// as when another machine answers there now, its machine shows.
+    pub(super) fn add_step(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let Some(Inspected::SetUp(id)) = self.machines.inspected.clone() else {
-            return None;
+        let id = match self.machines.inspected.clone()? {
+            Inspected::AddMachine => return Some(self.add_section(window, cx).into_any_element()),
+            Inspected::SetUp(id) => id,
+            _ => return None,
         };
         let step = self.setup_section(&id, window, cx);
         if step.is_none() {
@@ -529,7 +546,8 @@ impl SettingsView {
         let target = machines.label(&setup.machine);
         let sync = setup.sync().map(|sync| sync.read(cx));
         let outcome = sync.and_then(SettingsSync::outcome);
-        let mut landed_some = false;
+        // Before this run of it, too.
+        let mut landed_some = setup.has_copied();
         let why = match (sync, outcome.map(|outcome| &outcome.ran)) {
             (Some(sync), _)
                 if sync.busy().is_some() || matches!(sync.compare(), Compare::Reading) =>
@@ -544,11 +562,11 @@ impl SettingsView {
                     ..
                 }),
             ) => {
-                landed_some = *landed > 0;
+                landed_some |= *landed > 0;
                 Some(format!("{target} changed while copying."))
             }
             (_, Some(Ran::Written { landed, failed, .. })) => {
-                landed_some = *landed > 0;
+                landed_some |= *landed > 0;
                 let more = failed.len().saturating_sub(1);
                 failed.first().map(|failure| {
                     let first = format!("{}: {}", failure.item.label(), failure.reason);

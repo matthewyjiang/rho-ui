@@ -6,8 +6,8 @@ use rho_ui_core::fake_daemon::{MeshMethods, KEY_AUTH, LOGIN_AUTH};
 use rho_ui_core::{AwayReason, DaemonId, Grant, LinkState, ListenRefusal};
 
 use super::machine_graph::WIDE;
-use super::machine_links::{open_machines, two_hours_ago};
-use super::machines::{inspect_machine, open_add_machine};
+use super::machine_links::{node, open_machines, two_hours_ago};
+use super::machines::open_add_machine;
 use super::*;
 
 /// A fake machine on rho 3.19 named `name`.
@@ -193,7 +193,10 @@ fn a_new_machine_links_with_the_others_as_they_wake() {
         WIDE,
         state,
     );
-    inspect_machine(&mut ui, "node0");
+    ui.wait_until("node0's card", |window, _, _| {
+        is_visible(window, node("node0"))
+    });
+    ui.act(|window, cx| window.click(node("node0"), cx));
     ui.wait_until("what is left, on node0's page", |window, _, _| {
         says(window, &mac_row).is_some() && says(window, &lab_row).is_none()
     });
@@ -258,7 +261,7 @@ fn a_copy_that_stops_halfway_goes_on() {
     let (local, node0) = (machine("workstation"), machine("node0"));
     local.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
     let hooks = "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
-                 command = [\"/nonexistent/notify\"]\n";
+                 command = [\"/nonexistent/notify\"]\ntimeout = \"5s\"\n";
     local.edit_hooks_file(Some(hooks));
     let mut ui = open("add-copy", &local, &node0, &[], &StateDb::in_memory());
     add_node0(&mut ui);

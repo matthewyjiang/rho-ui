@@ -153,6 +153,11 @@ impl Setup {
         (self.copying.as_ref()).map_or(&[], |copying| &copying.left)
     }
 
+    /// Whether some of the copy landed.
+    pub(crate) fn has_copied(&self) -> bool {
+        self.copied_as.is_some()
+    }
+
     /// Whether the copy can go on where it stopped: what was asked is
     /// known, as it isn't after Rho UI restarted.
     pub(crate) fn can_retry_copy(&self) -> bool {

@@ -606,13 +606,10 @@ impl SettingsView {
     /// below it where that is too narrow, or below the fitted network.
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
-        if let Some(step) = self.setup_step(window, cx) {
+        if let Some(step) = self.add_step(window, cx) {
             return step;
         }
         let inspected = self.machines.inspected.clone();
-        if inspected == Some(Inspected::AddMachine) {
-            return self.add_section(window, cx).into_any_element();
-        }
         if let Some(Inspected::Link(ends)) = &inspected {
             self.sync_grant_pickers(ends, window, cx);
         }
