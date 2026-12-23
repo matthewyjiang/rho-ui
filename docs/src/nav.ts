@@ -83,6 +83,7 @@ export const sidebar = [
       { label: 'Remote machines', slug: 'guide/machines' },
       topic('Linked machines', 'guide/linked-machines', [
         { label: 'Adding every linked machine', slug: 'guide/adding-linked-machines' },
+        { label: 'Setting up a new machine', slug: 'guide/new-machine' },
         { label: 'Every linked machine at once', slug: 'guide/every-linked-machine' },
         { label: 'What a linked machine may do', slug: 'guide/machine-access' },
         { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },

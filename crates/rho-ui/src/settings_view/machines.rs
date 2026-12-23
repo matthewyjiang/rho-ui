@@ -606,12 +606,8 @@ impl SettingsView {
     /// below it where that is too narrow, or below the fitted network.
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
-        if let Some(Inspected::SetUp(id)) = self.machines.inspected.clone() {
-            if let Some(setup) = self.setup_section(&id, window, cx) {
-                return setup;
-            }
-            // Its setup ended, as when another machine answers there now.
-            self.machines.inspected = Some(Inspected::Machine(id));
+        if let Some(step) = self.setup_step(window, cx) {
+            return step;
         }
         let inspected = self.machines.inspected.clone();
         if inspected == Some(Inspected::AddMachine) {

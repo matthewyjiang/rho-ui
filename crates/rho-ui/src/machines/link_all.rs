@@ -54,10 +54,25 @@ pub(crate) struct Peer {
     pub(crate) id: DaemonId,
     pub(crate) name: String,
     pub(crate) step: Step,
-    /// Whether it was asked this run, and since when it was then online, as
-    /// the vouching machine said.
     #[serde(skip)]
-    asked: Option<Option<u64>>,
+    asked: Asked,
+}
+
+/// When a machine was last asked for its link, this run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Asked {
+    #[default]
+    Never,
+    /// While the vouching machine didn't say it was online.
+    Away,
+    /// While it was online since this time, as the vouching machine said.
+    OnlineSince(u64),
+}
+
+impl Asked {
+    fn at(online_since: Option<u64>) -> Self {
+        online_since.map_or(Self::Away, Self::OnlineSince)
+    }
 }
 
 impl Peer {
@@ -66,12 +81,12 @@ impl Peer {
             id,
             name,
             step: Step::Waiting,
-            asked: None,
+            asked: Asked::Never,
         }
     }
 
     pub(crate) fn was_asked(&self) -> bool {
-        self.asked.is_some()
+        self.asked != Asked::Never
     }
 }
 
@@ -365,7 +380,7 @@ impl Setups {
             Some(id) => {
                 if let Some(peer) = links.peer_mut(id) {
                     peer.step = Step::Waiting;
-                    peer.asked = None;
+                    peer.asked = Asked::Never;
                 }
             }
             None => links.step = Step::Waiting,
@@ -434,10 +449,8 @@ impl Setups {
             match listed.as_ref().map(|links| live(links, &peer.id)) {
                 Some(Some(link)) => {
                     let since = online_since(link);
-                    let due = match peer.asked {
-                        None => true,
-                        Some(asked) => since.is_some() && asked != since,
-                    };
+                    let due = peer.asked == Asked::Never
+                        || (since.is_some() && peer.asked != Asked::at(since));
                     if due && is_online {
                         through.push((peer.id.clone(), since));
                     }
@@ -505,7 +518,7 @@ impl Setups {
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let came = link(ends.clone(), [name, label], via).await;
             let _ = this.update(cx, |this, cx| {
-                this.came(&newcomer, &end, ends, came, cx);
+                this.came(&newcomer, &end, &ends, came, cx);
             });
         })
         .detach();
@@ -517,7 +530,7 @@ impl Setups {
         &mut self,
         newcomer: &MachineId,
         end: &End,
-        ends: [Daemon; 2],
+        ends: &[Daemon; 2],
         came: Came,
         cx: &mut Context<'_, Self>,
     ) {
@@ -558,7 +571,7 @@ impl Setups {
                 .map(|(machine, _)| machine),
         };
         if linked {
-            let [there, here] = &ends;
+            let [there, here] = ends;
             self.machines.update(cx, |machines, cx| {
                 machines.links_changed();
                 drop(machines.read_links(newcomer, here, cx));
@@ -593,7 +606,7 @@ impl Setups {
         links.busy = true;
         for (id, since) in &due {
             if let Some(peer) = links.peer_mut(id) {
-                peer.asked = Some(*since);
+                peer.asked = Asked::at(*since);
             }
         }
         let due: Vec<DaemonId> = due.into_iter().map(|(id, _)| id).collect();
@@ -633,7 +646,7 @@ impl Setups {
                 links.closed.push([daemon.clone(), daemon.clone()]);
                 for peer in &mut links.peers {
                     if due.contains(&peer.id) {
-                        peer.asked = None;
+                        peer.asked = Asked::Never;
                     }
                 }
             }

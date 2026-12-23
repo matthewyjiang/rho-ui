@@ -927,7 +927,8 @@ impl FakeDaemon {
         if grant.up_to.is_none() {
             wire = wire.up_to(rho_protocol::PermissionMode::Unknown);
         }
-        self.with_kept(other, |kept| kept.may_here = wire);
+        self.with_kept(other, |kept| kept.may_here = wire.clone());
+        other.with_kept(self, |kept| kept.may_there = wire);
     }
 
     /// Lists `other`'s machine as `name` from now on, as after the two

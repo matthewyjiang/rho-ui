@@ -897,15 +897,15 @@ fn a_new_machine_is_not_made_more_permissive_unasked() {
             key: SettingKey::new(MODE),
             ..choice(&modes, "supervised")
         };
-        let model = || SettingSpec {
+        let decider = || SettingSpec {
             key: SettingKey::new(CLASSIFIER),
             ..shell()
         };
         let mut set = vec![(MODE, text(from))];
-        set.extend(classifier.map(|model| (CLASSIFIER, text(model))));
-        let source = machine("laptop", vec![mode(), model()], &set, Vec::new());
+        set.extend(classifier.map(|name| (CLASSIFIER, text(name))));
+        let source = machine("laptop", vec![mode(), decider()], &set, Vec::new());
         let set = [(MODE, text(to))];
-        let target = machine("box", vec![mode(), model()], &set, Vec::new());
+        let target = machine("box", vec![mode(), decider()], &set, Vec::new());
         let checked = diff(&source, &target, &Secrets::none()).checked_for_new_machine();
         let keys: Vec<String> = checked.into_iter().map(|key| key.id).collect();
         keys

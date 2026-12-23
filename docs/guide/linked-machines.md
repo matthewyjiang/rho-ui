@@ -6,7 +6,7 @@ When you run Rho on more than one computer, you can **link** two of them. A link
 
 ![Two linked machines on the Machines page](/shots/machines-graph.webp)
 
-Adding a machine to Rho UI doesn't link it, and removing one doesn't unlink it. A link lets two machines reach each other, whether Rho UI runs or not.
+Adding a machine to Rho UI [offers to link it](./new-machine); removing one doesn't unlink it. A link lets two machines reach each other, whether Rho UI runs or not.
 
 ## Linking
 

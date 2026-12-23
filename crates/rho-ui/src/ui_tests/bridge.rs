@@ -423,6 +423,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
     ui.act(|window, cx| window.input(&address, cx));
     ui.shot("token");
     ui.act(|window, cx| window.press("enter", cx));
+    leave_setup(&mut ui);
     wait_connected(&mut ui, ADDED);
     assert_eq!(keychain.get(&account(ADDED)), Ok(Some(TOKEN.to_owned())));
     assert_eq!(kept_address(&mut ui, ADDED), address);

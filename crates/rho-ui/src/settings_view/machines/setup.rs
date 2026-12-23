@@ -133,7 +133,7 @@ impl Line {
         self
     }
 
-    fn render(self, first: bool, window: &Window, cx: &App) -> AnyElement {
+    fn render(self, window: &Window, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let below = self.wide || Room::of(window) == Room::Page;
         let said = match &self.detail {
@@ -155,6 +155,7 @@ impl Line {
             (None, self.control)
         };
         h_flex()
+            .when(under.is_some(), gpui_kit::Styled::items_start)
             .id(self.id)
             .aria_label(SharedString::from(said))
             .test_support()
@@ -162,7 +163,6 @@ impl Line {
             .min_h(rems(2.75))
             .py_2()
             .gap_3()
-            .when(!first, |line| line.border_t_1().border_color(theme.border))
             .child(div().flex_shrink_0().child(self.mark.icon(cx)))
             .child(
                 v_flex()
@@ -184,9 +184,23 @@ fn checklist(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let lines = (lines.into_iter().enumerate()).map(|(ix, line)| line.render(ix == 0, window, cx));
+    let border = cx.theme().border;
+    let lines = (lines.into_iter().enumerate()).map(|(ix, line)| {
+        div()
+            .w_full()
+            .when(ix > 0, |row| row.border_t_1().border_color(border))
+            .child(line.render(window, cx))
+    });
     let list = v_flex().w_full().children(lines).into_any_element();
     section(id, None, [list]).into_any_element()
+}
+
+/// Which lines of a setup show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Show {
+    All,
+    /// Those still to finish, on the machine's page.
+    Unfinished,
 }
 
 /// "1 prompt", or "3 prompts".
@@ -255,8 +269,25 @@ fn with_setups<R>(
 }
 
 impl SettingsView {
+    /// The step of setting a machine up, while one shows. Once its setup
+    /// ended, as when another machine answers there now, the machine does.
+    pub(super) fn setup_step(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let Some(Inspected::SetUp(id)) = self.machines.inspected.clone() else {
+            return None;
+        };
+        let step = self.setup_section(&id, window, cx);
+        if step.is_none() {
+            self.machines.inspected = Some(Inspected::Machine(id));
+        }
+        step
+    }
+
     /// The Set up or Done step for machine `id`; `None` with no setup.
-    pub(super) fn setup_section(
+    fn setup_section(
         &self,
         id: &MachineId,
         window: &Window,
@@ -306,7 +337,7 @@ impl SettingsView {
             }
             Phase::Started => {
                 let mut lines = vec![connected_line(id, &self.machine_list, cx)];
-                lines.extend(self.setup_lines(setup, false, cx));
+                lines.extend(self.setup_lines(setup, Show::All, cx));
                 let body = vec![checklist("setup-done", lines, window, cx)];
                 let done = Button::new("setup-finish").primary().label("Done");
                 (2, body, leave(done, cx))
@@ -364,7 +395,7 @@ impl SettingsView {
                 }));
             vec![Line::new("setup-row-open", Mark::Note, "Setup not finished").control(open)]
         } else {
-            self.setup_lines(setup, true, cx)
+            self.setup_lines(setup, Show::Unfinished, cx)
         };
         (!lines.is_empty()).then(|| checklist(format!("machine-setup-{id}"), lines, window, cx))
     }
@@ -468,11 +499,11 @@ impl SettingsView {
     }
 
     /// What came of `setup`, a line each: the copy, the links, then the
-    /// sign-ins left. With `left`, only what isn't finished.
-    fn setup_lines(&self, setup: &Setup, left: bool, cx: &Context<'_, Self>) -> Vec<Line> {
+    /// sign-ins left.
+    fn setup_lines(&self, setup: &Setup, show: Show, cx: &Context<'_, Self>) -> Vec<Line> {
         let mut lines = match setup.copy {
             Copied::Off => Vec::new(),
-            Copied::Done if left => Vec::new(),
+            Copied::Done if show == Show::Unfinished => Vec::new(),
             Copied::Done => {
                 let done = Line::new("setup-row-copy", Mark::Done, "Settings copied");
                 std::iter::once(done)
@@ -483,7 +514,7 @@ impl SettingsView {
         };
         let machines = self.machine_list.read(cx);
         if let Some(links) = &setup.links {
-            lines.extend(link_lines(setup, links, machines, left, cx));
+            lines.extend(link_lines(setup, links, machines, show, cx));
         }
         for sign_in in &setup.sign_ins {
             if is_signed_out(self.sync.auths.read(cx), &setup.machine, sign_in) {
@@ -719,13 +750,12 @@ fn retry_link(newcomer: &MachineId, peer: Option<&Peer>) -> Button {
 }
 
 /// A line for each of `links`, or one for all when the first, which the
-/// rest go through, wasn't made. With `left`, only what still waits or
-/// failed.
+/// rest go through, wasn't made.
 fn link_lines(
     setup: &Setup,
     links: &Links,
     machines: &Machines,
-    left: bool,
+    show: Show,
     cx: &App,
 ) -> Vec<Line> {
     let newcomer = &setup.machine;
@@ -754,7 +784,12 @@ fn link_lines(
                 .control(
                     h_flex()
                         .gap_3()
-                        .child(Link::new("setup-guide").href(GUIDE).child("Guide"))
+                        .child(
+                            Link::new("setup-guide")
+                                .href(GUIDE)
+                                .text_sm()
+                                .child("Guide"),
+                        )
                         .child(retry()),
                 ),
             Step::Failed(why) => Line::new(id, Mark::Problem, not_linked)
@@ -781,17 +816,18 @@ fn link_lines(
             }
         }
     };
-    let is_shown =
-        |step: &Step| !left || matches!(step, Step::Waiting | Step::NoNetwork(_) | Step::Failed(_));
-    let mut lines = Vec::new();
+    let is_shown = |step: &Step| {
+        show == Show::All || matches!(step, Step::Waiting | Step::NoNetwork(_) | Step::Failed(_))
+    };
+    let mut shown = Vec::new();
     if is_shown(&links.step) {
-        lines.push(link_line(&links.step, None));
+        shown.push(link_line(&links.step, None));
     }
     if matches!(links.step, Step::Linked | Step::Waiting) {
         let peers = links.peers.iter().filter(|peer| is_shown(&peer.step));
-        lines.extend(peers.map(|peer| link_line(&peer.step, Some(peer))));
+        shown.extend(peers.map(|peer| link_line(&peer.step, Some(peer))));
     }
-    lines
+    shown
 }
 
 /// The machine a link of `newcomer`'s waits for, and whether it is asleep:

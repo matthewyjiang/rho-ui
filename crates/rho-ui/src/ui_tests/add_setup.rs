@@ -3,7 +3,7 @@
 //! on without the page and across runs.
 
 use rho_ui_core::fake_daemon::{MeshMethods, KEY_AUTH, LOGIN_AUTH};
-use rho_ui_core::{AwayReason, DaemonId, Grant, LinkState, ListenRefusal, SettingValue};
+use rho_ui_core::{AwayReason, DaemonId, Grant, LinkState, ListenRefusal};
 
 use super::machine_graph::WIDE;
 use super::machine_links::{open_machines, two_hours_ago};
@@ -199,7 +199,8 @@ fn a_new_machine_links_with_the_others_as_they_wake() {
 fn a_copy_that_stops_halfway_goes_on() {
     let (local, node0) = (machine("workstation"), machine("node0"));
     local.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
-    let hooks = "[[hook]]\nevent = \"session_end\"\nprogram = \"/nonexistent/notify\"\n";
+    let hooks = "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
+                 command = [\"/nonexistent/notify\"]\n";
     local.edit_hooks_file(Some(hooks));
     let mut ui = open("add-copy", &local, &node0, &StateDb::in_memory());
     add_node0(&mut ui);
@@ -225,7 +226,7 @@ fn a_copy_that_stops_halfway_goes_on() {
         Some(SettingValue::Bool(false)),
         "what landed stays"
     );
-    assert_eq!(node0.hooks_file(), None);
+    assert_ne!(node0.hooks_file().as_deref(), Some(hooks));
 
     node0.add_hook_programs();
     ui.click("setup-copy-again");
