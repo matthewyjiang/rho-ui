@@ -718,7 +718,7 @@ impl RhoApp {
         window.focus(&focus_handle, cx);
         #[cfg(not(target_family = "wasm"))]
         cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
-        cx.set_global(ProbeRemote(launch.remote.clone()));
+        cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
         let workspaces = cx.new(Workspaces::new);
         let projects = cx.new(|_| projects);
         // Empty until `sync_machines` connects to each.

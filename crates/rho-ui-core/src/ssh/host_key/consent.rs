@@ -51,8 +51,8 @@ pub(super) fn verify(
     let directory = path
         .parent()
         .ok_or_else(|| failed(io::ErrorKind::InvalidInput.into()))?;
-    check_path(directory, true).map_err(failed)?;
-    check_path(path, false).map_err(failed)?;
+    check_path(directory, Kind::Directory).map_err(failed)?;
+    check_path(path, Kind::File).map_err(failed)?;
     if trust.is_none() {
         return Err(SshProblem::Trust(offer));
     }
@@ -72,9 +72,9 @@ pub(super) fn verify(
 }
 
 /// An unknown *algorithm* isn't a new host. Even a revoked listing for
-/// another key counts here, unlike unrelated keys in RevokedHostKeys.
+/// another key counts here, unlike unrelated keys in `RevokedHostKeys`.
 fn known(route: &Resolved, key: &PublicKey) -> Result<bool, SshProblem> {
-    let keys = read_listings(route, true).map_err(SshProblem::Failed)?;
+    let keys = read_listings(route, super::Reading::BeforeWrite).map_err(SshProblem::Failed)?;
     match verdict(&keys, key) {
         Verdict::Known => Ok(true),
         Verdict::Unknown
@@ -93,12 +93,18 @@ fn known(route: &Resolved, key: &PublicKey) -> Result<bool, SshProblem> {
     }
 }
 
-fn check_path(path: &Path, directory: bool) -> io::Result<()> {
+enum Kind {
+    Directory,
+    File,
+}
+
+fn check_path(path: &Path, kind: Kind) -> io::Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    let directory = matches!(kind, Kind::Directory);
     if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
         return Err(io::Error::other("not a regular path"));
     }
@@ -121,7 +127,10 @@ fn check_path(path: &Path, directory: bool) -> io::Result<()> {
 }
 
 fn open(directory: &Path, path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
     let mut dir = fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let dir = fs::DirBuilder::new();
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
@@ -143,7 +152,7 @@ fn open(directory: &Path, path: &Path) -> io::Result<File> {
     }
     match dir.create(directory) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-        _ => check_path(directory, true)?,
+        _ => check_path(directory, Kind::Directory)?,
     }
     let file = options.create(true).read(true).append(true).open(path)?;
     #[cfg(unix)]
@@ -180,12 +189,12 @@ fn hashed_name(name: &str) -> io::Result<String> {
 }
 
 fn append(file: &mut File, name: &str, key: &PublicKey) -> io::Result<()> {
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if file.metadata()?.len() != 0 {
         file.seek(SeekFrom::End(-1))?;
         file.read_exact(&mut last)?;
     }
-    let separator = if last == [b'\n'] { "" } else { "\n" };
+    let separator = if last == *b"\n" { "" } else { "\n" };
     let public = key.to_openssh().map_err(io::Error::other)?;
     file.write_all(format!("{separator}{name} {public}\n").as_bytes())
 }

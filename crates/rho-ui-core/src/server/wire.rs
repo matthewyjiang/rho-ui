@@ -34,18 +34,26 @@ pub const SSH: &str = "/ssh";
 /// A new SSH key, bound to the name under which SSH would remember it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostKeyOffer {
+    /// Resolved lookup name, including the port where applicable.
     pub name: String,
+    /// The offered public key's SHA256 fingerprint in SSH notation.
     pub fingerprint: String,
 }
 
 /// What stopped the SSH login in Add machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SshProblem {
+    /// First contact. No login or file change until this key is approved.
     Trust(HostKeyOffer),
+    /// The key differs from the one recorded or explicitly approved.
     Changed,
+    /// The host rejected the user's keys.
     Rejected,
+    /// The Windows SSH server cannot run the Unix setup script.
     Windows,
+    /// The machine didn't answer.
     Offline,
+    /// A configuration or connection problem, in words for the user.
     Failed(String),
 }
 

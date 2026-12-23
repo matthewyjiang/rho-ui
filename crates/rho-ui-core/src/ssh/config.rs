@@ -18,8 +18,7 @@ use crate::{daemon::DaemonError, platform};
 pub(super) fn suggestions() -> Vec<String> {
     platform::home_dir()
         .and_then(|home| std::fs::read_to_string(home.join(".ssh/config")).ok())
-        .map(|text| aliases(&text))
-        .unwrap_or_default()
+        .map_or_default(|text| aliases(&text))
 }
 
 fn aliases(text: &str) -> Vec<String> {

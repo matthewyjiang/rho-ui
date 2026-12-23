@@ -99,10 +99,12 @@ impl ServerTarget {
         let failed = |error: serde_json::Error| SshProblem::Failed(error.to_string());
         let ask = async move {
             let (mut send, mut receive) =
-                ws::open(&url, &token).await.map_err(|why| match why {
-                    Unopened::Refused(_) => SshProblem::Failed(OLD_LINK.to_owned()),
-                    Unopened::Away(_) => SshProblem::Offline,
-                })?;
+                Box::pin(ws::open(&url, &token))
+                    .await
+                    .map_err(|why| match why {
+                        Unopened::Refused(_) => SshProblem::Failed(OLD_LINK.to_owned()),
+                        Unopened::Away(_) => SshProblem::Offline,
+                    })?;
             send.send_text(&serde_json::to_string(&trust).map_err(failed)?)
                 .await
                 .map_err(|_| SshProblem::Offline)?;

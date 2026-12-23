@@ -221,20 +221,26 @@ fn lookup_name(resolved: &Resolved) -> String {
 /// isn't a text list of keys, such as a binary KRL: rho-ui won't connect
 /// without checking it.
 pub(super) fn read(resolved: &Resolved) -> Result<Vec<KnownKey>, String> {
-    read_listings(resolved, false)
+    read_listings(resolved, Reading::Verify)
 }
 
-fn read_listings(resolved: &Resolved, adding: bool) -> Result<Vec<KnownKey>, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Verify,
+    BeforeWrite,
+}
+
+fn read_listings(resolved: &Resolved, reading: Reading) -> Result<Vec<KnownKey>, String> {
     let name = lookup_name(resolved);
     let mut known = Vec::new();
     for file in &resolved.known_hosts {
         let text = match std::fs::read(file) {
             Ok(bytes) => bytes,
-            Err(_) if !adding => continue,
+            Err(_) if reading == Reading::Verify => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !file.is_symlink() => continue,
             Err(e) => return Err(format!("Can't read {}: {e}", file.display())),
         };
-        let lines = entries(&String::from_utf8_lossy(&text), &name, adding)
+        let lines = entries(&String::from_utf8_lossy(&text), &name, reading)
             .map_err(|line| format!("Can't check {}:{line}", file.display()))?;
         known.extend(lines.into_iter().map(|(line, listing, key)| KnownKey {
             key,
@@ -305,7 +311,7 @@ fn revoked(bytes: &[u8]) -> Result<Vec<(usize, PublicKey)>, String> {
 fn entries(
     text: &str,
     name: &str,
-    adding: bool,
+    reading: Reading,
 ) -> Result<Vec<(usize, Listing, PublicKey)>, usize> {
     text.lines()
         .enumerate()
@@ -315,7 +321,9 @@ fn entries(
             let (listing, patterns) = match first {
                 "@revoked" => (Listing::Revoked, fields.next()?),
                 "@cert-authority" => (Listing::Authority, fields.next()?),
-                marker if adding && marker.starts_with('@') => return Some(Err(index + 1)),
+                marker if reading == Reading::BeforeWrite && marker.starts_with('@') => {
+                    return Some(Err(index + 1))
+                }
                 marker if marker.starts_with('@') || marker.starts_with('#') => return None,
                 patterns => (Listing::Trusted, patterns),
             };
@@ -325,7 +333,7 @@ fn entries(
                     .and_then(|hash| hashed_match(hash, name))
                 {
                     Some(true) => {}
-                    None if adding => return Some(Err(index + 1)),
+                    None if reading == Reading::BeforeWrite => return Some(Err(index + 1)),
                     _ => return None,
                 }
             } else if !hosts_match(patterns, name) {
@@ -339,7 +347,7 @@ fn entries(
                 });
             match parsed {
                 Some(key) => Some(Ok((index + 1, listing, key))),
-                None if adding => Some(Err(index + 1)),
+                None if reading == Reading::BeforeWrite => Some(Err(index + 1)),
                 None => None,
             }
         })
@@ -488,7 +496,7 @@ mod tests {
         ]
         .join("\n");
         let lines = |name: &str| -> Vec<(usize, Listing)> {
-            entries(&text, name, false)
+            entries(&text, name, Reading::Verify)
                 .expect("lenient read")
                 .into_iter()
                 .map(|(line, listing, _)| (line, listing))

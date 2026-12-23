@@ -19,7 +19,7 @@ use gpui_kit::{
 use rho_ui_core::{server::wire::SshProblem, BridgeAddress, BridgePaste};
 
 use super::super::{bridge::note_trust, rows::section};
-use super::{read_paste, Action, AddFields, Adding, Note, Problem, SettingsView};
+use super::{read_paste, Action, AddFields, Adding, Extra, Note, Problem, SettingsView};
 use crate::{machines, segmented, settings::Settings};
 
 /// The machine a pairing string names, once read: its name, then its
@@ -139,7 +139,7 @@ impl SettingsView {
             .label("Advanced")
             .disabled(busy)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.machines.add.advanced = !this.machines.add.advanced;
+                this.machines.add.toggle(Extra::Advanced);
                 cx.notify();
             }));
         let address = Button::new("add-by-address")
@@ -278,8 +278,7 @@ impl SettingsView {
             .children(self.linked_sections(None, cx))
             .child(choices)
             .children(
-                fields
-                    .advanced
+                (fields.extra == Some(Extra::Advanced))
                     .then(|| h_flex().justify_end().child(address)),
             )
             .child(section("add-machine-form", None, [body.into_any_element()]))
@@ -314,7 +313,7 @@ impl AddFields {
                             input.set_value("", window, cx);
                             input.focus(window, cx);
                         });
-                        this.machines.add.install = false;
+                        this.machines.add.extra = None;
                         cx.notify();
                     })),
             );
@@ -375,13 +374,13 @@ fn pair_commands(fields: &AddFields, cx: &Context<'_, SettingsView>) -> impl Int
     let toggle = Button::new("install-command")
         .small()
         .outline()
-        .label(if fields.install {
+        .label(if fields.extra == Some(Extra::Install) {
             "Pairing code"
         } else {
             "Install Rho…"
         })
         .on_click(cx.listener(|this, _, _, cx| {
-            this.machines.add.install = !this.machines.add.install;
+            this.machines.add.toggle(Extra::Install);
             cx.notify();
         }));
     let body = v_flex().gap_2().child(
@@ -392,7 +391,7 @@ fn pair_commands(fields: &AddFields, cx: &Context<'_, SettingsView>) -> impl Int
             .child("Run on the new machine")
             .child(toggle),
     );
-    if fields.install {
+    if fields.extra == Some(Extra::Install) {
         body.child("macOS and Linux")
             .child(command(
                 "copy-unix",

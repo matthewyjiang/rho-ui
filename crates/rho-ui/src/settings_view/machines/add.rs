@@ -26,8 +26,7 @@ pub(super) struct AddFields {
     unkept: Unkept,
     connecting: Option<Task<()>>,
     also_add: bool,
-    install: bool,
-    advanced: bool,
+    extra: Option<Extra>,
     suggestions: Vec<String>,
     _subscriptions: [Subscription; 3],
 }
@@ -39,7 +38,17 @@ enum Adding {
     Address,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extra {
+    Install,
+    Advanced,
+}
+
 impl AddFields {
+    fn toggle(&mut self, extra: Extra) {
+        self.extra = (self.extra != Some(extra)).then_some(extra);
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, SettingsView>) -> Self {
         let host = cx.new(|cx| InputState::new(window, cx));
         let address = cx.new(|cx| {
@@ -85,8 +94,7 @@ impl AddFields {
             unkept: Unkept::default(),
             connecting: None,
             also_add: true,
-            install: false,
-            advanced: false,
+            extra: None,
             suggestions: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -159,7 +167,13 @@ impl SettingsView {
                         add.unkept = unkept;
                         add.problem = Some(problem);
                     }
-                    Ok((id, join)) => this.connected(id, join, window, cx),
+                    Ok((id, join)) => {
+                        if join {
+                            this.machine_list
+                                .update(cx, |machines, cx| machines.start_join(&id, cx));
+                        }
+                        this.connected(id, window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -167,17 +181,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn connected(
-        &mut self,
-        id: MachineId,
-        join: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if join {
-            self.machine_list
-                .update(cx, |machines, cx| machines.start_join(&id, cx));
-        }
+    fn connected(&mut self, id: MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.machines.add = AddFields::new(window, cx);
         if self.machines.inspected == Some(Inspected::AddMachine) {
             self.inspect(Some(Inspected::Machine(id)), cx);
@@ -215,8 +219,7 @@ impl SettingsView {
         let add = &mut self.machines.add;
         add.adding = adding;
         add.problem = None;
-        add.advanced = false;
-        add.install = false;
+        add.extra = None;
         self.inspect(Some(Inspected::AddMachine), cx);
         cx.notify();
     }
