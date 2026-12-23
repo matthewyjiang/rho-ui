@@ -84,14 +84,16 @@ fn a_gif_plays_only_while_it_can_be_seen() {
         pass(ui, 1000);
         asked.get()
     };
-    // Back from another session it is a new view, which is counted.
+    let come_back = |ui: &mut Harness| {
+        ui.click("session-local-new-1");
+        ui.wait_until("the GIF again", |window, _, _| {
+            is_visible(window, "picture")
+        });
+        pass(ui, 1000);
+    };
+    // Its view is a new one then, which is counted.
     ui.click("session-local-s1");
-    assert_eq!(asked_in_a_second(&mut ui), 0, "behind another session");
-    ui.click("session-local-new-1");
-    ui.wait_until("the GIF again", |window, _, _| {
-        is_visible(window, "picture")
-    });
-    pass(&mut ui, 1000);
+    come_back(&mut ui);
     let at = in_reply(&mut ui);
 
     assert_eq!(asked_in_a_second(&mut ui), 0, "the window isn't active");
@@ -126,6 +128,11 @@ fn a_gif_plays_only_while_it_can_be_seen() {
     assert_eq!(asked_in_a_second(&mut ui), 0, "reduced motion");
     assert!(is_red(&mut ui, at));
     ui.cx.update(|cx| cx.set_reduce_motion(false));
+    assert!(asked_in_a_second(&mut ui) > 0);
+
+    ui.click("session-local-s1");
+    assert_eq!(asked_in_a_second(&mut ui), 0, "behind another session");
+    come_back(&mut ui);
     assert!(asked_in_a_second(&mut ui) > 0);
 
     ui.blur();
