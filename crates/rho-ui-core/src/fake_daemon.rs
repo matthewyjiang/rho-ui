@@ -772,11 +772,9 @@ pub struct Script {
     pub replay_turns: usize,
     /// Whether [`TUI_SESSION`] exists, with a turn under way.
     pub tui_job: TuiJob,
-    /// Whether "old"'s replay ends with a reply of one paragraph over
-    /// 4 KiB, which GPUI Kit parses off the UI thread.
-    pub long_reply: bool,
-    /// Whether each of [`Script::replay_turns`]' answers is such a reply.
-    pub long_answers: bool,
+    /// Which of "old"'s replies are one paragraph over 4 KiB, which GPUI
+    /// Kit parses off the UI thread.
+    pub long_replies: LongReplies,
     /// How many more saved sessions, `past-0` and on, each an hour older
     /// than the last and older than "old", to fill long lists.
     pub past_sessions: usize,
@@ -859,6 +857,17 @@ pub struct Script {
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
+}
+
+/// [`Script::long_replies`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LongReplies {
+    #[default]
+    None,
+    /// One more, after the replayed turns.
+    Last,
+    /// Each turn's answer.
+    Answers,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -3961,7 +3970,7 @@ fn seeded_sessions(script: &Script) -> BTreeMap<String, FakeSession> {
 fn old_session(script: &Script) -> FakeSession {
     let mut old = FakeSession::new("/w/b", None, 1_767_225_600);
     replay(&mut old, script);
-    if script.long_reply {
+    if script.long_replies == LongReplies::Last {
         old.say("long", &long_paragraph());
     }
     if script.old_cards {
@@ -4008,7 +4017,7 @@ fn replay(session: &mut FakeSession, script: &Script) {
         let items: Vec<String> = (0..6)
             .map(|i| format!("- item {i} with `code` and *emphasis*"))
             .collect();
-        let answer = if script.long_answers {
+        let answer = if script.long_replies == LongReplies::Answers {
             long_paragraph()
         } else {
             format!(

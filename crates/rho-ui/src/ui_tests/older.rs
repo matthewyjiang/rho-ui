@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, HistoryPages, Script, Started},
+    fake_daemon::{Answers, FakeDaemon, HistoryPages, LongReplies, Script, Started},
     Entry,
 };
 
@@ -267,7 +267,7 @@ fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
     use Scrolls::Wheel;
 
     let script = Script {
-        long_answers: true,
+        long_replies: LongReplies::Answers,
         ..Script::default()
     };
     let mut ui = open_paused("paging-long", script);
@@ -310,7 +310,7 @@ fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
         "narrower",
         Script {
             replay_turns: 4,
-            long_reply: true,
+            long_replies: LongReplies::Last,
             ..Script::default()
         },
     );

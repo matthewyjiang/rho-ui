@@ -30,11 +30,12 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists, Pose,
-        ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
-        FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
-        QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS, SUBAGENT_AGENT,
-        SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
+        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
+        LongReplies, Pose, ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob,
+        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY,
+        QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
+        SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
+        WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
@@ -4813,7 +4814,7 @@ fn a_replayed_session_builds_its_transcript_once() {
 fn a_long_reply_scrolled_back_keeps_its_height() {
     let script = Script {
         replay_turns: 20,
-        long_reply: true,
+        long_replies: LongReplies::Last,
         ..Script::default()
     };
     let mut ui = Harness::start("long-reply", script);

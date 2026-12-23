@@ -78,7 +78,7 @@ fn only_the_sessions_shown_last_keep_their_view() {
         // Opens whole, so no page of older history moves its rows along.
         replay_turns: 4,
         // Empty at first as the view is made anew, under what is read.
-        long_answers: true,
+        long_replies: LongReplies::Answers,
         ..Script::default()
     });
     let visits = save_visits(&daemon, KEPT + 4);
