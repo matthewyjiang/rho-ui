@@ -610,6 +610,9 @@ impl BrowserSurface {
                         this.driving.sizing = Sizing::Idle;
                     }
                 }
+                // It is about what shows now, not what the last event left.
+                let browser = this.browser(cx);
+                this.settle_refusals(browser.as_ref());
                 match shows {
                     Refusal::Status => this.driving.refused = why,
                     // The URL typed has its tab now, or never will.

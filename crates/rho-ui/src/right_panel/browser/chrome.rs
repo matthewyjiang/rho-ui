@@ -150,8 +150,9 @@ const STEPS: [(&str, Lucide, &str, BrowserDestination); 2] = [
 #[derive(PartialEq)]
 pub(super) struct Revealed {
     ix: usize,
-    /// The tab's id and title; none for a new tab on its way.
-    tab: Option<(String, String)>,
+    /// The tab's id, and whether it loads, as its title comes with its
+    /// page; none for a new tab on its way.
+    tab: Option<(String, bool)>,
     /// While the person drives, + takes some of the row.
     driver: BrowserDriver,
     /// The row's, as last laid out.
@@ -188,9 +189,7 @@ impl BrowserSurface {
         };
         let revealed = selected.map(|ix| Revealed {
             ix,
-            tab: listed
-                .get(ix)
-                .map(|tab| (tab.tab.clone(), title(tab).to_owned())),
+            tab: listed.get(ix).map(|tab| (tab.tab.clone(), self.loads(tab))),
             driver: browser.driver,
             width: self.tab_row.bounds().size.width,
         });

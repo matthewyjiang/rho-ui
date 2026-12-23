@@ -233,7 +233,6 @@ impl BrowserSurface {
         }
         let browser = self.browser(cx);
         self.settle_new_tab(browser.as_ref(), cx);
-        self.settle_refusals(browser.as_ref());
         // A refused address goes with the field that showed it.
         if !driving && !takes_address(browser.as_ref()) && self.driving.opening.is_none() {
             self.driving.url_refused = None;
@@ -247,6 +246,7 @@ impl BrowserSurface {
         {
             self.viewing = None;
         }
+        self.settle_refusals(browser.as_ref());
         let tab = browser.and_then(|browser| self.shown_tab(&browser));
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
@@ -456,11 +456,14 @@ impl BrowserSurface {
 
     /// Notes the watch's new state; a live watch checks that its frames
     /// suit the area as it is now, which may have changed while it was
-    /// asked for.
+    /// asked for. A refused one stays, saying why, until Retry or a resize.
     fn set_state(&mut self, state: Watch, cx: &mut Context<'_, Self>) {
         if let Some(watch) = &mut self.watch {
+            let refused = matches!(state, Watch::Failed(_));
             watch.state = state;
-            self.refit(cx);
+            if !refused {
+                self.refit(cx);
+            }
         }
         cx.notify();
     }
@@ -543,8 +546,18 @@ impl BrowserSurface {
             .into_any_element()
     }
 
+    /// Why `tab` can't be shown, if the daemon refused its watch and no
+    /// frame of it came before.
+    fn cannot_show(&self, tab: &str) -> Option<SharedString> {
+        let watch = self.watch.as_ref()?;
+        match &watch.state {
+            Watch::Failed(why) if self.frames.of(tab).is_none() => Some(why.clone()),
+            _ => None,
+        }
+    }
+
     /// The tab's frame, placed as [`Self::drawn`] says, or while none has
-    /// come, a skeleton of it, or why it can't come.
+    /// come, a skeleton of it.
     fn view(
         &self,
         tab: &str,
@@ -582,16 +595,6 @@ impl BrowserSurface {
                 // Not laid out yet: the next frame places it.
                 None => div().into_any_element(),
             },
-            (None, Some(Watch::Failed(why))) => v_flex()
-                .size_full()
-                .child(acting_state(
-                    "browser-refused",
-                    Icon::new(Lucide::TriangleAlert),
-                    CANNOT_SHOW,
-                    Some(why.clone()),
-                    Some(Self::retry_button(cx)),
-                ))
-                .into_any_element(),
             (None, Some(Watch::Live(viewport))) => {
                 let ratio = aspect(size(
                     DevicePixels(i32::try_from(viewport.width).unwrap_or(i32::MAX)),
@@ -834,7 +837,9 @@ impl BrowserSurface {
         shown: Option<&str>,
         cx: &Context<'_, Self>,
     ) -> Option<impl IntoElement> {
-        let state = self.watch.as_ref().map(|watch| &watch.state);
+        // The watch of the tab before outlasts the click on New tab.
+        let watch = self.watch.as_ref().filter(|_| shown.is_some());
+        let state = watch.map(|watch| &watch.state);
         let theme = cx.theme();
         let refused = self.driving.refused.clone().map(|why| {
             div()
@@ -925,16 +930,29 @@ impl Render for BrowserSurface {
         // Only a tab on screen takes the person's input.
         let on_tab = driver.filter(|_| shown.is_some());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
-        let body = match shown.as_deref() {
-            Some(tab) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
-            None if new_tab => Self::blank_page(cx),
-            None => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
+        let cannot_show = shown.as_deref().and_then(|tab| self.cannot_show(tab));
+        let body = match (shown.as_deref(), cannot_show) {
+            // Outside the page's view, which takes the keys: Retry's are
+            // no input to a page the person can't see.
+            (Some(_), Some(why)) => acting_state(
+                "browser-refused",
+                Icon::new(Lucide::TriangleAlert),
+                CANNOT_SHOW,
+                Some(why),
+                Some(Self::retry_button(cx)),
+            ),
+            (Some(tab), None) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
+            (None, _) if new_tab => Self::blank_page(cx),
+            (None, _) => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
         };
         // The frame's box, measured over whatever the body shows.
         let body = v_flex()
             .relative()
             .flex_1()
             .min_h_0()
+            // A press on the page lets go of the address, and of why it was
+            // refused.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)))
             .child(body)
             .child(
                 framed(div().absolute().inset_0())
