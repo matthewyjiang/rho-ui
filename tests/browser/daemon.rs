@@ -33,6 +33,8 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         ["prompts", id] => json!(fake.prompts(id)),
         // The session each upload was for.
         ["upload_sessions"] => json!(fake.upload_sessions()),
+        // The SHA-256 of each file uploaded whole.
+        ["uploaded"] => json!(fake.uploaded()),
         // Starts a turn of session `id`, as another client would, and ends
         // it.
         ["start_turn", id] => {
