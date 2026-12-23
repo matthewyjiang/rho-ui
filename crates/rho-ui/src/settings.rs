@@ -367,6 +367,9 @@ pub(crate) struct Settings {
     pub(crate) dark_theme: SharedString,
     pub(crate) ui_scale: UiScale,
     pub(crate) smooth_scroll: SmoothScroll,
+    /// Whether the transcript has its rail of turns
+    /// ([`crate::transcript::RailSource`]).
+    pub(crate) turn_ticks: bool,
     pub(crate) send_key: SendKey,
     pub(crate) notifications: Notifications,
     pub(crate) ui_font: SharedString,
@@ -422,6 +425,7 @@ impl Default for Settings {
             streaming: Streaming::default(),
             temporary_streaming: None,
             smooth_scroll: SmoothScroll::default(),
+            turn_ticks: true,
             send_key: SendKey::default(),
             notifications: Notifications::default(),
             ui_font: DEFAULT_UI_FONT.into(),
@@ -736,6 +740,7 @@ impl Settings {
         line("dark_theme", &self.dark_theme);
         line("ui_scale", &self.ui_scale.percent());
         line("smooth_scroll", &self.smooth_scroll.name());
+        line("turn_ticks", &self.turn_ticks);
         line("send_key", &self.send_key.name());
         line("output_streaming", &self.streaming.name());
         line("notifications", &self.notifications.name());
@@ -994,6 +999,11 @@ fn parse(text: &str) -> Settings {
             "dark_theme" if !value.is_empty() => settings.dark_theme = value.to_owned().into(),
             "ui_font" if !value.is_empty() => settings.ui_font = value.to_owned().into(),
             "code_font" if !value.is_empty() => settings.code_font = value.to_owned().into(),
+            "turn_ticks" => {
+                if let Ok(shown) = value.parse() {
+                    settings.turn_ticks = shown;
+                }
+            }
             "warn_other_builds" => {
                 if let Ok(warn) = value.parse() {
                     settings.warn_other_builds = warn;
@@ -1174,6 +1184,7 @@ mod tests {
         let mut settings = Settings {
             light_theme: "Ayu Light".into(),
             smooth_scroll: SmoothScroll::On,
+            turn_ticks: false,
             send_key: SendKey::ModEnter,
             notifications: Notifications::NeedsYou,
             warn_other_builds: false,
@@ -1212,6 +1223,7 @@ mod tests {
         assert_eq!(read.machines, settings.machines);
         assert_eq!(read.light_theme, "Ayu Light");
         assert_eq!(read.smooth_scroll, SmoothScroll::On);
+        assert!(!read.turn_ticks);
         assert_eq!(read.send_key, SendKey::ModEnter);
         assert_eq!(read.notifications, Notifications::NeedsYou);
         assert!(!read.warn_other_builds);

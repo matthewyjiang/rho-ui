@@ -40,8 +40,8 @@ artifacts/preview.mp4
 ```
 ````
 
-Play reads the current file on the session’s machine, following symbolic links even outside the folder. Sound uses your local default output, so unplugging headphones can switch to speakers.
+Play reads the file on the session’s machine, following symlinks beyond the folder. Sound uses your local default output. Unplugging headphones can switch to speakers.
 
-Rho UI plays one clip at a time using system codecs. Linux needs x86-64, your distribution's FFmpeg 4 to 9 and libpulse; Fedora's and openSUSE's FFmpeg needs OpenH264.
+Rho UI plays one clip at a time using system codecs. Linux needs x86-64, your distribution's FFmpeg 4 to 9 and, for sound, libpulse; Fedora's and openSUSE's FFmpeg needs OpenH264.
 
-Use self-contained MP4 with constant-rate H.264 (no reordered frames) and mono 48 kHz AAC-LC. Limits: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded. Three seconds at 1080p24 exceeds the decoded limit.
+Use self-contained MP4 with constant-rate H.264 (no reordered frames). Optional sound must be mono 48 kHz AAC-LC. Limits: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded. Three seconds at 1080p24 exceeds 160 MiB.

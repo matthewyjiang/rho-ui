@@ -84,9 +84,7 @@ impl Transcript {
         let mut timeline = Timeline::default();
         let _ = timeline.sync(entries);
         let (replaced, front) = self.front_rows(&timeline, added);
-        let turns_before = self.timeline.turns().len();
-        self.timeline = timeline;
-        let new_turns = self.timeline.turns().len() - turns_before;
+        let new_turns = self.replace_timeline(timeline);
 
         // A work row the page joined stays open or folded as it was.
         let joined = self.steps.first().copied().filter(|_| replaced == 1);
@@ -192,6 +190,14 @@ impl Transcript {
         let lead = self.lead();
         self.scroll.remeasure(0..lead, cx);
         self.find_prepended(added, entries, cx);
+    }
+
+    /// Takes `timeline`, built with older history; how many turns that added.
+    fn replace_timeline(&mut self, timeline: Timeline) -> usize {
+        let before = self.timeline.turns().len();
+        self.timeline = timeline;
+        self.rail.turns_changed();
+        self.timeline.turns().len() - before
     }
 
     /// How the rows of the entries before entry `added` meet the rows built

@@ -1,0 +1,383 @@
+//! The rail of the session's turns at the transcript's left edge, and the
+//! commands that go from turn to turn.
+
+use std::time::Duration;
+
+use gpui_kit::{
+    point, px,
+    test::{TestEventExt as _, TestWindowExt as _},
+    InputEvent as _, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+};
+use rho_ui_core::{
+    fake_daemon::{tree_start, tree_turn, Answers, Script, TreeReads},
+    Entry, RunState, SessionId,
+};
+
+use crate::session_view::HistoryShown;
+
+use super::{
+    ask_first::click_at, is_visible, scale_window, Harness, Send, Settings, SmoothScroll, WAIT,
+};
+
+/// The turns of the saved session "old" here, prompts `u0` to `u19`.
+const TURNS: usize = 20;
+
+/// The app on "old", whose tree lists all its turns. It opens at its newest
+/// ones; the pages of older history wait for [`FakeDaemon::release`].
+///
+/// [`FakeDaemon::release`]: rho_ui_core::fake_daemon::FakeDaemon::release
+fn start(name: &'static str) -> Harness {
+    let mut ui = Harness::start(
+        name,
+        Script {
+            replay_turns: TURNS,
+            ..Script::default()
+        },
+    );
+    let mut rows = vec![tree_start("start")];
+    let mut parent = "start".to_owned();
+    for turn in 0..TURNS {
+        let id = format!("u{turn}");
+        rows.push(tree_turn(&id, &parent, None));
+        parent = id;
+    }
+    ui.fake().set_tree(&SessionId::from("old"), rows, &parent);
+    ui.fake().hold(Answers::HistoryPages);
+    set(&mut ui, |settings| {
+        settings.smooth_scroll = SmoothScroll::Off;
+    });
+    ui
+}
+
+fn set(ui: &mut Harness, change: impl FnOnce(&mut Settings)) {
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        change(&mut settings);
+        settings.apply(cx);
+    });
+    ui.frame();
+}
+
+/// Opens "old", and waits until the rail has all its turns.
+fn open(ui: &mut Harness) {
+    ui.open_old_session();
+    // With a gutter for the rail.
+    scale_window(ui, 100, (1280., 860.));
+    ui.wait_until("every turn on the rail", |window, _, _| {
+        rail(window).is_some_and(|(_, turns)| turns == TURNS)
+    });
+    play(ui);
+}
+
+/// The turn the rail is at, from 0, and how many it has, as it tells a
+/// screen reader.
+fn rail(window: &gpui_kit::Window) -> Option<(usize, usize)> {
+    let rail = window.try_find("turn-rail")?;
+    let value = rail.value()?;
+    let (at, rest) = value.strip_prefix("Turn ")?.split_once(" of ")?;
+    let (turns, _) = rest.split_once(':')?;
+    Some((at.parse::<usize>().ok()? - 1, turns.parse().ok()?))
+}
+
+fn at(ui: &mut Harness) -> usize {
+    let mut turn = None;
+    ui.act(|window, _| turn = rail(window));
+    turn.expect("the rail").0
+}
+
+/// Draws 60 frames, 16 ms apart, as a display does, and returns how many
+/// were asked for.
+fn play(ui: &mut Harness) -> usize {
+    (0..60)
+        .map(|_| {
+            ui.cx.advance_clock(Duration::from_millis(16));
+            let asked = ui
+                .cx
+                .update_window(ui.window, |_, window, cx| window.simulate_next_frame(cx))
+                .expect("the window is open");
+            ui.frame();
+            asked
+        })
+        .sum()
+}
+
+/// Turns the wheel over the transcript, up if positive.
+fn wheel(ui: &mut Harness, up: f32) {
+    let position = ui.bounds_of("transcript").center();
+    ui.act(|window, cx| {
+        window.pointer_move(position, None, cx);
+        let turn = ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(up))),
+            ..ScrollEvent::default()
+        };
+        window.dispatch_event(turn.to_platform_input(), cx);
+    });
+}
+
+/// Where turn `turn`'s notch is.
+fn notch(ui: &mut Harness, turn: u8) -> Point<Pixels> {
+    let rail = ui.bounds_of("turn-rail");
+    let rem = ui
+        .cx
+        .update_window(ui.window, |_, window, _| window.rem_size());
+    let apart = rail.size.height / f32::from(u8::try_from(TURNS).expect("few turns"));
+    point(
+        ui.bounds_of("transcript").left() + rem.expect("the window is open"),
+        rail.top() + apart * (f32::from(turn) + 0.5),
+    )
+}
+
+/// How far below the transcript's top prompt `u{turn}` is, if it is on
+/// screen.
+fn prompt_at(ui: &mut Harness, turn: usize) -> Option<Pixels> {
+    let id = format!("u{turn}");
+    let entry = ui
+        .session()
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::User(message) if message.id() == id))?;
+    let mut at = None;
+    ui.act(|window, _| {
+        let top = window.find("transcript").bounds().top();
+        let row = window.try_find(SharedString::from(format!("user-{entry}")));
+        let row = row.filter(gpui_kit::test::ElementSnapshot::visible);
+        at = row.map(|row| row.bounds().top() - top);
+    });
+    at
+}
+
+/// Checks that the transcript is at turn `turn`: its prompt is near the top
+/// of the view, and the rail says so.
+fn assert_landed(ui: &mut Harness, turn: usize) {
+    let top = prompt_at(ui, turn).unwrap_or_else(|| {
+        let shot = ui.save_shot("not-landed");
+        panic!(
+            "turn {turn} is not on screen, at {}: {}",
+            at(ui),
+            shot.display()
+        )
+    });
+    assert!(top > px(0.) && top < px(80.), "turn {turn} is at {top}");
+    assert_eq!(at(ui), turn);
+}
+
+/// The rail's turn is the one read, however the transcript scrolls there: by
+/// the wheel, a click on a notch, a command, or the rail's own keys. With
+/// nothing moving it asks for no frame.
+#[test]
+fn the_rail_is_at_the_turn_read_and_goes_to_others() {
+    let mut ui = start("rail");
+    ui.fake().release(Answers::HistoryPages);
+    open(&mut ui);
+    ui.load_whole_history();
+    wheel(&mut ui, 100_000.);
+    play(&mut ui);
+    assert_eq!(at(&mut ui), 0, "at the top");
+    let mut read = vec![0];
+    while read.last() != Some(&(TURNS - 1)) {
+        wheel(&mut ui, -300.);
+        ui.frame();
+        ui.frame();
+        let now = at(&mut ui);
+        if read.last() != Some(&now) {
+            read.push(now);
+        }
+        assert!(read.len() <= TURNS, "it went back: {read:?}");
+    }
+    assert_eq!(read, (0..TURNS).collect::<Vec<_>>());
+
+    let twelfth = notch(&mut ui, 12);
+    click_at(&mut ui, twelfth);
+    play(&mut ui);
+    assert_landed(&mut ui, 12);
+    ui.act(|window, cx| window.press("alt-up", cx));
+    play(&mut ui);
+    assert_landed(&mut ui, 11);
+    ui.act(|window, cx| {
+        window.press("alt-down", cx);
+        window.press("alt-down", cx);
+    });
+    play(&mut ui);
+    assert_landed(&mut ui, 13);
+
+    ui.act(|window, cx| {
+        for _ in 0..200 {
+            if window.find("turn-rail").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("turn-rail").focused(), Some(true));
+        window.press("home", cx);
+        window.press("down", cx);
+    });
+    assert_eq!(at(&mut ui), 1, "the keyboard's turn");
+    assert!(prompt_at(&mut ui, 13).is_some(), "nothing scrolled yet");
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.press("escape", cx);
+        assert_eq!(window.find("turn-rail").focused(), Some(false));
+    });
+    play(&mut ui);
+    assert_landed(&mut ui, 1);
+
+    // Kit's scrollbar fades by the wall clock, some time later.
+    ui.poll(
+        WAIT,
+        "a second with no frame asked for",
+        |ui| play(ui) == 0,
+        Harness::labels_seen,
+    );
+}
+
+/// A click on a turn that isn't loaded leaves what is read where it is while
+/// its page comes in, and then goes there, unless the user scrolled, pressed
+/// Escape or sent a prompt meanwhile. The page moves no notch.
+#[test]
+fn a_turn_not_loaded_is_gone_to_once_it_is() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Meanwhile {
+        Waits,
+        Scrolls,
+        Escapes,
+        Sends,
+    }
+    for meanwhile in [
+        Meanwhile::Waits,
+        Meanwhile::Scrolls,
+        Meanwhile::Escapes,
+        Meanwhile::Sends,
+    ] {
+        let mut ui = start("rail-seek");
+        open(&mut ui);
+        play(&mut ui);
+        assert!(prompt_at(&mut ui, 2).is_none(), "not loaded");
+        let last = prompt_at(&mut ui, TURNS - 1);
+        let strip = ui.bounds_of("turn-rail");
+        let second = notch(&mut ui, 2);
+        click_at(&mut ui, second);
+        ui.wait_for_daemon("the page asked for", |fake| {
+            fake.waiting(Answers::HistoryPages) == 1
+        });
+        play(&mut ui);
+        assert_eq!(prompt_at(&mut ui, TURNS - 1), last, "{meanwhile:?}");
+        match meanwhile {
+            Meanwhile::Waits => {}
+            Meanwhile::Scrolls => wheel(&mut ui, 40.),
+            Meanwhile::Escapes => ui.act(|window, cx| window.press("escape", cx)),
+            Meanwhile::Sends => {
+                ui.send("list files");
+                ui.wait_until("the turn's approval", |window, _, _| {
+                    is_visible(window, "approval-allow-once")
+                });
+            }
+        }
+        play(&mut ui);
+        let (read, left_at) = (at(&mut ui), prompt_at(&mut ui, TURNS - 1));
+        let opened = ui.session().entries().len();
+        ui.fake().release(Answers::HistoryPages);
+        ui.wait_for_session("the page", |session| session.entries().len() > opened);
+        play(&mut ui);
+        if meanwhile == Meanwhile::Waits {
+            ui.wait_until("the turn loaded", |window, _, _| {
+                rail(window).is_some_and(|(turn, _)| turn == 2)
+            });
+            play(&mut ui);
+            assert_landed(&mut ui, 2);
+        } else {
+            assert_eq!(at(&mut ui), read, "{meanwhile:?}");
+            assert_eq!(prompt_at(&mut ui, TURNS - 1), left_at, "{meanwhile:?}");
+        }
+        if meanwhile != Meanwhile::Sends {
+            assert_eq!(ui.bounds_of("turn-rail"), strip);
+        }
+    }
+}
+
+/// Turned off in Settings, the rail is gone from the open session at once,
+/// and the commands still go from turn to turn. In a window with no gutter
+/// for it, it leaves clicks to the transcript.
+#[test]
+fn the_rail_is_there_only_when_wanted_and_takes_clicks_only_with_room() {
+    let mut ui = start("rail-off");
+    ui.fake().release(Answers::HistoryPages);
+    open(&mut ui);
+    let twelfth = notch(&mut ui, 12);
+    click_at(&mut ui, twelfth);
+    ui.wait_until("turn 12", |window, _, _| {
+        rail(window).is_some_and(|(turn, _)| turn == 12)
+    });
+    play(&mut ui);
+    set(&mut ui, |settings| settings.turn_ticks = false);
+    ui.act(|window, _| assert!(!is_visible(window, "turn-rail"), "gone at once"));
+    ui.act(|window, cx| window.press("alt-up", cx));
+    play(&mut ui);
+    set(&mut ui, |settings| settings.turn_ticks = true);
+    play(&mut ui);
+    assert_landed(&mut ui, 11);
+
+    scale_window(&mut ui, 100, (700., 700.));
+    play(&mut ui);
+    let read = at(&mut ui);
+    let edge = ui.bounds_of("transcript");
+    let rail = ui.bounds_of("turn-rail");
+    for x in [4., 12.] {
+        click_at(&mut ui, point(edge.left() + px(x), rail.top() + px(4.)));
+        play(&mut ui);
+        assert_eq!(at(&mut ui), read);
+    }
+}
+
+/// A session opened while it works has every turn on its rail if its rho
+/// reads the tree during a turn, and else the loaded ones until the turn
+/// ends. Either way History shows its tree only then.
+#[test]
+fn a_session_opened_at_work_asks_for_its_turns() {
+    for (reads, then) in [
+        (TreeReads::Always, Some(TURNS + 1)),
+        (TreeReads::BetweenTurns, None),
+    ] {
+        let mut ui = start("rail-busy");
+        ui.fake().tree_reads(reads);
+        ui.wait_until("saved sessions", |window, _, _| {
+            is_visible(window, "session-local-old")
+        });
+        ui.send_from_elsewhere("old", "list files", Send::Prompt);
+        ui.wait_for_daemon("the turn", |fake| fake.prompts("old") == 1);
+        ui.open_old_session();
+        ui.wait_until("the turn's approval", |window, _, _| {
+            is_visible(window, "approval-allow-once")
+        });
+        let loaded = |ui: &mut Harness| {
+            let prompts = ui.session();
+            let prompts = prompts.entries().iter();
+            prompts
+                .filter(|entry| matches!(entry, Entry::User(_)))
+                .count()
+        };
+        let few = loaded(&mut ui);
+        assert!(few < TURNS, "{few} turns opened");
+        let turns = then.unwrap_or(few);
+        ui.wait_until("the turns on the rail", |window, _, _| {
+            rail(window).is_some_and(|(_, of)| of == turns)
+        });
+        for _ in 0..3 {
+            play(&mut ui);
+        }
+        ui.act(|window, _| assert_eq!(rail(window).map(|(_, of)| of), Some(turns), "{reads:?}"));
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            let history = view.read(cx).history_shown();
+            assert!(matches!(history, HistoryShown::Waiting), "{reads:?}");
+        });
+        ui.click("approval-allow-once");
+        ui.wait_for_session("the turn's end", |session| {
+            session.state() == &RunState::Idle
+        });
+        ui.wait_until("every turn on the rail", |window, _, _| {
+            rail(window).is_some_and(|(_, of)| of == TURNS + 1)
+        });
+    }
+}

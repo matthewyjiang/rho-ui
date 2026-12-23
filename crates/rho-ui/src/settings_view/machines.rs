@@ -389,6 +389,16 @@ impl MachineFields {
 }
 
 impl SettingsView {
+    /// A toolbar action opens the inspector itself, not a graph selection.
+    /// In the graph scroll view the inspector follows the canvas.
+    fn open_panel(&mut self, inspected: Inspected, cx: &mut Context<'_, Self>) {
+        self.inspect(Some(inspected), cx);
+        if MachinesView::get(&self.machines.links, cx) == View::Graph {
+            self.machines.view_scroll.scroll_to_top_of_item(1);
+            cx.notify();
+        }
+    }
+
     /// Shows `inspected` in the inspector; `None` closes it. Below the
     /// graph, return to the network and the start of the new selection.
     fn inspect(&mut self, inspected: Option<Inspected>, cx: &mut Context<'_, Self>) {
@@ -791,7 +801,7 @@ impl SettingsView {
             .selected(on)
             .toggled(on)
             .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |this, cx| this.inspect(Some(shows.clone()), cx));
+                let _ = view.update(cx, |this, cx| this.open_panel(shows.clone(), cx));
             })
         };
         let link = links.then(|| {

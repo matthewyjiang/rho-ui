@@ -96,10 +96,10 @@ fn custom_themes_read_and_reload() {
     let watched = folder.clone();
     ui.cx.update(|cx| themes::folder::watch(watched, cx));
     open_settings(&mut ui);
+    scroll_page(&mut ui, End::Bottom);
     ui.wait_until("the empty state", |window, _, _| {
         is_visible(window, "no-custom-themes")
     });
-    scroll_page(&mut ui, End::Bottom);
     ui.shot("empty");
 
     theme_file(&folder, "midnight.json", &midnight("#102030"));

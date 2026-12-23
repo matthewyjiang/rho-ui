@@ -37,12 +37,28 @@ const PAGE_BYTES: u64 = crate::daemon::REPLAY_WINDOW_BYTES;
 /// rather than 10.
 const LONG_TURN_PAGE_BYTES: u64 = 4 * PAGE_BYTES;
 
+/// The most a page holds that is only passed on the way to a message
+/// ([`Earlier::enlarged`]). Round trips are most of such a wait.
+const PASSED_PAGE_BYTES: u64 = 16 * PAGE_BYTES;
+
 impl Earlier {
     /// The entry before what an attach replayed.
     pub(crate) fn new(through: EntryId) -> Self {
         Self {
             through,
             page_bytes: PAGE_BYTES,
+        }
+    }
+
+    /// The same page with room for twice as much, `doublings` times over, up
+    /// to 1 MiB: for one the user waits to get past rather than reads. The
+    /// page after it is of the usual size again.
+    #[must_use]
+    pub fn enlarged(&self, doublings: u32) -> Self {
+        let times = 1_u64.checked_shl(doublings).unwrap_or(u64::MAX);
+        Self {
+            through: self.through.clone(),
+            page_bytes: self.page_bytes.saturating_mul(times).min(PASSED_PAGE_BYTES),
         }
     }
 }

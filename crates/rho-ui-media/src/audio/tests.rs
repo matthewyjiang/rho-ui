@@ -21,6 +21,44 @@ fn wait(player: &Playback, state: State) -> usize {
     snapshot.sample
 }
 
+/// Removing the sound track must leave a seekable picture timeline that can
+/// finish and restart without opening system output.
+#[test]
+fn silent_video_plays_without_a_device() {
+    let _slot = test_decoder::started();
+    let mut bytes = test_decoder::BARS.to_vec();
+    // The second track is AAC. Keep its space so chunk offsets stay valid.
+    let audio = bytes.windows(4).rposition(|name| name == b"trak").unwrap();
+    bytes[audio..audio + 4].copy_from_slice(b"free");
+    let clip = match test_decoder::decode(&bytes) {
+        Err(error @ crate::Error::Unavailable(crate::Component::Aac)) => panic!("{error}"),
+        Err(error @ crate::Error::Unavailable(_)) => {
+            writeln!(std::io::stderr(), "Silent AVC NOT DECODED: {error}").unwrap();
+            return;
+        }
+        result => result.unwrap(),
+    };
+    assert!(matches!(clip.sound, crate::Sound::Silent));
+    assert!(clip.at(0).unwrap().pcm.iter().all(|&sample| sample == 0));
+    assert_ne!(clip.at(0).unwrap().nv12, clip.at(47_999).unwrap().nv12);
+    assert!(clip.at(48_000).is_none());
+    let player = Playback::play(clip).unwrap();
+    player.pause();
+    player.seek(42_137);
+    assert_eq!(wait(&player, State::Paused), 42_137);
+    player.resume();
+    assert_eq!(wait(&player, State::Ended), 48_000);
+    player.replay();
+    assert_eq!(wait(&player, State::Ended), 48_000);
+    player.close();
+    assert_eq!(wait(&player, State::Closed), 48_000);
+    writeln!(
+        std::io::stderr(),
+        "Silent AVC: seek, resume, replay and close verified"
+    )
+    .unwrap();
+}
+
 #[test]
 fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay() {
     let _slot = test_decoder::started();
@@ -85,6 +123,7 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
     let clip = Arc::new(Clip {
         video: vec![0; 6],
         pcm: vec![1, 2, 3, 4],
+        sound: crate::Sound::Recorded,
         width: 2,
         height: 2,
         samples_per_frame: 4,
@@ -169,6 +208,7 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
     let clip = Arc::new(Clip {
         video: vec![0; 6],
         pcm: vec![0; AHEAD + 1],
+        sound: crate::Sound::Recorded,
         width: 2,
         height: 2,
         samples_per_frame: AHEAD + 1,

@@ -255,6 +255,10 @@ pub enum Start {
 /// Why the daemon could not be reached, or refused a request.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DaemonError {
+    /// A failure specific to reaching a machine over SSH, directly or through `rho-ui serve`.
+    #[cfg(feature = "ssh")]
+    #[error(transparent)]
+    Ssh(crate::SshFailure),
     /// The requested session no longer exists on this daemon.
     #[error("{0}")]
     SessionMissing(String),

@@ -63,9 +63,15 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
         .map_err(|error| {
             let why = match error {
                 ScriptError::Session(error) => return error,
+                // The page can hear the server's heartbeat but not that
+                // of the SSH connection beyond it. Keep trying that host.
+                ScriptError::TimedOut(_) if matches!(link, Link::Server(server) if server.over_ssh()) => {
+                    return DaemonError::Offline(format!("Can't reach {host}. Check that it's awake and online."))
+                }
+                // The SSH and server connect paths turn this into Offline
+                // if their own heartbeat stalled during setup.
                 ScriptError::TimedOut(deadline) => format!(
-                    "{host} didn't finish starting Rho within {} s: check that a login shell \
-                     there starts without waiting for input",
+                    "{host} didn't finish starting Rho within {} s. Check that its login shell doesn't wait for input.",
                     deadline.as_secs()
                 ),
                 ScriptError::NoSlot { waited, at_once } => format!(
@@ -109,7 +115,7 @@ fn setup_script(rho: &str, start: Start) -> String {
 code=$?
 case $code in
   0) ;;
-  2) "$rho" daemon start </dev/null >/dev/null || exit ;;
+  2) "$rho" daemon start </dev/null >/dev/null || failed $? ;;
   *) printf '%s\n' "$said" >&2; exit "$code" ;;
 esac
 "#,
@@ -121,12 +127,17 @@ esac
     format!(
         r#"rho={rho}
 {find_rho}if ! command -v "$rho" >/dev/null 2>&1; then
-  echo "there is no program $rho; a non-interactive ssh command's PATH may lack it, so set this machine's Rho path in Settings to an absolute path" >&2
+  echo '{{"outcome":"missing"}}' >&2
   exit 127
 fi
+failed() {{
+  if [ "$1" = 2 ]; then echo '{{"outcome":"update"}}' >&2; fi
+  exit "$1"
+}}
 {starting}status=$("$rho" daemon status --json </dev/null) || {{
+  code=$?
   echo "{no_status}" >&2
-  exit 1
+  failed "$code"
 }}
 printf '\n%s\n%s\n' {SETUP_MARKER} "$HOME"
 printf '%s\n' "$status" | tr '\n' ' '
@@ -150,6 +161,8 @@ struct DaemonStatus {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 enum StartReport {
     Refused { mismatch: VersionMismatch },
+    Missing,
+    Update,
 }
 
 /// Why the setup script on `host` failed, from what it said on stderr,
@@ -165,6 +178,8 @@ fn failed(host: &str, why: &str) -> DaemonError {
     for line in why.lines() {
         match serde_json::from_str(line) {
             Ok(StartReport::Refused { mismatch }) => refusal = Some(mismatch),
+            Ok(StartReport::Missing) => return crate::SshFailure::Missing(host.to_owned()).into(),
+            Ok(StartReport::Update) => return crate::SshFailure::Update(host.to_owned()).into(),
             Err(_) => words.push(line),
         }
     }
@@ -180,6 +195,15 @@ fn failed(host: &str, why: &str) -> DaemonError {
             "couldn't start Rho on {host}: {}",
             words.join("\n").trim()
         )),
+    }
+}
+
+impl From<crate::SshFailure> for DaemonError {
+    fn from(failure: crate::SshFailure) -> Self {
+        #[cfg(feature = "ssh")]
+        return Self::Ssh(failure);
+        #[cfg(not(feature = "ssh"))]
+        Self::Unreachable(failure.to_string())
     }
 }
 
@@ -292,9 +316,13 @@ mod tests {
             assert_eq!(output.status.code(), Some(2), "rho {rho:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(
-                stderr.trim(),
-                format!("ran {}", ran.display()),
+                stderr.lines().next(),
+                Some(format!("ran {}", ran.display()).as_str()),
                 "rho {rho:?}"
+            );
+            assert_eq!(
+                failed("box", &stderr).to_string(),
+                "Rho update required on box"
             );
         }
 
@@ -304,6 +332,8 @@ mod tests {
             .output()
             .expect("sh runs");
         assert_eq!(missing.status.code(), Some(127));
+        let error = failed("box", &String::from_utf8_lossy(&missing.stderr));
+        assert_eq!(error.to_string(), "Rho isn't installed on box");
     }
 
     /// Connecting again to a daemon that restarts or is replaced runs
