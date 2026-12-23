@@ -20,7 +20,7 @@ use rho_ui_core::{
     StartedSessionChange, StartedSessionDefaults,
 };
 
-use super::{bypass::ModelSwitch, Change};
+use super::{bypass::ModelSwitch, started::Source, Change};
 
 /// What [`Changes::push`] made of a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +40,22 @@ pub(super) enum Answer {
     Refused,
 }
 
+/// The daemon publishes the resolved choice before the source. A successful
+/// removal can answer before either event: keep edits off the old choice.
+#[derive(Default, PartialEq, Eq)]
+enum Override {
+    #[default]
+    None,
+    Set,
+    Removing,
+}
+
 #[derive(Default)]
 pub(super) struct Changes {
+    child_override: Override,
+    /// The event for the front change can precede its answer, even by
+    /// another client's later edit. Never replay it over that newer choice.
+    started_observed: bool,
     /// The options as the daemon last sent them.
     synced: Option<SessionOptions>,
     /// What the sessions this one starts open with, as the session last
@@ -83,10 +97,32 @@ impl Changes {
 
     /// Takes the choice the session heard for the sessions it starts,
     /// which drops the changes taken before it; `false` if it had already.
-    pub(super) fn sync_started(&mut self, defaults: Option<&StartedSessionDefaults>) -> bool {
-        if self.started.as_ref() == defaults {
+    pub(super) fn sync_started(
+        &mut self,
+        defaults: Option<&StartedSessionDefaults>,
+        source: Option<&Source>,
+    ) -> bool {
+        let overridden = matches!(source, Some(Source::Overridden));
+        let was_overridden = self.child_override != Override::None;
+        if self.started.as_ref() == defaults && was_overridden == overridden {
             return false;
         }
+        if was_overridden != overridden {
+            self.child_override = if overridden {
+                Override::Set
+            } else {
+                Override::None
+            };
+        }
+        self.started_observed |= match self.on_way() {
+            Some(Change::Inherit) => !overridden,
+            Some(Change::Started(change)) => defaults.is_some_and(|reported| {
+                let mut picked = reported.clone();
+                picked.apply_change(change);
+                !matches!(source, Some(Source::Inherited { .. })) && picked == *reported
+            }),
+            _ => false,
+        };
         self.started = defaults.cloned();
         self.taken.clear();
         true
@@ -104,7 +140,17 @@ impl Changes {
 
     /// Queues `change`, unless it would show nothing new.
     pub(super) fn push(&mut self, change: Change) -> Push {
-        let shown = |this: &Self| (this.shown(), this.started_shown(), this.runtime_shown());
+        if matches!(change, Change::Started(_) | Change::Inherit) && self.removing_override() {
+            return Push::Nothing;
+        }
+        let shown = |this: &Self| {
+            (
+                this.shown(),
+                this.started_shown(),
+                this.removing_override(),
+                this.runtime_shown(),
+            )
+        };
         let before = shown(self);
         self.pending.push_back(change);
         let push = if shown(self) == before {
@@ -128,8 +174,15 @@ impl Changes {
     /// any, is then [`Self::on_way`]: after a switch it took, the level
     /// picked for its model.
     pub(super) fn answered(&mut self, answer: Answer) {
+        let observed = std::mem::take(&mut self.started_observed);
         match (self.pending.pop_front(), answer) {
-            (Some(Change::Started(change)), Answer::Took) => self.taken.push(change),
+            (Some(Change::Started(change)), Answer::Took) if !observed => self.taken.push(change),
+            (Some(Change::Inherit), Answer::Took) if !observed => {
+                self.taken.clear();
+                if self.child_override == Override::Set {
+                    self.child_override = Override::Removing;
+                }
+            }
             (Some(Change::RuntimeOptions { options, .. }), Answer::Took) => {
                 self.runtime = Some(options);
             }
@@ -180,7 +233,10 @@ impl Changes {
         self.queued().or_else(|| {
             self.pending.iter().rev().find_map(|change| match change {
                 Change::Model(switch) => Some(switch.model()),
-                Change::Own(_) | Change::Started(_) | Change::RuntimeOptions { .. } => None,
+                Change::Own(_)
+                | Change::Started(_)
+                | Change::Inherit
+                | Change::RuntimeOptions { .. } => None,
             })
         })
     }
@@ -232,9 +288,16 @@ impl Changes {
 
     /// Whether a change to the sessions it starts waits.
     pub(super) fn changing_started(&self) -> bool {
-        self.pending
-            .iter()
-            .any(|change| matches!(change, Change::Started(_)))
+        self.pending_started().next().is_some()
+    }
+
+    /// A local pick overrides inheritance before the daemon reports it.
+    pub(super) fn overriding(&self) -> bool {
+        self.changing_started() || !self.taken.is_empty()
+    }
+
+    pub(super) fn removing_override(&self) -> bool {
+        self.child_override == Override::Removing || self.pending.contains(&Change::Inherit)
     }
 
     /// The session's options to show: the daemon's, with the changes on
@@ -261,7 +324,7 @@ impl Changes {
                     OptionChange::Model(switch.model().clone()),
                     switch.mode().map(OptionChange::PermissionMode),
                 ),
-                Change::Started(_) | Change::RuntimeOptions { .. } => continue,
+                Change::Started(_) | Change::Inherit | Change::RuntimeOptions { .. } => continue,
             };
             for change in [change].into_iter().chain(mode) {
                 if over(&change) {
@@ -272,15 +335,21 @@ impl Changes {
         Some(shown)
     }
 
+    fn pending_started(&self) -> impl Iterator<Item = &StartedSessionChange> {
+        self.pending
+            .iter()
+            .skip(usize::from(self.started_observed))
+            .filter_map(|change| match change {
+                Change::Started(change) => Some(change),
+                _ => None,
+            })
+    }
+
     /// The choice for the sessions it starts to show: the session's, with
     /// the changes taken and those on their way on top.
     pub(super) fn started_shown(&self) -> Option<StartedSessionDefaults> {
         let mut shown = self.started.clone()?;
-        let pending = self.pending.iter().filter_map(|change| match change {
-            Change::Started(change) => Some(change),
-            Change::Own(_) | Change::Model(_) | Change::RuntimeOptions { .. } => None,
-        });
-        for change in self.taken.iter().chain(pending) {
+        for change in self.taken.iter().chain(self.pending_started()) {
             shown.apply_change(change);
         }
         Some(shown)
@@ -291,7 +360,7 @@ impl Changes {
     pub(super) fn runtime_shown(&self) -> Option<BTreeMap<String, String>> {
         let pending = self.pending.iter().rev().find_map(|change| match change {
             Change::RuntimeOptions { options, .. } => Some(options),
-            Change::Own(_) | Change::Model(_) | Change::Started(_) => None,
+            Change::Own(_) | Change::Model(_) | Change::Started(_) | Change::Inherit => None,
         });
         pending.or(self.runtime.as_ref()).cloned()
     }
@@ -326,7 +395,7 @@ mod tests {
     #[test]
     fn changes_go_one_at_a_time_in_order() {
         let mut changes = Changes::default();
-        changes.sync_started(Some(&defaults(StartedMode::Default, None)));
+        changes.sync_started(Some(&defaults(StartedMode::Default, None)), None);
         assert_eq!(
             changes.push(Change::Started(mode(PermissionMode::Plan))),
             Push::Now
@@ -355,7 +424,7 @@ mod tests {
     fn the_started_choice_shows_what_waits_and_what_was_taken() {
         let plan = StartedMode::Chosen(PermissionMode::Plan);
         let mut changes = Changes::default();
-        changes.sync_started(Some(&defaults(StartedMode::Default, None)));
+        changes.sync_started(Some(&defaults(StartedMode::Default, None)), None);
         changes.push(Change::Started(mode(PermissionMode::Plan)));
         changes.push(Change::Started(model("large")));
         assert_eq!(changes.started_shown(), Some(defaults(plan, Some("large"))));
@@ -377,8 +446,52 @@ mod tests {
 
         // A change on its way stays on top of the event that comes.
         changes.push(Change::Started(mode(PermissionMode::Plan)));
-        changes.sync_started(Some(&defaults(StartedMode::Default, Some("large"))));
+        changes.sync_started(Some(&defaults(StartedMode::Default, Some("large"))), None);
         assert_eq!(changes.started_shown(), Some(defaults(plan, Some("large"))));
+    }
+
+    /// The event can come before the answer. Another client dropping the
+    /// override then changes only the source if the choices now match.
+    #[test]
+    fn the_source_changes_even_when_the_choice_stays() {
+        let mut changes = Changes::default();
+        let chosen = defaults(StartedMode::Chosen(PermissionMode::Plan), None);
+        changes.sync_started(Some(&StartedSessionDefaults::default()), None);
+        changes.push(Change::Started(mode(PermissionMode::Plan)));
+        changes.sync_started(Some(&chosen), Some(&Source::Overridden));
+        changes.answered(Answer::Took);
+        changes.sync_started(Some(&chosen), None);
+        assert!(!changes.overriding());
+
+        changes.sync_started(Some(&chosen), Some(&Source::Overridden));
+        changes.push(Change::Inherit);
+        changes.answered(Answer::Took);
+        assert_eq!(changes.push(Change::Started(model("large"))), Push::Nothing);
+        changes.sync_started(Some(&chosen), None);
+        assert_eq!(changes.push(Change::Started(model("large"))), Push::Now);
+    }
+
+    /// A second client reverses an edit after its event but before its
+    /// answer. Neither the optimistic pick nor the removal may come back.
+    #[test]
+    fn a_late_answer_preserves_the_newer_choice() {
+        let mut changes = Changes::default();
+        let chosen = defaults(StartedMode::Chosen(PermissionMode::Plan), None);
+        let original = StartedSessionDefaults::default();
+        changes.sync_started(Some(&original), None);
+        changes.push(Change::Started(mode(PermissionMode::Plan)));
+        changes.sync_started(Some(&chosen), Some(&Source::Overridden));
+        changes.sync_started(Some(&original), None);
+        changes.answered(Answer::Took);
+        assert!(!changes.overriding());
+        assert_eq!(changes.started_shown(), Some(original.clone()));
+
+        changes.sync_started(Some(&chosen), Some(&Source::Overridden));
+        changes.push(Change::Inherit);
+        changes.sync_started(Some(&original), None);
+        changes.sync_started(Some(&chosen), Some(&Source::Overridden));
+        changes.answered(Answer::Took);
+        assert_eq!(changes.push(Change::Started(model("large"))), Push::Now);
     }
 
     /// A level picked while a switch waits goes only once the daemon took

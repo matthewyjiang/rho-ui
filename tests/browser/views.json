@@ -1,6 +1,10 @@
 {
   "start": { "open": [], "shows": "session-local-tally" },
   "session": { "from": "start", "open": ["session-local-tally"], "shows": "reply-1" },
+  "checks-menu": { "from": "start", "open": [], "menu": "session-local-checks", "shows": "popup-menu" },
+  "tally-agents": { "from": "checks-menu", "open": ["Open Agents"], "shows": "agents-item-local-counts" },
+  "child-sessions": { "from": "tally-agents", "open": ["agents-item-local-counts", "config-panel", "config-scope-started"], "shows": "config-started-source" },
+  "child-override": { "from": "child-sessions", "open": ["config-started-reasoning-high"], "shows": "config-started-inherit" },
   "session-menu": { "from": "session", "open": ["session-menu"], "shows": "popup-menu" },
   "history": { "from": "session-menu", "open": ["History"], "shows": "history-empty" },
   "hooks": { "from": "history", "open": ["session-menu", "Hooks"], "shows": "hooks-run-0" },

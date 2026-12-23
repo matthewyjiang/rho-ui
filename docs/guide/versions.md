@@ -2,7 +2,7 @@
 title: Rho versions
 ---
 
-Rho UI works with Rho 3 or later, and leaves out what a machine's Rho is too old for, or says to [update it](./update-rho).
+Rho UI needs Rho 3 or later. It hides unsupported features or asks you to [update Rho](./update-rho).
 
 For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 
@@ -26,5 +26,6 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system, whose path means nothing on this machine, no longer keeps the machine's other projects from showing their names, branches and icons. [Syncing settings](./machines#syncing-settings) copies an MCP server's stored secrets with it. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [syncing settings](./machines#syncing-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
+| TODO | Live inheritance of [child session settings](./child-session-settings). |
 
 Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists an older one once an update is out.

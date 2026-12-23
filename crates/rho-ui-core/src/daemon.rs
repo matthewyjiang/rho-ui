@@ -48,9 +48,9 @@ use rho_protocol::{
     SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
     SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
     SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
-    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSteerQuery,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionPromptParams, SessionRenameParams, SessionStartedInheritParams, SessionSteerParams,
+    SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel,
+    SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -596,6 +596,13 @@ impl DaemonInfo {
     /// ([`Daemon::leads_run_on_claude_code`]).
     pub fn runs_agents_on_runtimes(&self) -> bool {
         self.features.contains(&DaemonFeature::AgentRuntimes)
+    }
+
+    /// Whether child sessions inherit the choice live and changes apply
+    /// even during a turn (`started_sessions_inherit`).
+    pub fn inherits_started_sessions(&self) -> bool {
+        self.features
+            .contains(&DaemonFeature::StartedSessionsInherit)
     }
 
     /// Whether it takes [`StartedSessionChange::Reasoning`]
@@ -2338,9 +2345,8 @@ impl Daemon {
     /// session control open with, returning the session's own settings,
     /// which stay as they are. The session hears of the new choice as an
     /// event, which [`crate::Session::started_session_defaults`] follows.
-    /// While a turn runs, the daemon applies the change, and answers, once
-    /// the turn ends: the sessions that turn starts meanwhile open with the
-    /// choice as it was.
+    /// A daemon without [`DaemonInfo::inherits_started_sessions`] waits
+    /// until a running turn ends to apply the change and answer.
     ///
     /// # Errors
     ///
@@ -2353,6 +2359,22 @@ impl Daemon {
         change: StartedSessionChange,
     ) -> Result<SessionOptions, DaemonError> {
         self.configure(id, change.into_wire()).await
+    }
+
+    /// Removes the override of the choice for children of `id`. The
+    /// session reports the inherited choice and its source as events.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a local starter, if the daemon can't resolve its
+    /// choice, doesn't support inheritance, or the connection is gone.
+    pub async fn inherit_started_sessions(&self, id: &SessionId) -> Result<(), DaemonError> {
+        self.client
+            .request::<methods::SessionStartedInherit>(&SessionStartedInheritParams {
+                session: id.to_wire(),
+            })
+            .await?;
+        Ok(())
     }
 
     /// Replaces the options session `id`'s agent opens it with, such as

@@ -197,6 +197,27 @@ pub(super) fn render_panel(
         .started
         .as_ref()
         .map(|(_, picking)| scope_switch(*picking, panel.kind, settings, window, cx));
+    let source = match &panel.started {
+        Some((shown, Picking::Started)) => {
+            started::source_row(shown, panel.availability, settings, cx)
+        }
+        _ => None,
+    };
+    let live = matches!(panel.started, Some((_, Picking::Started)))
+        && panel.applies == Applies::NewChildren;
+    let mut height = panel.room.most_height(window);
+    if source.is_some() {
+        // Keep the tabs and source (4½ rem), search and one result (4),
+        // both controls and the note (6½), plus room for rounding. At
+        // 175% in 720×480 this means covering the panel's button.
+        let clear = kept_clear(window);
+        let room = window.viewport_size().height
+            - clear.top
+            - clear.bottom
+            - (PANEL_INSET * 2.).to_pixels(window.rem_size());
+        let least = rems(16.).to_pixels(window.rem_size()).min(room);
+        height = height.map(|above| above.max(least));
+    }
     let band = match &panel.started {
         Some((started, Picking::Started)) => Some(
             started::render_band(started, panel, settings, width, window, cx).into_any_element(),
@@ -209,9 +230,7 @@ pub(super) fn render_panel(
         .id("config-panel-content")
         .test_support()
         .w(width)
-        .when_some(panel.room.most_height(window), |this, most| {
-            this.max_h(most)
-        })
+        .when_some(height, Styled::max_h)
         .track_focus(&panel.focus)
         // A drag of a model group that drops anywhere but on another
         // group's label ends there: the groups fold as they were.
@@ -230,11 +249,15 @@ pub(super) fn render_panel(
             let _ = word.update(cx, |this, cx| this.start_word(window, cx));
         })
         .children(scope)
+        .children(source)
         .child(
             // The one part that gives way to a short window.
-            div().h(LIST_HEIGHT).min_h(LIST_LEAST).child(
-                List::new(models).search_placeholder("Search models, providers or runtimes"),
-            ),
+            div()
+                .h(LIST_HEIGHT)
+                .min_h(if live { rems(4.) } else { LIST_LEAST })
+                .child(
+                    List::new(models).search_placeholder("Search models, providers or runtimes"),
+                ),
         )
         .children(band)
 }

@@ -53,7 +53,9 @@ use crate::{
     browser_step::{BrowserMark, BrowserStep},
     daemon::{Location, SessionId, SessionMark},
     input::{InputId, InputRequest},
-    options::{CommandInfo, Commands, SessionOptions, StartedSessionDefaults},
+    options::{
+        CommandInfo, Commands, SessionOptions, StartedSessionDefaults, StartedSessionsSource,
+    },
     platform,
     prompt::{Attachment, Image, Prompt},
     runtime::Engine,
@@ -1224,6 +1226,8 @@ pub struct Session {
     engine: Engine,
     /// What the sessions it starts open with, as the daemon last said.
     started_defaults: Option<StartedSessionDefaults>,
+    // NEXT_MAJOR(rho-protocol): the source can arrive with the choice.
+    started_source: Option<StartedSessionsSource>,
     /// The options its agent opens it with, as the daemon last said.
     runtime_options: Option<BTreeMap<String, String>>,
     commands: Commands,
@@ -1377,6 +1381,7 @@ impl Session {
             agent: None,
             engine: Engine::default(),
             started_defaults: None,
+            started_source: None,
             runtime_options: None,
             commands: Commands::default(),
             added_dirs: Vec::new(),
@@ -1610,6 +1615,8 @@ impl Session {
             )
         });
         self.browser = None;
+        // Both a reset and a resume after a saved entry omit a lost source.
+        self.started_source = None;
         self.seq = Seq(0);
         // The replay marks its entries again.
         self.saved = None;
@@ -1807,6 +1814,12 @@ impl Session {
     /// again whenever it changes; `None` until it has.
     pub fn started_session_defaults(&self) -> Option<&StartedSessionDefaults> {
         self.started_defaults.as_ref()
+    }
+
+    /// The source of the choice for child sessions, absent without a
+    /// starter on this machine or on daemons without live inheritance.
+    pub fn started_sessions_source(&self) -> Option<&StartedSessionsSource> {
+        self.started_source.as_ref()
     }
 
     /// The options the agent of a session on another runtime than rho's
@@ -2345,6 +2358,7 @@ impl Session {
             | SessionEvent::Agent { .. }
             | SessionEvent::Activity { .. }
             | SessionEvent::StartedSessionDefaults(_)
+            | SessionEvent::StartedSessionsSource(_)
             | SessionEvent::Engine { .. }
             | SessionEvent::RuntimeOptions { .. }
             | SessionEvent::Usage { .. }) => {
@@ -2390,6 +2404,12 @@ impl Session {
             SessionEvent::TitleChanged { title } => self.title = Some(title),
             SessionEvent::Agent { id } => self.agent = Some(id),
             SessionEvent::Activity { state } => self.activity = state,
+            SessionEvent::StartedSessionsSource(source) => {
+                self.started_source = source.session.map(|session| StartedSessionsSource {
+                    session: session.into(),
+                    overridden: source.overridden,
+                });
+            }
             SessionEvent::StartedSessionDefaults(defaults) => {
                 self.started_defaults = Some(StartedSessionDefaults::from_wire(&defaults));
             }

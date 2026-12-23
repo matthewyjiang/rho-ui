@@ -2376,7 +2376,13 @@ fn composer_settings_change_the_session() {
 /// as the turn ends. The panel opens on the session's own model again.
 #[test]
 fn the_settings_panel_chooses_for_the_sessions_it_starts() {
-    let mut ui = Harness::start("started-sessions", Script::default());
+    let mut ui = Harness::start(
+        "started-sessions",
+        Script {
+            started_inheritance: rho_ui_core::fake_daemon::StartedInheritance::Before,
+            ..Script::default()
+        },
+    );
     let old = SessionId::from("old");
     ui.fake().save_unreadable_started_choice(&old);
     ui.wait_until("saved sessions", |window, _, _| {
@@ -2464,6 +2470,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         started(&ui.session()),
         Some(StartedSessionDefaults::new(plan, large.clone()))
     );
+    ui.act(|window, _| assert!(!is_visible(window, "config-started-applies")));
     shoot_settled(&mut ui, "waiting");
     ui.fake().finish_retry(&old);
     let supervised = StartedMode::Chosen(PermissionMode::Supervised);

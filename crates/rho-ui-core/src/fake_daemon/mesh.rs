@@ -777,6 +777,9 @@ impl FakeDaemon {
         let mut state = self.service.lock();
         let session = state.start_session("s1", id, title, started);
         session.parent = None;
+        session.started_source = None;
+        session.started =
+            super::StartedChoice::Chosen(rho_protocol::StartedSessionDefaults::default());
         session.parent_address = Some(SessionAddress::new(machine.clone(), SessionId::new(parent)));
     }
 
@@ -811,6 +814,9 @@ impl FakeDaemon {
         let mut state = self.service.lock();
         let session = state.start_session("s1", id, title, started);
         session.parent = None;
+        session.started_source = None;
+        session.started =
+            super::StartedChoice::Chosen(rho_protocol::StartedSessionDefaults::default());
         session.started_by_machine = Some(machine);
     }
 

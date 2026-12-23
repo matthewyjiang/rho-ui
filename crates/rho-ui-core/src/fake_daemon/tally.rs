@@ -36,6 +36,13 @@ impl FakeDaemon {
             ..Script::default()
         });
         fake.enable_uploads();
+        fake.save_session("checks", folder, "Run the checks");
+        fake.start_session(
+            "checks",
+            "counts",
+            "Check the counts",
+            super::Started::Working,
+        );
         fake.save_session("tally", folder, "Count the words");
         fake
     }

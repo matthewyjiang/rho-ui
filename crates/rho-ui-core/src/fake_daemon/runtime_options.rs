@@ -302,7 +302,7 @@ impl FakeDaemon {
             why.map(|why| (engine.to_wire(), why.to_owned()));
     }
 
-    /// Has the daemon refuse to put any open session in `mode`.
+    /// Has the daemon refuse `mode` for an open session or its children.
     pub fn refuse_mode(&self, mode: crate::PermissionMode) {
         self.service.lock().told_to_refuse.mode = Some(mode.to_wire());
     }

@@ -140,7 +140,7 @@ pub use oauth_redirect::RedirectListener;
 pub use options::{
     Choices, CommandInfo, CommandKind, Commands, ModelChoice, ModelOptions, ModelRef, OptionChange,
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
-    StartedSessionChange, StartedSessionDefaults,
+    StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{

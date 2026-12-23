@@ -1,16 +1,25 @@
 //! What a fake session keeps for the sessions it starts: the mode,
 //! runtime, model and reasoning level a client chose, or a saved choice
-//! the daemon can't read, and the changes to it sent while a turn runs,
-//! which wait for that turn's end.
+//! the daemon can't read. Only older daemons hold changes until turn end.
 
 use rho_protocol::{
     methods::{ModelRef, StartedSessionDefaults},
     AgentRuntime, ErrorCode, PermissionMode, ReasoningLevel, RpcError, SessionConfigureResponse,
-    SessionEvent,
+    SessionEvent, SessionId, StartedSessionsSource,
 };
 use tokio::sync::oneshot;
 
-use super::FakeSession;
+use super::{FakeSession, State};
+
+/// How a session gets the choice for its own children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartedInheritance {
+    /// Follow the starter until a person makes a choice here.
+    #[default]
+    Live,
+    /// Copy once, and hold changes until the turn ends.
+    Before,
+}
 
 /// Whether the fake daemon lets a client choose the runtime of the sessions
 /// a session starts ([`super::Script::started_runtimes`]).
@@ -75,22 +84,22 @@ pub(super) struct HeldChange {
 impl FakeSession {
     /// Has the sessions it starts open on `runtime`, on its default model.
     pub(super) fn start_on(&mut self, runtime: AgentRuntime) {
-        self.keep_started(StartedSessionDefaults {
+        self.keep_started(StartedChoice::Chosen(StartedSessionDefaults {
             permission_mode: None,
             runtime: Some(runtime),
             model: None,
             reasoning: None,
-        });
+        }));
     }
 
-    /// Applies `change` now, or, while a turn runs, once the turn ends, as
-    /// rho does; the receiver gets the answer then.
+    /// Older daemons answer after the running turn ends.
     pub(super) fn change_started(
         &mut self,
         change: StartedChange,
+        inheritance: StartedInheritance,
     ) -> oneshot::Receiver<StartedAnswer> {
         let (answer, answered) = oneshot::channel();
-        if self.turn.is_some() {
+        if inheritance == StartedInheritance::Before && self.turn.is_some() {
             self.held_started.push(HeldChange { change, answer });
         } else {
             // The client may have gone.
@@ -134,10 +143,10 @@ impl FakeSession {
             StartedChoice::Chosen(chosen) => chosen.clone(),
             StartedChoice::Unreadable => StartedSessionDefaults::default(),
         };
-        self.keep_started(StartedSessionDefaults {
+        self.keep_started(StartedChoice::Chosen(StartedSessionDefaults {
             permission_mode: mode,
             ..kept
-        });
+        }));
         Ok(())
     }
 
@@ -158,7 +167,7 @@ impl FakeSession {
             reasoning: level,
             ..chosen.clone()
         };
-        self.keep_started(chosen);
+        self.keep_started(StartedChoice::Chosen(chosen));
         Ok(())
     }
 
@@ -191,17 +200,107 @@ impl FakeSession {
             model,
             ..chosen.clone()
         };
-        self.keep_started(chosen);
+        self.keep_started(StartedChoice::Chosen(chosen));
         Ok(())
     }
 
-    /// Keeps `chosen`, and tells clients of it only if it changed what
-    /// the daemon reports, as rho does.
-    fn keep_started(&mut self, chosen: StartedSessionDefaults) {
-        let changed = self.started.reported() != chosen;
-        self.started = StartedChoice::Chosen(chosen.clone());
-        if changed {
-            self.publish(SessionEvent::StartedSessionDefaults(chosen));
+    pub(super) fn source_for_child(&self, id: &str) -> StartedSessionsSource {
+        match &self.started_source {
+            Some(source) if !source.overridden => source.clone(),
+            _ => StartedSessionsSource::new(Some(SessionId::new(id)), false),
+        }
+    }
+
+    pub(super) fn keep_started(&mut self, choice: StartedChoice) {
+        let mut source = self.started_source.clone();
+        if let Some(source) = &mut source {
+            source.overridden = true;
+        }
+        self.set_started(choice, source);
+    }
+
+    fn set_started(&mut self, choice: StartedChoice, source: Option<StartedSessionsSource>) {
+        if self.started == choice && self.started_source == source {
+            return;
+        }
+        self.started = choice;
+        self.publish(SessionEvent::StartedSessionDefaults(
+            self.started.reported(),
+        ));
+        if source.is_some() || self.started_source.is_some() {
+            self.publish(SessionEvent::StartedSessionsSource(
+                source
+                    .clone()
+                    .unwrap_or_else(|| StartedSessionsSource::new(None, false)),
+            ));
+        }
+        self.started_source = source;
+    }
+}
+
+impl State {
+    pub(super) fn add_started_features(
+        &self,
+        features: &mut std::collections::BTreeSet<rho_protocol::DaemonFeature>,
+    ) {
+        use rho_protocol::DaemonFeature;
+        features.insert(DaemonFeature::StartedSessionReasoning);
+        if self.started_runtimes == StartedRuntimes::Any {
+            features.insert(DaemonFeature::StartedSessionRuntimes);
+        }
+        if self.started_inheritance == StartedInheritance::Live {
+            features.insert(DaemonFeature::StartedSessionsInherit);
+        }
+    }
+
+    pub(super) fn inherit_started(&mut self, id: &SessionId) -> Result<(), RpcError> {
+        let session = self.session(id)?;
+        let parent = session
+            .parent
+            .clone()
+            .filter(|_| session.started_source.is_some());
+        let (parent, starter) = parent
+            .as_deref()
+            .and_then(|parent| self.sessions.get_key_value(parent))
+            .ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, "no starter here"))?;
+        let choice = starter.started.clone();
+        let source = starter.source_for_child(parent);
+        self.session(id)?.set_started(choice, Some(source));
+        self.update_followers(id.as_str());
+        Ok(())
+    }
+
+    /// Refresh direct children first. An override still names the new
+    /// source, but shields its own children from the change.
+    pub(super) fn update_followers(&mut self, id: &str) {
+        if self.started_inheritance == StartedInheritance::Before {
+            return;
+        }
+        let mut pending = vec![id.to_owned()];
+        while let Some(parent) = pending.pop() {
+            let starter = self.sessions.get(&parent);
+            let source = starter.map(|session| session.source_for_child(&parent));
+            let choice = starter.map(|session| session.started.clone());
+            for (id, session) in &mut self.sessions {
+                if session.parent.as_deref() != Some(parent.as_str()) {
+                    continue;
+                }
+                let Some(current) = &session.started_source else {
+                    continue;
+                };
+                if current.overridden {
+                    let mut next = source.clone();
+                    if let Some(next) = &mut next {
+                        next.overridden = true;
+                    }
+                    session.set_started(session.started.clone(), next);
+                } else {
+                    // A deleted starter leaves its last choice with the child.
+                    let kept = choice.clone().unwrap_or_else(|| session.started.clone());
+                    session.set_started(kept, source.clone());
+                    pending.push(id.clone());
+                }
+            }
         }
     }
 }

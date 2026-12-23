@@ -251,9 +251,9 @@
 //!   a saved choice the daemon can't read, under which any model is
 //!   refused until a mode replaces it;
 //!   [`FakeDaemon::save_unknown_started_mode`] one whose mode it doesn't
-//!   know, with a model. A change to the choice sent while the session's
-//!   turn runs is applied, and answered, when the turn ends, as rho does;
-//!   a change to its own settings is not held.
+//!   know, with a model. A session follows its starter's choice until
+//!   it takes its own. Only [`StartedInheritance::Before`] waits for
+//!   the turn to end before applying a change.
 //! - rho's own settings are three pages. "General" holds
 //!   `general.auto_compact` (on/off, on by default), `behavior.permission_mode`
 //!   (a choice of auto, plan or supervised) and, under "Models", `model`,
@@ -537,8 +537,8 @@ use secrets::FakeSecrets;
 pub use secrets::StoredSecretCopies;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
-pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
+pub use started::{StartedInheritance, StartedRuntimes};
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange};
 pub use update::{FakeCheck, FakeUpdate};
 
@@ -825,6 +825,8 @@ pub struct Script {
     /// Whether a client can choose the runtime of the sessions a session
     /// starts, or only their model, on rho's own loop.
     pub started_runtimes: StartedRuntimes,
+    /// Whether a session follows its starter's choice live.
+    pub started_inheritance: StartedInheritance,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
     /// Whether rho's cap on concurrent agents can be turned off, or the
@@ -1743,7 +1745,7 @@ impl FakeDaemon {
     }
 
     /// Gives session `id` a saved choice for the sessions it starts: on
-    /// `runtime`, on its default model.
+    /// `runtime`, on its default model. Open followers see it live.
     ///
     /// # Panics
     ///
@@ -1764,7 +1766,8 @@ impl FakeDaemon {
             .sessions
             .get_mut(id.as_str())
             .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
-        session.started = choice;
+        session.keep_started(choice);
+        state.update_followers(id.as_str());
     }
 
     /// When session `id`'s last turn ended and a person last saw it since,
@@ -2831,6 +2834,8 @@ struct FakeSession {
     /// What a client chose for the sessions it starts, kept apart from its
     /// own settings.
     started: StartedChoice,
+    /// Whose choice this session follows or overrides, if any.
+    started_source: Option<rho_protocol::StartedSessionsSource>,
     /// Changes to `started` sent while a turn ran, waiting for its end.
     held_started: Vec<HeldChange>,
     state: JobState,
@@ -2973,6 +2978,7 @@ impl FakeSession {
             secret_asks: SecretAsksShown::default(),
             secrets: BTreeMap::new(),
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
+            started_source: None,
             held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
@@ -3028,6 +3034,7 @@ impl FakeSession {
         let _ = fork.save();
         fork.unreplayed.clone_from(&self.unreplayed);
         fork.agent.clone_from(&self.agent);
+        fork.started.clone_from(&self.started);
         fork.settings.model = self.settings.model.clone();
         fork.settings.reasoning = self.settings.reasoning;
         fork.settings.mode = PermissionMode::Supervised;
@@ -3254,8 +3261,13 @@ impl FakeSession {
                 }
                 sent
             });
-        let state = [agent, started]
-            .into_iter()
+        let source = self
+            .started_source
+            .clone()
+            .map(SessionEvent::StartedSessionsSource);
+        let state = std::iter::once(agent)
+            .chain(source)
+            .chain([started])
             .map(|event| StreamEvent::new(Seq(0), event))
             .collect();
         let conversation = history.collect();
@@ -3297,6 +3309,7 @@ impl FakeSession {
             | SessionEvent::Activity { .. }
             | SessionEvent::PullRequests { .. }
             | SessionEvent::StartedSessionDefaults(_)
+            | SessionEvent::StartedSessionsSource(_)
             | SessionEvent::Engine { .. }
             | SessionEvent::Browser { .. }
             | SessionEvent::MarkChanged { .. } => Replayed::Never,
@@ -4293,6 +4306,7 @@ struct State {
     agent_logins: runtime_logins::FakeAgentLogins,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
+    started_inheritance: StartedInheritance,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
     /// The runtime the latest `rho/session/new` named, if it named one.
@@ -4550,6 +4564,7 @@ impl State {
             claude_adapter: script.claude_code.adapter(),
             agent_logins: runtime_logins::FakeAgentLogins::default(),
             started_runtimes: script.started_runtimes,
+            started_inheritance: script.started_inheritance,
             runtime_lists: 0,
             asked_runtime: None,
             subagent_engine: None,
@@ -4684,15 +4699,17 @@ impl State {
         started: Started,
     ) -> &mut FakeSession {
         let date = self.next_date();
-        let cwd = self
+        let parent_session = self
             .sessions
             .get(parent)
-            .unwrap_or_else(|| panic!("the fake daemon has no session {parent}"))
-            .cwd
-            .to_string_lossy()
-            .into_owned();
-        let mut session = FakeSession::new(&cwd, Some(title), date);
+            .unwrap_or_else(|| panic!("the fake daemon has no session {parent}"));
+        let mut session =
+            FakeSession::new(&parent_session.cwd.to_string_lossy(), Some(title), date);
         session.parent = Some(parent.to_owned());
+        session.started.clone_from(&parent_session.started);
+        if self.started_inheritance == StartedInheritance::Live {
+            session.started_source = Some(parent_session.source_for_child(parent));
+        }
         if started == Started::Working {
             session.turn = Some(self.next_turn());
             session.state(JobState::Running);

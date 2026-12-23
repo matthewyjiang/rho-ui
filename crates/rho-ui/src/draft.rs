@@ -1338,7 +1338,9 @@ impl DraftView {
         match event {
             SettingsEvent::Changed(options) => {
                 self.error = None;
-                if let SessionState::Open { session, .. } = &mut self.state {
+                if let (SessionState::Open { session, .. }, Some(options)) =
+                    (&mut self.state, options)
+                {
                     session.set_options(options.clone());
                 }
                 self.resume_send(cx);
@@ -1364,7 +1366,7 @@ impl DraftView {
                 }
             }
             // A draft's session runs no turn, so holds no switch.
-            SettingsEvent::Settled => {}
+            SettingsEvent::Settled | SettingsEvent::OpenSource(_) => {}
         }
         cx.notify();
     }
