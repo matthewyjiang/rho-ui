@@ -8,6 +8,7 @@ use gpui_kit::component::{
     separator::Separator,
     spinner::Spinner,
     tab::{Tab, TabBar},
+    text::MarkdownExtensions,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,10 +23,14 @@ use rho_ui_core::surface::{
 use super::{emit, icons::lucide, Carries, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::{
     design::{self, space},
-    figures,
     transcript::{code_actions, message_style},
     web_link,
 };
+
+pub(super) struct Canvas<'a> {
+    pub(super) panel: &'a Handle,
+    pub(super) markdown: MarkdownExtensions,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardPlace {
@@ -45,10 +50,30 @@ fn is_action(node: &Node) -> bool {
     }
 }
 
+/// Let a title shrink and wrap beside an icon or action. A wrapping row
+/// would break before the title instead. Groups of controls still wrap.
+fn is_title_line(stack: &Stack) -> bool {
+    let mut text = false;
+    let mut action = false;
+    for child in &stack.children {
+        if child.weight.is_some() {
+            return false;
+        }
+        match child.node {
+            Node::Text(_) => text = true,
+            Node::Icon(_) => {}
+            Node::Button(_) | Node::Modal(_) if !action => action = true,
+            _ => return false,
+        }
+    }
+    text
+}
+
 impl SurfacePanel {
-    pub(super) fn render_node(&self, node: &Node, panel: &Handle, cx: &App) -> AnyElement {
+    pub(super) fn render_node(&self, node: &Node, canvas: &Canvas<'_>, cx: &App) -> AnyElement {
+        let panel = canvas.panel;
         match node {
-            Node::Text(text) => self.render_text(text, panel, cx),
+            Node::Text(text) => self.render_text(text, canvas, cx),
             // Center the glyph on the first line, not on a wrapped paragraph.
             Node::Icon(icon) => div()
                 .flex_shrink_0()
@@ -73,9 +98,9 @@ impl SurfacePanel {
                 .child(Separator::vertical())
                 .into_any_element(),
             Node::Divider(Axis::Horizontal) => Separator::horizontal().into_any_element(),
-            Node::Stack(stack) => self.render_stack(stack, CardPlace::Standalone, panel, cx),
-            Node::Card(card) => self.render_card(card, CardPlace::Standalone, panel, cx),
-            Node::Tabs(tabs) => self.render_tabs(tabs, panel, cx),
+            Node::Stack(stack) => self.render_stack(stack, CardPlace::Standalone, canvas, cx),
+            Node::Card(card) => self.render_card(card, CardPlace::Standalone, canvas, cx),
+            Node::Tabs(tabs) => self.render_tabs(tabs, canvas, cx),
             Node::Modal(modal) => self.render_modal(modal, panel),
             Node::Button(button) => self.render_button(button, panel, cx),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
@@ -100,13 +125,12 @@ impl SurfacePanel {
         }
     }
 
-    fn render_text(&self, text: &Text, panel: &Handle, cx: &App) -> AnyElement {
+    fn render_text(&self, text: &Text, canvas: &Canvas<'_>, cx: &App) -> AnyElement {
         let view =
             crate::decoded::markdown(self.id(Part::Control(&text.target)), text.text.clone())
-                .markdown_extensions(figures::extensions())
-                .code_block_actions(code_actions)
+                .markdown_extensions(canvas.markdown.clone())
                 .on_link_click({
-                    let panel = panel.clone();
+                    let panel = canvas.panel.clone();
                     move |url, event, _, cx| {
                         if web_link::opens(event) {
                             emit(&panel, SurfaceEvent::Link(url.to_string()), cx);
@@ -118,7 +142,10 @@ impl SurfacePanel {
             TextStyle::Body => div()
                 .min_w_0()
                 .text_sm()
-                .child(view.style(message_style(cx.theme().font_size, cx)))
+                .child(
+                    view.style(message_style(cx.theme().font_size, cx))
+                        .code_block_actions(code_actions),
+                )
                 .into_any_element(),
             // A style of its own would override the inherited caption color.
             TextStyle::Caption => div()
@@ -130,7 +157,13 @@ impl SurfacePanel {
         }
     }
 
-    fn render_card(&self, card: &Card, place: CardPlace, panel: &Handle, cx: &App) -> AnyElement {
+    fn render_card(
+        &self,
+        card: &Card,
+        place: CardPlace,
+        canvas: &Canvas<'_>,
+        cx: &App,
+    ) -> AnyElement {
         let root = self.framed() == Some(&card.target);
         let group = GroupBox::new().id(self.id(Part::Control(&card.target)));
         let group = if !root && self.framed().is_some() {
@@ -141,8 +174,8 @@ impl SurfacePanel {
         // A grid stretches Kit's content slot to the height of the tallest
         // card on this line. Its contents can then grow to fill the slot.
         let body = match card.child.as_ref() {
-            Node::Stack(stack) => self.render_stack(stack, place, panel, cx),
-            child => self.render_node(child, panel, cx),
+            Node::Stack(stack) => self.render_stack(stack, place, canvas, cx),
+            child => self.render_node(child, canvas, cx),
         };
         group
             .when(place == CardPlace::Stretched, |group| {
@@ -161,7 +194,7 @@ impl SurfacePanel {
         &self,
         stack: &Stack,
         place: CardPlace,
-        panel: &Handle,
+        canvas: &Canvas<'_>,
         cx: &App,
     ) -> AnyElement {
         let row = stack.axis == Axis::Horizontal;
@@ -171,7 +204,10 @@ impl SurfacePanel {
                 .iter()
                 .all(|child| matches!(child.node, Node::Card(_)));
         let layout = if row {
-            h_flex().w_full().flex_wrap().gap(space::SIBLING)
+            h_flex()
+                .w_full()
+                .when(!is_title_line(stack), gpui_kit::Styled::flex_wrap)
+                .gap(space::SIBLING)
         } else {
             v_flex()
                 .w_full()
@@ -209,9 +245,9 @@ impl SurfacePanel {
                     } else {
                         CardPlace::InRow
                     };
-                    return self.row_child(child, position, panel, cx);
+                    return self.row_child(child, position, canvas, cx);
                 }
-                let item = self.render_node(&child.node, panel, cx);
+                let item = self.render_node(&child.node, canvas, cx);
                 let previous = i.checked_sub(1).map(|prev| &stack.children[prev].node);
                 let gap = match (previous, &child.node) {
                     (None, _) | (Some(Node::Text(_)), Node::Text(_)) => None,
@@ -237,13 +273,19 @@ impl SurfacePanel {
             .into_any_element()
     }
 
-    fn row_child(&self, child: &Child, place: CardPlace, panel: &Handle, cx: &App) -> AnyElement {
+    fn row_child(
+        &self,
+        child: &Child,
+        place: CardPlace,
+        canvas: &Canvas<'_>,
+        cx: &App,
+    ) -> AnyElement {
         let (element, least) = match &child.node {
             // Three 10.5 rem cards plus two half-rem gaps fit even inside
             // a 36 rem card's padding and border. Two don't fit at 310 px.
-            Node::Card(card) => (self.render_card(card, place, panel, cx), 10.5),
+            Node::Card(card) => (self.render_card(card, place, canvas, cx), 10.5),
             node => {
-                let item = self.render_node(node, panel, cx);
+                let item = self.render_node(node, canvas, cx);
                 let least = match node {
                     Node::Stack(stack)
                         if child.weight.is_none()
@@ -254,13 +296,7 @@ impl SurfacePanel {
                     {
                         0.
                     }
-                    // A title shares the row with controls. Wrap the text
-                    // inside its share before moving an action off the line.
-                    Node::Text(_)
-                    | Node::Field(_)
-                    | Node::Choices(_)
-                    | Node::Slider(_)
-                    | Node::Stack(_) => 10.,
+                    Node::Field(_) | Node::Choices(_) | Node::Slider(_) | Node::Stack(_) => 10.,
                     _ if child.weight.is_some() => 10.,
                     _ => return item,
                 };
@@ -275,14 +311,14 @@ impl SurfacePanel {
             .into_any_element()
     }
 
-    fn render_tabs(&self, tabs: &Tabs, panel: &Handle, cx: &App) -> AnyElement {
+    fn render_tabs(&self, tabs: &Tabs, canvas: &Canvas<'_>, cx: &App) -> AnyElement {
         let active = self
             .tabs
             .get(&tabs.target)
             .copied()
             .unwrap_or(0)
             .min(tabs.tabs.len().saturating_sub(1));
-        let (picks, picked) = (panel.clone(), tabs.target.clone());
+        let (picks, picked) = (canvas.panel.clone(), tabs.target.clone());
         let bar = TabBar::new(self.id(Part::Control(&tabs.target)))
             .underline()
             .with_size(design::FIELD)
@@ -302,7 +338,7 @@ impl SurfacePanel {
             .tabs
             .get(active)
             .and_then(|tab| tab.body.as_ref())
-            .map(|body| self.render_node(body, panel, cx));
+            .map(|body| self.render_node(body, canvas, cx));
         v_flex()
             .w_full()
             .gap_3()
