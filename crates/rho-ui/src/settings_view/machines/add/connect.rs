@@ -19,6 +19,7 @@ pub(super) enum Problem {
     Note(Note),
     Ssh(SshProblem),
     Setup(SshFailure),
+    Restart(Option<rho_ui_core::RestartCost>),
 }
 
 impl From<Note> for Problem {
@@ -44,6 +45,7 @@ impl Problem {
             Self::Ssh(SshProblem::Windows) => Note::says(SshFailure::Windows.to_string()),
             Self::Ssh(SshProblem::Failed(why)) => Note::says(why.clone()),
             Self::Setup(why) => Note::says(why.to_string()),
+            Self::Restart(_) => Note::says(SshFailure::Restart.to_string()),
         }
     }
 }
@@ -53,6 +55,7 @@ pub(super) enum Action {
     Connect,
     Trust(HostKeyOffer),
     Install,
+    Restart,
     Update,
 }
 
@@ -161,6 +164,7 @@ async fn ssh(host: &str, targets: Targets, action: Action) -> Result<Option<Daem
     if let Some(rho) = &targets.rho {
         match action {
             Action::Install => rho.install().await,
+            Action::Restart => rho.restart_daemon().await,
             Action::Update => rho
                 .update(futures::channel::mpsc::unbounded().0)
                 .await
@@ -170,7 +174,18 @@ async fn ssh(host: &str, targets: Targets, action: Action) -> Result<Option<Daem
         .map_err(|error| Note::says(error.to_string()))?;
     }
     hello(targets.daemon).await.map_err(|error| {
-        match SshFailure::of(host, &error, rho_ui_core::Circumstances::default()) {
+        let circumstances = rho_ui_core::Circumstances {
+            restarted_older: matches!(action, Action::Restart),
+            ..Default::default()
+        };
+        match SshFailure::of(host, &error, circumstances) {
+            SshFailure::Restart => {
+                let cost = match rho_ui_core::ConnectionFailure::of(&error, circumstances) {
+                    rho_ui_core::ConnectionFailure::OlderDaemon { cost } => cost,
+                    _ => None,
+                };
+                Problem::Restart(cost)
+            }
             SshFailure::Offline(_) => Problem::Ssh(SshProblem::Offline),
             failure => Problem::Setup(failure),
         }

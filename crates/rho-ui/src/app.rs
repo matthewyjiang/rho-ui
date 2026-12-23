@@ -60,6 +60,7 @@ mod attention;
 mod back;
 mod commands;
 mod daemon_control;
+pub(crate) use daemon_control::restart_consequence;
 mod discarded;
 pub(crate) mod export;
 mod jobs;

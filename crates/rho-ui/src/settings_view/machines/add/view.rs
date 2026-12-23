@@ -320,6 +320,35 @@ impl AddFields {
             );
         }
         let (label, action) = match &self.problem {
+            Some(Problem::Restart(cost)) => {
+                let host = self.host.read(cx).value();
+                let consequence = crate::app::restart_consequence(*cost);
+                let view = cx.entity().downgrade();
+                return row.child(
+                    Button::new("restart-before-add")
+                        .primary()
+                        .label("Restart…")
+                        .on_click(move |_, window, cx| {
+                            crate::confirm::Confirmation {
+                                icon: Lucide::RotateCw,
+                                stakes: crate::confirm::Stakes::Loss,
+                                title: format!("Restart Rho on {host}?").into(),
+                                consequence: consequence.clone().into(),
+                                confirm: "Restart".into(),
+                            }
+                            .ask(window, cx, {
+                                let (view, host) = (view.clone(), host.clone());
+                                move |window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        if this.machines.add.host.read(cx).value() == host {
+                                            this.connect_machine(Action::Restart, window, cx);
+                                        }
+                                    });
+                                }
+                            });
+                        }),
+                );
+            }
             Some(Problem::Ssh(SshProblem::Trust(key))) => ("Trust", Action::Trust(key.clone())),
             Some(Problem::Ssh(SshProblem::Changed | SshProblem::Windows)) => return row,
             Some(Problem::Setup(rho_ui_core::SshFailure::Missing(_))) => {
