@@ -22,6 +22,7 @@
 //! each of its parts ([`crate::parts`]), so the scroller draws only the
 //! parts near the window.
 
+mod ahead;
 mod child_card;
 pub(crate) mod find;
 mod handoff;
@@ -30,6 +31,7 @@ pub(crate) mod moves;
 mod older;
 mod outputs;
 mod scroll;
+mod scrollbar;
 pub(crate) mod streaming;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
@@ -39,6 +41,7 @@ use streaming::Release;
 mod viewport;
 mod web_icons;
 
+pub(crate) use ahead::BuildItem;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
 pub(crate) use viewport::Viewport;
@@ -736,8 +739,7 @@ impl Transcript {
     pub(crate) fn scroll_to_entry(&self, ix: usize, cx: &mut App) {
         if let Some(row) = self.timeline.row_of(ix) {
             let item = self.items.borrow().of(row..row + 1).start;
-            self.scroller
-                .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
+            self.scroll.to_item(item, cx);
         }
     }
 
@@ -904,7 +906,8 @@ impl Transcript {
     /// changes the message's height.
     pub(crate) fn picture_read(&self, read: &PictureRead, cx: &mut App) {
         if let Some(row) = self.timeline.row_of(read.entry) {
-            self.remeasure(row..row + 1, cx);
+            let items = self.items.borrow().of(row..row + 1);
+            self.scroll.picture_read(items, cx);
         }
     }
 
@@ -1164,11 +1167,11 @@ impl Transcript {
         if self.bodies.iter().any(|body| body.entry == ix) {
             return;
         }
-        let scroller = self.scroller.clone();
+        let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let relayout = move |row: usize, cx: &mut App| {
             let items = items.borrow().of(row..row + 1);
-            scroller.update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
+            scroll.remeasure(items, cx);
         };
         if let Some(body) = BodyView::new((ix, row), step, relayout, cx) {
             self.bodies.push(body);
@@ -1192,16 +1195,14 @@ impl Transcript {
     /// now.
     fn part(&self, row: usize, part: usize, source: String, cx: &mut App) -> Markdown {
         let text = cx.new(|cx| TextViewState::markdown(&source, cx));
-        let scroller = self.scroller.clone();
+        let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let row = Rc::new(Cell::new(row));
         let at = Rc::clone(&row);
         let relayout = cx.observe(&text, move |_, cx| {
             let row = at.get();
             let item = items.borrow().of(row..row + 1).start + part;
-            scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(item..item + 1, cx)
-            });
+            scroll.remeasure(item..item + 1, cx);
         });
         Markdown {
             text,
@@ -1245,6 +1246,7 @@ impl Transcript {
 
     /// Changes the scroller's items as [`Items`] changed.
     fn splice(&self, edit: Edit, cx: &mut App) {
+        self.scroll.spliced(&edit);
         let Edit { old, count } = edit;
         if !old.is_empty() || count > 0 {
             self.scroller
@@ -1444,8 +1446,7 @@ impl Transcript {
     /// Measures `rows` again.
     fn remeasure(&self, rows: Range<usize>, cx: &mut App) {
         let items = self.items.borrow().of(rows);
-        self.scroller
-            .update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
+        self.scroll.remeasure(items, cx);
     }
 
     /// The scroller's item `item`: a row, or a part of a long reply's, at a

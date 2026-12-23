@@ -10,8 +10,8 @@ use gpui_kit::component::{
     button::Button, h_flex, spinner::Spinner, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, ListOffset, ParentElement as _,
-    Pixels, SharedString, Styled, Window,
+    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled, Window,
 };
 use rho_ui_core::{Entry, Row, Timeline};
 
@@ -51,11 +51,9 @@ impl Transcript {
         let lead = usize::from(older != Older::None);
         let edit = self.items.borrow_mut().set_lead(lead);
         self.splice(edit, cx);
-        self.scroll.items_moved();
         self.older = older;
         if lead > 0 {
-            self.scroller
-                .update(cx, |scroller, cx| scroller.remeasure_items(0..lead, cx));
+            self.scroll.remeasure(0..lead, cx);
         }
     }
 
@@ -64,6 +62,7 @@ impl Transcript {
     /// the new entries get rows above the one being read. A work row the
     /// first entries joined is built again.
     pub(crate) fn prepend(&mut self, added: usize, entries: &[Entry], cx: &mut App) {
+        self.scroll.settle_wheel(cx);
         if let Some(hold) = &mut self.release {
             hold.entry += added;
         }
@@ -87,7 +86,6 @@ impl Transcript {
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, new_turns));
         self.clock.prepend(new_turns);
         self.line_moved(added, front - replaced, new_turns);
-        self.scroll.items_moved();
         self.unfolded = self.unfolded.iter().map(|first| first + added).collect();
         self.placed.get_mut().clear();
         self.excerpts.get_mut().clear();
@@ -131,40 +129,52 @@ impl Transcript {
         for ix in 0..added {
             self.scan(ix, entries, cx);
         }
-        // The scroller keeps the item at the top where it was, but one it
-        // replaces goes back to the start of the splice: the page's first
-        // row. A user on the older-history row reads the row below it, and
-        // one on the work row the page joined reads that row: it stays at
-        // the top, as far into it as it was, and the page goes above.
-        let top = self.scroller.read(cx).logical_scroll_top();
-        let into = if top.item_ix < self.lead() {
-            Pixels::ZERO
-        } else {
-            top.offset_in_item
-        };
+        // The first row in view that the page leaves as it is keeps its
+        // place, rather than the one at the top: that may be the
+        // older-history row, or the work row the page joined.
+        let joined_turn = new_turns.checked_sub(1);
+        let read = self.scroll.is_scrolled_up(cx).then(|| {
+            let items = self.items.borrow();
+            let folds = |item: usize| {
+                items.locate(item).is_some_and(|place| {
+                    let row = place.row + front - replaced;
+                    joined_turn.is_some_and(|turn| {
+                        self.timeline.turn_of(row) == Some(turn)
+                            && self.clock.is_finished(turn)
+                            && self.timeline.folds_in_working(turn, row, entries)
+                    })
+                })
+            };
+            let top = self.scroll.top(cx).item_ix;
+            let height = self.scroll.view().size.height;
+            let folds = (top..items.len())
+                .take_while(|&item| self.scroll.down(item, cx) < height)
+                .any(folds);
+            let stays = top.max(items.of(0..replaced).end);
+            (stays, self.scroll.down(stays, cx), folds)
+        });
+        // The page's last turn finished, and folds now that its prompt is
+        // here: not under the user, who reads its working.
+        if let (Some(turn), Some((_, _, true))) = (joined_turn, read) {
+            self.worked[turn] = Disclosure::Open;
+        }
         let counts: Vec<usize> = (0..front).map(|row| self.item_count(row)).collect();
         let edit = self.items.borrow_mut().prepend(replaced, &counts);
-        let moved = top.item_ix < edit.old.end;
+        let read = read.and_then(|(item, down, _)| Some((edit.moved(item)?, down)));
         self.splice(edit, cx);
         // Rows that came before any prompt are the newest new turn's now,
         // and fold with its working if it finished.
-        if let Some(joined) = new_turns.checked_sub(1) {
+        if let Some(joined) = joined_turn {
             self.remeasure(self.timeline.turn_rows(joined), cx);
         }
-        if let Some(row) = self.timeline.row_of(added).filter(|_| moved) {
-            let read = ListOffset {
-                item_ix: self.items.borrow().of(row..row + 1).start,
-                offset_in_item: into,
-            };
-            self.scroller
-                .update(cx, |scroller, cx| scroller.scroll_to_offset(read, cx));
+        if let Some((item, down)) = read {
+            self.scroll.put(item, down, cx);
         }
         // Laid out anew, the older-history row asks for the next page once
         // it is in reach: the scroller lays out an item above the window
         // only while it is unmeasured.
         let lead = self.lead();
-        self.scroller
-            .update(cx, |scroller, cx| scroller.remeasure_items(0..lead, cx));
+        self.scroll.remeasure(0..lead, cx);
         self.find_prepended(added, entries, cx);
     }
 

@@ -2686,7 +2686,7 @@ fn a_turn_cut_short_stays_so_through_later_turns_and_a_replay() {
 fn a_failure_finds_its_turn_or_no_turn() {
     let mut session = Session::new(SessionId::from("s1"));
     session.attached(attach_response(JobState::Idle, 2));
-    session.earlier = Some(Earlier(rho_protocol::EntryId::new("e1")));
+    session.earlier = Some(Earlier::new(rho_protocol::EntryId::new("e1")));
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"}),
     ));

@@ -91,13 +91,6 @@ impl SessionView {
         self.land_history(window, cx);
     }
 
-    /// The row above the first was drawn: the user nears the top of what
-    /// is loaded. Kit's scroller draws rows 400 px past the window, so the
-    /// next page is asked for before the row comes into view.
-    pub(super) fn older_drawn(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.fetch_older(window, cx);
-    }
-
     /// Asks for the next page of older history while something waits for
     /// it.
     fn page_older(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -108,7 +101,7 @@ impl SessionView {
 
     /// Asks for the next page of older history, unless one is on its way,
     /// the last failed or moved, or the session can't take one now.
-    fn fetch_older(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn fetch_older(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let live = matches!(self.loading, Loading::Ready) && !self.session.is_replaying();
         let Some(through) = self.session.earlier().filter(|_| live).cloned() else {
             return;
@@ -287,9 +280,7 @@ impl SessionView {
     /// Scrolls to the top of what is loaded, where pages arrive, to wait
     /// for a jump.
     fn hold_at_top(&mut self, cx: &mut Context<'_, Self>) {
-        self.transcript.scroller().update(cx, |scroller, cx| {
-            scroller.scroll_to_offset(ListOffset::default(), cx);
-        });
+        self.transcript.scroll_to_top(cx);
     }
 
     /// The transcript scrolled: away from the top, where a jump waits, the

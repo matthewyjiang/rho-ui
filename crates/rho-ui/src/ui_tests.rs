@@ -1812,7 +1812,8 @@ fn reading_behind_a_minimized_questionnaire() {
     let mut ui = Harness::start(
         "minimize",
         Script {
-            replay_turns: 20,
+            // Opens whole, so no page of older history moves its rows along.
+            replay_turns: 4,
             ..Script::default()
         },
     );

@@ -87,6 +87,7 @@ use gpui_kit::component::{
     menu::PopupMenu,
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
     Theme, ThemeStyled as _, WindowExt as _,
@@ -152,8 +153,9 @@ use crate::{
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
+        find::Direction, latest_handoff, ActionHandler, BuildItem, Feed, Handlers, HandoffRetry,
+        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
+        Transcript,
     },
     usage::UsageRing,
     view_focus::ViewFocus,
@@ -3404,18 +3406,10 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
-        self.transcript.redraws();
-        let scroller = MessageScroller::new(
-            SharedString::from(format!("transcript-{}", self.session.id())),
-            self.transcript.scroller().clone(),
-            move |ix, window, cx| match view.upgrade() {
+        let build: BuildItem = {
+            let view = view.clone();
+            Rc::new(move |ix, _, cx| match view.upgrade() {
                 Some(view) => {
-                    if ix < view.read(cx).transcript.lead() {
-                        let view = view.downgrade();
-                        window.defer(cx, move |window, cx| {
-                            let _ = view.update(cx, |this, cx| this.older_drawn(window, cx));
-                        });
-                    }
                     let this = view.read(cx);
                     let row = this.transcript.render_item(
                         ix,
@@ -3425,12 +3419,49 @@ impl SessionView {
                         &content,
                         cx,
                     );
-                    this.transcript.note_item(row, ix).into_any_element()
+                    this.transcript.pad_ends(ix, row)
+                }
+                None => div().into_any_element(),
+            })
+        };
+        let near_top = {
+            let view = view.clone();
+            move |window: &mut Window, cx: &mut App| {
+                window.defer(cx, move |window, cx| {
+                    let _ = view.update(cx, |this, cx| this.fetch_older(window, cx));
+                });
+            }
+        };
+        // Following a streaming reply turns no wheel, and leaves the button.
+        let under = self.transcript.under({
+            let view = view.clone();
+            move |_, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.transcript.let_scroll();
+                    this.dismiss_quote(cx);
+                });
+            }
+        });
+        let ahead = self.transcript.ahead(Rc::clone(&build), near_top.clone());
+        self.transcript.redraws(cx);
+        let scroller = MessageScroller::new(
+            SharedString::from(format!("transcript-{}", self.session.id())),
+            self.transcript.scroller().clone(),
+            move |ix, window, cx| match view.upgrade() {
+                Some(view) => {
+                    if ix < view.read(cx).transcript.lead() {
+                        near_top.clone()(window, cx);
+                    }
+                    let row = build(ix, window, cx);
+                    let transcript = &view.read(cx).transcript;
+                    transcript.note_item(row, ix).into_any_element()
                 }
                 None => div().into_any_element(),
             },
         )
-        .with_list_style(StyleRefinement::default().px_4())
+        // Its own bar jumps as rows are laid out ([`Transcript::bar`]).
+        .scrollbar(false)
+        .with_list_style(StyleRefinement::default().px_4().py_0())
         // Kit pads every row but the last by 32px. The transcript
         // spaces its own rows, so a folded row can take no space.
         .with_row_style(StyleRefinement::default().pb_0())
@@ -3447,12 +3478,7 @@ impl SessionView {
                         this.offer_quote(event, window, cx);
                     }
                 }))
-                // The list doesn't stop a scroll's propagation, so this
-                // sees each the user makes; following a streaming reply
-                // makes no scroll event, and leaves the button.
-                .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
-            .on_scroll(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             // The scrollbar and the jump button scroll too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
@@ -3469,6 +3495,7 @@ impl SessionView {
                             // keyboard to the view, not to the list, which
                             // leaves it where it was.
                             div()
+                                .relative()
                                 .size_full()
                                 .on_any_mouse_down(cx.listener(|this, _, window, cx| {
                                     this.focus.tapped(window, cx);
@@ -3476,7 +3503,10 @@ impl SessionView {
                                         window.focus(this.focus.quiet(), cx);
                                     }
                                 }))
-                                .child(scroller),
+                                .child(under)
+                                .child(scroller)
+                                .child(ahead)
+                                .vertical_scrollbar(self.transcript.bar()),
                         ),
                     Self::row_key,
                     self.loading.drawn(&self.session).unwrap_or_default(),

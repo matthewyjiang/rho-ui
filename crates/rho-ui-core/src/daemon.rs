@@ -1426,7 +1426,7 @@ fn session_setup() -> rho_protocol::SessionSetup {
 /// in about 5 s cold on the plane-geo netem rig, where a whole replay of a
 /// p99 one took minutes. The entries before them page in on scroll
 /// ([`Daemon::history`]). A daemon from before windows replays it all.
-const REPLAY_WINDOW_BYTES: u64 = 64 * 1024;
+pub(crate) const REPLAY_WINDOW_BYTES: u64 = 64 * 1024;
 
 /// The window every attach and observe asks for, local or remote alike.
 fn window() -> ReplayWindow {
