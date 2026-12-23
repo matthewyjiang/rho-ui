@@ -7,13 +7,13 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription};
-use rho_ui_core::sync::{Diff, GroupKind, RowKey};
-use rho_ui_core::{AuthStatus, Daemon, DaemonId};
+use rho_ui_core::sync::{Diff, GroupKind, LeftSecrets, RowKey};
+use rho_ui_core::{AuthStatus, Daemon, DaemonId, SyncId};
 use serde::{Deserialize, Serialize};
 
 use super::link_all::Links;
 use super::{KnownDaemons, MachineId, Machines};
-use crate::auths::Auths;
+use crate::auths::{Auths, Read};
 use crate::rho_settings::RhoSettings;
 use crate::settings_sync::{Compare, Ran, Rest, SettingsSync};
 use crate::store::{Key, StateDb};
@@ -36,8 +36,9 @@ pub(crate) struct Setup {
     /// What the source is signed in to and couldn't copy, until it is
     /// signed in to here.
     pub(crate) sign_ins: Vec<SignIn>,
-    #[serde(skip)]
     pub(crate) picks: Picks,
+    /// The sync the copy ran as, which the rest of it joins.
+    copied_as: Option<SyncId>,
     #[serde(skip)]
     copying: Option<Copying>,
 }
@@ -71,7 +72,7 @@ pub(crate) struct SignIn {
 }
 
 /// What the Set up step has switched on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Picks {
     pub(crate) link: bool,
     pub(crate) copy: bool,
@@ -91,6 +92,10 @@ struct Copying {
     sync: Entity<SettingsSync>,
     /// The comparison and its checked rows as the person started it.
     asked: Option<(Diff, BTreeSet<RowKey>)>,
+    /// The rest is copied once the machines are compared again.
+    retrying: bool,
+    /// The stored secrets that didn't come with the servers copied.
+    left: Vec<LeftSecrets>,
     _subscription: Subscription,
 }
 
@@ -132,6 +137,7 @@ impl Setup {
             links: None,
             sign_ins: Vec::new(),
             picks: Picks::default(),
+            copied_as: None,
             copying: None,
         }
     }
@@ -139,6 +145,12 @@ impl Setup {
     /// The copy, once this run compared the two machines.
     pub(crate) fn sync(&self) -> Option<&Entity<SettingsSync>> {
         self.copying.as_ref().map(|copying| &copying.sync)
+    }
+
+    /// The stored secrets that didn't come with the MCP servers copied this
+    /// run.
+    pub(crate) fn left_secrets(&self) -> &[LeftSecrets] {
+        (self.copying.as_ref()).map_or(&[], |copying| &copying.left)
     }
 
     /// Whether the copy can go on where it stopped: what was asked is
@@ -257,14 +269,16 @@ impl Setups {
 
     /// Compares `machine` with the one its settings come from, afresh.
     fn compare(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let Some(from) = self.get(machine).map(|setup| setup.from.clone()) else {
+        let Some(setup) = self.get(machine) else {
             return;
         };
+        let (from, joins) = (setup.from.clone(), setup.copied_as.clone());
         let sync = SettingsSync::to_new_machine(
             &self.machines,
             &self.rho_settings,
             from,
             machine.clone(),
+            joins,
             cx,
         );
         sync.update(cx, SettingsSync::catch_up);
@@ -274,6 +288,8 @@ impl Setups {
             setup.copying = Some(Copying {
                 sync,
                 asked: None,
+                retrying: false,
+                left: Vec::new(),
                 _subscription: subscription,
             });
         }
@@ -347,6 +363,13 @@ impl Setups {
         };
         match sync.update(cx, |sync, cx| sync.copy_rest(&asked, cx)) {
             Rest::Going => false,
+            Rest::Reading => {
+                let setup = self.get_mut(machine);
+                if let Some(copying) = setup.and_then(|setup| setup.copying.as_mut()) {
+                    copying.retrying = true;
+                }
+                false
+            }
             Rest::Nothing => {
                 if let Some(setup) = self.get_mut(machine) {
                     setup.copy = Copied::Done;
@@ -367,15 +390,31 @@ impl Setups {
             return;
         };
         if let (Phase::Started, Copied::Unfinished, Some(copying)) =
-            (setup.phase, setup.copy, &setup.copying)
+            (setup.phase, setup.copy, &mut setup.copying)
         {
             let sync = copying.sync.read(cx);
+            let read = !matches!(sync.compare(), Compare::Idle | Compare::Reading);
+            if read && std::mem::take(&mut copying.retrying) {
+                // Read, or not: then the line says why, with Retry.
+                if matches!(sync.compare(), Compare::Ready { .. }) {
+                    self.retry_copy(machine, cx);
+                }
+                return self.changed(cx);
+            }
+            setup.copied_as = sync.joins().cloned();
+            if let Some(Ran::Written { left, .. }) = sync.outcome().map(|outcome| &outcome.ran) {
+                for left in left {
+                    copying.left.retain(|known| known.server != left.server);
+                    copying.left.push(left.clone());
+                }
+            }
             let whole = sync.outcome().is_some_and(|outcome| {
                 matches!(&outcome.ran, Ran::Written { failed, stale: false, .. }
                     if failed.is_empty())
             });
             if whole && sync.busy().is_none() {
                 setup.copy = Copied::Done;
+                return self.drop_signed_in(cx);
             }
         }
         self.changed(cx);
@@ -410,15 +449,19 @@ impl Setups {
         self.changed(cx);
     }
 
-    /// Drops the sign-ins made since.
+    /// Drops the sign-ins made since, and those to a provider the machine
+    /// doesn't have, unless a copy may still bring it.
     fn drop_signed_in(&mut self, cx: &mut Context<'_, Self>) {
         let auths = self.auths.read(cx);
         for setup in &mut self.list {
-            let machine = &setup.machine;
+            let (machine, copying) = (&setup.machine, setup.copy == Copied::Unfinished);
+            let read = matches!(auths.profiles(machine), Some(Read::Ready(_)));
             setup.sign_ins.retain(|sign_in| {
                 auths
                     .profile(machine, &sign_in.auth)
-                    .is_none_or(|profile| profile.status != AuthStatus::SignedIn)
+                    .map_or(copying || !read, |profile| {
+                        profile.status != AuthStatus::SignedIn
+                    })
             });
         }
         self.changed(cx);
@@ -438,9 +481,8 @@ impl Setups {
                 if setup.from == *machine && setup.copy == Copied::Unfinished {
                     setup.copy = Copied::Off;
                 }
-                if let Some(links) = &mut setup.links {
-                    links.forget(machine, daemon.as_ref());
-                }
+                setup.links =
+                    (setup.links.take()).and_then(|links| links.without(machine, daemon.as_ref()));
             }
             this.changed(cx);
         });

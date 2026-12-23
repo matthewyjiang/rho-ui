@@ -377,7 +377,8 @@ impl SettingsView {
     ) -> Option<AnyElement> {
         let setups = Setups::shared(cx)?;
         let setup = setups.read(cx).unfinished(id)?;
-        let lines = if setup.phase == Phase::Choosing && setup.links.is_none() {
+        let mut lines = self.setup_lines(setup, Show::Unfinished, cx);
+        if setup.phase == Phase::Choosing && setup.copy == Copied::Off {
             let machine = id.clone();
             let open = Button::new("setup-open")
                 .outline()
@@ -393,10 +394,9 @@ impl SettingsView {
                     }
                     this.inspect(Some(Inspected::SetUp(machine.clone())), cx);
                 }));
-            vec![Line::new("setup-row-open", Mark::Note, "Setup not finished").control(open)]
-        } else {
-            self.setup_lines(setup, Show::Unfinished, cx)
-        };
+            let line = Line::new("setup-row-open", Mark::Note, "Setup not finished");
+            lines.insert(0, line.control(open));
+        }
         (!lines.is_empty()).then(|| checklist(format!("machine-setup-{id}"), lines, window, cx))
     }
 
@@ -504,14 +504,12 @@ impl SettingsView {
         let mut lines = match setup.copy {
             Copied::Off => Vec::new(),
             Copied::Done if show == Show::Unfinished => Vec::new(),
-            Copied::Done => {
-                let done = Line::new("setup-row-copy", Mark::Done, "Settings copied");
-                std::iter::once(done)
-                    .chain(left_behind(setup, cx))
-                    .collect()
-            }
+            Copied::Done => vec![Line::new("setup-row-copy", Mark::Done, "Settings copied")],
             Copied::Unfinished => vec![self.uncopied_line(setup, cx)],
         };
+        if show == Show::All {
+            lines.extend(left_behind(setup, cx));
+        }
         let machines = self.machine_list.read(cx);
         if let Some(links) = &setup.links {
             lines.extend(link_lines(setup, links, machines, show, cx));
@@ -721,11 +719,7 @@ fn connected_line(id: &MachineId, machine_list: &Entity<Machines>, cx: &App) -> 
 /// The MCP servers that came without the secrets they read.
 fn left_behind(setup: &Setup, cx: &App) -> Vec<Line> {
     let target = list::label(&setup.machine, cx);
-    let outcome = setup.sync().and_then(|sync| sync.read(cx).outcome());
-    let Some(Ran::Written { left, .. }) = outcome.map(|outcome| &outcome.ran) else {
-        return Vec::new();
-    };
-    left.iter()
+    (setup.left_secrets().iter())
         .map(|left| {
             let title = format!("{} copied without {}", left.server, secret_names(left));
             let id = format!("setup-row-left-{}", left.server);
@@ -796,6 +790,12 @@ fn link_lines(
                 .detail(why.clone())
                 .control(retry()),
             Step::Waiting => {
+                if peer.is_some_and(|peer| links.waits_for_via(newcomer, peer, machines)) {
+                    let newcomer = machines.label(newcomer);
+                    return Line::new(id, Mark::Pending, format!("Link to {name} pending")).detail(
+                        format!("{newcomer} can't reach {via_name}. Links automatically."),
+                    );
+                }
                 let away = waits_on(newcomer, links, peer, machines, cx);
                 let asked = peer.is_some_and(Peer::was_asked);
                 match away {
@@ -808,7 +808,7 @@ fn link_lines(
                         Line::new(id, mark, format!("Link to {name} pending"))
                             .detail(format!("{why}. Links automatically."))
                     }
-                    None if asked && !links.busy => Line::new(id, Mark::Problem, not_linked)
+                    None if asked && !links.is_busy() => Line::new(id, Mark::Problem, not_linked)
                         .detail(format!("{name} didn't answer"))
                         .control(retry()),
                     None => Line::new(id, Mark::Busy, format!("Linking to {name}")),
@@ -852,6 +852,11 @@ fn waits_on(
     let Some(peer) = peer else {
         return of(&links.via.machine);
     };
+    if links.step == Step::Waiting {
+        if let Some(waits) = of(&links.via.machine) {
+            return Some(waits);
+        }
+    }
     let listed = machines.live_links(&links.via.machine);
     let said = (listed.iter())
         .find(|link| link.machine == peer.id)

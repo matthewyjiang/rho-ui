@@ -21,20 +21,35 @@ fn machine(name: &str) -> FakeDaemon {
 }
 
 /// The Machines page on `local`, "workstation", where typing node0's host
-/// reaches `node0`.
-fn open(name: &'static str, local: &FakeDaemon, node0: &FakeDaemon, state: &StateDb) -> Harness {
-    let DaemonTarget::Socket(socket) = node0.target() else {
-        panic!("a fake daemon listens on a socket");
-    };
+/// reaches `node0`, with `others` added already.
+fn open(
+    name: &'static str,
+    local: &FakeDaemon,
+    node0: &FakeDaemon,
+    others: &[(&str, &FakeDaemon)],
+    state: &StateDb,
+) -> Harness {
+    let remote_sockets = std::iter::once(&("node0", node0))
+        .chain(others)
+        .map(|(host, fake)| {
+            let DaemonTarget::Socket(socket) = fake.target() else {
+                panic!("a fake daemon listens on a socket");
+            };
+            ((*host).to_owned(), socket)
+        })
+        .collect();
     let mut settings = Settings::default();
     settings.local_label = "workstation".into();
+    settings.machines = (others.iter())
+        .map(|(host, _)| RemoteMachine::new(host))
+        .collect();
     let mut ui = Harness::open_on(
         name,
         local.target(),
         None,
         Machines {
             settings,
-            remote_sockets: vec![("node0".to_owned(), socket)],
+            remote_sockets,
             window: Some(WIDE),
             ..Machines::default()
         },
@@ -68,6 +83,13 @@ pub(super) fn leave_setup(ui: &mut Harness) {
         is_visible(window, "machine-setup")
     });
     ui.click("machine-inspector-close");
+}
+
+fn asleep() -> LinkState {
+    LinkState::Asleep {
+        since: two_hours_ago(),
+        reason: AwayReason::Sleep,
+    }
 }
 
 fn link_row(id: &DaemonId) -> SharedString {
@@ -105,16 +127,12 @@ fn a_new_machine_links_with_the_others_as_they_wake() {
         ..Grant::default()
     };
     lab.allow(&local, &lowered);
-    let asleep = LinkState::Asleep {
-        since: two_hours_ago(),
-        reason: AwayReason::Sleep,
-    };
-    local.set_link(&mac, &asleep, None);
+    local.set_link(&mac, &asleep(), None);
     local.sign_in_login();
     local.set_api_key(KEY_AUTH, Some("workstation-key"));
     local.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
     let state = StateDb::in_memory();
-    let mut ui = open("add-setup", &local, &node0, &state);
+    let mut ui = open("add-setup", &local, &node0, &[], &state);
     add_node0(&mut ui);
     ui.wait_until("the machines it can link with", |window, _, _| {
         window.try_find("setup-link").is_some_and(|link| {
@@ -192,6 +210,46 @@ fn a_new_machine_links_with_the_others_as_they_wake() {
     assert_eq!(node0.grant_to(&lab), None);
 }
 
+/// A machine in Rho UI that workstation isn't linked with is linked
+/// directly. One waited for through workstation isn't: once a person
+/// unlinks the two, node0 doesn't link with it either.
+#[test]
+fn a_machine_unlinked_while_awaited_stays_unlinked() {
+    let (local, node0) = (machine("workstation"), machine("node0"));
+    let (mac, nas) = (machine("mac"), machine("nas"));
+    local.link_with(&mac);
+    local.set_link(&mac, &asleep(), None);
+    let mut ui = open(
+        "add-unlinked",
+        &local,
+        &node0,
+        &[("mac", &mac), ("nas", &nas)],
+        &StateDb::in_memory(),
+    );
+    open_add_machine(&mut ui);
+    ui.click("new-machine-host");
+    ui.act(|window, cx| window.input("node0", cx));
+    ui.click("add-machine");
+    ui.wait_until("each machine offered", |window, _, _| {
+        is_usable(window, "setup-start")
+            && window
+                .try_find("setup-link")
+                .is_some_and(|link| link.label() == Some("Link to workstation, mac and nas"))
+    });
+    ui.click("setup-start");
+    let mac_row = link_row(&mac.daemon_id());
+    ui.wait_until("nas linked, and mac awaited", |window, _, _| {
+        node0.grant_to(&nas).is_some()
+            && says(window, &mac_row).is_some_and(|row| row.starts_with("Link to mac pending"))
+    });
+    local.unlink_from(&mac);
+    ui.cx.advance_clock(crate::app::LINKS_POLL);
+    ui.wait_until("mac no longer awaited", |window, _, _| {
+        says(window, &mac_row).is_none()
+    });
+    assert_eq!(node0.grant_to(&mac), None);
+}
+
 /// A copy that fails halfway says so, keeps what landed and copies the
 /// rest on Retry. The Set up step can be left before it does anything, and
 /// opened again from the machine's page.
@@ -202,7 +260,7 @@ fn a_copy_that_stops_halfway_goes_on() {
     let hooks = "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
                  command = [\"/nonexistent/notify\"]\n";
     local.edit_hooks_file(Some(hooks));
-    let mut ui = open("add-copy", &local, &node0, &StateDb::in_memory());
+    let mut ui = open("add-copy", &local, &node0, &[], &StateDb::in_memory());
     add_node0(&mut ui);
     leave_setup(&mut ui);
     ui.wait_until("node0's page", |window, _, _| {
@@ -253,7 +311,7 @@ fn a_machine_out_of_reach_says_what_it_needs_once() {
     };
     node0.refuse_listen(refusal, "connect Tailscale or NetBird");
     local.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
-    let mut ui = open("add-no-network", &local, &node0, &StateDb::in_memory());
+    let mut ui = open("add-no-network", &local, &node0, &[], &StateDb::in_memory());
     add_node0(&mut ui);
     ui.click("setup-start");
     let via = link_row(&local.daemon_id());

@@ -885,6 +885,16 @@ impl FakeDaemon {
         link(&a, &b, &online());
     }
 
+    /// Unlinks this daemon's machine and `other`'s on both sides, as if a
+    /// person had.
+    pub fn unlink_from(&self, other: &Self) {
+        let (a, b) = (self.mesh_machine(), other.mesh_machine());
+        for (this, other) in [(&a, &b), (&b, &a)] {
+            let id = lock(other).identity.id.clone();
+            lock(this).links.retain(|kept| kept.identity.id != id);
+        }
+    }
+
     /// Shows the link with `other`'s machine as `state` and `path`, on
     /// both sides.
     pub fn set_link(&self, other: &Self, state: &LinkState, path: Option<LinkPath>) {

@@ -603,24 +603,11 @@ impl Diff {
 
     /// The rows that start checked for a machine just added:
     /// [`Self::initially_checked`] but any that lets agents there do more
-    /// without asking. A switch to Auto goes with the model that decides in
-    /// it, so it stays too while the two machines' models differ: rho
-    /// refuses Auto without one.
+    /// without asking.
     pub fn checked_for_new_machine(&self) -> BTreeSet<RowKey> {
         let mut checked = self.initially_checked();
-        let loosening: Vec<&Row> = self.rows().filter(|row| row.loosens()).collect();
-        let classifier = loosening
-            .iter()
-            .any(|row| settings::is_classifier(&row.key.id));
-        for row in self.rows() {
-            let to_auto = matches!(
-                &row.copy,
-                Copy::Write(Change::Setting { key, after, .. })
-                    if settings::is_auto(key, after)
-            );
-            if row.loosens() || (classifier && to_auto) {
-                checked.remove(&row.key);
-            }
+        for row in self.loosening() {
+            checked.remove(&row.key);
         }
         checked
     }
@@ -634,12 +621,30 @@ impl Diff {
         checked: &BTreeSet<RowKey>,
     ) -> BTreeSet<RowKey> {
         let mut still = self.still_checked(was, checked);
-        for row in self.rows().filter(|row| row.loosens()) {
+        for row in self.loosening() {
             if !checked.contains(&row.key) || !was.rows().any(|old| old == row) {
                 still.remove(&row.key);
             }
         }
         still
+    }
+
+    /// The rows that let agents on the target do more without asking. A
+    /// switch to Auto goes with the model that decides in it, so it is one
+    /// while the two machines' models differ: rho refuses Auto without one.
+    fn loosening(&self) -> Vec<&Row> {
+        let classifier =
+            (self.rows()).any(|row| row.is_copyable() && settings::is_classifier(&row.key.id));
+        let to_auto = |row: &Row| {
+            matches!(
+                &row.copy,
+                Copy::Write(Change::Setting { key, after, .. })
+                    if settings::is_auto(key, after)
+            )
+        };
+        self.rows()
+            .filter(|row| row.loosens() || (classifier && to_auto(row)))
+            .collect()
     }
 
     /// The rows to leave checked once the machines were read again, given

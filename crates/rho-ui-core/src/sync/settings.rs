@@ -10,7 +10,7 @@ use crate::agent_settings::{
     no_cap, selection_name, unit_label, Applies, ModelRuntime, ModelSelection, SettingChange,
     SettingKey, SettingKind, SettingSpec, SettingValue,
 };
-use crate::{Daemon, DaemonError};
+use crate::{Daemon, DaemonError, PermissionMode};
 
 /// A setting's value on one machine, and whether its file sets it, so a
 /// write can put it back as it was: set to the value, or left to its
@@ -54,8 +54,17 @@ const PERMISSION_MODE: &str = "behavior.permission_mode";
 /// hard it thinks.
 const CLASSIFIER: &str = "internal_agents.permission-classifier";
 
-/// The permission modes, from least to most permissive, as rho orders them.
-const MODES: [&str; 5] = ["plan", "supervised", "allow_edits", "auto", "bypass"];
+/// How much `held`'s permission mode lets run without asking, as rho orders
+/// them; `None` for one this rho-ui doesn't know.
+fn permissiveness(held: &Held) -> Option<u8> {
+    Some(match PermissionMode::from_slug(held.text()?)? {
+        PermissionMode::Plan => 0,
+        PermissionMode::Supervised => 1,
+        PermissionMode::AllowEdits => 2,
+        PermissionMode::Auto => 3,
+        PermissionMode::Bypass => 4,
+    })
+}
 
 /// Whether writing `after` over `before` lets agents do more without
 /// asking: a more permissive mode, or one this rho-ui can't place, or any
@@ -65,9 +74,8 @@ pub(super) fn loosens(key: &SettingKey, before: &Held, after: &Held) -> bool {
     if is_classifier(&key) {
         return true;
     }
-    let rank = |held: &Held| MODES.iter().position(|mode| Some(*mode) == held.text());
     key == PERMISSION_MODE
-        && match (rank(before), rank(after)) {
+        && match (permissiveness(before), permissiveness(after)) {
             (Some(before), Some(after)) => after > before,
             _ => true,
         }

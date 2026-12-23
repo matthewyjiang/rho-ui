@@ -229,6 +229,9 @@ pub(crate) struct SettingsSync {
     /// The target was just added: its rows start checked as
     /// [`Diff::checked_for_new_machine`] says.
     new_machine: bool,
+    /// The copy to a machine just added that the next run is more of, so
+    /// Revert undoes all of it.
+    joins: Option<SyncId>,
     /// The target's settings moved their revision while the comparison
     /// read them: read again once it is done.
     read_again: bool,
@@ -262,8 +265,10 @@ enum Job {
 /// What [`SettingsSync::copy_rest`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rest {
-    /// It copies, or reads the machines first.
+    /// It copies.
     Going,
+    /// The machines are being read: ask again once they are.
+    Reading,
     /// Nothing was left to copy.
     Nothing,
     /// Something changed that the user should see before it is copied.
@@ -324,19 +329,22 @@ impl SettingsSync {
     }
 
     /// A copy of its own from `from` to `to`, a machine just added, so two
-    /// machines added at once don't wait on each other. It reads the two
+    /// machines added at once don't wait on each other: more of the sync
+    /// `joins`, if one stopped. It reads the two
     /// once both are connected ([`Self::catch_up`]).
     pub(crate) fn to_new_machine(
         machines: &Entity<Machines>,
         rho_settings: &Entity<RhoSettings>,
         from: MachineId,
         to: MachineId,
+        joins: Option<SyncId>,
         cx: &mut App,
     ) -> Entity<Self> {
         let sync = cx.new(|_| Self {
             from,
             to: Some(to),
             new_machine: true,
+            joins,
             ..Self::new(machines.clone(), rho_settings.clone())
         });
         let all = &mut cx.default_global::<ToNewMachines>().0;
@@ -371,7 +379,7 @@ impl SettingsSync {
             self.read(Checks::AfterRun, cx);
         }
         let Compare::Ready { diff, checked } = &mut self.compare else {
-            return Rest::Going;
+            return Rest::Reading;
         };
         let (was, keys) = asked;
         let mut rest = diff.still_checked_for_new_machine(was, keys);
@@ -405,6 +413,7 @@ impl SettingsSync {
             revert: None,
             busy: None,
             new_machine: false,
+            joins: None,
             read_again: false,
             read_task: Task::ready(()),
             run_task: Task::ready(()),
@@ -444,6 +453,11 @@ impl SettingsSync {
                 }
             });
         }
+    }
+
+    /// The sync a copy to a machine just added ran as.
+    pub(crate) fn joins(&self) -> Option<&SyncId> {
+        self.joins.as_ref()
     }
 
     pub(crate) fn from(&self) -> &MachineId {
@@ -730,9 +744,7 @@ impl SettingsSync {
         let pass = match self.saved(cx) {
             Some(kept) if kept.is_unfinished() => Pass::More,
             // The rest of a copy to a machine just added.
-            Some(_) if self.new_machine && self.outcome.as_ref().is_some_and(|ran| ran.owns) => {
-                Pass::More
-            }
+            Some(kept) if self.joins.as_ref() == Some(kept.sync()) => Pass::More,
             _ => Pass::Sync,
         };
         self.run(pass, to, Job::Plan(plan), cx);
@@ -858,6 +870,9 @@ impl SettingsSync {
         } else {
             let kind = RunKind::of(pass);
             let owns = kind == RunKind::Sync && (written.wrote() || pass == Pass::More);
+            if self.new_machine && owns {
+                self.joins = Some(sync);
+            }
             let ran = Ran::Written {
                 landed: written.whole().count(),
                 total,
