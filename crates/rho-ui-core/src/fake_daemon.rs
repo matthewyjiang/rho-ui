@@ -4116,10 +4116,6 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         shell_card(&command, ToolStatus::Completed, Some(&found)),
     );
     let _ = session.save();
-    let (old, new) = (
-        "fn walk(tree: &Tree) -> Vec<Node> {\n    let mut out = vec![];\n    out\n}\n",
-        "fn walk(tree: &Tree) -> Vec<Node> {\n    let mut out = Vec::with_capacity(tree.len());\n    out.extend(tree.roots());\n    out\n}\n",
-    );
     let edited = card(
         ToolStatus::Completed,
         ToolFamily::FileDiff,
@@ -4131,6 +4127,11 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         path: None,
     }])
     .with_body(ToolBody::Diff(vec![
+        DiffRow::new(
+            DiffRowKind::Context,
+            Some(1),
+            "fn walk(tree: &Tree) -> Vec<Node> {",
+        ),
         DiffRow::new(DiffRowKind::Removed, Some(2), "    let mut out = vec![];"),
         DiffRow::new(
             DiffRowKind::Added,
@@ -4138,24 +4139,18 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
             "    let mut out = Vec::with_capacity(tree.len());",
         ),
         DiffRow::new(DiffRowKind::Added, Some(3), "    out.extend(tree.roots());"),
+        DiffRow::new(DiffRowKind::Context, Some(4), "    out"),
+        DiffRow::new(DiffRowKind::Context, Some(5), "}"),
     ]));
     session.tool(
         &ToolCallId::new(format!("t{n}-edit")),
         (&format!("str_replace(src/{n}.rs)"), ToolKind::Edit),
         ToolStatus::Completed,
-        // The receipt the model reads: what changed, then the file.
-        vec![
-            text(&format!(
-                "edited src/{n}.rs; replaced 1 occurrence(s)\n\nsrc/{n}.rs\n1:{}",
-                new.lines().next().unwrap_or_default()
-            )),
-            ToolContent::Diff {
-                path: PathBuf::from(format!("/w/b/src/{n}.rs")),
-                old_text: Some(old.to_owned()),
-                new_text: new.to_owned(),
-                deleted: false,
-            },
-        ],
+        // The receipt the model read: what changed, then the file. As rho
+        // replays it, the changed lines are in the card alone.
+        vec![text(&format!(
+            "edited src/{n}.rs; replaced 1 occurrence(s)\n\nsrc/{n}.rs\n1:fn walk(tree: &Tree) -> Vec<Node> {{"
+        ))],
         edited,
     );
     let _ = session.save();

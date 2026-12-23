@@ -4,12 +4,15 @@
 //! in `stdout:` and `exit code:` lines, or an edit's receipt; the card holds
 //! only what a person needs: one line, short facts, and what opens under it.
 
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 use regex::Regex;
 use rho_protocol::display::{
-    Presentation, ToolBody as WireBody, ToolCard as WireCard, ToolFact as WireFact, ToolHeader,
+    DiffRow, DiffRowKind, Presentation, ToolBody as WireBody, ToolCard as WireCard, ToolCardStatus,
+    ToolFact as WireFact, ToolHeader,
 };
+
+use crate::tool_diff::card_patches;
 
 /// How a tool call looks, from the daemon's latest card for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,9 +46,7 @@ pub enum ToolFact {
     Error(String),
 }
 
-/// What opens under a tool call's line, besides the files it changed: the
-/// call's own diffs show those, from the whole texts, so a card's compact
-/// diff is left out.
+/// What opens under a tool call's line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ToolBody {
     /// Nothing.
@@ -65,6 +66,19 @@ pub enum ToolBody {
     },
     /// What a search found, file by file.
     Search(Vec<SearchLine>),
+    /// The files a finished call changed. The call's own diffs, from the
+    /// whole texts, show in their place where it has them
+    /// ([`crate::presentation::shown_patches`]); a replayed call has none.
+    Diff(Vec<FilePatch>),
+}
+
+/// One file a call changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePatch {
+    /// The file, as the card names it, or a moved file's new path.
+    pub path: PathBuf,
+    /// The change as a patch in git format.
+    pub patch: String,
 }
 
 /// One line of a search's results.
@@ -120,9 +134,13 @@ impl ToolCard {
         &self.body
     }
 
-    pub(crate) fn from_wire(presentation: Presentation) -> Self {
+    /// `moved_to` is where a call that moved one file, and did nothing
+    /// else, put it: its card says only "2 files".
+    pub(crate) fn from_wire(presentation: Presentation, moved_to: Option<String>) -> Self {
         match presentation {
-            Presentation::Card(card) | Presentation::SummaryCard(card) => Self::from_card(card),
+            Presentation::Card(card) | Presentation::SummaryCard(card) => {
+                Self::from_card(card, moved_to)
+            }
             Presentation::Notification(note) => {
                 let body = note.markdown_body();
                 Self {
@@ -140,7 +158,7 @@ impl ToolCard {
         }
     }
 
-    fn from_card(card: WireCard) -> Self {
+    fn from_card(card: WireCard, moved_to: Option<String>) -> Self {
         let mut primary_at = None;
         let mut detail_at = None;
         let header = match card.header {
@@ -163,7 +181,25 @@ impl ToolCard {
             // A header this build does not know: the call's title stands in.
             _ => String::new(),
         };
-        let facts: Vec<ToolFact> = card.facts.into_iter().filter_map(shown_fact).collect();
+        let finished = card.status == ToolCardStatus::Ok;
+        let lone = moved_to.or_else(|| {
+            // Another runtime's card names the file of each diff in its
+            // facts. Its rows don't say where the next one starts, so of
+            // several, no row can be placed.
+            let mut changed = card.facts.iter().filter_map(|fact| match fact {
+                WireFact::DiffStat { path, .. } => path.clone(),
+                _ => None,
+            });
+            // rho's own card names its one file in its header, or says "2
+            // files" when the other has no lines to show, as an empty one:
+            // the lines then show under the step's line, naming no file.
+            match (changed.next(), changed.next()) {
+                (Some(path), None) => Some(path),
+                (Some(_), Some(_)) => None,
+                (None, _) => header.get(primary_at.clone()?).map(str::to_owned),
+            }
+        });
+        let mut facts: Vec<ToolFact> = card.facts.into_iter().filter_map(shown_fact).collect();
         let body = match card.body {
             body if body.is_empty() => ToolBody::None,
             WireBody::Lines(lines) => ToolBody::Text(lines.join("\n")),
@@ -190,6 +226,17 @@ impl ToolCard {
                 let pattern = Regex::new(&format!("{flags}{pattern}")).ok();
                 ToolBody::Search(search_lines(&lines, pattern.as_ref(), &facts))
             }
+            // What a call yet to run, or that failed, would have changed
+            // is no change.
+            WireBody::Diff(rows) if finished => {
+                let files = card_patches(&rows, lone.as_deref());
+                if files.is_empty() {
+                    ToolBody::None
+                } else {
+                    facts.extend(cut_short(&rows));
+                    ToolBody::Diff(files)
+                }
+            }
             WireBody::None | WireBody::Diff(_) => ToolBody::None,
         };
         Self {
@@ -200,6 +247,14 @@ impl ToolCard {
             body,
         }
     }
+}
+
+/// That a diff's `rows` stop short of the whole change, if they do: rho ends
+/// them with a gap that says so, rather than the plain one between hunks.
+fn cut_short(rows: &[DiffRow]) -> Option<ToolFact> {
+    rows.iter()
+        .find(|row| row.kind == DiffRowKind::Skip && row.text != "⋯")
+        .map(|row| ToolFact::Note(row.text.clone()))
 }
 
 /// rho's grep results, read back: a path, then `N | text` for each line that
@@ -279,7 +334,7 @@ mod tests {
             detail: Some("in 1 files".to_owned()),
         }])
         .with_body(body);
-        ToolCard::from_card(card).body
+        ToolCard::from_card(card, None).body
     }
 
     fn owned(lines: &[&str]) -> Vec<String> {

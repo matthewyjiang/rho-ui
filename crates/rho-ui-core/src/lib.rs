@@ -353,5 +353,5 @@ pub use ssh::{SshLink, SshTarget};
 pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };
-pub use tool_card::{SearchLine, ToolBody, ToolCard, ToolFact};
+pub use tool_card::{FilePatch, SearchLine, ToolBody, ToolCard, ToolFact};
 pub use turn_clock::{TurnChange, TurnClock, TurnInstant, TurnState};

@@ -3,9 +3,11 @@
 //! how long a turn took or something has run. Each is plain text or a
 //! decision; the UI picks the widgets.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use crate::{Deferred, OutputKind, Step, ToolBody, ToolCall, ToolContent, ToolFact, ToolKind};
+use crate::{
+    Deferred, OutputKind, Step, ToolBody, ToolCall, ToolCard, ToolContent, ToolFact, ToolKind,
+};
 
 /// A step in one line; a thought shows its first line.
 #[must_use]
@@ -41,7 +43,7 @@ pub fn full_title(tool: &ToolCall) -> Option<&str> {
 
 /// Whether `tool`'s step, opened, would show anything beyond images: its
 /// card's body or notes, its [`shown_texts`], its [`full_title`], its
-/// [`shown_deferred`] items, or a diff.
+/// [`shown_deferred`] items, or its [`shown_patches`].
 #[must_use]
 pub fn has_details(tool: &ToolCall) -> bool {
     let shown = match tool.card() {
@@ -57,10 +59,33 @@ pub fn has_details(tool: &ToolCall) -> bool {
     shown
         || full_title(tool).is_some()
         || shown_deferred(tool).next().is_some()
-        || tool
-            .content()
-            .iter()
-            .any(|content| matches!(content, ToolContent::Diff { .. }))
+        || shown_patches(tool).next().is_some()
+}
+
+/// The files `tool` changed, each with its change as a patch in git format,
+/// in order: from its content, or, where that has no diff, not even a
+/// deferred one, from its card. A replayed call's content has none.
+pub fn shown_patches(tool: &ToolCall) -> impl Iterator<Item = (&Path, &str)> {
+    let whole = tool.content().iter().any(|content| match content {
+        ToolContent::Diff { .. } => true,
+        ToolContent::Deferred(deferred) => deferred.kind() == OutputKind::Diff,
+        ToolContent::Text(_) | ToolContent::Image(_) => false,
+    });
+    let from_card = match tool.card().map(ToolCard::body) {
+        Some(ToolBody::Diff(files)) if !whole => files.as_slice(),
+        _ => &[],
+    };
+    tool.content()
+        .iter()
+        .filter_map(|content| match content {
+            ToolContent::Diff { path, patch } => Some((path.as_path(), patch.as_str())),
+            ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
+        })
+        .chain(
+            from_card
+                .iter()
+                .map(|file| (file.path.as_path(), file.patch.as_str())),
+        )
 }
 
 /// The text outputs of `tool` its open step shows, in order: a call
@@ -178,6 +203,36 @@ mod tests {
         let carded = call(&content, Some(&card));
         assert!(carded.card().is_some(), "the daemon sent a card");
         assert_eq!(shown_texts(&carded).next(), None);
+    }
+
+    /// A call shows its changes once: from the whole texts, or their
+    /// deferred item, when its content has them, else from its card. A
+    /// proposed change, as while the call waits for approval, isn't one.
+    #[test]
+    fn a_call_shows_its_changes_once() {
+        let receipt = json!({"type": "text", "text": "edited a"});
+        let diff = json!({"type": "diff", "path": "/w/a", "old_text": "x\n", "new_text": "y\n"});
+        let deferred = json!({"type": "deferred", "kind": "diff", "bytes": 20000, "item": "t1.0"});
+        let card = |status| {
+            json!({"card": {"status": status, "family": "file_diff",
+                "header": {"kind": "call", "verb": "write", "primary": "a"},
+                "body": {"kind": "diff", "lines": [
+                    {"kind": "removed", "line": 1, "text": "x"},
+                    {"kind": "added", "line": 1, "text": "y"}]}}})
+        };
+        let cases = [
+            ("replayed", json!([receipt]), "ok", vec!["a"]),
+            ("live", json!([receipt, diff]), "ok", vec!["/w/a"]),
+            ("deferred", json!([receipt, deferred]), "ok", vec![]),
+            ("waiting", json!([]), "running", vec![]),
+        ];
+        for (name, content, status, want) in cases {
+            let tool = call(&content, Some(&card(status)));
+            assert!(tool.card().is_some(), "{name}: the daemon sent a card");
+            let shown: Vec<&Path> = shown_patches(&tool).map(|(path, _)| path).collect();
+            let want: Vec<&Path> = want.into_iter().map(Path::new).collect();
+            assert_eq!(shown, want, "{name}");
+        }
     }
 
     #[test]
