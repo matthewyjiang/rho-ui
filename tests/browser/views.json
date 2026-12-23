@@ -37,7 +37,11 @@
   "settings-mcp-and-hooks": { "from": "settings-worktrees", "open": ["MCP & hooks"], "shows": "hooks-file-user" },
   "settings-plugins": { "from": "settings-mcp-and-hooks", "open": ["Plugins"], "shows": "plugin-details-user-notes" },
   "settings-prompts": { "from": "settings-plugins", "open": ["Prompts"], "shows": "prompt-add" },
-  "settings-agents": { "from": "settings-prompts", "open": ["Agents"], "shows": "agent-def-new" },
+  "settings-model-prompt-add": { "from": "settings-prompts", "open": ["model-prompt-add"], "shows": "model-prompt-file-save" },
+  "settings-model-prompt-menu": { "from": "settings-model-prompt-add", "open": ["model-prompt-file-cancel", "model-prompt/old.md/menu"], "shows": "popup-menu" },
+  "settings-model-prompt-delete": { "from": "settings-model-prompt-menu", "open": ["Delete…"], "shows": "confirm-ok" },
+  "settings-model-prompt-edit": { "from": "settings-model-prompt-delete", "open": ["confirm-cancel", "model-prompt/old.md/open"], "shows": "model-prompt-file-save" },
+  "settings-agents": { "from": "settings-model-prompt-edit", "open": ["model-prompt-file-cancel", "Agents"], "shows": "agent-def-new" },
   "themes": { "from": "settings-agents", "open": ["Appearance", "change-dark-theme"], "shows": "command" },
 
   "phone": { "open": [], "window": [390, 844], "shows": "sidebar-rail" },
