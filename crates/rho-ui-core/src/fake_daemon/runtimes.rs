@@ -36,6 +36,7 @@
 //!   [`RuntimeMethods::ClaudeDelegates`], a session on Claude Code can start
 //!   sessions as well.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use rho_protocol::{
@@ -43,14 +44,14 @@ use rho_protocol::{
         ModelChoice, ModelOptions, ModelRef, PermissionMode, PermissionModeOptions,
         ReasoningOptions, SessionOptions,
     },
-    AgentRuntime, ClientEnvironment, ContentBlock, EngineUnsupported, ErrorCode, JobState,
-    RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
+    AgentRuntime, ClientEnvironment, ContentBlock, DaemonFeature, EngineUnsupported, ErrorCode,
+    JobState, RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
     RuntimeModels, SessionCapability, SessionCapabilityStatus, SessionChange, SessionEvent,
     SessionId, TurnError, TurnErrorKind, TurnOutcome,
 };
 
 use super::{DevinOptions, FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
-use crate::Runtime;
+use crate::{Runtime, LEAD_AGENT};
 
 /// Whether the fake daemon runs sessions on other runtimes than rho's own
 /// loop ([`super::Script::runtimes`]).
@@ -62,7 +63,10 @@ pub enum RuntimeMethods {
     #[default]
     Listed,
     /// As rho 3.30: as [`Self::Listed`], and a session on Claude Code can
-    /// start sessions, so it takes what they open with too.
+    /// start sessions, so it takes what they open with too, and one can open
+    /// with added directories. It runs rho's
+    /// `lead` agent there too, and `rho/agents/list` lists where, unless
+    /// [`FakeDaemon::keep_leads_on_rho`].
     ClaudeDelegates,
     /// As rho 3.10 to 3.16: as [`Self::Listed`], but no session can
     /// switch runtime, Rho's loop included ([`BEFORE_SWITCH`]).
@@ -75,6 +79,13 @@ pub enum RuntimeMethods {
 }
 
 impl RuntimeMethods {
+    /// Adds the features the daemon names for how it runs its runtimes.
+    pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
+        if self == Self::ClaudeDelegates {
+            features.insert(DaemonFeature::AgentRuntimes);
+        }
+    }
+
     /// Whether a session `engine` runs can do `capability`, which
     /// [`unavailable`] says it can't, on this daemon.
     fn adds(self, engine: AgentRuntime, capability: SessionCapability) -> bool {
@@ -654,17 +665,19 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
 
 /// The runtime a `rho/session/new` that names `asked` and `agent` opens
 /// its session on, as rho picks it: an agent's runtime runs only its
-/// built-in agent, and rho's own loop any agent but those; with no
+/// built-in agent, or one that `lead_runs_on` lists for it the `lead`, and
+/// rho's own loop any agent but those; with no
 /// runtime, the agent's own, rho's for any but a built-in one. Antigravity
 /// or Claude Code, when this machine is missing it, `claude_missing` saying
 /// why, is refused, as rho #2197 does, with why the runtime list says.
 pub(super) fn opened_on(
     asked: Option<AgentRuntime>,
     agent: Option<&str>,
+    lead_runs_on: &[AgentRuntime],
     antigravity: Antigravity,
     claude_missing: Option<&str>,
 ) -> Result<AgentRuntime, RpcError> {
-    let runtime = picked(asked, agent)?;
+    let runtime = picked(asked, agent, lead_runs_on)?;
     let missing = match runtime {
         AgentRuntime::ClaudeCli => claude_missing,
         AgentRuntime::Antigravity if antigravity == Antigravity::Missing => {
@@ -682,7 +695,11 @@ pub(super) fn opened_on(
 }
 
 /// The runtime [`opened_on`] picks, whether or not it can run.
-fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRuntime, RpcError> {
+fn picked(
+    asked: Option<AgentRuntime>,
+    agent: Option<&str>,
+    lead_runs_on: &[AgentRuntime],
+) -> Result<AgentRuntime, RpcError> {
     // The runtime whose built-in agent `agent` is, if it is one.
     let agents_runtime = agent.and_then(|agent| {
         AGENT_RUNTIMES
@@ -697,6 +714,7 @@ fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRunti
             format!("a built-in agent runs only on its own runtime, {own:?}"),
         )),
         (Some(runtime), _) if AGENT_RUNTIMES.contains(&runtime) => match agent {
+            Some(LEAD_AGENT) if lead_runs_on.contains(&runtime) => Ok(runtime),
             Some(agent) if built_in_agent(runtime) != Some(agent) => Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 format!(

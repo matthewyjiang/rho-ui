@@ -816,9 +816,9 @@ impl ProjectPicker {
         &self.projects
     }
 
-    /// Whether the user has any project, on any machine.
+    /// Whether the window has any project to list, on any machine.
     pub(crate) fn has_projects(&self, cx: &App) -> bool {
-        !self.list.read(cx).delegate().known.is_empty()
+        !self.list.read(cx).delegate().listed(cx).is_empty()
     }
 
     /// Opens the folder chooser on the chosen machine, whose folder's
@@ -1059,11 +1059,18 @@ fn remove(projects: &Entity<Projects>, root: &Place, cx: &mut App) {
     });
 }
 
+/// Whether `root` can be taken off the user's projects: it is one, as a
+/// folder given to a lead's draft needn't be, and not in its machine's clone
+/// folder, which keeps it on the list.
+fn is_removable(projects: &Entity<Projects>, root: &Place, cx: &App) -> bool {
+    let projects = projects.read(cx);
+    !projects.is_found(root) && projects.roots().any(|known| known == root)
+}
+
 /// The right-click menu of a project row: Remove, which takes `root` off
-/// the user's projects, unless it is in its machine's clone folder, which
-/// keeps it on the list.
+/// the user's projects, where it can be ([`is_removable`]).
 fn with_remove(menu: PopupMenu, projects: &Entity<Projects>, root: &Place, cx: &App) -> PopupMenu {
-    if projects.read(cx).is_found(root) {
+    if !is_removable(projects, root, cx) {
         return menu;
     }
     let (projects, root) = (projects.clone(), root.clone());
@@ -1386,17 +1393,28 @@ impl ProjectList {
         Some(workspaces.get(newest).place().clone())
     }
 
+    /// The checkouts to list: the user's projects, and the other folders
+    /// given to a lead's draft on its machine.
+    fn listed(&self, cx: &App) -> Vec<usize> {
+        let mut listed = self.known.clone();
+        if let Some(picks) = self.lead() {
+            let workspaces = self.workspaces.read(cx);
+            let here = |ix: &usize| workspaces.get(*ix).machine() == picks.machine();
+            listed.extend(picks.given_besides(&self.known).filter(here));
+        }
+        listed
+    }
+
     /// Lists the projects again, most recently used first, as a session's
     /// draft's window lists them ([`Self::session_rows`]) or a lead's
     /// ([`Self::lead_rows`]), and dates them.
     fn refilter(&mut self, cx: &App) {
         let workspaces = self.workspaces.read(cx);
-        self.last_used = self
-            .known
+        let mut order = self.listed(cx);
+        self.last_used = order
             .iter()
             .map(|&ix| (ix, workspaces.last_used_in(workspaces.get(ix).place())))
             .collect();
-        let mut order = self.known.clone();
         workspaces.sort_by_use(&mut order);
         self.rows = if self.lead().is_some() {
             self.lead_rows(&order, cx)
@@ -1515,7 +1533,7 @@ impl ProjectList {
     /// Under the mouse, Remove of `size` for a project the user added; else
     /// its age.
     fn age_or_remove(&self, ix: usize, root: &Place, size: Size, cx: &App) -> AnyElement {
-        let removable = !self.projects.read(cx).is_found(root);
+        let removable = is_removable(&self.projects, root, cx);
         if removable && self.hovered == Some(ix) {
             let (projects, root) = (self.projects.clone(), root.clone());
             return div()
@@ -1545,7 +1563,7 @@ impl ProjectList {
     fn unread_mark(&self, workspace: &Workspace, row_id: &str, cx: &App) -> Option<AnyElement> {
         let mut why = format!("Couldn't read this folder: {}.", workspace.unread()?);
         // A folder found on its machine isn't from another, nor removable.
-        if !self.projects.read(cx).is_found(workspace.place()) {
+        if is_removable(&self.projects, workspace.place(), cx) {
             why.push_str(" If it's from another system, remove it from the list.");
         }
         let why = SharedString::from(why);

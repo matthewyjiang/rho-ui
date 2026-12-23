@@ -441,7 +441,7 @@ impl OptionChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedSessionDefaults {
     mode: StartedMode,
-    /// `None` for a runtime a newer daemon knows and this client doesn't.
+    /// `None` where it isn't known ([`Self::runtime`]).
     runtime: Option<Runtime>,
     model: Option<ModelRef>,
     reasoning: StartedReasoning,
@@ -467,11 +467,17 @@ impl StartedSessionDefaults {
 
     /// What a session opened as `agent`, or with `None` as its runtime's
     /// own, on `runtime` starts with, before the daemon reports it: nothing
-    /// chosen, unless an agent of rho's runs on another runtime, as a lead
-    /// on Claude Code. rho has the sessions that one starts run there too.
+    /// chosen, and for an agent of rho's on another runtime, as a lead on
+    /// Claude Code, a runtime not known. rho has the sessions that one starts
+    /// run there too, but not where a session's grant holds what it opens, as
+    /// for a Rho UI launched from a session's shell.
     pub fn of_new(agent: Option<&str>, runtime: Runtime) -> Self {
-        let own = agent.is_none_or(|agent| agent == runtime.session_agent());
-        Self::default().on(if own { Runtime::Rho } else { runtime })
+        let own =
+            runtime == Runtime::Rho || agent.is_none_or(|agent| agent == runtime.session_agent());
+        Self {
+            runtime: own.then_some(Runtime::Rho),
+            ..Self::default()
+        }
     }
 
     /// The choice, at reasoning `level` instead.
@@ -498,8 +504,9 @@ impl StartedSessionDefaults {
         self.mode
     }
 
-    /// What runs them: rho's own loop unless chosen, and `None` for a
-    /// runtime a newer daemon knows that this client can't name.
+    /// What runs them: rho's own loop unless chosen, and `None` where that
+    /// isn't known: for a runtime a newer daemon knows that this client can't
+    /// name, or before the daemon reports it ([`Self::of_new`]).
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
     }
@@ -799,20 +806,21 @@ mod tests {
     use super::ReasoningLevel::{self, High, Low, Max, Medium, Off, Xhigh};
     use super::{Commands, Runtime, StartedSessionDefaults};
 
-    /// Only an agent of rho's on another runtime starts with a choice: that
-    /// runtime, as rho gives it.
+    /// rho gives an agent of its own on another runtime that runtime for the
+    /// sessions it starts, or nothing, by the grant it opened under: neither
+    /// is taken for granted, so the draft's choice is always sent.
     #[test]
-    fn a_leads_own_runtime_is_its_first_choice_for_child_sessions() {
+    fn a_leads_first_choice_for_child_sessions_is_not_assumed() {
         for (agent, runtime, starts_on) in [
-            (None, Runtime::Rho, Runtime::Rho),
-            (Some("lead"), Runtime::Rho, Runtime::Rho),
-            (None, Runtime::ClaudeCode, Runtime::Rho),
-            (Some("claude-cli"), Runtime::ClaudeCode, Runtime::Rho),
-            (Some("lead"), Runtime::ClaudeCode, Runtime::ClaudeCode),
+            (None, Runtime::Rho, Some(Runtime::Rho)),
+            (Some("lead"), Runtime::Rho, Some(Runtime::Rho)),
+            (None, Runtime::ClaudeCode, Some(Runtime::Rho)),
+            (Some("claude-cli"), Runtime::ClaudeCode, Some(Runtime::Rho)),
+            (Some("lead"), Runtime::ClaudeCode, None),
         ] {
             assert_eq!(
-                StartedSessionDefaults::of_new(agent, runtime),
-                StartedSessionDefaults::default().on(starts_on),
+                StartedSessionDefaults::of_new(agent, runtime).runtime(),
+                starts_on,
                 "{agent:?} on {runtime:?}"
             );
         }

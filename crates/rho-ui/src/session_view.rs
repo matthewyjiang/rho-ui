@@ -71,7 +71,13 @@ mod unsent;
 mod uploads;
 mod waiting;
 
-use std::{collections::HashSet, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use web_time::Instant;
 
@@ -103,9 +109,9 @@ use rho_ui_core::{
     surface::SurfaceAction, Answer, Answered, Attached, Attachment, BackgroundId, BackgroundKind,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
     DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
-    ModelRef, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId,
-    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId,
-    TurnInstant, TurnState, Unsteered,
+    ModelRef, PermissionMode, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
+    SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange,
+    TurnId, TurnInstant, TurnState, Unsteered,
 };
 
 use self::back::Back;
@@ -203,8 +209,9 @@ pub(crate) enum SessionEvent {
     SideChat(Option<Rc<Prompt>>),
     /// This side chat's tab closed and its turn has ended: delete it.
     Discard,
-    /// Start a new session on `Runtime` in this one's project, as one
-    /// whose runtime lost its conversation offers.
+    /// Start a new session on `Runtime` in this one's project, or a new
+    /// lead in a lead's folder, as one whose runtime lost its conversation
+    /// offers.
     StartFresh(Runtime),
     /// Follow this session again, as it now does: attached, as the user
     /// follows up a subagent whose run ended ([`SessionView::follow_up`]),
@@ -1301,6 +1308,21 @@ impl SessionView {
     /// Whether the attach failed, so the view shows only why.
     pub(crate) fn failed_to_attach(&self) -> bool {
         matches!(self.loading, Loading::Failed(_))
+    }
+
+    /// The directory the session works in.
+    pub(crate) fn cwd(&self) -> &Place {
+        &self.cwd
+    }
+
+    /// The permission mode its controls show, once it is loaded.
+    pub(crate) fn permission_mode(&self, cx: &App) -> Option<PermissionMode> {
+        self.settings.read(cx).shown_mode()
+    }
+
+    /// The other directories its tools reach, once it is loaded.
+    pub(crate) fn added_dirs(&self) -> &[PathBuf] {
+        self.session.added_dirs()
     }
 
     /// What the sidebar shows for this session.

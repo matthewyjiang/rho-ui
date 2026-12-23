@@ -76,6 +76,9 @@ pub(crate) enum Folder {
     /// A session's own folder in the root, named this, or with `-2`, `-3`,
     /// ... after it when that is taken.
     Named(String),
+    /// The folder of a session that is gone on from, with what it holds.
+    /// It is not made, nor ever removed.
+    Existing(PathBuf),
 }
 
 impl Folder {
@@ -143,7 +146,8 @@ impl FolderMaker {
         Ok((host, root))
     }
 
-    /// Makes `folder`, with the root if missing, and returns its resolved
+    /// Makes `folder`, with the root if missing, unless it is an existing
+    /// one, and returns its resolved
     /// path. A taken name gets `-2`, `-3`, … after it: each is tried by
     /// making it, so a name another client takes meanwhile is passed over.
     ///
@@ -152,11 +156,12 @@ impl FolderMaker {
     /// Says why, in the daemon's words, if the machine can't be reached or
     /// the folder can't be made.
     pub(crate) async fn make(&self, folder: &Folder) -> Result<PathBuf, ReadError> {
-        let (host, root) = self.root().await?;
         let name = match folder {
             Folder::Root => None,
             Folder::Named(name) => Some(name.as_str()),
+            Folder::Existing(folder) => return Ok(folder.clone()),
         };
+        let (host, root) = self.root().await?;
         Ok(host.make_folder(&root, name).await?)
     }
 

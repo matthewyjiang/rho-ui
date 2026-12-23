@@ -72,6 +72,9 @@ pub(super) struct LeadPicks {
     /// checkout of one of the user's projects, on any machine, in the
     /// order picked.
     picked: Vec<usize>,
+    /// The folders an earlier lead worked in, which needn't be the user's
+    /// projects, for the lead that goes on from it.
+    given: Vec<usize>,
 }
 
 impl LeadPicks {
@@ -80,6 +83,7 @@ impl LeadPicks {
         Self {
             machine,
             picked: Vec::new(),
+            given: Vec::new(),
         }
     }
 
@@ -105,7 +109,11 @@ impl LeadPicks {
         workspaces: &Workspaces,
         known: &[usize],
     ) -> Landing {
-        let candidates = Candidate::all(known, workspaces);
+        let mut candidates = Candidate::all(known, workspaces);
+        candidates.extend(
+            self.given_besides(known)
+                .map(|ix| Candidate::of(ix, workspaces)),
+        );
         let pairs = self
             .picked
             .iter()
@@ -158,9 +166,20 @@ impl LeadPicks {
         self.picked.clear();
     }
 
-    /// Drops the picks `keep` turns down, as projects no longer the user's.
+    /// Drops the picks `keep` turns down, as projects no longer the user's,
+    /// but not those given.
     pub(super) fn keep(&mut self, keep: impl Fn(usize) -> bool) {
-        self.picked.retain(|&pick| keep(pick));
+        self.picked
+            .retain(|&pick| self.given.contains(&pick) || keep(pick));
+    }
+
+    /// The folders given that `known`, the user's projects, lacks, which are
+    /// listed with them on their machine, and landed on as they are.
+    pub(super) fn given_besides<'a>(
+        &'a self,
+        known: &'a [usize],
+    ) -> impl Iterator<Item = usize> + 'a {
+        (self.given.iter().copied()).filter(|ix| !known.contains(ix))
     }
 
     /// Each pick as it was picked, in that order.
@@ -171,6 +190,13 @@ impl LeadPicks {
     /// Picks `picked` in place of what was.
     pub(super) fn set(&mut self, picked: Vec<usize>) {
         self.picked = picked;
+    }
+
+    /// Picks `given`, the folders an earlier lead worked in, in place of
+    /// what was.
+    pub(super) fn give(&mut self, given: Vec<usize>) {
+        self.given.clone_from(&given);
+        self.picked = given;
     }
 }
 
@@ -248,6 +274,17 @@ impl ProjectPicker {
         cx: &mut Context<'_, Self>,
     ) {
         self.change_picks(window, cx, |picks, _, _| picks.set(picked));
+    }
+
+    /// Picks `given`, by index into the workspaces, the folders an earlier
+    /// lead worked in, for the draft of the lead that goes on from it.
+    pub(crate) fn give_picks(
+        &mut self,
+        given: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_picks(window, cx, |picks, _, _| picks.give(given));
     }
 
     /// Unpicks every project of a lead's draft.
