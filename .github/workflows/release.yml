@@ -102,9 +102,17 @@ jobs:
           path: target/web-gz
       # RHO_UI_RELEASE makes a build that updates itself (app_update.rs) and
       # shares with its own release's guest pack (session_view/share/pack.rs).
-      - run: cargo build --locked --release -p rho-ui --features web
+      - if: runner.os == 'macOS'
+        run: cargo build --locked --release -p rho-ui --features web
+        env: *release-env
+      # In a container with an older glibc than the runner's.
+      - if: runner.os == 'Linux'
+        run: scripts/build-linux.sh
         env: *release-env
       - *check-ghostty
+      - name: Check that it runs on older Linux systems
+        if: runner.os == 'Linux'
+        run: scripts/check-linux.sh target/release/rho-ui
 
       - name: Package for Linux
         if: runner.os == 'Linux'

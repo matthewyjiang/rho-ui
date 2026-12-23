@@ -2,7 +2,7 @@
 title: Requirements
 ---
 
-- **Linux:** x86_64 with glibc 2.39 or later (Ubuntu 24.04, Debian 13 or newer), and Wayland or X11 with a working Vulkan driver. A server without a desktop, for [`rho-ui serve`](./browser), still needs `libxcb`, `libxkbcommon` and `libxkbcommon-x11` installed, or the install script finds the build doesn't run there.
+- **Linux:** x86_64 with glibc 2.28 or later (Ubuntu 20.04, Debian 10, RHEL 8, Amazon Linux 2023 or newer), and Wayland or X11 with a working Vulkan driver. A server without a desktop, for [`rho-ui serve`](./browser), still needs `libxcb`, `libxkbcommon` and `libxkbcommon-x11` installed; without them the install script stops and names the command that installs them.
 - **macOS:** Apple silicon.
 - **Windows:** x86_64.
 - **Other platforms:** build from source (see [Other platforms](./install#from-source)).
