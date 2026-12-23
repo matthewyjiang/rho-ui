@@ -802,9 +802,12 @@ fn link_lines(
                 match away {
                     Some((mark, why)) => Line::new(id, mark, format!("Link to {name} pending"))
                         .detail(format!("{why}. Links automatically.")),
-                    None if asked && !links.is_busy() => Line::new(id, Mark::Problem, not_linked)
-                        .detail(format!("{name} didn't answer"))
-                        .control(retry()),
+                    None if asked && !links.is_busy() => {
+                        let silent = if links.via_silent { &via_name } else { &name };
+                        Line::new(id, Mark::Problem, not_linked)
+                            .detail(format!("{silent} didn't answer"))
+                            .control(retry())
+                    }
                     None => Line::new(id, Mark::Busy, format!("Linking to {name}")),
                 }
             }
@@ -853,7 +856,7 @@ fn waits_on(
     let Some(peer) = peer else {
         return of(&links.via.machine);
     };
-    if links.step == Step::Waiting {
+    if links.step == Step::Waiting || links.waits_for_list(peer, machines) {
         if let Some(waits) = of(&links.via.machine) {
             return Some(waits);
         }

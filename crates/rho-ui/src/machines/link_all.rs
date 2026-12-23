@@ -30,6 +30,9 @@ pub(crate) struct Links {
     /// Whether that link was read, so its going is the person's unlinking.
     seen: bool,
     pub(crate) peers: Vec<Peer>,
+    /// Whether the last round got nowhere, as `via` didn't answer.
+    #[serde(skip)]
+    pub(crate) via_silent: bool,
     /// The request on its way: it ends with these links, so its answer is
     /// never taken for that of others.
     #[serde(skip)]
@@ -177,6 +180,11 @@ impl Links {
     /// Whether a request is on its way.
     pub(crate) fn is_busy(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Whether `peer` waits for the vouching machine's list, not read yet.
+    pub(crate) fn waits_for_list(&self, peer: &Peer, machines: &Machines) -> bool {
+        peer.route == Route::Through && !machines.mesh.contains_key(&self.via.machine)
     }
 
     /// Whether `peer` waits for `newcomer` and the vouching machine to
@@ -356,6 +364,7 @@ impl Setups {
             step,
             seen: false,
             peers,
+            via_silent: false,
             running: None,
             closed: Vec::new(),
             tell: Tell::Nothing,
@@ -383,6 +392,7 @@ impl Setups {
                 step: Step::Linked,
                 seen: false,
                 peers,
+                via_silent: false,
                 running: None,
                 closed: Vec::new(),
                 tell: Tell::First,
@@ -631,6 +641,7 @@ impl Setups {
         else {
             return;
         };
+        links.via_silent = false;
         for (id, since) in &due {
             if let Some(peer) = links.peer_mut(id) {
                 peer.asked = Some((via_since, *since));
@@ -681,7 +692,7 @@ impl Setups {
             Err(MeshError::Refused {
                 refusal: VouchRefusal::Unavailable { .. } | VouchRefusal::NoAnswer,
                 ..
-            }) => {}
+            }) => links.via_silent = true,
             Err(why) => {
                 // The new machine itself lets the vouching one do less.
                 let step = match &why {

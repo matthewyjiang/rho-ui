@@ -255,8 +255,8 @@ fn a_machine_unlinked_while_awaited_stays_unlinked() {
 }
 
 /// A copy that fails halfway says so, keeps what landed and copies the
-/// rest on Retry, and Revert undoes both parts. The Set up step can be left before it does anything, and
-/// opened again from the machine's page.
+/// rest on Retry, and Revert undoes both parts. The Set up step can be left
+/// before it does anything, and opened again from the machine's page.
 #[test]
 fn a_copy_that_stops_halfway_goes_on() {
     let (local, node0) = (machine("workstation"), machine("node0"));
@@ -307,6 +307,26 @@ fn a_copy_that_stops_halfway_goes_on() {
     ui.wait_until("both parts put back", |_, _, _| {
         node0.agent_setting("general.auto_compact") == Some(SettingValue::Bool(true))
             && node0.hooks_file().as_deref() != Some(hooks)
+    });
+}
+
+/// A sign-in to a provider that only the copy brings to the machine is
+/// still asked for once it did.
+#[test]
+fn a_provider_the_copy_brings_is_signed_in_to() {
+    let (local, node0) = (machine("workstation"), machine("node0"));
+    local.sign_in_login();
+    local.edit_agent_setting("general.auto_compact", SettingValue::Bool(false));
+    node0.hide_auth(LOGIN_AUTH);
+    let mut ui = open("add-provider", &local, &node0, &[], &StateDb::in_memory());
+    add_node0(&mut ui);
+    // As the copy does.
+    node0.show_auth(LOGIN_AUTH);
+    ui.click("setup-start");
+    let sign_in = SharedString::from(format!("setup-row-sign-in-{LOGIN_AUTH}"));
+    ui.wait_until("the sign-in, with all copied", |window, _, _| {
+        says(window, &"setup-row-copy".into()).as_deref() == Some("Settings copied")
+            && says(window, &sign_in).is_some()
     });
 }
 
