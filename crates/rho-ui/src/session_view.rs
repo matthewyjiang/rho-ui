@@ -1198,6 +1198,11 @@ impl SessionView {
         self.session.browser().filter(|_| !self.awaiting_join())
     }
 
+    /// How the session's events reach the view.
+    pub(crate) fn link(&self) -> &Link {
+        &self.link
+    }
+
     /// Where the session's newest browser call acted on its page.
     pub(crate) fn browser_mark(&self) -> Option<rho_ui_core::BrowserMark<'_>> {
         self.session.browser_mark()

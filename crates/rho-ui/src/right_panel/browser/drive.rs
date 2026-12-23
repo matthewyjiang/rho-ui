@@ -160,7 +160,7 @@ struct Inputs {
 /// Where a refused action says why.
 #[derive(Clone, Copy)]
 enum Refusal {
-    /// In the status line.
+    /// At the page's foot.
     Status,
     /// Floating under the address field.
     Address,
