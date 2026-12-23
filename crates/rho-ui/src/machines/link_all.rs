@@ -453,7 +453,10 @@ impl Setups {
         let via_since = with_via.and_then(online_since);
         let unlinked = with_via.is_none() && links.seen;
         // What another daemon now at its address lists says nothing.
-        let listed = (KnownDaemons::of(&via.machine, cx).as_ref() == Some(&via.daemon))
+        // Its connection tells, as one daemon added twice is known by one.
+        let is_via = self.reached(&via.machine, Some(&via.daemon), cx).is_some()
+            || KnownDaemons::of(&via.machine, cx).as_ref() == Some(&via.daemon);
+        let listed = is_via
             .then(|| machines.mesh.get(&via.machine))
             .flatten()
             .map(|mesh| mesh.links.as_slice());

@@ -304,7 +304,6 @@ fn a_copy_that_stops_halfway_goes_on() {
 
     open_sync(&mut ui);
     click_revealed(&mut ui, "sync-revert");
-    click_revealed(&mut ui, "sync-revert-submit");
     ui.wait_until("both parts put back", |_, _, _| {
         node0.agent_setting("general.auto_compact") == Some(SettingValue::Bool(true))
             && node0.hooks_file().as_deref() != Some(hooks)

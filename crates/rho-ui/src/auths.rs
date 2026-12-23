@@ -545,8 +545,17 @@ impl Auths {
     /// meanwhile drops them, as they may be of the store before it; its
     /// answer reads them again.
     pub(crate) fn refresh(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.read_again(machine, cx).detach();
+    }
+
+    /// [`Self::refresh`], for whoever waits on what it finds.
+    pub(crate) fn read_again(
+        &mut self,
+        machine: &MachineId,
+        cx: &mut Context<'_, Self>,
+    ) -> Task<()> {
         let Some(entry) = self.entry(machine) else {
-            return;
+            return Task::ready(());
         };
         let daemon = entry.daemon.clone();
         let choices = entry.store_choices;
@@ -577,7 +586,6 @@ impl Auths {
                 cx.notify();
             });
         })
-        .detach();
     }
 
     /// Saves `key` for API-key profile `auth` on `machine`; the daemon

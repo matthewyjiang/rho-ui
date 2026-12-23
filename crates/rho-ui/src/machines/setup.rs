@@ -305,7 +305,7 @@ impl Setups {
     ) {
         if let Some(setup) = self.get_mut(machine) {
             pick(&mut setup.picks);
-            cx.notify();
+            self.changed(cx);
         }
     }
 
@@ -347,6 +347,9 @@ impl Setups {
                 setup.copy = Copied::Unfinished;
             }
         }
+        if setup.copy == Copied::Off {
+            self.drop_unknown(machine, cx);
+        }
         self.drop_signed_in(cx);
         self.go_on(cx);
         self.changed(cx);
@@ -372,10 +375,7 @@ impl Setups {
                 false
             }
             Rest::Nothing => {
-                if let Some(setup) = self.get_mut(machine) {
-                    setup.copy = Copied::Done;
-                }
-                self.changed(cx);
+                self.copy_done(machine, cx);
                 false
             }
             Rest::Changed => {
@@ -383,6 +383,25 @@ impl Setups {
                 true
             }
         }
+    }
+
+    /// All of `machine`'s copy landed. It may have brought the providers to
+    /// sign in to, so they are read again before any is dropped.
+    fn copy_done(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if let Some(setup) = self.get_mut(machine) {
+            setup.copy = Copied::Done;
+        }
+        let read = (self.auths).update(cx, |auths, cx| auths.read_again(machine, cx));
+        let machine = machine.clone();
+        cx.spawn(async move |this, cx| {
+            read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.drop_unknown(&machine, cx);
+                this.changed(cx);
+            });
+        })
+        .detach();
+        self.changed(cx);
     }
 
     /// Takes in what `machine`'s copy came to, once all of it landed.
@@ -414,8 +433,7 @@ impl Setups {
                     if failed.is_empty())
             });
             if whole && sync.busy().is_none() {
-                setup.copy = Copied::Done;
-                return self.drop_signed_in(cx);
+                return self.copy_done(machine, cx);
             }
         }
         self.changed(cx);
@@ -450,22 +468,32 @@ impl Setups {
         self.changed(cx);
     }
 
-    /// Drops the sign-ins made since, and those to a provider the machine
-    /// doesn't have, unless a copy may still bring it.
+    /// Drops the sign-ins made since.
     fn drop_signed_in(&mut self, cx: &mut Context<'_, Self>) {
         let auths = self.auths.read(cx);
         for setup in &mut self.list {
-            let (machine, copying) = (&setup.machine, setup.copy == Copied::Unfinished);
-            let read = matches!(auths.profiles(machine), Some(Read::Ready(_)));
+            let machine = &setup.machine;
             setup.sign_ins.retain(|sign_in| {
                 auths
                     .profile(machine, &sign_in.auth)
-                    .map_or(copying || !read, |profile| {
-                        profile.status != AuthStatus::SignedIn
-                    })
+                    .is_none_or(|profile| profile.status != AuthStatus::SignedIn)
             });
         }
         self.changed(cx);
+    }
+
+    /// Drops `machine`'s sign-ins to a provider it doesn't have, as last
+    /// read: once no copy may still bring it.
+    fn drop_unknown(&mut self, machine: &MachineId, cx: &App) {
+        let auths = self.auths.clone();
+        let auths = auths.read(cx);
+        if let (Some(Read::Ready(_)), Some(setup)) =
+            (auths.profiles(machine), self.get_mut(machine))
+        {
+            setup
+                .sign_ins
+                .retain(|sign_in| auths.profile(machine, &sign_in.auth).is_some());
+        }
     }
 
     /// Drops what `machine`, gone from Rho UI, was part of: its own setup,
