@@ -262,8 +262,8 @@ impl RhoInstall {
     /// Fails with the daemon's words, or with what rho printed; or with why
     /// a daemon that listens couldn't be asked, as one that didn't answer
     /// its hello in time, or one newer than rho-ui
-    /// ([`DaemonError::Incompatible`]); with [`DaemonError::Offline`] once
-    /// the link there went quiet.
+    /// ([`DaemonError::Incompatible`]); or with [`DaemonError::Offline`]
+    /// once the link there went quiet while the daemon updates.
     pub async fn update(
         &self,
         progress: UnboundedSender<UpdateProgress>,

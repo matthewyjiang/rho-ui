@@ -18,6 +18,8 @@
 
 #[cfg(local)]
 use std::path::Path;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Arc;
 use std::{
     future::{pending, Future},
     io,
@@ -60,6 +62,74 @@ use crate::{platform, DaemonTarget};
 /// connected to anyway, as after any restart.
 const RESTART_CLOSE: Duration = Duration::from_secs(15);
 
+/// How a daemon answered on a connection of its own, and what resolves once
+/// that closes; `None` when none answers there.
+type Opened = Option<(Hello, Closed)>;
+
+/// How long a link has been quiet, from its heartbeat; `None` for this
+/// machine, which has none.
+type Stalls = Option<watch::Receiver<Option<Duration>>>;
+
+/// Updates rho through the daemon that `opened` reaches, `where_` in words
+/// for an error, sending its progress to `progress`. `None` when none can.
+/// The caller keeps the link whose `stalls` these are.
+///
+/// # Errors
+///
+/// `opened`'s; the update's; [`DaemonError::Offline`] once the link went
+/// quiet.
+async fn update_over(
+    opened: impl Future<Output = Result<Opened, DaemonError>>,
+    stalls: Stalls,
+    where_: &str,
+    progress: &UnboundedSender<UpdateProgress>,
+) -> Result<Option<DaemonUpdate>, DaemonError> {
+    let updated = async {
+        let Some((hello, closed)) = opened.await? else {
+            return Ok(None);
+        };
+        let ran = update(hello, progress).await?;
+        Ok(ran.map(|ran| (ran, closed)))
+    };
+    let updated = tokio::select! {
+        updated = updated => updated,
+        () = stalled(stalls.clone()) => Err(went_quiet(where_, "update")),
+    };
+    let Some((ran, closed)) = updated? else {
+        return Ok(None);
+    };
+    let closed = async {
+        tokio::select! {
+            () = closed => {},
+            () = stalled(stalls) => {},
+        }
+    };
+    Ok(Some(ran.moved(closed, progress).await))
+}
+
+/// Asks the daemon that `opened` reaches whether a newer rho is out, as
+/// [`update_over`] has it update.
+///
+/// # Errors
+///
+/// As [`update_over`]'s.
+async fn check_over(
+    opened: impl Future<Output = Result<Opened, DaemonError>>,
+    stalls: Stalls,
+    where_: &str,
+) -> Result<Option<RhoCheck>, DaemonError> {
+    let checked = async {
+        match opened.await? {
+            Some((hello, _)) => check(hello).await,
+            None => Ok(None),
+        }
+    };
+    tokio::select! {
+        checked = checked => checked,
+        () = stalled(stalls) => Err(went_quiet(where_, "check")),
+    }
+}
+
 /// Updates the rho the daemon behind `target`'s bridge runs, sending its
 /// progress to `progress` as it comes. Returns once the daemon said what
 /// the update did, and, when it restarts onto the new rho at once, or
@@ -80,21 +150,13 @@ pub async fn update_through_bridge(
 ) -> Result<DaemonUpdate, DaemonError> {
     exec::on_io(async move {
         let (stream, wire) = bridge::open(&target).await?;
-        let behind = behind(&target);
-        let ran = tokio::select! {
-            ran = async { update(handshake(stream, &behind).await?, &progress).await } => ran,
-            () = stalled(Some(wire.stalls())) => Err(went_quiet(&behind, "update")),
-        };
-        let ran = ran?.ok_or_else(|| {
-            DaemonError::Unreachable("Rho there is too old to update from here".into())
-        })?;
-        let closed = async {
-            tokio::select! {
-                () = wire.ended() => {},
-                () = stalled(Some(wire.stalls())) => {},
-            }
-        };
-        Ok(ran.moved(closed, &progress).await)
+        let (where_, stalls) = (behind(&target), Some(wire.stalls()));
+        let opened = hello_behind(stream, &wire, &where_);
+        update_over(opened, stalls, &where_, &progress)
+            .await?
+            .ok_or_else(|| {
+                DaemonError::Unreachable("Rho there is too old to update from here".into())
+            })
     })
     .await?
 }
@@ -114,27 +176,9 @@ pub(super) async fn update_through_link(
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<Option<DaemonUpdate>, DaemonError> {
     Box::pin(exec::on_io(async move {
-        let updated = async {
-            let Some((hello, closed)) = hello_there(&link, &rho).await? else {
-                return Ok(None);
-            };
-            let ran = update(hello, &progress).await?;
-            Ok(ran.map(|ran| (ran, closed)))
-        };
-        let updated = tokio::select! {
-            updated = updated => updated,
-            () = stalled(link.stalls()) => Err(went_quiet(&format!("on {}", link.name()), "update")),
-        };
-        let Some((ran, closed)) = updated? else {
-            return Ok(None);
-        };
-        let closed = async {
-            tokio::select! {
-                () = closed => {},
-                () = stalled(link.stalls()) => {},
-            }
-        };
-        Ok(Some(ran.moved(closed, &progress).await))
+        let where_ = format!("on {}", link.name());
+        let opened = hello_there(&link, &rho);
+        update_over(opened, link.stalls(), &where_, &progress).await
     }))
     .await?
 }
@@ -152,16 +196,8 @@ pub(super) async fn update_through_local(
     daemon: DaemonTarget,
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<Option<DaemonUpdate>, DaemonError> {
-    exec::on_io(async move {
-        let Some((hello, closed)) = hello_here(&daemon).await? else {
-            return Ok(None);
-        };
-        let Some(ran) = update(hello, &progress).await? else {
-            return Ok(None);
-        };
-        Ok(Some(ran.moved(closed, &progress).await))
-    })
-    .await?
+    exec::on_io(async move { update_over(hello_here(&daemon), None, "here", &progress).await })
+        .await?
 }
 
 /// Asks the daemon behind `target`'s bridge whether a newer rho is out.
@@ -181,11 +217,8 @@ pub(super) async fn update_through_local(
 pub async fn check_through_bridge(target: BridgeTarget) -> Result<Option<RhoCheck>, DaemonError> {
     exec::on_io(async move {
         let (stream, wire) = bridge::open(&target).await?;
-        let behind = behind(&target);
-        tokio::select! {
-            check = async { check(handshake(stream, &behind).await?).await } => check,
-            () = stalled(Some(wire.stalls())) => Err(went_quiet(&behind, "check")),
-        }
+        let (where_, stalls) = (behind(&target), Some(wire.stalls()));
+        check_over(hello_behind(stream, &wire, &where_), stalls, &where_).await
     })
     .await?
 }
@@ -203,16 +236,8 @@ pub(super) async fn check_through_link(
 ) -> Result<Option<RhoCheck>, DaemonError> {
     Box::pin(exec::on_io(async move {
         let link = link.watched();
-        let checked = async {
-            let Some((hello, _)) = hello_there(&link, &rho).await? else {
-                return Ok(None);
-            };
-            check(hello).await
-        };
-        tokio::select! {
-            checked = checked => checked,
-            () = stalled(link.stalls()) => Err(went_quiet(&format!("on {}", link.name()), "check")),
-        }
+        let where_ = format!("on {}", link.name());
+        check_over(hello_there(&link, &rho), link.stalls(), &where_).await
     }))
     .await?
 }
@@ -228,13 +253,7 @@ pub(super) async fn check_through_link(
 pub(super) async fn check_through_local(
     daemon: DaemonTarget,
 ) -> Result<Option<RhoCheck>, DaemonError> {
-    exec::on_io(async move {
-        let Some((hello, _)) = hello_here(&daemon).await? else {
-            return Ok(None);
-        };
-        check(hello).await
-    })
-    .await?
+    exec::on_io(async move { check_over(hello_here(&daemon), None, "here").await }).await?
 }
 
 /// Asks the daemon that answered `hello` whether a newer rho is out.
@@ -276,7 +295,7 @@ fn found(check: DaemonUpdateCheck) -> RhoCheck {
 /// Resolves once a link's heartbeat, whose `stalls` these are, finds it
 /// quiet: a dead link leaves a request unanswered until the OS gives up on
 /// it, minutes on. Never, for a link without one.
-async fn stalled(stalls: Option<watch::Receiver<Option<Duration>>>) {
+async fn stalled(stalls: Stalls) {
     match stalls {
         Some(mut stalls) => {
             let _ = stalls.wait_for(Option::is_some).await;
@@ -320,7 +339,7 @@ type Closed = BoxFuture<'static, ()>;
 /// Why a daemon there couldn't be reached, or answered as one newer than
 /// rho-ui.
 #[cfg(local)]
-async fn hello_here(daemon: &DaemonTarget) -> Result<Option<(Hello, Closed)>, DaemonError> {
+async fn hello_here(daemon: &DaemonTarget) -> Result<Opened, DaemonError> {
     let home = match daemon {
         DaemonTarget::Home { home, .. } => LocalDaemon::new(home),
         DaemonTarget::Socket(socket) => return hello_at(socket).await,
@@ -350,6 +369,23 @@ async fn hello_here(daemon: &DaemonTarget) -> Result<Option<(Hello, Closed)>, Da
     }
 }
 
+/// Says hello to the daemon behind a bridge over `stream`, the connection
+/// `wire` watches.
+///
+/// # Errors
+///
+/// As [`handshake`]'s.
+#[cfg(not(target_family = "wasm"))]
+async fn hello_behind(
+    stream: impl DaemonStream,
+    wire: &Arc<bridge::Wire>,
+    where_: &str,
+) -> Result<Opened, DaemonError> {
+    let hello = handshake(stream, where_).await?;
+    let wire = Arc::clone(wire);
+    Ok(Some((hello, async move { wire.ended().await }.boxed())))
+}
+
 /// Says hello to the daemon of the rho `rho` names on the machine `link`
 /// reaches, on a connection of its own to the socket that rho says it
 /// listens on, and says what resolves once that closes. `None` when none
@@ -359,7 +395,7 @@ async fn hello_here(daemon: &DaemonTarget) -> Result<Option<(Hello, Closed)>, Da
 /// # Errors
 ///
 /// As [`handshake`]'s.
-async fn hello_there(link: &Link, rho: &str) -> Result<Option<(Hello, Closed)>, DaemonError> {
+async fn hello_there(link: &Link, rho: &str) -> Result<Opened, DaemonError> {
     let Ok(setup) = setup::run(link, rho, Start::Never).await else {
         return Ok(None);
     };
@@ -400,7 +436,7 @@ where
 ///
 /// As [`hello_here`]'s.
 #[cfg(local)]
-async fn hello_at(socket: &Path) -> Result<Option<(Hello, Closed)>, DaemonError> {
+async fn hello_at(socket: &Path) -> Result<Opened, DaemonError> {
     let stream = match platform::endpoint::connect(socket).await {
         Ok(stream) => stream,
         Err(error)

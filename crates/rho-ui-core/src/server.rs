@@ -104,15 +104,6 @@ impl ServerTarget {
             pulse: None,
         }
     }
-
-    /// [`Self::link`] with a heartbeat of its own, which beats while
-    /// anything holds the link: for a connection to the daemon.
-    pub(crate) fn watched_link(&self) -> ServerLink {
-        ServerLink {
-            pulse: Some(heartbeat::start(self)),
-            ..self.link()
-        }
-    }
 }
 
 /// The server one [`ServerTarget`]'s connection reached. Links are equal
@@ -142,10 +133,18 @@ impl ServerLink {
             .unwrap_or(&self.target.address)
     }
 
-    /// This link, with a heartbeat of its own; see
-    /// [`ServerTarget::watched_link`].
+    /// This link with a heartbeat of its own, which beats while anything
+    /// holds it: for a connection to the daemon.
     pub(crate) fn watched(&self) -> Self {
-        self.target.watched_link()
+        Self {
+            target: Arc::clone(&self.target),
+            pulse: Some(heartbeat::start(&self.target)),
+        }
+    }
+
+    /// Whether its heartbeat ended or stalled.
+    fn is_lost(&self) -> bool {
+        (self.pulse.as_ref()).is_some_and(|pulse| pulse.is_cut() || pulse.is_stalled())
     }
 
     pub(crate) fn over_ssh(&self) -> bool {
@@ -293,8 +292,11 @@ impl ServerLink {
         matches!(opened, Err(Unopened::Away(_)))
     }
 
-    /// A stream to the Unix socket `socket` there, the daemon's.
-    pub(crate) async fn socket(&self, socket: &str) -> Result<WsStream, DaemonError> {
+    /// A stream to the Unix socket `socket` there, the daemon's, which fails
+    /// once the link's heartbeat ends, one of its own if the link has none
+    /// ([`Self::watched`]): its WebSocket alone may never hear of a lost
+    /// network.
+    pub(crate) async fn socket(&self, socket: &str) -> Result<Monitored<WsStream>, DaemonError> {
         let url = self.url(wire::SOCKET, &[("path", socket)]);
         let (send, receive) = ws::open(&url, &self.target.token).await.map_err(|error| {
             let why = format!(
@@ -306,7 +308,11 @@ impl ServerLink {
                 Unopened::Refused(_) => DaemonError::Unreachable(why),
             }
         })?;
-        Ok(WsStream::new(send, receive))
+        let pulse = self
+            .pulse
+            .clone()
+            .unwrap_or_else(|| heartbeat::start(&self.target));
+        Ok(Monitored::new(WsStream::new(send, receive), pulse))
     }
 }
 
@@ -346,15 +352,11 @@ pub(crate) async fn connect(
     hello: ClientHello,
     start: Start,
 ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
-    let pulse = heartbeat::start(target);
-    let server = ServerLink {
-        pulse: Some(Arc::clone(&pulse)),
-        ..target.link()
-    };
+    let server = target.link().watched();
     let link = Link::Server(server.clone());
     let reached = async {
         let setup = setup::run(&link, target.rho(), start).await?;
-        let stream = Monitored::new(server.socket(&setup.socket).await?, Arc::clone(&pulse));
+        let stream = server.socket(&setup.socket).await?;
         let where_ = format!("at {} through {}", setup.socket, server.name());
         let (client, notifications, hello) =
             handshake(stream, hello, &where_, Reach::Remote).await?;
@@ -362,9 +364,7 @@ pub(crate) async fn connect(
     };
     let (client, notifications, hello, setup) = match reached.await {
         // The link failed under the script or the handshake.
-        Err(DaemonError::Unreachable(why))
-            if pulse.is_cut() || pulse.is_stalled() || server.is_away().await =>
-        {
+        Err(DaemonError::Unreachable(why)) if server.is_lost() || server.is_away().await => {
             return Err(DaemonError::Offline(why));
         }
         reached => reached?,

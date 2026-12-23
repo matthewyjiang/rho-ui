@@ -15,7 +15,7 @@ use std::{
 
 use futures::{channel::mpsc, executor::block_on, StreamExt as _};
 use rho_ui_core::{
-    fake_daemon::{write_program, FakeDaemon, FakeUpdate, Script},
+    fake_daemon::{write_program, Answers, FakeDaemon, FakeUpdate, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
         wire::{self, SettingsFile, StateWrite},
@@ -803,6 +803,33 @@ fn an_update_through_the_server_goes_through_the_daemon_and_needs_the_key() {
     assert_eq!(updated, Ok(Some(DaemonUpdate::Installed { to })));
     assert_eq!(said, [UpdateProgress::Said("Downloading rho".to_owned())]);
     assert_eq!(runs(), "daemon status --json\n", "rho update never ran");
+}
+
+/// An update through the server ends once the page's heartbeat does, as
+/// when the network went: the daemon's own WebSocket, on which nothing is
+/// sent meanwhile, may never hear of it.
+#[test]
+fn an_update_whose_heartbeat_ends_ends() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    fake.hold(Answers::Updates);
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let (progress, mut said) = mpsc::unbounded();
+    fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(block_on(RhoInstall::Server(target).update(progress)));
+    });
+    assert!(block_on(said.next()).is_some(), "the update is under way");
+    // The heartbeat's is the first.
+    let links = proxy.take();
+    let _ = links[0].page.shutdown(Shutdown::Both);
+    let ended = told.recv_timeout(DOWNLOAD_WAIT).expect("the update ends");
+    assert!(ended.is_err(), "{ended:?}");
 }
 
 /// A settings file that exists but can't be read, as one with bytes that

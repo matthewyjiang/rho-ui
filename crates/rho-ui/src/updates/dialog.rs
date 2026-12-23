@@ -354,6 +354,18 @@ impl UpdatesDialog {
         )
     }
 
+    /// How many tasks a Rho that `item`'s update installed waits for, when
+    /// its daemon, which refused rho-ui for being older, restarts only then.
+    fn waits_to_restart(&self, item: &Item, cx: &App) -> Option<u64> {
+        let Item::Rho(machine) = item else {
+            return None;
+        };
+        match self.updates.read(cx).installs.read(cx).progress(machine)? {
+            Progress::Restarts { waiting_for, .. } => Some(*waiting_for),
+            Progress::Said(_) => None,
+        }
+    }
+
     /// What `row`'s state says at its right.
     fn said(&self, row: &Row, phase: Phase, chosen: Chosen, cx: &App) -> Said {
         let theme = cx.theme();
@@ -382,6 +394,11 @@ impl UpdatesDialog {
             RowState::Available => said(None, "", muted),
             RowState::Behind { .. } => said(None, BEHIND, muted),
             RowState::InTerminal { .. } => said(None, "In a terminal", muted),
+            RowState::Installing if let Some(n) = self.waits_to_restart(&row.item, cx) => said(
+                Some(Lucide::Clock),
+                &format!("Restarts when {} end", tasks(n)),
+                muted,
+            ),
             RowState::Installing => Said {
                 spinning: true,
                 ..said(Some(Lucide::LoaderCircle), "Installing…", muted)
@@ -472,13 +489,11 @@ impl UpdatesDialog {
                 );
             }
             (RowState::Installing, Some(machine)) => {
-                let said = match self.updates.read(cx).installs.read(cx).progress(machine)? {
-                    Progress::Said(said) => said.clone(),
-                    Progress::Restarts { waiting_for, .. } => {
-                        format!("Restarts when {} end", tasks(*waiting_for)).into()
-                    }
+                let installs = self.updates.read(cx).installs.read(cx);
+                let Some(Progress::Said(said)) = installs.progress(machine) else {
+                    return None;
                 };
-                let said = render_said("update", machine, &said, cx);
+                let said = render_said("update", machine, said, cx);
                 return Some(div().pl_7().child(said).into_any_element());
             }
             (RowState::CheckFailed, Some(machine)) => {
