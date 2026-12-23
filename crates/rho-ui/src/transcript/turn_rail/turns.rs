@@ -106,8 +106,14 @@ impl Turns {
 /// prompts change.
 #[derive(Default)]
 pub(super) struct Known {
-    last: RefCell<Option<(Option<Rc<SessionTree>>, Rc<Turns>)>>,
+    last: RefCell<Option<Read>>,
     stale: Cell<bool>,
+}
+
+struct Read {
+    /// The tree they were read from.
+    tree: Option<Rc<SessionTree>>,
+    turns: Rc<Turns>,
 }
 
 impl Known {
@@ -124,13 +130,13 @@ impl Known {
     ) -> Rc<Turns> {
         let mut last = self.last.borrow_mut();
         let stale = self.stale.take();
-        if let Some((from, turns)) = last.as_ref().filter(|_| !stale) {
-            if from.as_ref().map(Rc::as_ptr) == tree.map(Rc::as_ptr) {
-                return Rc::clone(turns);
+        if let Some(last) = last.as_ref().filter(|_| !stale) {
+            if last.tree.as_ref().map(Rc::as_ptr) == tree.map(Rc::as_ptr) {
+                return Rc::clone(&last.turns);
             }
         }
         let all = Turns::read(tree.map(Rc::as_ref), timeline, entries);
-        let base = last.as_ref().and_then(|(_, was)| {
+        let base = last.as_ref().and_then(|Read { turns: was, .. }| {
             let first = was.all.first()?;
             let before = all.iter().position(|turn| turn.id == first.id)?;
             Some(was.base - index(before))
@@ -139,7 +145,10 @@ impl Known {
             all,
             base: base.unwrap_or_default(),
         });
-        *last = Some((tree.cloned(), Rc::clone(&turns)));
+        *last = Some(Read {
+            tree: tree.cloned(),
+            turns: Rc::clone(&turns),
+        });
         turns
     }
 }

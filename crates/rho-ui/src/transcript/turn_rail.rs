@@ -128,6 +128,11 @@ const TICKS: Shape = Shape {
     peak: Rems(0.6875),
 };
 
+/// Goes to the turn of a prompt, by its message.
+pub(crate) type GoTo = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+/// Gives the keyboard back to the session.
+pub(crate) type Leave = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// What the session view gives the rail.
 pub(crate) struct RailSource<'a> {
     /// The session's tree, if the daemon gave one.
@@ -137,10 +142,8 @@ pub(crate) struct RailSource<'a> {
     pub(crate) older: bool,
     /// The session view, which draws the rail.
     pub(crate) view: EntityId,
-    /// Goes to the turn of a prompt.
-    pub(crate) go: Rc<dyn Fn(SharedString, &mut Window, &mut App)>,
-    /// Gives the keyboard back.
-    pub(crate) leave: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub(crate) go: GoTo,
+    pub(crate) leave: Leave,
 }
 
 /// The transcript's turns, and what its rail remembers.
@@ -228,8 +231,8 @@ struct Rail {
     scroll: Scroll,
     items: Rc<RefCell<Items>>,
     view: EntityId,
-    go: Rc<dyn Fn(SharedString, &mut Window, &mut App)>,
-    leave: Rc<dyn Fn(&mut Window, &mut App)>,
+    go: GoTo,
+    leave: Leave,
 }
 
 /// What a frame of the rail paints.
@@ -339,10 +342,7 @@ impl Transcript {
         let painted = rail.clone();
         let stop = rail.tab_stop(at, value, window, cx);
         let paint = canvas(
-            {
-                let rail = rail.clone();
-                move |_, window, cx| rail.prepaint(window, cx)
-            },
+            move |_, window, cx| rail.prepaint(window, cx),
             move |_, drawn, window, cx| painted.paint(drawn, window, cx),
         );
         Some(
@@ -891,19 +891,22 @@ fn stroke(left: Pixels, y: Pixels, long: Pixels, thick: f32, ink: Hsla) -> Paint
     )
 }
 
-#[expect(clippy::cast_precision_loss, reason = "a session has few turns")]
+/// `turn` as a place on the rail. A session has far fewer turns than this
+/// tells apart.
 fn index(turn: usize) -> f32 {
-    turn as f32
+    f32::from(u16::try_from(turn).unwrap_or(u16::MAX))
 }
 
 fn number(turn: usize) -> f64 {
     f64::from(index(turn))
 }
 
+/// The turn, of those up to `last`, whose place `place` is nearest to.
 #[expect(
+    clippy::as_conversions,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "clamped to the turns there are"
+    reason = "a place on the rail, not below zero"
 )]
 fn nearest(place: f32, last: usize) -> usize {
     (place.round().max(0.) as usize).min(last)

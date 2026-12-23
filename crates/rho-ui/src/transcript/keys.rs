@@ -217,7 +217,7 @@ impl Transcript {
     pub(crate) fn follow_keyboard(&mut self, entries: &[Entry], window: &Window, cx: &mut App) {
         let arrived = self.keys.cursor.follow_keyboard(None, window);
         if !self.keys.cursor.has_keyboard() {
-            self.let_scroll();
+            self.keys.reveal.set(Reveal::No);
             return;
         }
         if let Some(&at) = self.keys.cursor.at() {
@@ -242,7 +242,7 @@ impl Transcript {
             return;
         };
         if cx.background_executor().now() >= end {
-            self.let_scroll();
+            self.keys.reveal.set(Reveal::No);
             return;
         }
         window.request_animation_frame();
@@ -332,6 +332,7 @@ impl Transcript {
     /// isn't drawn.
     fn reveal_line(&self, reveal: Reveal, entries: &[Entry], cx: &mut App) {
         if self.keys.cursor.at().is_some() {
+            self.call_off_jump();
             self.keys.reveal.set(reveal);
             self.bring_item(entries, cx);
         }
