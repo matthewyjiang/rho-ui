@@ -503,6 +503,9 @@ impl BrowserSurface {
             window.scale_factor(),
         );
         let (entity, focus) = (cx.entity(), self.driving.focus.clone());
+        // Until the next draw the frame still has the keyboard after a
+        // refusal took it off screen: text is no input to a hidden page.
+        let hidden = self.cannot_show().is_some();
         canvas(
             move |bounds, _, cx| {
                 frame_box.set(Some(bounds));
@@ -519,7 +522,10 @@ impl BrowserSurface {
                 if driver != BrowserDriver::User {
                     return;
                 }
-                window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                if !hidden {
+                    let handler = ElementInputHandler::new(bounds, entity.clone());
+                    window.handle_input(&focus, handler, cx);
+                }
                 // Raw GPUI: a div hears only the pointer over it, and a
                 // drag goes on past the frame until its button comes up.
                 let moves = entity.clone();
