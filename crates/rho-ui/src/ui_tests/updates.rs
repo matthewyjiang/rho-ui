@@ -40,6 +40,38 @@ fn offer_app_update(
     (outcomes, restarts)
 }
 
+/// The Updates entry takes its room from the list over it, whose shelves
+/// stay whole above it though nothing else has the window drawn again.
+#[test]
+fn the_shelves_make_room_for_the_updates_entry() {
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "updates-shelves",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    ui.wait_until("the settled shelf", |window, _, _| {
+        is_visible(window, "toggle-settled")
+    });
+    ui.settle();
+    let alone = ui.bounds_of("toggle-settled");
+    // No `frame` from here on: it draws whether or not the app asked to.
+    let _offer = offer_app_update(&mut ui, None);
+    let (shelf, entry) = (
+        ui.bounds_of("toggle-settled"),
+        ui.bounds_of("updates-entry"),
+    );
+    assert!(
+        alone.bottom() > entry.top(),
+        "the entry takes the shelf's place: {alone:?}, {entry:?}"
+    );
+    assert!(
+        shelf.bottom() <= entry.top(),
+        "the shelf is above the entry: {shelf:?}, {entry:?}"
+    );
+}
+
 /// A fake daemon from before rho 3.11, which can't update rho.
 fn older_daemon() -> FakeDaemon {
     FakeDaemon::start(Script {

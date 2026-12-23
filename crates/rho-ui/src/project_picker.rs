@@ -338,13 +338,15 @@ impl ProjectPicker {
             // The keyboard's row shows only while the keyboard is here, so
             // it never looks like a second choice next to the check: Escape
             // and a search without the keyboard clear it too, and so does a
-            // click elsewhere. Focus events need an active window, which
-            // headless UI tests lack.
+            // click elsewhere.
             cx.on_blur(&search, window, |this, window, cx| {
                 this.list.update(cx, |list, cx| {
                     list.set_selected_index(None, window, cx);
-                    cx.notify();
                 });
+                // GPUI tells of focus as it draws the window, when a notify
+                // schedules no frame.
+                let list = this.list.entity_id();
+                cx.defer(move |cx| cx.notify(list));
             }),
         ];
         Self {
@@ -979,8 +981,7 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
 
 #[cfg(test)]
 impl ProjectPicker {
-    /// The row the keyboard is on, as its row's element ID, for UI tests:
-    /// Kit's selection reaches no element a test can see.
+    /// The row the keyboard is on, as its row's element ID, for UI tests.
     pub(crate) fn selected_row(&self, cx: &App) -> Option<String> {
         let list = self.list.read(cx);
         let delegate = list.delegate();
