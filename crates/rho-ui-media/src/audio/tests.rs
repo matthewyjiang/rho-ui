@@ -31,7 +31,7 @@ fn silent_video_plays_without_a_device() {
     let audio = bytes.windows(4).rposition(|name| name == b"trak").unwrap();
     bytes[audio..audio + 4].copy_from_slice(b"free");
     let clip = match test_decoder::decode(&bytes) {
-        Err(error @ crate::Error::Unavailable("AAC decoder")) => panic!("{error}"),
+        Err(error @ crate::Error::Unavailable(crate::Component::Aac)) => panic!("{error}"),
         Err(error @ crate::Error::Unavailable(_)) => {
             writeln!(std::io::stderr(), "Silent AVC NOT PLAYED: {error}").unwrap();
             return;
