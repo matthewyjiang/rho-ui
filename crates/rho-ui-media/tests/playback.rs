@@ -138,12 +138,12 @@ fn packs_visible_rows_of_both_nv12_planes() {
     assert_eq!(clip.dimensions(), (134, 104));
     for frame in 0..3 {
         let (luma, chroma) = clip.at(frame * 2000).unwrap().nv12.split_at(134 * 104);
-        for (y, row) in luma.chunks_exact(134).enumerate() {
+        for (y, row) in luma.as_chunks::<134>().0.iter().enumerate() {
             for (x, &value) in row.iter().enumerate() {
                 assert_eq!(value > 128, (x >= 64) != (y >= 64), "Y at {x},{y}");
             }
         }
-        for (y, row) in chroma.chunks_exact(134).enumerate() {
+        for (y, row) in chroma.as_chunks::<134>().0.iter().enumerate() {
             for (x, &[u, v]) in row.as_chunks::<2>().0.iter().enumerate() {
                 assert_eq!((u > 128, v > 128), (y >= 32, x >= 32), "UV at {x},{y}");
             }
