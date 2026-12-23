@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, HashMap};
 use gpui_kit::{Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, McpLogin, ProviderEntry, Runtime, UncheckedKey,
+    LoginOutcome, LoginPrompt, McpLogin, McpLoginError, ProviderEntry, Runtime, UncheckedKey,
 };
 
 use crate::machines::MachineId;
@@ -221,6 +221,8 @@ pub(crate) enum AuthsEvent {
         of: LoginOf,
         ended: Result<(), Ended>,
     },
+    /// The machine's connection is gone, or another took its place.
+    Disconnected { machine: MachineId },
 }
 
 /// Why a login that didn't sign in ended.
@@ -230,9 +232,8 @@ pub(crate) enum Ended {
     Cancelled,
     /// It failed or didn't start, and why.
     Failed(SharedString),
-    /// An agent's didn't start, as one from another client is under way:
-    /// what to say of it.
-    Busy(SharedString),
+    /// It didn't start, as another client's is under way.
+    Busy,
 }
 
 impl Ended {
@@ -240,13 +241,27 @@ impl Ended {
     pub(crate) fn message(&self) -> SharedString {
         match self {
             Self::Cancelled => "The sign-in was cancelled.".into(),
-            Self::Failed(why) | Self::Busy(why) => why.clone(),
+            Self::Failed(why) => why.clone(),
+            Self::Busy => ANOTHER_UNDER_WAY.into(),
         }
     }
+}
 
-    /// It failed with `error`, in its words.
-    fn of(error: &impl ToString) -> Self {
-        Self::Failed(error.to_string().into())
+impl From<DaemonError> for Ended {
+    fn from(error: DaemonError) -> Self {
+        match error {
+            DaemonError::LoginBusy(_) => Self::Busy,
+            error => Self::Failed(error.to_string().into()),
+        }
+    }
+}
+
+impl From<McpLoginError> for Ended {
+    fn from(error: McpLoginError) -> Self {
+        match error {
+            McpLoginError::Daemon(error) => error.into(),
+            error => Self::Failed(error.to_string().into()),
+        }
     }
 }
 
@@ -263,6 +278,10 @@ fn emit_ended(
         ended,
     });
 }
+
+/// Why a login doesn't start while another is under way.
+const ANOTHER_UNDER_WAY: &str =
+    "Another sign-in is already under way. Wait for it to end, then retry.";
 
 /// Why a login ended with its connection.
 const CONNECTION_LOST: &str = "The connection was lost. Try again.";
@@ -450,6 +469,9 @@ impl Auths {
             return;
         };
         let gone = self.machines.remove(at);
+        cx.emit(AuthsEvent::Disconnected {
+            machine: machine.clone(),
+        });
         // Whoever waits on its login hears it ended.
         if let Some(login) = gone.login {
             emit_ended(
@@ -667,7 +689,7 @@ impl Auths {
                     .login(&auth)
                     .await
                     .map(Begun::Login)
-                    .map_err(|error| Ended::of(&error))
+                    .map_err(Ended::from)
             },
         );
     }
@@ -692,7 +714,7 @@ impl Auths {
                     .mcp_login(&identity)
                     .await
                     .map(Begun::Mcp)
-                    .map_err(|error| Ended::of(&error))
+                    .map_err(Ended::from)
             },
         );
     }
@@ -712,8 +734,12 @@ impl Auths {
             return;
         };
         if entry.login.is_some() {
-            let why = "Another sign-in is still under way there. Try again once it ends.";
-            emit_ended(machine, of, Err(Ended::Failed(why.into())), cx);
+            emit_ended(
+                machine,
+                of,
+                Err(Ended::Failed(ANOTHER_UNDER_WAY.into())),
+                cx,
+            );
             return;
         }
         if let LoginOf::Provider(auth) = &of {

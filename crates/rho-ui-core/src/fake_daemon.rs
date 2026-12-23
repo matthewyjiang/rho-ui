@@ -1346,12 +1346,10 @@ impl FakeDaemon {
     }
 
     /// Stops the daemon, as `rho daemon stop` in a terminal does: every
-    /// connection closes, told so, and an agent's sign-in ends. The fake
-    /// keeps listening, as the next client to start the daemon would find
-    /// it.
+    /// connection closes, told so. The fake keeps listening, as the next
+    /// client to start the daemon would find it.
     pub fn stop(&self) {
         self.service.stop_now();
-        self.service.lock().agent_logins.end();
     }
 
     /// Ends the daemon for another to take its place, as `rho update`

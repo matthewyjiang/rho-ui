@@ -131,6 +131,7 @@ impl Fake {
         // It runs the program installed, rho-ui's own build.
         state.skew = None;
         state.answer_holds.end();
+        state.agent_logins.end();
         state
             .sessions
             .retain(|_, session| session.saved || session.subagent);
@@ -167,6 +168,7 @@ impl Fake {
         state.upgrade = None;
         state.skew = None;
         state.answer_holds.end();
+        state.agent_logins.end();
         for session in state.sessions.values_mut() {
             for publisher in session.publishers.drain(..) {
                 publisher.close(DetachReason::DaemonStopping);

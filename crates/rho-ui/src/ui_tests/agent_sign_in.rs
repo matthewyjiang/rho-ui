@@ -352,9 +352,9 @@ fn the_dialog_closes_as_rho_stops() {
     }
 }
 
-/// While another client signs the agent in, the sign-in here says so in
-/// Rho UI's words. Retry asks how the agent is first: one still signed out
-/// gets a sign-in, and one signed in there meanwhile needs none.
+/// While another client signs the agent in, none starts here. Retry asks how
+/// the agent is first: one still signed out gets a sign-in, and one signed
+/// in there meanwhile needs none.
 #[test]
 fn a_sign_in_elsewhere_is_waited_for() {
     let daemon = unset_with(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
@@ -368,11 +368,6 @@ fn a_sign_in_elsewhere_is_waited_for() {
         next(ui);
         ui.wait_until("the other sign-in", |window, _, _| {
             is_usable(window, "agent-sign-in-retry")
-                && window.find("agent-sign-in-failed").label()
-                    == Some(
-                        "Another sign-in to Claude Code is already under way. \
-                        Retry once it ends.",
-                    )
         });
     };
     busy(&mut ui);

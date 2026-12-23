@@ -8,7 +8,7 @@
 //! says so too.
 
 use gpui_kit::{Context, SharedString, Task};
-use rho_ui_core::{DaemonError, Runtime, RuntimeSignInState};
+use rho_ui_core::{Runtime, RuntimeSignInState};
 
 use super::{Auths, Begun, CodeTry, Ended, LoginOf, Phase};
 use crate::machines::MachineId;
@@ -220,16 +220,7 @@ impl Auths {
                 .login_to_runtime(runtime)
                 .await
                 .map(Begun::Login)
-                .map_err(|error| match error {
-                    DaemonError::LoginBusy(_) => {
-                        let agent = runtime.name();
-                        let why = format!(
-                            "Another sign-in to {agent} is already under way. Retry once it ends."
-                        );
-                        Ended::Busy(why.into())
-                    }
-                    error => Ended::of(&error),
-                })
+                .map_err(Ended::from)
         });
     }
 

@@ -21,6 +21,17 @@ use crate::session_settings::{way_on, Availability, InstallNotice};
 /// What Continue sends.
 const CONTINUE: &str = "Continue";
 
+/// How the sign-in stands that a failed turn's agent needed.
+#[derive(Clone, Copy)]
+enum SignIn {
+    /// The agent is signed out, as far as is known.
+    Needed,
+    /// It was signed in after the turn failed.
+    Done,
+    /// It was signed in, perhaps before a turn that failed elsewhere.
+    Unclear,
+}
+
 /// The failed turn whose runtime was checked for an install that helps.
 pub(super) struct FailedTurn {
     turn: Option<TurnId>,
@@ -33,7 +44,7 @@ impl SessionView {
     /// missing: once per failure and connection. Notes one whose agent is
     /// signed out.
     pub(super) fn check_failure(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.signed_out_agent(cx).is_some() {
+        if let Some((_, SignIn::Needed)) = self.failed_agent(cx) {
             self.signed_out_turn = self.session.ended_turn().cloned();
         }
         let runtime = self.settings.read(cx).runtime();
@@ -64,7 +75,8 @@ impl SessionView {
         let (RunState::Failed(why) | RunState::Unauthenticated(why)) = self.session.state() else {
             return None;
         };
-        let sign_in = self.signed_out_agent(cx).map(|_| {
+        let agent = self.failed_agent(cx);
+        let sign_in = matches!(agent, Some((_, SignIn::Needed))).then(|| {
             Button::new("turn-sign-in")
                 .outline()
                 .with_size(TOOL)
@@ -85,13 +97,13 @@ impl SessionView {
         });
         let buttons = Vec::from_iter(sign_in.into_iter().chain(recover));
         let id = "turn-error-alert";
-        let alert = match self.signed_in_since(cx) {
-            Some(runtime) => {
+        let alert = match agent {
+            Some((runtime, SignIn::Done)) => {
                 let agent = runtime.name();
                 let now = format!("{agent} was signed out. It is signed in now.");
                 Alert::info(id, SharedString::from(now))
             }
-            None => Alert::error(id, SharedString::from(why.clone())),
+            _ => Alert::error(id, SharedString::from(why.clone())),
         };
         let alert = alert.title("The turn failed").small();
         let buttons = match &self.failed_turn {
@@ -117,34 +129,34 @@ impl SessionView {
     }
 
     /// The agent whose sign-in the last turn failed for, where its machine's
-    /// daemon can sign it in, until it is.
-    fn signed_out_agent(&self, cx: &App) -> Option<Runtime> {
-        let failed = matches!(self.session.state(), RunState::Unauthenticated(_));
+    /// daemon can sign it in, and how that stands.
+    fn failed_agent(&self, cx: &App) -> Option<(Runtime, SignIn)> {
+        if !matches!(self.session.state(), RunState::Unauthenticated(_)) {
+            return None;
+        }
         let runtime = self.session.engine().external()?;
         let (auths, machine) = self.sign_in.as_ref()?.auths();
         let auths = auths.read(cx);
-        (failed
-            && auths.signs_in(machine, runtime)
-            && !auths.agent_signed_in_since(machine, runtime))
-        .then_some(runtime)
-    }
-
-    /// The agent whose sign-in the last turn failed for, once it is signed
-    /// in. Only for a turn seen here while it wasn't: a sign-in from before
-    /// a turn failed elsewhere says nothing of it.
-    fn signed_in_since(&self, cx: &App) -> Option<Runtime> {
-        let failed = matches!(self.session.state(), RunState::Unauthenticated(_))
-            && self.signed_out_turn.is_some()
-            && self.signed_out_turn.as_ref() == self.session.ended_turn();
-        let runtime = self.session.engine().external()?;
-        let (auths, machine) = self.sign_in.as_ref()?.auths();
-        (failed && auths.read(cx).agent_signed_in_since(machine, runtime)).then_some(runtime)
+        if !auths.signs_in(machine, runtime) {
+            return None;
+        }
+        let seen = self.signed_out_turn.as_ref();
+        let sign_in = if !auths.agent_signed_in_since(machine, runtime) {
+            SignIn::Needed
+        } else if seen.is_some_and(|turn| Some(turn) == self.session.ended_turn()) {
+            SignIn::Done
+        } else {
+            SignIn::Unclear
+        };
+        Some((runtime, sign_in))
     }
 
     /// Signs that agent in, in a dialog. The turn is then the user's to
     /// send again.
     fn sign_in_agent(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let (Some(runtime), Some(slot)) = (self.signed_out_agent(cx), &self.sign_in) {
+        if let (Some((runtime, SignIn::Needed)), Some(slot)) =
+            (self.failed_agent(cx), &self.sign_in)
+        {
             let (auths, machine) = slot.auths();
             agent_sign_in::open(auths, machine, runtime, window, cx);
         }

@@ -103,9 +103,9 @@ impl McpSignIn {
             match ended {
                 Ok(()) => after(window, cx),
                 Err(Ended::Cancelled) => {}
-                Err(Ended::Failed(why) | Ended::Busy(why)) => {
+                Err(ended) => {
                     let title = format!("Couldn't sign in to {identity}");
-                    failure::tell(title, why.clone(), window, cx);
+                    failure::tell(title, ended.message(), window, cx);
                 }
             }
         });

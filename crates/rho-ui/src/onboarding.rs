@@ -657,7 +657,9 @@ impl Onboarding {
             AuthsEvent::LoginEnded {
                 of: LoginOf::McpServer(_) | LoginOf::Agent(_),
                 ..
-            } => return,
+            }
+            // `sync` ends the journey, as its facts change.
+            | AuthsEvent::Disconnected { .. } => return,
         };
         self.send(&machine, event, window, cx);
     }

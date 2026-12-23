@@ -25,7 +25,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window,
 };
-use rho_ui_core::{Connection, Daemon, Runtime, RuntimeSignInState};
+use rho_ui_core::{Runtime, RuntimeSignInState};
 
 use crate::auths::{login_page, opens_in_browser, Auths, AuthsEvent, CodeTry, Ended, LoginOf};
 use crate::design::{problem_line, space};
@@ -72,8 +72,6 @@ pub(crate) struct AgentSignIn {
     auths: Entity<Auths>,
     machine: MachineId,
     runtime: Runtime,
-    /// The connection it began on.
-    connection: Option<Connection>,
     /// Emptied as its code goes, and never kept.
     code: Entity<InputState>,
     /// Why the last sign-in failed, until the next starts.
@@ -148,7 +146,6 @@ impl AgentSignIn {
             auths: auths.clone(),
             machine: machine.clone(),
             runtime,
-            connection: (auths.read(cx).daemon(machine).as_ref()).map(Daemon::connection),
             code,
             failed: None,
             asked: None,
@@ -180,21 +177,9 @@ impl AgentSignIn {
         cx.notify();
     }
 
-    /// Whether its machine is still on the connection it began on.
-    fn is_connected(&self, cx: &App) -> bool {
-        let daemon = self.auths.read(cx).daemon(&self.machine);
-        daemon
-            .zip(self.connection.as_ref())
-            .is_some_and(|(daemon, connection)| connection.is_of(&daemon))
-    }
-
-    /// What is known of the agent changed, or its connection went.
+    /// What is known of the agent changed: goes on with what the user asked.
     fn on_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         cx.notify();
-        if !self.is_connected(cx) {
-            cx.emit(Over::Disconnected);
-            return;
-        }
         let auths = self.auths.read(cx);
         let (machine, runtime) = (&self.machine, self.runtime);
         if self.asked.is_none() || auths.is_checking(machine, runtime) {
@@ -218,7 +203,7 @@ impl AgentSignIn {
     }
 
     fn retry(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !matches!(self.failed, Some(Ended::Busy(_))) {
+        if !matches!(self.failed, Some(Ended::Busy)) {
             self.start_over(window, cx);
             return;
         }
@@ -236,16 +221,21 @@ impl AgentSignIn {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let AuthsEvent::LoginEnded {
-            machine,
-            of: LoginOf::Agent(runtime),
-            ended,
-        } = event
-        else {
-            return;
+        let (machine, runtime, ended) = match event {
+            AuthsEvent::LoginEnded {
+                machine,
+                of: LoginOf::Agent(runtime),
+                ended,
+            } => (machine, runtime, ended),
+            AuthsEvent::Disconnected { machine } => {
+                if *machine == self.machine {
+                    cx.emit(Over::Disconnected);
+                }
+                return;
+            }
+            _ => return,
         };
-        // One lost with its connection ends the view ([`Self::on_change`]).
-        if *machine != self.machine || *runtime != self.runtime || !self.is_connected(cx) {
+        if *machine != self.machine || *runtime != self.runtime {
             return;
         }
         match ended {
@@ -256,7 +246,7 @@ impl AgentSignIn {
             // One a view closed before this one opened, which it found
             // still ending.
             Err(Ended::Cancelled) => self.start(cx),
-            Err(failed @ (Ended::Failed(_) | Ended::Busy(_))) => {
+            Err(failed) => {
                 self.failed = Some(failed.clone());
                 self.code
                     .update(cx, |code, cx| code.set_value("", window, cx));
