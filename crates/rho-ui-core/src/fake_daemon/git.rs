@@ -181,27 +181,25 @@ fn cut(mut patch: Vec<u8>, limit: usize) -> (Vec<u8>, bool) {
 
 /// Clones the repository on the test's disk at `url`, a `file://` one, into
 /// `folder` as `name`, and returns its path: a repository on the same
-/// branch, with no commit or origin. It runs no `git`: a clone starts half a
-/// dozen programs, which took a loaded Windows runner longer than a test
-/// waits for the clone to land.
+/// branch, with no commit or origin. It runs no `git`: a clone starts about
+/// half a dozen programs, whose speed on a loaded runner a test's wait for
+/// the clone would depend on.
 fn clone(url: &str, folder: &Path, name: &str) -> Result<PathBuf, String> {
-    let source = Path::new(url.strip_prefix("file://").unwrap_or(url));
-    let Some(git_dir) = git_dir(source) else {
-        let source = source.display();
+    let source = url.strip_prefix("file://").map(Path::new);
+    let Some(git_dir) = source.and_then(git_dir) else {
         return Err(format!(
-            "fatal: '{source}' does not appear to be a git repository"
+            "fatal: '{url}' does not appear to be a git repository"
         ));
     };
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let dest = crate::platform::canonicalize(folder)
         .map_err(|error| error.to_string())?
         .join(name);
-    if dest.exists() {
-        return Err(format!("{} already holds something else.", dest.display()));
-    }
     let made = dest.join(".git");
-    // What git takes for a repository: these two folders and a HEAD.
-    std::fs::create_dir_all(made.join("objects"))
+    // What git takes for a repository: these two folders and a HEAD. It
+    // fails if `name` is taken.
+    std::fs::create_dir(&dest)
+        .and_then(|()| std::fs::create_dir_all(made.join("objects")))
         .and_then(|()| std::fs::create_dir_all(made.join("refs")))
         .and_then(|()| std::fs::copy(git_dir.join("HEAD"), made.join("HEAD")))
         .map_err(|error| error.to_string())?;
