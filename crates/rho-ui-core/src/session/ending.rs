@@ -172,7 +172,10 @@ impl Session {
     /// whose prompt they have again ([`Self::prompt_returned`]).
     #[must_use]
     pub fn recovery(&self) -> Option<Recovery<'_>> {
-        if !matches!(self.state, RunState::Failed(_)) {
+        if !matches!(
+            self.state,
+            RunState::Failed(_) | RunState::Unauthenticated(_)
+        ) {
             return None;
         }
         match self.last_turn {

@@ -17,14 +17,15 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
+    label::Label,
     list::{ListItem, ListState},
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, KeyBinding, MouseButton, NoAction, ParentElement as _, SharedString,
-    Styled as _, Window,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, NoAction, ParentElement as _,
+    SharedString, Styled as _, Window,
 };
 use rho_ui_core::{Connection, Daemon, DaemonError, Runtime};
 
@@ -33,7 +34,7 @@ use super::{Availability, Fetched};
 use crate::design::{space, TOOL};
 use crate::previews;
 
-/// The key context of the install row's buttons.
+/// The key context of the buttons of the rows that install and sign in.
 const CONTEXT: &str = "RuntimeInstall";
 
 /// Leaves Enter on the row's buttons to the button: the list around them
@@ -327,11 +328,54 @@ pub(super) fn install_item(
                     )
                 })
         });
-    let row = ListItem::new(id("model-install"))
+    action_row(id("model-install"), says, buttons, cx)
+}
+
+/// The row that signs `runtime`'s agent in, on the rows' text lane, after
+/// `why`. Enter on the row does as its button does.
+pub(super) fn sign_in_item(
+    runtime: Runtime,
+    why: &'static str,
+    cx: &Context<'_, ListState<ModelList>>,
+) -> ListItem {
+    let id = |part: &str| SharedString::from(format!("{part}-{}", runtime_id(runtime)));
+    let content = h_flex()
+        .justify_between()
+        .gap(space::SIBLING)
+        .child(Label::new(why).text_color(cx.theme().warning).truncate())
+        .child(
+            h_flex()
+                .key_context(CONTEXT)
+                .flex_shrink_0()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .child(
+                    Button::new(id("runtime-sign-in"))
+                        .outline()
+                        .with_size(TOOL)
+                        .label("Sign in…")
+                        .accessibility_label(format!("Sign in to {}", runtime.name()))
+                        .on_click(cx.listener(move |list, _, window, cx| {
+                            list.delegate().sign_in(runtime, window, cx);
+                        })),
+                ),
+        );
+    let says = format!("{why}. Sign in to {}", runtime.name());
+    action_row(id("model-sign-in"), says.into(), content, cx)
+}
+
+/// A row of a runtime's section that `content` acts for, on the rows' text
+/// lane. A click beside its buttons does nothing.
+fn action_row(
+    id: SharedString,
+    says: SharedString,
+    content: impl IntoElement,
+    cx: &App,
+) -> ListItem {
+    let row = ListItem::new(id)
         .rounded(cx.theme().radius)
         .accessibility_label(says)
         .py_0()
-        .child(lane(None, buttons));
+        .child(lane(None, content));
     gpui_kit::InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {
         cx.stop_propagation();
     })

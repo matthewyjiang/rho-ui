@@ -80,6 +80,7 @@ use rho_ui_core::{
     StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
+use crate::agent_sign_in;
 use crate::auths::{Auths, Read};
 use crate::composer::FooterFit;
 use crate::confirm::{Confirmation, Stakes};
@@ -437,8 +438,54 @@ impl SessionSettings {
                 } else {
                     this.ask_models(window, cx);
                 }
+                this.check_sign_ins(cx);
             });
         }));
+    }
+
+    /// Asks whether the agents the open panel lists are signed in: it says
+    /// so there once known.
+    fn check_sign_ins(&self, cx: &mut Context<'_, Self>) {
+        let (Some(source), RuntimeList::Listed(listed), true) =
+            (&self.providers, &self.runtimes, self.open)
+        else {
+            return;
+        };
+        let runs = (listed.runtimes.iter())
+            .filter(|info| info.unavailable().is_none())
+            .map(RuntimeInfo::runtime);
+        source.auths.update(cx, |auths, cx| {
+            auths.check_listed(&source.machine, runs, cx);
+        });
+    }
+
+    /// Those of `runtimes` whose agent needs signing in on the session's
+    /// machine, as far as is known, and why.
+    fn signed_out(&self, runtimes: &[RuntimeInfo], cx: &App) -> Vec<(Runtime, &'static str)> {
+        let Some(source) = &self.providers else {
+            return Vec::new();
+        };
+        let auths = source.auths.read(cx);
+        runtimes
+            .iter()
+            .map(RuntimeInfo::runtime)
+            .filter_map(|runtime| {
+                let state = auths.agent_state(&source.machine, runtime)?;
+                Some((runtime, agent_sign_in::needs(state)?))
+            })
+            .collect()
+    }
+
+    /// Signs `runtime`'s agent in on the session's machine, in a dialog in
+    /// the panel's place.
+    fn sign_in(&mut self, runtime: Runtime, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close_panel(cx);
+        if let Some(source) = &self.providers {
+            let (auths, machine) = (source.auths.clone(), source.machine.clone());
+            window.defer(cx, move |window, cx| {
+                agent_sign_in::open(&auths, &machine, runtime, window, cx);
+            });
+        }
     }
 
     /// Shows an install on the session's connection as it stands now, and
@@ -458,6 +505,7 @@ impl SessionSettings {
             self.runtimes_task = None;
             self.show_runtimes(listed.clone(), window, cx);
             self.ask_models(window, cx);
+            self.check_sign_ins(cx);
         }
         let started = (self.started_controls()).and_then(StartedSessionDefaults::runtime);
         let attempt =
@@ -969,6 +1017,7 @@ impl SessionSettings {
                 listed: listed.runtimes.clone(),
                 rho_models: listed.rho_models.clone(),
                 attempts: self.installs.read(cx).attempts(&self.daemon),
+                signed_out: self.signed_out(&listed.runtimes, cx),
                 engine: self.engine.clone(),
                 others: self.others(),
             }),
@@ -1953,6 +2002,10 @@ fn new_model_picker(
                 }
                 if let Some(runtime) = list.read(cx).delegate().install_at(*ix) {
                     this.install(runtime, cx);
+                    return;
+                }
+                if let Some(runtime) = list.read(cx).delegate().sign_in_at(*ix) {
+                    this.sign_in(runtime, window, cx);
                     return;
                 }
                 let Some(pick) = list.read(cx).delegate().pick_at(*ix) else {

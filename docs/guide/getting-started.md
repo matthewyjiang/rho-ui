@@ -31,7 +31,7 @@ mkdir -p ~/.local/bin && ln -s "$(command -v rho)" ~/.local/bin/rho
 
 Until Rho has a model, Rho UI sets it up, installing Rho if it isn't there. A remote machine sets up the first time you start a session there. Then either:
 
-- **Continue with an agent already on that machine**: [Claude Code, Antigravity or Devin](./runtimes#starting-with-an-agent). Setup can install [Claude Code's adapter](./claude-code-adapter) if it isn't there.
+- **Continue with an agent already on that machine**: [Claude Code, Antigravity or Devin](./runtimes#starting-with-an-agent). Setup can install [Claude Code's adapter](./claude-code-adapter), and sign Claude Code or Antigravity in.
 - **Pick a provider**, sign in, and pick the model new sessions use. Rho UI writes it to Rho's `config.toml`, so Rho's terminal UI uses it too. See [Providers and sign-in](./providers) for servers you run, such as Ollama.
 
 ## Your first session

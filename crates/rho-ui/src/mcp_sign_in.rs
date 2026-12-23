@@ -222,7 +222,7 @@ impl McpSignIn {
             match ended {
                 Ok(()) => after(window, cx),
                 Err(Ended::Cancelled) => {}
-                Err(ended @ (Ended::Failed(_) | Ended::Lost)) => {
+                Err(ended) => {
                     let on_phone = page.is_some_and(|it| it.page.device == Device::Phone);
                     let why = match ended {
                         Ended::Lost if on_phone => LOST_ON_PHONE.into(),

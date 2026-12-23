@@ -119,6 +119,7 @@ mod processes;
 mod pull_requests;
 mod push;
 mod reports;
+mod runtime_sign_in;
 mod search;
 mod seen;
 mod sync_secrets;
@@ -276,6 +277,10 @@ pub enum DaemonError {
     /// Holds the daemon's message.
     #[error("{0}")]
     Busy(String),
+    /// A sign-in of the same kind is under way already, from any client, so
+    /// it starts no other. Holds the daemon's message.
+    #[error("{0}")]
+    LoginBusy(String),
     /// The daemon is stopping, or restarting in place, so it starts no
     /// turn: a prompt it had yet to start ran nothing. The connection
     /// closes next. Holds the daemon's message.
@@ -339,6 +344,7 @@ impl From<ClientError> for DaemonError {
             }
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
+                Some(ErrorCode::LoginBusy) => Self::LoginBusy(error.message),
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
                 Some(ErrorCode::DaemonStopping) => Self::Stopping(error.message),
                 Some(ErrorCode::HandoffFailed) => Self::HandoffFailed(error.message),

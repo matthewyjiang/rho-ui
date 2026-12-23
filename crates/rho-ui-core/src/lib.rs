@@ -319,6 +319,9 @@ pub use rho_protocol::{
     ProcessChunk, ProcessOutput, ProcessOutputParams, ProcessState, ProcessStream, SessionProcess,
     SessionProcessesResponse,
 };
+/// Whether an agent is signed in, as [`Daemon::sign_in_status`] answers, as
+/// rho-protocol has it.
+pub use rho_protocol::{RuntimeSignInState, RuntimeSignInStatusResponse};
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};

@@ -161,7 +161,7 @@ pub(crate) fn browser_elsewhere(machine: &MachineId, prompt: &LoginPrompt) -> Op
 /// The machine `machine`'s daemon runs on, as a sentence names it, when
 /// rho-ui reaches it from elsewhere: through a link, on a remote machine,
 /// or in a browser.
-fn daemon_elsewhere(machine: &MachineId) -> Option<String> {
+pub(crate) fn daemon_elsewhere(machine: &MachineId) -> Option<String> {
     if workspaces::reads_here(machine) {
         return None;
     }

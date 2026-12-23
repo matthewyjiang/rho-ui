@@ -13,16 +13,19 @@
 //! Provider. Install is there only while rho is missing. The provider step
 //! also lists the agents found on the machine, such as Claude Code:
 //! continuing with one ends the onboarding, with no model for rho. One the
-//! daemon can install is listed too, and installs from there. Without any
-//! found, choosing a provider is passed over when the daemon already lists
-//! models. Signing in is when the provider picked is signed in. A server the user
-//! runs, as a local Ollama, signs in by its address: always asked, since
-//! its models list only once rho has it.
+//! daemon can install is listed too, and installs from there. One that is
+//! signed out is signed in at a step of its own first, or continued with
+//! anyway; Antigravity is asked whether it is as the user continues with it.
+//! Without any found, choosing a provider is passed over when the daemon
+//! already lists models. Signing in is when the provider picked is signed
+//! in. A server the user runs, as a local Ollama, signs in by its address:
+//! always asked, since its models list only once rho has it.
 
 use std::collections::BTreeSet;
 
-use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime};
+use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime, RuntimeSignInState};
 
+use crate::agent_sign_in;
 use crate::rho_settings::Model;
 use crate::session_settings::Attempt;
 
@@ -143,6 +146,16 @@ pub(crate) struct Agent {
     /// doesn't say.
     pub(crate) modes: Option<Vec<PermissionMode>>,
     pub(crate) presence: Presence,
+    pub(crate) sign_in: KnownSignIn,
+}
+
+/// What is known of an [`Agent`]'s own sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KnownSignIn {
+    /// Its daemon can tell, and is asked as the user continues with it.
+    Unasked,
+    /// As the daemon said, or unknown.
+    Said(RuntimeSignInState),
 }
 
 /// Whether the machine has what an [`Agent`]'s sessions run.
@@ -165,6 +178,14 @@ impl Agent {
     /// once installed.
     pub(crate) fn is_pickable(&self, mode: Option<PermissionMode>) -> bool {
         !matches!(self.presence, Presence::Unusable(_)) && self.takes(mode)
+    }
+
+    /// What it needs signing in for, if it does, in short.
+    pub(crate) fn needs_sign_in(&self) -> Option<&'static str> {
+        match self.sign_in {
+            KnownSignIn::Said(state) => agent_sign_in::needs(state),
+            KnownSignIn::Unasked => None,
+        }
     }
 
     /// Whether a session on it opens in `mode`, as far as is known.
@@ -255,7 +276,13 @@ pub(crate) enum Step {
         /// Whether the providers past the popular ones show.
         more: bool,
         picked: Option<Picked>,
+        /// Whether the user continued with the agent picked, which goes on
+        /// once its daemon said whether it is signed in.
+        asked: bool,
     },
+    /// Signing an agent in, which its view keeps
+    /// ([`crate::agent_sign_in::AgentSignIn`]).
+    AgentSignIn(Runtime),
     SignIn {
         provider: Provider,
         method: Method,
@@ -278,6 +305,7 @@ impl Step {
         Self::Provider {
             more: false,
             picked,
+            asked: false,
         }
     }
 
@@ -456,6 +484,8 @@ pub(crate) enum Event {
     /// The step's primary action: Get started, Install, Continue, Try
     /// again, Done.
     Continue,
+    /// Go on with the agent picked, though it says it isn't signed in.
+    ContinueAnyway,
     Back,
     ToggleMore,
     PickAgent(Runtime),
@@ -477,6 +507,8 @@ pub(crate) enum Event {
         auth: String,
         ended: Result<(), String>,
     },
+    /// The agent was signed in at its step.
+    AgentSignedIn,
     SaveAnswered(Result<(), String>),
     /// The server's address saved and its models fetched, or why not.
     EndpointAnswered(Result<(), ConnectFailed>),
@@ -510,6 +542,9 @@ pub(crate) enum Effect {
     /// Have the machine's daemon install the agent, unless it is at it; its
     /// progress is [`Agent::presence`].
     InstallAgent(Runtime),
+    /// Ask the machine's daemon whether the agent is signed in;
+    /// [`Agent::sign_in`] follows.
+    CheckAgent(Runtime),
     /// Remember the agent for the machine's new sessions, and open one: the
     /// onboarding is over.
     UseAgent(Runtime),
@@ -541,7 +576,7 @@ impl Path {
             Step::Welcome => 0,
             Step::Install(_) => usize::from(self.welcome),
             Step::Provider { .. } => before,
-            Step::SignIn { .. } => before + 1,
+            Step::AgentSignIn(_) | Step::SignIn { .. } => before + 1,
             Step::Model { .. } => before + 2,
             Step::Ready { .. } => before + 3,
         };
@@ -755,6 +790,7 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         (Step::Provider { more, .. }, Event::PickProvider(provider)) => to(Step::Provider {
             more,
             picked: Some(Picked::Provider(provider)),
+            asked: false,
         }),
         (Step::Provider { more, .. }, Event::PickAgent(runtime))
             if facts.pickable(runtime).is_some() =>
@@ -762,40 +798,102 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             to(Step::Provider {
                 more,
                 picked: Some(Picked::Agent(runtime)),
+                asked: false,
             })
         }
         // The mode new sessions open in may have changed, to one the agent
         // picked doesn't take.
-        (Step::Provider { more, picked }, Event::FactsChanged) => to(Step::Provider {
-            more,
-            picked: picked.filter(|picked| match picked {
+        (
+            Step::Provider {
+                more,
+                picked,
+                asked,
+            },
+            Event::FactsChanged,
+        ) => {
+            let picked = picked.filter(|picked| match picked {
                 Picked::Agent(runtime) => facts.pickable(*runtime).is_some(),
                 Picked::Provider(_) => true,
-            }),
-        }),
-        (Step::Provider { more, picked }, Event::ToggleMore) => to(Step::Provider {
+            });
+            let agent = match &picked {
+                Some(Picked::Agent(runtime)) if asked => facts.pickable(*runtime),
+                _ => None,
+            };
+            let waits = agent.is_some_and(|agent| agent.sign_in == KnownSignIn::Unasked);
+            match agent {
+                // Signed in, as far as its daemon can tell. Signed out, its
+                // row says so, for the user to go on from.
+                Some(agent)
+                    if !waits
+                        && agent.presence == Presence::Found
+                        && agent.needs_sign_in().is_none() =>
+                {
+                    (None, Some(Effect::UseAgent(agent.runtime)))
+                }
+                _ => to(Step::Provider {
+                    more,
+                    picked,
+                    asked: waits,
+                }),
+            }
+        }
+        (
+            Step::Provider {
+                more,
+                picked,
+                asked,
+            },
+            Event::ToggleMore,
+        ) => to(Step::Provider {
             more: !more,
             picked,
+            asked,
         }),
+        (
+            Step::Provider {
+                picked: Some(Picked::Agent(runtime)),
+                ..
+            },
+            Event::ContinueAnyway,
+        ) if facts
+            .pickable(runtime)
+            .is_some_and(|agent| agent.presence == Presence::Found) =>
+        {
+            (None, Some(Effect::UseAgent(runtime)))
+        }
         (
             Step::Provider {
                 more,
                 picked: Some(Picked::Agent(runtime)),
+                asked: false,
             },
             Event::Continue,
         ) => {
-            let step = Step::Provider {
+            let step = |asked| Step::Provider {
                 more,
                 picked: Some(Picked::Agent(runtime)),
+                asked,
             };
-            match facts.pickable(runtime).map(|agent| &agent.presence) {
-                Some(Presence::Found) => (None, Some(Effect::UseAgent(runtime))),
+            match facts.pickable(runtime) {
+                Some(agent) if agent.presence == Presence::Found => {
+                    if agent.needs_sign_in().is_some() {
+                        to(Step::AgentSignIn(runtime))
+                    } else if agent.sign_in == KnownSignIn::Unasked {
+                        (Some(step(true)), Some(Effect::CheckAgent(runtime)))
+                    } else {
+                        (None, Some(Effect::UseAgent(runtime)))
+                    }
+                }
                 // The user goes on, once it is there.
-                Some(Presence::Missing {
-                    attempt: None | Some(Attempt::Failed(_)),
+                Some(Agent {
+                    presence:
+                        Presence::Missing {
+                            attempt: None | Some(Attempt::Failed(_)),
+                            ..
+                        },
                     ..
-                }) => (Some(step), Some(Effect::InstallAgent(runtime))),
-                _ => to(step),
+                }) => (Some(step(false)), Some(Effect::InstallAgent(runtime))),
+                _ => to(step(false)),
             }
         }
         (
@@ -814,6 +912,13 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         }
         (Step::Provider { .. }, Event::Back) if facts.reopened => (None, None),
         (Step::Provider { .. }, Event::Back) if facts.place == Place::Local => to(Step::Welcome),
+
+        (Step::AgentSignIn(runtime), Event::AgentSignedIn) => {
+            (None, Some(Effect::UseAgent(runtime)))
+        }
+        (Step::AgentSignIn(runtime), Event::Back) => {
+            to(Step::providers(Some(Picked::Agent(runtime))))
+        }
 
         (
             Step::SignIn {

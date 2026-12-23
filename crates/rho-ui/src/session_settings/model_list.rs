@@ -59,7 +59,7 @@ use rho_ui_core::{
 };
 
 use super::groups::{Group, ModelGroups, Side};
-use super::install::{install_item, Attempt, InstallFocus, Offer, Output};
+use super::install::{install_item, sign_in_item, Attempt, InstallFocus, Offer, Output};
 use super::panel::{content_width, PANEL_INSET};
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
@@ -220,6 +220,9 @@ pub(super) struct Runtimes {
     /// The installs of the runtimes' programs on the machine, under way or
     /// failed.
     pub(super) attempts: Vec<(Runtime, Attempt)>,
+    /// The runtimes whose agent needs signing in on the machine, as far as
+    /// is known, and why, in short.
+    pub(super) signed_out: Vec<(Runtime, &'static str)>,
     /// What runs the session, and what it can't do.
     pub(super) engine: Engine,
     pub(super) others: Others,
@@ -273,6 +276,8 @@ enum Row {
     /// Installs what its runtime's models need, in place of why they can't
     /// be picked.
     Install(Offer),
+    /// Signs its runtime's agent in, and says why.
+    SignIn(Runtime, &'static str),
     /// The sessions it starts on the config's model, which `resolves_to`
     /// names once known.
     Default { resolves_to: Option<SharedString> },
@@ -472,6 +477,7 @@ impl Catalog {
         let mut rows: Vec<Row> = reason
             .map(|why| Row::Reason(why.to_owned().into(), Tone::State))
             .into_iter()
+            .chain(sign_in_row(info, runtimes))
             .collect();
         let mut groups = Vec::new();
         if matches!(info.models(), RuntimeModels::Session) {
@@ -553,6 +559,17 @@ fn unavailable_rows(info: &RuntimeInfo, attempts: &[(Runtime, Attempt)]) -> Vec<
         .collect()
 }
 
+/// The row that signs the runtime of `info` in, where this machine runs it
+/// and it needs to be. Its models stay there to pick, as that can be wrong.
+fn sign_in_row(info: &RuntimeInfo, runtimes: &Runtimes) -> Option<Row> {
+    if info.unavailable().is_some() {
+        return None;
+    }
+    let runtime = info.runtime();
+    let (_, why) = (runtimes.signed_out.iter()).find(|(of, _)| *of == runtime)?;
+    Some(Row::SignIn(runtime, why))
+}
+
 /// The section of a runtime that isn't the session's own, whose rows
 /// `pick` what they name: its models, rho's under their providers, or for
 /// a runtime that names none, its own default. One this machine can't run
@@ -567,6 +584,7 @@ fn other_section(
     let reason = info.unavailable();
     let pick = |model: Option<&ModelRef>| reason.is_none().then(|| pick(model)).flatten();
     let mut rows = unavailable_rows(info, &runtimes.attempts);
+    rows.extend(sign_in_row(info, runtimes));
     let mut groups = Vec::new();
     match info.models() {
         RuntimeModels::Session => {
@@ -707,7 +725,8 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
                             Row::Heading(..)
                             | Row::Provider(..)
                             | Row::Reason(..)
-                            | Row::Install(_) => false,
+                            | Row::Install(_)
+                            | Row::SignIn(..) => false,
                         }
                 })
             };
@@ -739,7 +758,7 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
             let reason = section
                 .rows
                 .iter()
-                .filter(|row| matches!(row, Row::Reason(..) | Row::Install(_)))
+                .filter(|row| matches!(row, Row::Reason(..) | Row::Install(_) | Row::SignIn(..)))
                 .cloned();
             Some(Section {
                 heading: section.heading,
@@ -1453,6 +1472,22 @@ impl ModelList {
         }
     }
 
+    /// The runtime whose agent Enter on the row at `ix` signs in, if it is
+    /// that row.
+    pub(super) fn sign_in_at(&self, ix: IndexPath) -> Option<Runtime> {
+        match self.row(ix)? {
+            Row::SignIn(runtime, _) => Some(*runtime),
+            _ => None,
+        }
+    }
+
+    /// Signs `runtime`'s agent in.
+    pub(super) fn sign_in(&self, runtime: Runtime, window: &mut Window, cx: &mut App) {
+        let _ = self
+            .settings
+            .update(cx, |settings, cx| settings.sign_in(runtime, window, cx));
+    }
+
     /// Where the row that installs a runtime's program is, if it shows.
     pub(super) fn install_row(&self) -> Option<IndexPath> {
         self.shown.iter().enumerate().find_map(|(section, rows)| {
@@ -1506,7 +1541,11 @@ impl ModelList {
                 runtime: Runtime::Rho,
                 model: None,
             }),
-            Row::Heading(..) | Row::Provider(..) | Row::Reason(..) | Row::Install(_) => None,
+            Row::Heading(..)
+            | Row::Provider(..)
+            | Row::Reason(..)
+            | Row::Install(_)
+            | Row::SignIn(..) => None,
         };
         let row = self.row(ix)?;
         let searched_first = ix == IndexPath::default() && !self.query.is_empty();
@@ -1515,7 +1554,11 @@ impl ModelList {
             Row::Heading(..) | Row::Provider(..) | Row::Reason(..) if searched_first => {
                 self.shown.first()?.iter().find_map(pick)
             }
-            Row::Heading(..) | Row::Provider(..) | Row::Reason(..) | Row::Install(_) => None,
+            Row::Heading(..)
+            | Row::Provider(..)
+            | Row::Reason(..)
+            | Row::Install(_)
+            | Row::SignIn(..) => None,
         }
     }
 
@@ -1597,6 +1640,7 @@ impl ListDelegate for ModelList {
                 let (focus, output) = (&self.install_focus, self.install_output);
                 install_item(offer, self.catalog.availability, focus, output, cx)
             }
+            Row::SignIn(runtime, why) => sign_in_item(*runtime, why, cx),
             Row::Reason(lines, tone) => {
                 reason_item(runtime, ix.row.saturating_sub(1), lines, *tone, cx)
             }
