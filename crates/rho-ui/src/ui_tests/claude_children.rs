@@ -2,7 +2,10 @@
 //! 3.30 does (`RuntimeMethods::ClaudeDelegates`): an orchestrator among a
 //! lead's agents, and what Child Sessions offers and keeps.
 
-use rho_ui_core::{fake_daemon::RuntimeMethods, ReasoningLevel, Runtime, StartedReasoning};
+use rho_ui_core::{
+    fake_daemon::{PermissionClassifier, RuntimeMethods, PERMISSION_CLASSIFIER},
+    ReasoningLevel, Runtime, StartedReasoning,
+};
 
 use super::runtimes::{draft_on_claude, open_started_tab};
 use super::*;
@@ -152,6 +155,65 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
         started_mode(session) == Some(StartedMode::Chosen(PermissionMode::Supervised))
     });
     settled_shots(&mut ui, "claude");
+}
+
+/// Child sessions on rho's loop are offered Auto only while rho has a
+/// permission classifier model, which rho refuses it without. Auto chosen
+/// before the model went stays, and says what it needs.
+#[test]
+fn child_sessions_on_rho_are_offered_auto_only_with_a_classifier() {
+    let script = Script {
+        permission_classifier: PermissionClassifier::Listed,
+        ..delegating()
+    };
+    let mut ui = Harness::start("claude-child-auto", script);
+    ui.fake().run_on_claude("old");
+    let model = |model: &str| {
+        SettingValue::Model(ModelSelection::Rho {
+            provider: "fake".to_owned(),
+            model: model.to_owned(),
+        })
+    };
+    let default_is = |ui: &mut Harness, label: &str| {
+        ui.wait_until("rho's settings", |window, _, _| {
+            label_of(window, "model-started-default").as_deref() == Some(label)
+        });
+    };
+    let without = ["Default", "Plan", "Supervised", "Allow edits", "Bypass"];
+    let with = [
+        "Default",
+        "Plan",
+        "Supervised",
+        "Allow edits",
+        "Auto",
+        "Bypass",
+    ];
+    let needs = "config-started-needs-classifier";
+    open_started_tab(&mut ui);
+    default_is(&mut ui, "Default · Small");
+    assert_eq!(mode_choices(&mut ui), without);
+    settled_shots(&mut ui, "without");
+    click_menu_item(&mut ui, "Default");
+
+    ui.fake()
+        .edit_agent_setting(PERMISSION_CLASSIFIER, model("small"));
+    // Shows once the picker has heard of the edit before it too.
+    ui.fake().edit_agent_setting("model", model("large"));
+    default_is(&mut ui, "Default · Large");
+    assert_eq!(mode_choices(&mut ui), with);
+    settled_shots(&mut ui, "with");
+    click_menu_item(&mut ui, "Auto");
+    let auto = Some(StartedMode::Chosen(PermissionMode::Auto));
+    ui.wait_for_session("Auto", |session| started_mode(session) == auto);
+    ui.act(|window, _| assert!(!is_visible(window, needs)));
+
+    ui.fake().clear_agent_setting(PERMISSION_CLASSIFIER);
+    ui.wait_until("what Auto needs", |window, _, _| is_visible(window, needs));
+    settled_shots(&mut ui, "chosen");
+    assert_eq!(mode_choices(&mut ui), with, "the choice stays listed");
+    click_menu_item(&mut ui, "Plan");
+    ui.wait_until("no more to say", |window, _, _| !is_visible(window, needs));
+    assert_eq!(mode_choices(&mut ui), without);
 }
 
 /// On a session on rho's loop too, the modes are those of the runtime its

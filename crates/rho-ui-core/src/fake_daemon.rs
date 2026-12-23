@@ -245,8 +245,9 @@
 //! - A session keeps the mode and model a client chose for the sessions it
 //!   starts, and sends them after its agent in every reset replay and
 //!   again whenever they change. It refuses `unknown` as a mode and a model
-//!   it doesn't offer, but not `auto` without a permission-classifier
-//!   model. [`FakeDaemon::save_unreadable_started_choice`] gives a session
+//!   it doesn't offer, and `auto` without a permission-classifier model
+//!   where [`Script::permission_classifier`] lists that setting.
+//!   [`FakeDaemon::save_unreadable_started_choice`] gives a session
 //!   a saved choice the daemon can't read, under which any model is
 //!   refused until a mode replaces it;
 //!   [`FakeDaemon::save_unknown_started_mode`] one whose mode it doesn't
@@ -483,7 +484,7 @@ pub use auth::{
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
 pub use cards::{FakeCard, FakeSubject, CARDS};
-pub use config::AgentCap;
+pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config::FakeConfig;
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
@@ -825,6 +826,9 @@ pub struct Script {
     /// Whether rho's cap on concurrent agents can be turned off, or the
     /// daemon is from before that.
     pub agent_cap: AgentCap,
+    /// Whether rho's settings list the permission classifier's model, which
+    /// Auto then needs.
+    pub permission_classifier: PermissionClassifier,
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
@@ -1845,6 +1849,11 @@ impl FakeDaemon {
     /// of it.
     pub fn edit_agent_setting(&self, key: &str, value: SettingValue) {
         self.service.lock().config.edit(key, value);
+    }
+
+    /// Takes agent setting `key` out of `config.toml` as a hand edit does.
+    pub fn clear_agent_setting(&self, key: &str) {
+        self.service.lock().config.clear(key);
     }
 
     /// Has `config.toml` not load, for a setting and why, as after a hand
@@ -4525,7 +4534,11 @@ impl State {
             steers: steers::FakeSteers::default(),
             uploads: None,
             extra_jobs: Vec::new(),
-            config: FakeConfig::new(script.conversation_model, script.agent_cap),
+            config: FakeConfig::new(
+                script.conversation_model,
+                script.agent_cap,
+                script.permission_classifier,
+            ),
             failed_provider_lists: script.failed_provider_lists,
             failed_session_lists: script.failed_session_lists,
             failed_job_reads: script.failed_job_reads,

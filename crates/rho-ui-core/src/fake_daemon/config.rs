@@ -29,6 +29,21 @@ pub enum AgentCap {
     Numbers,
 }
 
+/// The setting that names the model Auto's permission classifier runs on.
+pub const PERMISSION_CLASSIFIER: &str = "internal_agents.permission-classifier";
+
+/// Whether the fake daemon has the setting [`PERMISSION_CLASSIFIER`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PermissionClassifier {
+    /// Its settings don't list it, and Auto is never refused for want of
+    /// it.
+    #[default]
+    Unlisted,
+    /// As rho's: listed, with no model at first. Until it has one, Auto is
+    /// refused for the sessions a session starts.
+    Listed,
+}
+
 /// One setting of [`agent_schema`]: `place` is its category and section,
 /// `text` its label and help.
 fn spec(
@@ -75,8 +90,9 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
 }
 
 /// rho's own settings as the fake describes them: three pages, with every
-/// kind of setting a page shows.
-fn agent_schema(cap: AgentCap) -> ConfigSchema {
+/// kind of setting a page shows, and [`PERMISSION_CLASSIFIER`] where
+/// `classifier` lists it.
+fn agent_schema(cap: AgentCap, classifier: PermissionClassifier) -> ConfigSchema {
     let choice = |value: &str, label: &str| SettingChoice {
         value: value.to_owned(),
         label: label.to_owned(),
@@ -84,6 +100,21 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
     };
     let general = ("general", None);
     let tools = ("tools", None);
+    let classifier = (classifier == PermissionClassifier::Listed).then(|| {
+        spec(
+            PERMISSION_CLASSIFIER,
+            SettingKind::Model {
+                runtimes: vec![ModelRuntime::Rho],
+            },
+            None,
+            ("agent", Some("Permissions")),
+            (
+                "Permission classifier model",
+                "Model Auto permission mode uses to review writes.",
+            ),
+            Applies::NextSession,
+        )
+    });
     ConfigSchema {
         categories: vec![
             ConfigCategory {
@@ -170,7 +201,10 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
                 Applies::Restart,
             ),
             agent_cap(cap),
-        ],
+        ]
+        .into_iter()
+        .chain(classifier)
+        .collect(),
         file_only: Vec::new(),
     }
 }
@@ -191,12 +225,16 @@ pub(super) struct FakeConfig {
 impl FakeConfig {
     /// Every setting at its default, at revision `r0`, and `model` set
     /// as `model` says.
-    pub(super) fn new(model: ConversationModel, cap: AgentCap) -> Self {
+    pub(super) fn new(
+        model: ConversationModel,
+        cap: AgentCap,
+        classifier: PermissionClassifier,
+    ) -> Self {
         let unlimited = match cap {
             AgentCap::Unlimited => vec![SettingKey::new(AGENT_CAP)],
             AgentCap::Numbers => Vec::new(),
         };
-        let schema = ConfigSchemaAnswer::new(agent_schema(cap), unlimited);
+        let schema = ConfigSchemaAnswer::new(agent_schema(cap, classifier), unlimited);
         let mut values: BTreeMap<SettingKey, SettingEntry> = schema
             .schema
             .settings
@@ -304,6 +342,28 @@ impl FakeConfig {
         };
         values.insert(SettingKey::new(key), entry);
         self.write(values, None);
+    }
+
+    /// Takes `key` out of the file as a hand edit does: back to its
+    /// default, or to no value.
+    pub(super) fn clear(&mut self, key: &str) {
+        let key = SettingKey::new(key);
+        let mut values = self.state.borrow().values.clone();
+        let spec = (self.schema.schema.settings.iter()).find(|spec| spec.key == key);
+        let entry = SettingEntry {
+            value: spec.and_then(|spec| spec.default.clone()),
+            source: ValueSource::Default,
+        };
+        values.insert(key, entry);
+        self.write(values, None);
+    }
+
+    /// Whether Auto can run: not while [`PERMISSION_CLASSIFIER`] is listed
+    /// and has no model.
+    pub(super) fn runs_auto(&self) -> bool {
+        let state = self.state.borrow();
+        let classifier = state.values.get(&SettingKey::new(PERMISSION_CLASSIFIER));
+        classifier.is_none_or(|entry| entry.value.is_some())
     }
 
     /// Moves the revision with no value changed, as a hand edit of a key
