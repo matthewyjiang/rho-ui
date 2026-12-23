@@ -94,6 +94,8 @@ fn a_half_typed_key_goes_on_in_no_message() {
     let daemon = FakeDaemon::start(script);
     let projects = Projects::of(["/w/a", "/w/b"]);
     let mut ui = Harness::open("ns-key", daemon.target(), Some(daemon), projects);
+    // GPUI tells of a focus that moves only in the active window.
+    ui.act(|window, _| window.activate_window());
     ui.click("new-session");
     ui.wait_until("the window", |window, _, _| {
         is_visible(window, "project-local:/w/a")
@@ -104,6 +106,8 @@ fn a_half_typed_key_goes_on_in_no_message() {
             is_visible(window, "sign-in-key")
         });
         ui.settle();
+        // Asked for, the message box ends the last case's key.
+        ui.act(|window, cx| window.press("secondary-l", cx));
     };
     let app = ui.app.clone();
     let move_to = |ui: &mut Harness, root: &str| {
@@ -156,7 +160,7 @@ fn a_half_typed_key_goes_on_in_no_message() {
     history::tap(&mut ui, &"open-limits".into());
     ui.wait_until("Limits", |window, _, _| is_usable(window, "limits-back"));
     history::tap(&mut ui, &"limits-back".into());
-    signs_in(&mut ui);
+    ui.settle();
     assert_unwritten(&mut ui, "Limits opened and closed");
 
     // The message waits for its session, whose view then takes over.
@@ -164,9 +168,6 @@ fn a_half_typed_key_goes_on_in_no_message() {
     move_to(&mut ui, "/w/a");
     signs_in(&mut ui);
     ui.act(|window, cx| {
-        let draft = app.read(cx).draft().expect("a draft");
-        let composer = draft.read(cx).composer_focus_handle(cx);
-        window.focus(&composer, cx);
         window.input("hello", cx);
         window.press("enter", cx);
     });
@@ -176,6 +177,152 @@ fn a_half_typed_key_goes_on_in_no_message() {
     ui.wait_until("the session", |_, _, app| app.active_session().is_some());
     ui.act(|window, cx| window.press("k->k", cx));
     assert_eq!(ui.composer_text(), "", "the session started");
+}
+
+/// Nor as the user picks another runtime or project for the draft it is
+/// typed in, until they ask for the message box.
+#[test]
+fn a_pick_beside_a_half_typed_key_starts_no_message() {
+    for page in [false, true] {
+        let daemon = FakeDaemon::start(Script {
+            signed_out: true,
+            ..Script::default()
+        });
+        let projects = Projects::of(["/w/a", "/w/b"]);
+        let mut ui = Harness::open("ns-key-pick", daemon.target(), Some(daemon), projects);
+        ui.act(|window, _| window.activate_window());
+        if page {
+            ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+        }
+        let app = ui.app.clone();
+        let press = |ui: &mut Harness, id: &'static str| {
+            ui.wait_until(id, |window, _, _| is_usable(window, id));
+            ui.settle();
+            if page {
+                history::tap(ui, &id.into());
+            } else {
+                ui.click(id);
+            }
+        };
+        let message = |ui: &mut Harness| {
+            ui.settle();
+            ui.act(|window, cx| window.press("k->k", cx));
+            let draft = ui.cx.update(|cx| app.read(cx).draft().expect("a draft"));
+            ui.cx
+                .update(|cx| draft.read(cx).composer_prompt(cx).text().to_owned())
+        };
+        press(&mut ui, "new-session");
+        press(&mut ui, "project-local:/w/a");
+
+        press(&mut ui, "sign-in-key");
+        ui.act(|window, cx| window.input("sk-", cx));
+        press(&mut ui, "title-project");
+        press(&mut ui, "project-local:/w/b");
+        assert_eq!(message(&mut ui), "", "another project, page: {page}");
+
+        press(&mut ui, "sign-in-key");
+        ui.act(|window, cx| window.input("sk-", cx));
+        let draft = ui.cx.update(|cx| app.read(cx).draft().expect("a draft"));
+        let mut reached = false;
+        for _ in 0..40 {
+            ui.act(|window, cx| window.press("tab", cx));
+            ui.act(|window, cx| reached = draft.read(cx).on_message(window, cx));
+            if reached {
+                break;
+            }
+        }
+        assert!(reached, "Tab gets to the message, page: {page}");
+
+        press(&mut ui, "sign-in-key");
+        ui.act(|window, cx| window.input("sk-", cx));
+        press(&mut ui, "config-panel");
+        press(&mut ui, "model-claude-code/sonnet");
+        assert_eq!(message(&mut ui), "", "another runtime, page: {page}");
+
+        ui.act(|window, cx| window.press("secondary-l", cx));
+        assert_eq!(message(&mut ui), "k", "asked for, page: {page}");
+    }
+}
+
+/// Types half a provider's key in Settings, which is open, and closes it
+/// with a click outside: Escape empties the key's box first.
+fn half_type_and_close(ui: &mut Harness) {
+    open_settings_page(ui, "Providers");
+    ui.click("providers-add");
+    ui.act(|window, cx| window.input("other", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the key box", |window, _, _| {
+        is_visible(window, "providers-fake-other-key-save")
+    });
+    ui.act(|window, cx| window.input("sk-", cx));
+    ask_first::click_outside(ui);
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "settings-view"), "Settings closed"));
+}
+
+/// Nor does it go on in the answer to a question the agent asks then.
+#[test]
+fn a_question_takes_no_keyboard_from_a_half_typed_key() {
+    let mut ui = Harness::start("ns-key-question", Script::default());
+    ui.act(|window, _| window.activate_window());
+    ui.click("session-local-old");
+    ui.wait_until("the session", |window, _, _| {
+        is_usable(window, "config-panel")
+    });
+    ui.fake().hold(Answers::Prompts);
+    ui.send("questions");
+    open_settings(&mut ui);
+    half_type_and_close(&mut ui);
+    ui.fake().release(Answers::Prompts);
+    ui.wait_for_session("the question", |session| !session.inputs().is_empty());
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session");
+        assert!(view.read(cx).view_focus_handle().is_focused(window));
+    });
+}
+
+/// Nor as Settings closes over a key typed there, though the message had
+/// the keyboard before; a press on the message box has it back.
+#[test]
+fn a_key_half_typed_in_settings_starts_no_message() {
+    for page in [false, true] {
+        let mut ui = Harness::start("ns-key-settings", Script::default());
+        ui.act(|window, _| window.activate_window());
+        if page {
+            ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+        }
+        ui.click("session-local-old");
+        ui.wait_until("the session", |window, _, _| {
+            is_usable(window, "config-panel")
+        });
+        ui.type_in("hi");
+        if page {
+            history::tap(&mut ui, &"open-settings".into());
+            ui.settle();
+        } else {
+            open_settings(&mut ui);
+        }
+        half_type_and_close(&mut ui);
+        ui.act(|window, cx| window.press("k->k", cx));
+        assert_eq!(ui.composer_text(), "hi", "page: {page}");
+        // A key before the frame that would show the box with the keyboard.
+        let app = ui.app.clone();
+        ui.act(|window, cx| {
+            let view = app.read(cx).active_session().expect("a session");
+            let composer = view.read(cx).composer_focus_handle(cx);
+            window.focus(&composer, cx);
+            let key = gpui_kit::Keystroke::parse("k->k").expect("a key");
+            window.dispatch_keystroke(key, cx);
+        });
+        assert_eq!(ui.composer_text(), "hi", "at once, page: {page}");
+
+        let mut field = None;
+        ui.act(|window, _| field = Some(window.find_by_label("Prompt").bounds().center()));
+        ask_first::click_at(&mut ui, field.expect("the message box"));
+        ui.act(|window, cx| window.press("k->k", cx));
+        assert!(ui.composer_text().contains('k'), "pressed, page: {page}");
+    }
 }
 
 /// However many projects the window lists, No project stays in sight

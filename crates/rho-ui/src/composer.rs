@@ -75,6 +75,7 @@ use crate::{
     settings::{SendKey, Settings},
     updates::UpdateRho,
     usage::UsageRing,
+    view_focus::secret_over,
 };
 
 /// Grows from one line to this many before it scrolls: enough for a short
@@ -1455,6 +1456,7 @@ impl Composer {
         let paste_into = self.state.clone();
         let on_send = Rc::clone(&self.on_send);
         div()
+            .capture_any_mouse_down(|_, _, cx| secret_over(cx))
             .capture_action(menu_key::<MoveUp>(&self.state, MenuKey::Up))
             .capture_action(menu_key::<MoveDown>(&self.state, MenuKey::Down))
             .capture_action(menu_key::<IndentInline>(&self.state, MenuKey::Tab))

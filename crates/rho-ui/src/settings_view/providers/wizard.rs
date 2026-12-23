@@ -422,7 +422,11 @@ impl Visit {
             })
             .ok()
             .flatten()?;
-        rx.await.ok()
+        let answer = rx.await.ok()?;
+        if matches!(answer, ChoiceMade::Save(_) | ChoiceMade::Text(_)) {
+            let _ = cx.update(|_, cx| crate::view_focus::secret_over(cx));
+        }
+        Some(answer)
     }
 
     async fn message(&self, cx: &mut AsyncWindowContext, text: &str) {
