@@ -50,15 +50,8 @@ impl Scroll {
         (self.heights.borrow().total() - self.view().size.height).max(Pixels::ZERO)
     }
 
-    /// The list was laid out: its scrollbar's thumb goes where that put it.
-    pub(super) fn laid_out(&self, cx: &App) {
-        self.put.set(None);
-        self.at.set(self.scrolled(cx));
-        self.rests(cx);
-    }
-
     /// How far down the list is scrolled.
-    fn scrolled(&self, cx: &App) -> Pixels {
+    pub(super) fn scrolled(&self, cx: &App) -> Pixels {
         let top = self.top(cx);
         (self.heights.borrow().before(top.item_ix) + top.offset_in_item).min(self.most())
     }

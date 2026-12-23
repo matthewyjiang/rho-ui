@@ -26,6 +26,7 @@ mod ahead;
 mod child_card;
 pub(crate) mod find;
 mod handoff;
+mod heights;
 mod keys;
 pub(crate) mod moves;
 mod older;
@@ -1198,10 +1199,17 @@ impl Transcript {
         let items = Rc::clone(&self.items);
         let row = Rc::new(Cell::new(row));
         let at = Rc::clone(&row);
-        let relayout = cx.observe(&text, move |_, cx| {
+        // One over 4 KiB is parsed in the background, and empty until then.
+        let mut empty = text.read(cx).is_parsing();
+        let relayout = cx.observe(&text, move |text, cx| {
             let row = at.get();
             let item = items.borrow().of(row..row + 1).start + part;
-            scroll.remeasure(item..item + 1, cx);
+            if empty && !text.read(cx).is_parsing() {
+                empty = false;
+                scroll.filled(item, cx);
+            } else {
+                scroll.remeasure(item..item + 1, cx);
+            }
         });
         Markdown {
             text,

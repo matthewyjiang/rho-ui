@@ -18,12 +18,7 @@ use gpui_kit::{
     SharedString, StyleRefinement, Styled, TouchPhase, Window,
 };
 
-use super::{
-    ahead::{BuildItem, Heights},
-    find::CLEAR,
-    scrollbar::Bar,
-    Transcript,
-};
+use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
 use crate::design;
 use crate::parts::Edit;
 use crate::scroll_keys::ScrollKey;
@@ -33,12 +28,40 @@ use crate::scroll_keys::ScrollKey;
 #[expect(clippy::disallowed_methods, reason = "Kit sets it in pixels")]
 const LAID_OUT_PAST: Pixels = px(400.);
 
-/// How far the wheel was turned, up if positive, since the list was at
+/// How far the wheel was turned, up if positive, since the list rested at
 /// `from`.
 #[derive(Clone, Copy, Default)]
 struct Wheel {
-    turned: Pixels,
     from: ListOffset,
+    turned: Pixels,
+    /// The furthest that was, either way.
+    furthest: Pixels,
+    /// The last turn, and where the list was before it. What was scrolled is
+    /// told only later: the list, or a step's details, which leave the list
+    /// where it was.
+    last: (Pixels, ListOffset),
+}
+
+impl Wheel {
+    fn at(from: ListOffset) -> Self {
+        Self {
+            from,
+            last: (Pixels::ZERO, from),
+            ..Self::default()
+        }
+    }
+
+    /// Counts the last turn if it scrolled the list, now at `listed`. One
+    /// after another that did counts too: Kit may be at the end of what it
+    /// measured.
+    fn count_last(&mut self, listed: ListOffset) {
+        let (turned, was) = self.last;
+        if listed != was || self.turned != Pixels::ZERO {
+            self.turned += turned;
+            self.furthest = self.furthest.max(self.turned.abs());
+        }
+        self.last = (Pixels::ZERO, listed);
+    }
 }
 
 /// Where an item goes: how far below the view's top it starts, or above it
@@ -47,6 +70,23 @@ struct Wheel {
 pub(super) struct Spot {
     pub(super) item: usize,
     pub(super) down: Pixels,
+}
+
+/// What decides where the list's texts wrap, and so how tall its items are.
+#[derive(PartialEq)]
+struct Wrap {
+    width: Pixels,
+    rem: Pixels,
+    fonts: [SharedString; 2],
+}
+
+impl From<ListOffset> for Spot {
+    fn from(top: ListOffset) -> Self {
+        Self {
+            item: top.item_ix,
+            down: -top.offset_in_item,
+        }
+    }
 }
 
 /// The transcript's scroller, and where it last drew its items.
@@ -60,13 +100,15 @@ pub(super) struct Scroll {
     /// Where an item was put since the list was laid out. The list can't
     /// start above an item by a distance: until [`Self::place`] measures those
     /// before it, it is at the one before.
-    pub(super) put: Rc<Cell<Option<Spot>>>,
+    put: Rc<Cell<Option<Spot>>>,
     wheel: Rc<Cell<Wheel>>,
     /// The axis of the gesture that turns it, told as Kit tells it.
     axis: Rc<RefCell<OngoingScroll>>,
-    /// How wide it was as last laid out, and whether that was another width
-    /// than the time before.
-    width: Rc<Cell<(Pixels, bool)>>,
+    /// What its texts wrapped by as last laid out.
+    wrap: Rc<RefCell<Option<Wrap>>>,
+    /// Whether this frame lays out more than others do: all of it, at another
+    /// width, or a page of older history.
+    busy: Rc<Cell<bool>>,
     /// How tall the items are, for those above the view too.
     pub(super) heights: Rc<RefCell<Heights>>,
     /// What its scrollbar asked for.
@@ -84,7 +126,8 @@ impl Scroll {
             put: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
-            width: Rc::default(),
+            wrap: Rc::default(),
+            busy: Rc::default(),
             heights: Rc::default(),
             bar: Rc::default(),
             at: Rc::default(),
@@ -115,17 +158,32 @@ impl Scroll {
         }
     }
 
-    /// The list is about to be laid out `width` wide. At another width its
-    /// texts wrap elsewhere: the first item that starts in view keeps its
-    /// place, or in one taller than the view, about the same text stays.
-    fn lays_out(&self, width: Pixels, cx: &mut App) {
-        let (was, _) = self.width.get();
-        let resized = was != width && was != Pixels::ZERO;
-        self.width.set((width, resized));
-        if resized && self.is_scrolled_up(cx) && !self.keep_first(cx) {
+    /// The list is about to be laid out `width` wide. At another width, or in
+    /// other fonts, its texts wrap elsewhere: the first item that starts in
+    /// view keeps its place, or in one taller than the view, about the same
+    /// text stays.
+    fn lays_out(&self, width: Pixels, window: &Window, cx: &mut App) {
+        let theme = cx.theme();
+        let wrap = Wrap {
+            width,
+            rem: window.rem_size(),
+            fonts: [&theme.font_family, &theme.mono_font_family].map(SharedString::clone),
+        };
+        if self.wrap.borrow().as_ref() == Some(&wrap) {
+            return;
+        }
+        if self.wrap.replace(Some(wrap)).is_none() {
+            return;
+        }
+        self.busy.set(true);
+        let all = 0..self.heights.borrow().len();
+        if self.is_scrolled_up(cx) && self.keep_first(cx) {
+            self.remeasure(all, cx);
+        } else {
+            self.heights.borrow_mut().remeasure(all);
+            // This keeps how far through its item the view starts.
             self.scroller.update(cx, MessageScrollerState::remeasure);
         }
-        self.heights.borrow_mut().set_width(width);
     }
 
     /// Scrolls to where the item put somewhere goes, measuring those between
@@ -169,8 +227,9 @@ impl Scroll {
         window: &mut Window,
         cx: &mut App,
     ) -> Pixels {
-        let (width, _) = self.width.get();
-        let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        let width = self.wrap.borrow().as_ref().map(|wrap| wrap.width);
+        let width = AvailableSpace::Definite(width.unwrap_or_default());
+        let space = size(width, AvailableSpace::MinContent);
         let height = div()
             .w_full()
             // As the list pads its rows.
@@ -211,9 +270,35 @@ impl Scroll {
         }
     }
 
-    /// Whether the list was as wide as it is now when last laid out.
-    pub(super) fn keeps_width(&self) -> bool {
-        !self.width.get().1
+    /// `item` was empty until its text was parsed. Nobody read it: what is
+    /// under it stays, if that starts in view.
+    pub(super) fn filled(&self, item: usize, cx: &mut App) {
+        self.settle_wheel(cx);
+        let under = item + 1;
+        let down = self.down(under, cx);
+        let in_view = down >= Pixels::ZERO && down < self.view().size.height;
+        let stays = in_view && under < self.heights.borrow().len() && self.is_scrolled_up(cx);
+        self.remeasure(item..under, cx);
+        if stays {
+            self.put(under, down, cx);
+        }
+    }
+
+    /// A page of older history is about to go before the items.
+    pub(super) fn page_lands(&self, cx: &mut App) {
+        self.settle_wheel(cx);
+        self.busy.set(true);
+    }
+
+    /// The list was laid out.
+    pub(super) fn laid_out(&self, cx: &App) {
+        self.at.set(self.scrolled(cx));
+        self.rests(cx);
+    }
+
+    /// Whether this frame lays out more than others do. Asked once a frame.
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy.take()
     }
 
     /// Whether some of item `item` was on screen as last drawn.
@@ -253,11 +338,22 @@ impl Scroll {
             let item = edit.moved(put.item)?;
             Some(Spot { item, ..put })
         }));
-        let mut wheel = self.wheel.get();
-        if let Some(item_ix) = edit.moved(wheel.from.item_ix) {
-            wheel.from.item_ix = item_ix;
-        }
-        self.wheel.set(wheel);
+        // The list goes to the start of the edit from an item that went.
+        let moved = |at: ListOffset| {
+            edit.moved(at.item_ix).map_or(
+                ListOffset {
+                    item_ix: edit.old.start,
+                    offset_in_item: Pixels::ZERO,
+                },
+                |item_ix| ListOffset { item_ix, ..at },
+            )
+        };
+        let Wheel { from, last, .. } = self.wheel.get();
+        self.wheel.set(Wheel {
+            from: moved(from),
+            last: (last.0, moved(last.1)),
+            ..self.wheel.get()
+        });
         let mut drawn = self.drawn.borrow_mut();
         *drawn = std::mem::take(&mut *drawn)
             .into_iter()
@@ -274,13 +370,7 @@ impl Scroll {
 
     /// The item whose place says where the list is scrolled to.
     pub(super) fn anchor(&self, cx: &App) -> Spot {
-        self.put.get().unwrap_or_else(|| {
-            let top = self.listed(cx);
-            Spot {
-                item: top.item_ix,
-                down: -top.offset_in_item,
-            }
-        })
+        self.put.get().unwrap_or_else(|| self.listed(cx).into())
     }
 
     /// How far below the view's top item `item` starts.
@@ -335,31 +425,29 @@ impl Scroll {
     /// Scrolls `distance` down, or up if it is negative. The list keeps
     /// within its ends as it lays out.
     pub(super) fn by(&self, distance: Pixels, cx: &mut App) {
-        let turned = self.take_turned(cx);
-        self.go(distance - turned, cx);
+        // Nothing was laid out yet to scroll from.
+        if self.view().size.height == Pixels::ZERO {
+            return;
+        }
+        let rest = self.rest();
+        let turned = self.take_turned(cx).turned;
+        self.put(rest.item, rest.down - distance + turned, cx);
     }
 
-    fn go(&self, distance: Pixels, cx: &mut App) {
-        let top = self.view.get().top() + distance;
-        let put = self.put.get().map(|put| (put.item, put.down - distance));
-        let from = put.or_else(|| {
-            let drawn = self.drawn.borrow();
-            let at = drawn.iter().rev().find(|(_, at)| at.top() <= top);
-            at.or_else(|| drawn.iter().next())
-                .map(|(&item, at)| (item, at.top() - top))
-        });
-        if let Some((item, down)) = from {
-            self.put(item, down, cx);
-        }
+    /// Where the list was before the wheel was turned.
+    fn rest(&self) -> Spot {
+        let put = self.put.get();
+        put.unwrap_or_else(|| self.wheel.get().from.into())
     }
 
     /// The wheel was turned by `delta` over the transcript.
-    fn wheeled(&self, mut delta: Point<Pixels>, phase: TouchPhase) {
+    fn wheeled(&self, mut delta: Point<Pixels>, phase: TouchPhase, cx: &App) {
         self.axis.borrow_mut().lock_axis(&mut delta, phase);
         let ends = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
         if ends || delta.y.abs() >= delta.x.abs() {
             let mut wheel = self.wheel.get();
-            wheel.turned += delta.y;
+            wheel.count_last(self.listed(cx));
+            wheel.last.0 = delta.y;
             self.wheel.set(wheel);
         }
     }
@@ -370,31 +458,26 @@ impl Scroll {
     /// older history just added, or further than it lays out past the view,
     /// that goes past them all.
     pub(super) fn settle_wheel(&self, cx: &mut App) {
-        let turned = self.take_turned(cx);
-        let put = turned != Pixels::ZERO && self.put.get().is_some();
-        if put || turned.abs() > LAID_OUT_PAST {
-            self.go(-turned, cx);
+        let (rest, put) = (self.rest(), self.put.get().is_some());
+        let Wheel {
+            turned, furthest, ..
+        } = self.take_turned(cx);
+        if furthest > LAID_OUT_PAST || put && furthest > Pixels::ZERO {
+            self.put(rest.item, rest.down + turned, cx);
         }
     }
 
-    /// How far the wheel was turned since then, unless a step's details took
-    /// it.
-    fn take_turned(&self, cx: &App) -> Pixels {
-        let Wheel { turned, from } = self.wheel.get();
+    /// How the wheel was turned since then: the list rests where it is.
+    fn take_turned(&self, cx: &App) -> Wheel {
+        let mut wheel = self.wheel.get();
+        wheel.count_last(self.listed(cx));
         self.rests(cx);
-        if self.listed(cx) == from {
-            Pixels::ZERO
-        } else {
-            turned
-        }
+        wheel
     }
 
     /// The list is where it was put: the wheel scrolls it from there.
     pub(super) fn rests(&self, cx: &App) {
-        self.wheel.set(Wheel {
-            turned: Pixels::ZERO,
-            from: self.listed(cx),
-        });
+        self.wheel.set(Wheel::at(self.listed(cx)));
     }
 
     /// Scrolls as `key` says.
@@ -466,7 +549,7 @@ impl Transcript {
         });
         let under = self.under(Rc::clone(&build), on_wheel);
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
-        let scroll = self.scroll.clone();
+        let (scroll, end) = (self.scroll.clone(), self.scroll.clone());
         let items = Rc::clone(&self.items);
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
             if item < items.borrow().lead() {
@@ -484,6 +567,8 @@ impl Transcript {
         .with_row_style(StyleRefinement::default().pb_0())
         .with_bottom_fade(cx.theme().background)
         .with_jump_button_style(design::floating_button(cx))
+        // Kit's own click leaves an item put somewhere to go there.
+        .with_jump_button_renderer(move |button| button.on_click(move |_, _, cx| end.to_end(cx)))
         .size_full();
         div()
             .relative()
@@ -507,7 +592,7 @@ impl Transcript {
         let wheeled = self.scroll.clone();
         canvas(
             move |bounds, window, cx| {
-                scroll.lays_out(bounds.size.width, cx);
+                scroll.lays_out(bounds.size.width, window, cx);
                 scroll.place(&build, window, cx);
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
@@ -515,7 +600,7 @@ impl Transcript {
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase.capture() && hitbox.should_handle_scroll(window) {
                         let delta = event.delta.pixel_delta(window.line_height());
-                        wheeled.wheeled(delta, event.touch_phase);
+                        wheeled.wheeled(delta, event.touch_phase, cx);
                         on_wheel(window, cx);
                     }
                 });

@@ -163,6 +163,77 @@ impl Scrolls {
 /// so many pages land.
 type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
 
+/// Opens "old", of 60 turns, some way up with no page of older history on its
+/// way: they land as [`check_landing`] says.
+fn open_paused(name: &'static str, script: Script) -> Harness {
+    let mut ui = Harness::start(
+        name,
+        Script {
+            replay_turns: 60,
+            ..script
+        },
+    );
+    // A glide would go on by the clock.
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.smooth_scroll = SmoothScroll::Off;
+        settings.apply(cx);
+    });
+    ui.fake().history_pages(HistoryPages::Refused);
+    ui.open_old_session();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        let scroller = view.read(cx).transcript().scroller().clone();
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx));
+    });
+    ui.wait_until("Retry", |window, _, _| {
+        is_visible(window, "older-history-retry")
+    });
+    ui.fake().history_pages(HistoryPages::Served);
+    ui
+}
+
+/// Checks that what is on screen moves by as much as the user scrolls in
+/// `case`, and no more.
+fn check_landing(ui: &mut Harness, case: Case) {
+    let (item_ix, into, before, pages, after) = case;
+    let app = ui.app.clone();
+    let view = ui
+        .cx
+        .update(|cx| app.read(cx).active_session().expect("a session is open"));
+    ui.cx.update(|cx| {
+        let scroller = view.read(cx).transcript().scroller().clone();
+        let read = ListOffset {
+            item_ix,
+            offset_in_item: px(into),
+        };
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(read, cx));
+    });
+    ui.frame();
+    let was = places(ui);
+    let mut up = Pixels::ZERO;
+    ui.act(|window, cx| {
+        for scrolls in before {
+            up += scrolls.go(window, cx);
+        }
+        view.update(cx, |view, cx| view.land_pages(pages, window, cx));
+        for scrolls in after {
+            up += scrolls.go(window, cx);
+        }
+    });
+    let is = places(ui);
+    let moved: Vec<Pixels> = was
+        .iter()
+        .filter_map(|(row, was)| Some(*is.get(row)? - *was))
+        .collect();
+    assert!(!moved.is_empty(), "{case:?}: nothing stayed on screen");
+    assert!(
+        moved.iter().all(|moved| (*moved - up).abs() < px(0.5)),
+        "{case:?}: the rows moved by {moved:?}, not {up:?}"
+    );
+}
+
 /// As pages of older history land, what is on screen moves by as much as the
 /// user scrolls between two frames and no more, wherever they read: on the row
 /// that stands for the rest, on the work the page joins, which folds once its
@@ -172,36 +243,7 @@ type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
 fn a_page_of_older_history_moves_nothing_on_screen() {
     use Scrolls::{Frame, PageUp, Wheel};
 
-    let mut ui = Harness::start(
-        "paging-still",
-        Script {
-            replay_turns: 60,
-            ..Script::default()
-        },
-    );
-    // A glide would go on by the clock.
-    ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.smooth_scroll = SmoothScroll::Off;
-        settings.apply(cx);
-    });
-    // The pages land as the test says.
-    ui.fake().history_pages(HistoryPages::Refused);
-    ui.open_old_session();
-    let app = ui.app.clone();
-    let view = ui
-        .cx
-        .update(|cx| app.read(cx).active_session().expect("a session is open"));
-    let scroller = ui
-        .cx
-        .update(|cx| view.read(cx).transcript().scroller().clone());
-    ui.cx
-        .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
-    ui.wait_until("Retry", |window, _, _| {
-        is_visible(window, "older-history-retry")
-    });
-    ui.fake().history_pages(HistoryPages::Served);
-
+    let mut ui = open_paused("paging-still", Script::default());
     let cases: [Case; 9] = [
         (0, 0., &[], 1, &[Wheel(-60.)]),
         (0, 4., &[], 1, &[Wheel(30.)]),
@@ -214,36 +256,43 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
         (40, 0., &[Wheel(900.)], 0, &[Wheel(-600.)]),
     ];
     for case in cases {
-        let (item_ix, into, before, pages, after) = case;
-        let read = ListOffset {
-            item_ix,
-            offset_in_item: px(into),
-        };
-        ui.cx
-            .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(read, cx)));
-        ui.frame();
-        let was = places(&mut ui);
-        let mut up = Pixels::ZERO;
-        ui.act(|window, cx| {
-            for scrolls in before {
-                up += scrolls.go(window, cx);
-            }
-            view.update(cx, |view, cx| view.land_pages(pages, window, cx));
-            for scrolls in after {
-                up += scrolls.go(window, cx);
-            }
-        });
-        let is = places(&mut ui);
-        let moved: Vec<Pixels> = was
-            .iter()
-            .filter_map(|(row, was)| Some(*is.get(row)? - *was))
-            .collect();
-        assert!(!moved.is_empty(), "{case:?}: nothing stayed on screen");
-        assert!(
-            moved.iter().all(|moved| (*moved - up).abs() < px(0.5)),
-            "{case:?}: the rows moved by {moved:?}, not {up:?}"
-        );
+        check_landing(&mut ui, case);
     }
+}
+
+/// A reply over 4 KiB is empty until it is parsed in the background, after
+/// its page landed and was drawn: what is under it stays as it fills.
+#[test]
+fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
+    use Scrolls::Wheel;
+
+    let script = Script {
+        long_answers: true,
+        ..Script::default()
+    };
+    let mut ui = open_paused("paging-long", script);
+    // Where a page ends in its turn varies: some end with a reply.
+    for _ in 0..6 {
+        check_landing(&mut ui, (1, 0., &[], 1, &[Wheel(300.)]));
+    }
+}
+
+/// Reading near the end of a long session doesn't load all of it.
+#[test]
+fn reading_near_the_end_leaves_older_history() {
+    let script = Script {
+        replay_turns: 60,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("paging-some", script);
+    ui.open_old_session();
+    ui.act(|window, cx| {
+        Scrolls::Wheel(300.).go(window, cx);
+    });
+    for _ in 0..20 {
+        ui.settle();
+    }
+    assert!(ui.session().earlier().is_some(), "all of it was loaded");
 }
 
 /// As the window's width changes, a long reply the view starts in wraps to

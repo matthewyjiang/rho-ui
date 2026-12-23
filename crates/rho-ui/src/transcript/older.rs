@@ -77,7 +77,7 @@ impl Transcript {
         reader: Reader,
         cx: &mut App,
     ) {
-        self.scroll.settle_wheel(cx);
+        self.scroll.page_lands(cx);
         if let Some(hold) = &mut self.release {
             hold.entry += added;
         }

@@ -556,7 +556,7 @@ impl Transcript {
     pub(crate) fn find(&mut self, query: &str, entries: &[Entry], cx: &mut App) {
         let was = self.find.hits.current();
         self.search_all(query, entries, cx);
-        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let top = self.scroll.top(cx).item_ix;
         let items = Rc::clone(&self.items);
         let timeline = &self.timeline;
         self.find.hits.pick(|entry, hit| {
