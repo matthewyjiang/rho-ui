@@ -24,6 +24,8 @@
 
 mod auth;
 mod files;
+#[cfg(test)]
+pub(crate) mod in_process;
 mod oauth_return;
 mod pulse;
 mod qr;

@@ -10,6 +10,7 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+mod back;
 mod copy;
 pub(crate) mod files;
 mod mcp_return;
@@ -144,6 +145,7 @@ pub(crate) fn main() {
             tab::listen(cx);
             mcp_return::init(cx);
             open_app(launch, &db, settings, custom, cx);
+            back::listen(cx);
             files::listen(cx);
             paste::listen(cx);
         });

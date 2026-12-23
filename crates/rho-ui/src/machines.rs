@@ -651,6 +651,9 @@ pub(crate) enum Down {
     Stalled,
     /// It closed.
     Dropped,
+    /// It closed, and the machine answered the last try that no Rho runs
+    /// there, where Reconnect starts one.
+    NoRho,
     /// Stalled, and a try to connect again found something else wrong, so
     /// nothing dials it: it may yet recover, or the user reconnects.
     Silent,
@@ -721,6 +724,10 @@ impl Outage {
                 format!("Reconnecting to {label}"),
                 format!("{label} has been offline for {quiet}."),
             ),
+            Down::NoRho => (
+                format!("Rho isn't running on {label}"),
+                "Reconnect starts it.".to_owned(),
+            ),
         };
         Notice { title, text }
     }
@@ -733,6 +740,7 @@ impl Outage {
             Down::Stalled => format!("Reconnecting to {label} · quiet {quiet}"),
             Down::Silent => format!("Waiting on {label} · quiet {quiet}"),
             Down::Dropped => format!("Reconnecting to {label} · offline {quiet}"),
+            Down::NoRho => format!("Rho isn't running on {label}"),
         }
     }
 }
