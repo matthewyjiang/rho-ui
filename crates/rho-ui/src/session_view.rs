@@ -106,12 +106,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Answered, Attached, BackgroundId, BackgroundKind,
-    BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
-    DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
-    ModelRef, PermissionMode, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
-    SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange,
-    TurnId, TurnInstant, TurnState, Unsteered,
+    surface::{SurfaceAction, Target as SurfaceTarget},
+    Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundWork, BrowserDriver,
+    BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, HandoffState,
+    InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt,
+    PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionOptions,
+    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
+    Unsteered,
 };
 
 use self::back::Back;
@@ -2940,7 +2941,7 @@ impl SessionView {
                     if matches!(carries, Carries::Input) && !self.awaiting_join() {
                         secret_over(cx);
                     }
-                    self.send_surface_action(action, panel.downgrade(), window, cx);
+                    self.send_surface_action(action, target, panel.downgrade(), window, cx);
                 }
                 for url in acted.open {
                     self.open_url(url, cx);
@@ -2965,6 +2966,7 @@ impl SessionView {
     fn send_surface_action(
         &mut self,
         action: SurfaceAction,
+        target: &SurfaceTarget,
         panel: WeakEntity<SurfacePanel>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2978,7 +2980,7 @@ impl SessionView {
         window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let _ = panel.update(cx, SurfacePanel::sending);
+        let _ = panel.update(cx, |panel, cx| panel.sending(target, cx));
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
