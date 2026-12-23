@@ -10587,26 +10587,7 @@ fn a_typed_worktree_adds_its_project_and_remove_takes_one_off() {
 fn a_typed_git_url_clones_into_the_clone_folder() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let dir = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
-    for args in [
-        &["init", "-q", "-b", "main", "thing"][..],
-        &["-C", "thing", "commit", "-q", "--allow-empty", "-m", "x"],
-    ] {
-        let status = std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(&dir)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?}");
-    }
+    crate::local::test::git(&dir, &["init", "-q", "-b", "main", "thing"]);
     let folder = dir.join("clones");
     let mut settings = Settings::default();
     settings.local_clone_folder = folder.display().to_string();
@@ -10635,18 +10616,24 @@ fn a_typed_git_url_clones_into_the_clone_folder() {
     });
     ui.shot("offered");
     // Settings, opened while it clones, stay open as the clone lands.
+    ui.fake().hold(Answers::Clones);
     ui.act(|window, cx| window.press("enter", cx));
     ui.act(|window, cx| {
         window.press("escape", cx);
         window.press("secondary-,", cx);
     });
+    ui.wait_until("Settings", |window, _, _| {
+        is_visible(window, "settings-view")
+    });
+    ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
+    ui.fake().release(Answers::Clones);
     let clone = folder.join("thing");
     ui.wait_until("the draft in the clone", draft_in(&clone));
     ui.settle();
     ui.act(|window, _| {
         assert!(is_visible(window, "settings-view"), "Settings stay open");
     });
-    assert!(clone.join(".git").is_dir(), "git cloned it");
+    assert!(clone.join(".git").is_dir(), "the clone is there");
     ui.cx.update(|cx| {
         let projects = ui.app.read(cx).projects(cx);
         assert_eq!(projects, [Place::local("/w/a"), Place::local(&clone)]);

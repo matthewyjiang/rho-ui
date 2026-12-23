@@ -610,9 +610,7 @@ fn a_project_on_a_machine_asleep_cant_be_picked() {
 fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let dir = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
-    let git = |args: &[&str]| crate::local::test::git(&dir, args);
-    git(&["init", "-q", "-b", "main", "thing"]);
-    git(&["-C", "thing", "commit", "-q", "--allow-empty", "-m", "x"]);
+    crate::local::test::git(&dir, &["init", "-q", "-b", "main", "thing"]);
     let folder = dir.join("clones");
     let mut settings = Settings::default();
     settings.local_clone_folder = folder.display().to_string();

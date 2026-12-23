@@ -1,9 +1,10 @@
 //! The fake daemon's git calls (`rho/git/*`), run with the real `git` on
 //! the test's own folders as rho runs them on its machine, simply: what a
-//! folder's repository, project and icon are, a repository's patch, and a
-//! clone, whose progress streams empty. A folder's repository is also read
-//! in the worktrees the fake adds for sessions and the checkouts a test
-//! puts on its machine, neither of which is on disk ([`Known`]).
+//! folder's repository, project and icon are, and a repository's patch. A
+//! clone is made without `git`, and its progress streams empty. A folder's
+//! repository is also read in the worktrees the fake adds for sessions and
+//! the checkouts a test puts on its machine, neither of which is on disk
+//! ([`Known`]).
 
 use std::{
     path::{Path, PathBuf},
@@ -178,25 +179,31 @@ fn cut(mut patch: Vec<u8>, limit: usize) -> (Vec<u8>, bool) {
     (patch, true)
 }
 
-/// Clones `url` into `folder` as `name`, or takes a clone of it with a
-/// commit already there; returns its path, and whether it cloned.
-fn clone(url: &str, folder: &Path, name: &str) -> Result<(PathBuf, bool), String> {
+/// Clones the repository on the test's disk at `url`, a `file://` one, into
+/// `folder` as `name`, and returns its path: a repository on the same
+/// branch, with no commit or origin. It runs no `git`: a clone starts about
+/// half a dozen programs, whose speed on a loaded runner a test's wait for
+/// the clone would depend on.
+fn clone(url: &str, folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let source = url.strip_prefix("file://").map(Path::new);
+    let Some(git_dir) = source.and_then(git_dir) else {
+        return Err(format!(
+            "fatal: '{url}' does not appear to be a git repository"
+        ));
+    };
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let dest = crate::platform::canonicalize(folder)
         .map_err(|error| error.to_string())?
         .join(name);
-    if !dest.exists() {
-        let dest_name = dest.to_string_lossy();
-        git(folder, &["clone", "--quiet", "--", url, &dest_name], &[0])?;
-        return Ok((dest, true));
-    }
-    let origin = git_line(&dest, &["config", "--get", "remote.origin.url"]);
-    let committed = git_line(&dest, &["rev-parse", "-q", "--verify", "HEAD"]).is_some();
-    match origin {
-        Some(origin) if origin == url && committed => Ok((dest, false)),
-        Some(origin) if origin == url => Err(format!("{} has no commit yet.", dest.display())),
-        _ => Err(format!("{} already holds something else.", dest.display())),
-    }
+    let made = dest.join(".git");
+    // What git takes for a repository: these two folders and a HEAD. It
+    // fails if `name` is taken.
+    std::fs::create_dir(&dest)
+        .and_then(|()| std::fs::create_dir_all(made.join("objects")))
+        .and_then(|()| std::fs::create_dir_all(made.join("refs")))
+        .and_then(|()| std::fs::copy(git_dir.join("HEAD"), made.join("HEAD")))
+        .map_err(|error| error.to_string())?;
+    Ok(dest)
 }
 
 impl GitService for Fake {
@@ -266,19 +273,14 @@ impl GitService for Fake {
         let wait = self.lock().answer_holds.of(Answers::Clones).arrive();
         hold::released(wait).await?;
         let folder = path(&folder);
-        let (dest, cloned) = blocking(move || clone(&url, &folder, &name))
+        let dest = blocking(move || clone(&url, &folder, &name))
             .await
             .map_err(failed)?;
-        // A fresh clone streams git's progress, as rho's does; the fake's
-        // says nothing.
-        let progress = if cloned {
-            let writer = caller.open_stream()?;
-            let stream = writer.id().clone();
-            stream_out(writer, Vec::new(), HostStreamWriter::finish);
-            Some(stream)
-        } else {
-            None
-        };
-        Ok(GitCloneResponse::new(host_path(&dest), progress))
+        // A clone streams git's progress, as rho's does; the fake's says
+        // nothing.
+        let writer = caller.open_stream()?;
+        let progress = writer.id().clone();
+        stream_out(writer, Vec::new(), HostStreamWriter::finish);
+        Ok(GitCloneResponse::new(host_path(&dest), Some(progress)))
     }
 }
