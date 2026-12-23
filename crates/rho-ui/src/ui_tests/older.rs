@@ -277,17 +277,24 @@ fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
     }
 }
 
-/// Reading near the end of a long session doesn't load all of it.
+/// Older history loads only as far as the user reads, not all of it.
 #[test]
-fn reading_near_the_end_leaves_older_history() {
+fn reading_on_leaves_the_rest_of_older_history() {
     let script = Script {
         replay_turns: 60,
         ..Script::default()
     };
     let mut ui = Harness::start("paging-some", script);
     ui.open_old_session();
-    ui.act(|window, cx| {
-        Scrolls::Wheel(300.).go(window, cx);
+    let opened = ui.session().entries().len();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        let scroller = view.read(cx).transcript().scroller().clone();
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx));
+    });
+    ui.wait_for_session("a page of older history", move |session| {
+        session.entries().len() > opened
     });
     for _ in 0..20 {
         ui.settle();

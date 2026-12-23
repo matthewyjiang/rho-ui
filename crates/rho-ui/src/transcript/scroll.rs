@@ -1,7 +1,7 @@
 //! Scrolling the transcript by a distance, as the keyboard and the
 //! scrollbar do. Kit's scroller goes only to a place in an item, so
-//! [`Scroll`] notes where the items on screen are drawn, and finds the place
-//! that far away.
+//! [`Scroll`] notes how tall the items are, and finds the place that far
+//! away.
 
 use std::{cell::Cell, cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
 
@@ -101,6 +101,9 @@ pub(super) struct Scroll {
     /// start above an item by a distance: until [`Self::place`] measures those
     /// before it, it is at the one before.
     put: Rc<Cell<Option<Spot>>>,
+    /// The item read as older history last landed, until the user goes
+    /// elsewhere.
+    kept: Rc<Cell<Option<usize>>>,
     wheel: Rc<Cell<Wheel>>,
     /// The axis of the gesture that turns it, told as Kit tells it.
     axis: Rc<RefCell<OngoingScroll>>,
@@ -124,6 +127,7 @@ impl Scroll {
             drawn: Rc::default(),
             view: Rc::default(),
             put: Rc::default(),
+            kept: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
             wrap: Rc::default(),
@@ -210,7 +214,7 @@ impl Scroll {
             item += 1;
             down = under;
         }
-        self.to(
+        self.list_at(
             ListOffset {
                 item_ix: item,
                 offset_in_item: (-down).max(Pixels::ZERO),
@@ -270,18 +274,27 @@ impl Scroll {
         }
     }
 
-    /// `item` was empty until its text was parsed. Nobody read it: what is
-    /// under it stays, if that starts in view.
+    /// `item` was empty until its text was parsed. If it came with a page of
+    /// older history, what was read as that landed stays.
     pub(super) fn filled(&self, item: usize, cx: &mut App) {
         self.settle_wheel(cx);
-        let under = item + 1;
-        let down = self.down(under, cx);
-        let in_view = down >= Pixels::ZERO && down < self.view().size.height;
-        let stays = in_view && under < self.heights.borrow().len() && self.is_scrolled_up(cx);
-        self.remeasure(item..under, cx);
-        if stays {
-            self.put(under, down, cx);
+        // An item on its way to its place goes there.
+        let kept = self.kept.get().filter(|_| self.put.get().is_none());
+        let kept = kept
+            .filter(|&kept| item < kept && self.is_scrolled_up(cx))
+            .map(|kept| (kept, self.down(kept, cx)))
+            .filter(|(_, down)| *down >= Pixels::ZERO && *down < self.view().size.height);
+        self.remeasure(item..item + 1, cx);
+        if let Some((kept, down)) = kept {
+            self.put(kept, down, cx);
         }
+    }
+
+    /// Puts `item`, which is read as a page of older history lands, `down`
+    /// below the view's top.
+    pub(super) fn keep(&self, item: usize, down: Pixels, cx: &mut App) {
+        self.put(item, down, cx);
+        self.kept.set(Some(item));
     }
 
     /// A page of older history is about to go before the items.
@@ -321,8 +334,14 @@ impl Scroll {
         );
     }
 
-    /// Scrolls to `place`; whether there is such an item.
+    /// Scrolls to `place`, for the user to read what is there; whether there
+    /// is such an item.
     pub(super) fn to(&self, place: ListOffset, cx: &mut App) -> bool {
+        self.kept.set(None);
+        self.list_at(place, cx)
+    }
+
+    fn list_at(&self, place: ListOffset, cx: &mut App) -> bool {
         self.put.set(None);
         let found = self
             .scroller
@@ -334,6 +353,8 @@ impl Scroll {
     /// The list's items changed as `edit` says.
     pub(super) fn spliced(&self, edit: &Edit) {
         self.heights.borrow_mut().splice(edit);
+        self.kept
+            .set(self.kept.get().and_then(|kept| edit.moved(kept)));
         self.put.set(self.put.get().and_then(|put| {
             let item = edit.moved(put.item)?;
             Some(Spot { item, ..put })
@@ -400,6 +421,7 @@ impl Scroll {
     }
 
     pub(super) fn to_end(&self, cx: &mut App) {
+        self.kept.set(None);
         self.put.set(None);
         self.scroller
             .update(cx, MessageScrollerState::scroll_to_end);
@@ -410,14 +432,18 @@ impl Scroll {
     /// above it if that is negative.
     pub(super) fn put(&self, item: usize, down: Pixels, cx: &mut App) {
         if let Some(before) = item.checked_sub(1).filter(|_| down > Pixels::ZERO) {
-            self.to_item(before, cx);
+            let before = ListOffset {
+                item_ix: before,
+                offset_in_item: Pixels::ZERO,
+            };
+            self.list_at(before, cx);
             self.put.set(Some(Spot { item, down }));
         } else {
             // Nothing is above the first item.
             let down = down.min(Pixels::ZERO);
             let spot = Spot { item, down };
             let top = self.heights.borrow().top(spot);
-            self.to(top, cx);
+            self.list_at(top, cx);
             self.put.set(Some(spot));
         }
     }

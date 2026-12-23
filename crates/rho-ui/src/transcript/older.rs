@@ -184,7 +184,7 @@ impl Transcript {
             self.remeasure(self.timeline.turn_rows(joined), cx);
         }
         if let Some((item, down)) = read {
-            self.scroll.put(item, down, cx);
+            self.scroll.keep(item, down, cx);
         }
         // Laid out anew, the older-history row asks for the next page once
         // it is in reach: the scroller lays out an item above the window
