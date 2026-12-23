@@ -317,6 +317,81 @@ fn the_picker_signs_claude_code_in() {
     });
 }
 
+/// The dialog goes with its connection, whether its sign-in runs or has
+/// failed, and leaves the way back to Rho in reach. It works again after.
+#[test]
+fn the_dialog_closes_as_rho_stops() {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.sign_in_agents(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
+    keep(&daemon, &["old"]);
+    let mut ui = open("agent-sign-in-stopped", daemon);
+    ui.open_draft();
+    for fails_first in [false, true] {
+        search_claude(&mut ui);
+        ui.wait_until("the offer", |window, _, _| is_usable(window, PICKER));
+        ui.click(PICKER);
+        wait_for_page(&mut ui);
+        if fails_first {
+            paste_code(&mut ui, "refused#code");
+            ui.wait_until("why it failed", |window, _, _| {
+                is_usable(window, "agent-sign-in-retry")
+            });
+        }
+        ui.fake().stop();
+        wait_gone(&mut ui, "agent-sign-in");
+        ui.wait_until("Start", |window, _, _| {
+            is_usable(window, "start-daemon-local")
+        });
+        ui.click("start-daemon-local");
+        ui.wait_until("Rho back", |_, cx, app| {
+            matches!(
+                app.machine_status(&MachineId::local(), cx),
+                Some(MachineStatus::Ready { .. })
+            )
+        });
+    }
+}
+
+/// While another client signs the agent in, the sign-in here says so in
+/// Rho UI's words. Retry asks how the agent is first: one still signed out
+/// gets a sign-in, and one signed in there meanwhile needs none.
+#[test]
+fn a_sign_in_elsewhere_is_waited_for() {
+    let daemon = unset_with(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
+    let mut ui = open("agent-sign-in-elsewhere", daemon);
+    next(&mut ui);
+    ui.wait_until("Continue anyway", |window, _, _| {
+        is_usable(window, "onboarding-anyway")
+    });
+    let busy = |ui: &mut Harness| {
+        ui.fake().agent_login_elsewhere(Runtime::ClaudeCode);
+        next(ui);
+        ui.wait_until("the other sign-in", |window, _, _| {
+            is_usable(window, "agent-sign-in-retry")
+                && window.find("agent-sign-in-failed").label()
+                    == Some(
+                        "Another sign-in to Claude Code is already under way. \
+                        Retry once it ends.",
+                    )
+        });
+    };
+    busy(&mut ui);
+    shots(&mut ui, "busy");
+    ui.fake()
+        .end_agent_login_elsewhere(Runtime::ClaudeCode, RuntimeSignInState::SignedOut);
+    ui.click("agent-sign-in-retry");
+    wait_for_page(&mut ui);
+    ui.click("onboarding-back");
+    wait_for_row(&mut ui, CLAUDE, Row::Picked);
+    wait_for_login_to_stop(&mut ui, None);
+
+    busy(&mut ui);
+    ui.fake()
+        .end_agent_login_elsewhere(Runtime::ClaudeCode, RuntimeSignInState::SignedIn);
+    ui.click("agent-sign-in-retry");
+    wait_for_draft(&mut ui, &MachineId::local(), Runtime::ClaudeCode);
+}
+
 /// A turn that failed as its agent is signed out offers the sign-in beside
 /// Retry, which then works in the same session.
 #[test]

@@ -30,8 +30,12 @@ pub(super) struct FailedTurn {
 
 impl SessionView {
     /// Checks whether the last turn failed as its runtime's program is
-    /// missing: once per failure and connection.
+    /// missing: once per failure and connection. Notes one whose agent is
+    /// signed out.
     pub(super) fn check_failure(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.signed_out_agent(cx).is_some() {
+            self.signed_out_turn = self.session.ended_turn().cloned();
+        }
         let runtime = self.settings.read(cx).runtime();
         if !matches!(self.session.state(), RunState::Failed(_)) || runtime.external().is_none() {
             self.failed_turn = None;
@@ -80,9 +84,16 @@ impl SessionView {
                 .on_click(cx.listener(|this, _, window, cx| this.recover(window, cx)))
         });
         let buttons = Vec::from_iter(sign_in.into_iter().chain(recover));
-        let alert = Alert::error("turn-error-alert", SharedString::from(why.clone()))
-            .title("The turn failed")
-            .small();
+        let id = "turn-error-alert";
+        let alert = match self.signed_in_since(cx) {
+            Some(runtime) => {
+                let agent = runtime.name();
+                let now = format!("{agent} was signed out. It is signed in now.");
+                Alert::info(id, SharedString::from(now))
+            }
+            None => Alert::error(id, SharedString::from(why.clone())),
+        };
+        let alert = alert.title("The turn failed").small();
         let buttons = match &self.failed_turn {
             Some(failed) => {
                 // After a reconnect, not until it is checked again.
@@ -116,6 +127,18 @@ impl SessionView {
             && auths.signs_in(machine, runtime)
             && !auths.agent_signed_in_since(machine, runtime))
         .then_some(runtime)
+    }
+
+    /// The agent whose sign-in the last turn failed for, once it is signed
+    /// in. Only for a turn seen here while it wasn't: a sign-in from before
+    /// a turn failed elsewhere says nothing of it.
+    fn signed_in_since(&self, cx: &App) -> Option<Runtime> {
+        let failed = matches!(self.session.state(), RunState::Unauthenticated(_))
+            && self.signed_out_turn.is_some()
+            && self.signed_out_turn.as_ref() == self.session.ended_turn();
+        let runtime = self.session.engine().external()?;
+        let (auths, machine) = self.sign_in.as_ref()?.auths();
+        (failed && auths.read(cx).agent_signed_in_since(machine, runtime)).then_some(runtime)
     }
 
     /// Signs that agent in, in a dialog. The turn is then the user's to

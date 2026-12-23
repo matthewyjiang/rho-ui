@@ -230,6 +230,9 @@ pub(crate) enum Ended {
     Cancelled,
     /// It failed or didn't start, and why.
     Failed(SharedString),
+    /// An agent's didn't start, as one from another client is under way:
+    /// what to say of it.
+    Busy(SharedString),
 }
 
 impl Ended {
@@ -237,8 +240,13 @@ impl Ended {
     pub(crate) fn message(&self) -> SharedString {
         match self {
             Self::Cancelled => "The sign-in was cancelled.".into(),
-            Self::Failed(why) => why.clone(),
+            Self::Failed(why) | Self::Busy(why) => why.clone(),
         }
+    }
+
+    /// It failed with `error`, in its words.
+    fn of(error: &impl ToString) -> Self {
+        Self::Failed(error.to_string().into())
     }
 }
 
@@ -659,7 +667,7 @@ impl Auths {
                     .login(&auth)
                     .await
                     .map(Begun::Login)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| Ended::of(&error))
             },
         );
     }
@@ -684,7 +692,7 @@ impl Auths {
                     .mcp_login(&identity)
                     .await
                     .map(Begun::Mcp)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| Ended::of(&error))
             },
         );
     }
@@ -696,7 +704,7 @@ impl Auths {
         machine: &MachineId,
         of: LoginOf,
         cx: &mut Context<'_, Self>,
-        begin: impl AsyncFnOnce(Daemon) -> Result<Begun, String> + 'static,
+        begin: impl AsyncFnOnce(Daemon) -> Result<Begun, Ended> + 'static,
     ) {
         let Some(entry) = self.entry_mut(machine) else {
             let why = "Not connected to the machine.";
@@ -730,13 +738,13 @@ impl Auths {
                     }
                     // As one still ending, which the daemon calls busy: the
                     // user may try again.
-                    Err(why) => {
+                    Err(ended) => {
                         entry.login = None;
-                        let why = SharedString::from(why);
                         if let LoginOf::Provider(auth) = &of {
-                            entry.notes.insert(auth.clone(), Note::Failed(why.clone()));
+                            let note = Note::Failed(ended.message());
+                            entry.notes.insert(auth.clone(), note);
                         }
-                        emit_ended(&id, of, Err(Ended::Failed(why)), cx);
+                        emit_ended(&id, of, Err(ended), cx);
                         cx.notify();
                         return;
                     }

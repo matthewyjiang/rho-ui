@@ -25,7 +25,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window,
 };
-use rho_ui_core::{Runtime, RuntimeSignInState};
+use rho_ui_core::{Connection, Daemon, Runtime, RuntimeSignInState};
 
 use crate::auths::{login_page, opens_in_browser, Auths, AuthsEvent, CodeTry, Ended, LoginOf};
 use crate::design::{problem_line, space};
@@ -47,29 +47,47 @@ pub(crate) fn needs(state: RuntimeSignInState) -> Option<&'static str> {
     }
 }
 
-/// The agent is signed in now.
-pub(crate) struct SignedIn;
+/// Why an [`AgentSignIn`] is over.
+pub(crate) enum Over {
+    /// The agent is signed in now.
+    SignedIn,
+    /// Its connection is gone, and the sign-in with it. The app says how to
+    /// get it back.
+    Disconnected,
+}
+
+/// What the user asked for that waits on a check of the agent. One found
+/// signed in ends the [`AgentSignIn`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Check again, which then says how the agent is.
+    Check,
+    /// Retry after another client's sign-in was under way, which may have
+    /// signed it in: only otherwise does another start.
+    Retry,
+}
 
 /// The sign-in of `runtime`'s agent on `machine`.
 pub(crate) struct AgentSignIn {
     auths: Entity<Auths>,
     machine: MachineId,
     runtime: Runtime,
+    /// The connection it began on.
+    connection: Option<Connection>,
     /// Emptied as its code goes, and never kept.
     code: Entity<InputState>,
     /// Why the last sign-in failed, until the next starts.
-    failed: Option<SharedString>,
-    /// Whether the user asked with Check again since the last sign-in
-    /// started: what is known then shows, and signed in ends it.
-    asked: bool,
+    failed: Option<Ended>,
+    /// What the user asked since the last sign-in started.
+    asked: Option<Asked>,
     focus: FocusHandle,
     _subscriptions: [Subscription; 4],
 }
 
-impl EventEmitter<SignedIn> for AgentSignIn {}
+impl EventEmitter<Over> for AgentSignIn {}
 
 /// Signs `runtime`'s agent in on `machine` in a dialog, which closes once
-/// it is.
+/// it is, or once the connection is gone.
 pub(crate) fn open(
     auths: &Entity<Auths>,
     machine: &MachineId,
@@ -94,7 +112,7 @@ pub(crate) fn open(
             .content(move |body, _, _| body.child(content.clone()))
     });
     window
-        .subscribe(&signs_in, cx, move |_, _: &SignedIn, window, cx| {
+        .subscribe(&signs_in, cx, move |_, _: &Over, window, cx| {
             window.close_dialog_by_id(dialog, cx);
         })
         .detach();
@@ -110,7 +128,9 @@ impl AgentSignIn {
     ) -> Self {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
         let subscriptions = [
-            cx.observe(auths, |this, _, cx| this.on_change(cx)),
+            cx.observe_in(auths, window, |this, _, window, cx| {
+                this.on_change(window, cx);
+            }),
             cx.subscribe_in(auths, window, Self::on_auths),
             cx.subscribe_in(&code, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(window, cx),
@@ -128,9 +148,10 @@ impl AgentSignIn {
             auths: auths.clone(),
             machine: machine.clone(),
             runtime,
+            connection: (auths.read(cx).daemon(machine).as_ref()).map(Daemon::connection),
             code,
             failed: None,
-            asked: false,
+            asked: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -147,7 +168,7 @@ impl AgentSignIn {
 
     fn start(&mut self, cx: &mut Context<'_, Self>) {
         self.failed = None;
-        self.asked = false;
+        self.asked = None;
         let (machine, runtime) = (&self.machine, self.runtime);
         self.auths.update(cx, |auths, cx| {
             auths.sign_in_agent(machine, runtime, cx);
@@ -159,21 +180,52 @@ impl AgentSignIn {
         cx.notify();
     }
 
-    /// What is known of the agent changed: once the user has asked, one
-    /// found signed in ends it.
-    fn on_change(&mut self, cx: &mut Context<'_, Self>) {
+    /// Whether its machine is still on the connection it began on.
+    fn is_connected(&self, cx: &App) -> bool {
+        let daemon = self.auths.read(cx).daemon(&self.machine);
+        daemon
+            .zip(self.connection.as_ref())
+            .is_some_and(|(daemon, connection)| connection.is_of(&daemon))
+    }
+
+    /// What is known of the agent changed, or its connection went.
+    fn on_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.notify();
+        if !self.is_connected(cx) {
+            cx.emit(Over::Disconnected);
+            return;
+        }
         let auths = self.auths.read(cx);
         let (machine, runtime) = (&self.machine, self.runtime);
-        if self.asked
-            && !auths.is_checking(machine, runtime)
-            && auths.agent_state(machine, runtime) == Some(RuntimeSignInState::SignedIn)
-        {
-            self.asked = false;
+        if self.asked.is_none() || auths.is_checking(machine, runtime) {
+            return;
+        }
+        if auths.agent_state(machine, runtime) == Some(RuntimeSignInState::SignedIn) {
+            self.asked = None;
             self.auths.update(cx, |auths, cx| {
                 auths.found_signed_in(machine, runtime, cx);
             });
-            cx.emit(SignedIn);
+            cx.emit(Over::SignedIn);
+        } else if self.asked == Some(Asked::Retry) {
+            self.start_over(window, cx);
         }
+    }
+
+    /// Starts another sign-in, with the keyboard where its code goes.
+    fn start_over(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.start(cx);
+        self.first_focus(window, cx).focus(window, cx);
+    }
+
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !matches!(self.failed, Some(Ended::Busy(_))) {
+            self.start_over(window, cx);
+            return;
+        }
+        self.asked = Some(Asked::Retry);
+        let (machine, runtime) = (&self.machine, self.runtime);
+        self.auths
+            .update(cx, |auths, cx| auths.check_afresh(machine, runtime, cx));
         cx.notify();
     }
 
@@ -192,19 +244,20 @@ impl AgentSignIn {
         else {
             return;
         };
-        if *machine != self.machine || *runtime != self.runtime {
+        // One lost with its connection ends the view ([`Self::on_change`]).
+        if *machine != self.machine || *runtime != self.runtime || !self.is_connected(cx) {
             return;
         }
         match ended {
             Ok(()) => {
-                self.asked = false;
-                cx.emit(SignedIn);
+                self.asked = None;
+                cx.emit(Over::SignedIn);
             }
             // One a view closed before this one opened, which it found
             // still ending.
             Err(Ended::Cancelled) => self.start(cx),
-            Err(Ended::Failed(why)) => {
-                self.failed = Some(why.clone());
+            Err(failed @ (Ended::Failed(_) | Ended::Busy(_))) => {
+                self.failed = Some(failed.clone());
                 self.code
                     .update(cx, |code, cx| code.set_value("", window, cx));
                 cx.notify();
@@ -213,7 +266,7 @@ impl AgentSignIn {
     }
 
     fn check_again(&mut self, cx: &mut Context<'_, Self>) {
-        self.asked = true;
+        self.asked = Some(Asked::Check);
         let (machine, runtime) = (&self.machine, self.runtime);
         self.auths
             .update(cx, |auths, cx| auths.check_agent(machine, runtime, cx));
@@ -317,7 +370,8 @@ impl AgentSignIn {
     }
 
     /// Why the last sign-in failed, and another try.
-    fn failure(why: SharedString, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn failure(&self, why: SharedString, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let checking = self.asked == Some(Asked::Retry);
         v_flex()
             .gap(space::GROUP)
             .child(problem_line("agent-sign-in-failed", why, cx))
@@ -325,11 +379,10 @@ impl AgentSignIn {
                 h_flex().justify_end().child(
                     Button::new("agent-sign-in-retry")
                         .primary()
-                        .label("Try again")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.start(cx);
-                            this.first_focus(window, cx).focus(window, cx);
-                        })),
+                        .label("Retry")
+                        .loading(checking)
+                        .disabled(checking)
+                        .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
                 ),
             )
     }
@@ -339,15 +392,17 @@ impl AgentSignIn {
     fn by_hand(&self, command: SharedString, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let auths = self.auths.read(cx);
-        let asking = self.asked && auths.is_checking(&self.machine, self.runtime);
+        let checked = self.asked == Some(Asked::Check);
+        let asking = checked && auths.is_checking(&self.machine, self.runtime);
         let state = auths.agent_state(&self.machine, self.runtime);
-        let said = match state.filter(|_| self.asked && !asking) {
+        let said = match state.filter(|_| checked && !asking) {
             Some(RuntimeSignInState::SignedOut) => Some("Still signed out"),
             Some(RuntimeSignInState::Expired) => Some("Sign-in may have expired"),
             Some(RuntimeSignInState::Unknown) => Some("Rho can't tell whether it's signed in"),
             _ => None,
         };
-        let named = (self.failed.as_ref()).is_some_and(|why| why.contains(command.as_ref()));
+        let named =
+            (self.failed.as_ref()).is_some_and(|why| why.message().contains(command.as_ref()));
         v_flex()
             .gap(space::SIBLING)
             .pt(space::GROUP)
@@ -391,7 +446,7 @@ impl AgentSignIn {
                             .outline()
                             .label("Check again")
                             .loading(asking)
-                            .disabled(asking)
+                            .disabled(asking || self.asked == Some(Asked::Retry))
                             .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
                     )
                     .children(said.map(|said| {
@@ -444,8 +499,8 @@ impl Render for AgentSignIn {
             .track_focus(&self.focus)
             .w_full()
             .gap(rems(1.25))
-            .map(|this| match self.failed.clone() {
-                Some(why) => this.child(Self::failure(why, cx)),
+            .map(|this| match &self.failed {
+                Some(why) => this.child(self.failure(why.message(), cx)),
                 None => this.child(self.steps(cx)),
             })
             .children(command.map(|command| self.by_hand(command, cx)))

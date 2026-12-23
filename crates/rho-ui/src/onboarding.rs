@@ -32,7 +32,7 @@ use rho_ui_core::{
     RuntimeSignInState, CONVERSATION_MODEL,
 };
 
-use crate::agent_sign_in::{AgentSignIn, SignedIn};
+use crate::agent_sign_in::{AgentSignIn, Over};
 use crate::auths::agents::asks_freely;
 use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
@@ -733,13 +733,16 @@ impl Onboarding {
         let sign_in = cx.new(|cx| AgentSignIn::new(auths, &machine, runtime, window, cx));
         let focus = sign_in.read(cx).first_focus(window, cx);
         focus.focus(window, cx);
-        let done = cx.subscribe_in(
-            &sign_in,
-            window,
-            move |this, _, _: &SignedIn, window, cx| {
-                this.send(&machine, Event::AgentSignedIn, window, cx);
-            },
-        );
+        let done =
+            cx.subscribe_in(
+                &sign_in,
+                window,
+                move |this, _, over: &Over, window, cx| match over {
+                    Over::SignedIn => this.send(&machine, Event::AgentSignedIn, window, cx),
+                    // The journey ends with the connection too.
+                    Over::Disconnected => {}
+                },
+            );
         under.agent_sign_in = Some((sign_in, done));
     }
 

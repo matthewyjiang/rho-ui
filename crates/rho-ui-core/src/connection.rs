@@ -85,6 +85,7 @@ impl DaemonError {
             | Self::SessionMissing(_)
             | Self::Refused(_)
             | Self::Busy(_)
+            | Self::LoginBusy(_)
             | Self::Stopping(_)
             | Self::Conflict(_)
             | Self::HandoffFailed(_)

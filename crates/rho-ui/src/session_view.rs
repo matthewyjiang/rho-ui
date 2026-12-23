@@ -527,6 +527,9 @@ pub(crate) struct SessionView {
     refused_switch: Option<(String, RefusedSwitch)>,
     /// What was checked of the last turn's failure.
     failed_turn: Option<recovery::FailedTurn>,
+    /// The failed turn the user was offered a sign-in for: once its agent
+    /// is signed in, that came after.
+    signed_out_turn: Option<TurnId>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -686,6 +689,7 @@ impl SessionView {
             error: None,
             refused_switch: None,
             failed_turn: None,
+            signed_out_turn: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             selected: None,

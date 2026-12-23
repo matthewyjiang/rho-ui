@@ -798,6 +798,7 @@ fn changes_elsewhere_move_the_step() {
     let cases = [
         (running.clone(), &chosen, None, None),
         (providers(), &gone, None, None),
+        (Step::AgentSignIn(Runtime::ClaudeCode), &gone, None, None),
         (
             logging_in(Login::Starting),
             &gone,

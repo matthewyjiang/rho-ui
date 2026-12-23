@@ -91,7 +91,7 @@ impl FakeAgentLogins {
         if self.under_way.is_some() {
             return Err(RpcError::new(
                 ErrorCode::LoginBusy,
-                "a sign-in is under way",
+                "the daemon is already signing in to Claude Code; wait for that login to finish",
             ));
         }
         self.started += 1;
@@ -150,6 +150,11 @@ impl FakeAgentLogins {
             }
             None => false,
         }
+    }
+
+    /// The sign-in under way ends without a word.
+    pub(super) fn end(&mut self) {
+        self.under_way = None;
     }
 
     /// What a turn on `engine` fails with, while its agent is signed out.
@@ -215,6 +220,22 @@ impl FakeDaemon {
     /// If the daemon doesn't sign it in ([`Self::sign_in_agents`]).
     pub fn agent_sign_in_asks(&self, runtime: Runtime) -> usize {
         self.service.lock().agent_mut(runtime).asked
+    }
+
+    /// Starts signing `runtime`'s agent in from another client: a sign-in
+    /// asked for here is refused as busy until
+    /// [`Self::end_agent_login_elsewhere`].
+    pub fn agent_login_elsewhere(&self, runtime: Runtime) {
+        let (relay, _stream) = login_relay();
+        let id = LoginId::new("agent-login-elsewhere");
+        self.service.lock().agent_logins.under_way = Some((id, runtime.to_wire(), relay));
+    }
+
+    /// The sign-in [`Self::agent_login_elsewhere`] started ends, which
+    /// leaves the agent as `state` says.
+    pub fn end_agent_login_elsewhere(&self, runtime: Runtime, state: RuntimeSignInState) {
+        self.service.lock().agent_logins.end();
+        self.set_agent_sign_in(runtime, state);
     }
 
     /// Whether an agent's sign-in is under way.

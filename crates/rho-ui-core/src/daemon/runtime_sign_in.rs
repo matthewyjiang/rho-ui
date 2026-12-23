@@ -55,8 +55,9 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon can't start it, one is under way already, or the
-    /// connection is gone.
+    /// Fails with [`DaemonError::LoginBusy`] while one is under way, from
+    /// any client, and if the daemon can't start it, or the connection is
+    /// gone.
     pub async fn login_to_runtime(&self, runtime: Runtime) -> Result<LoginId, DaemonError> {
         let params = RuntimeLoginParams::new(
             runtime.to_wire(),

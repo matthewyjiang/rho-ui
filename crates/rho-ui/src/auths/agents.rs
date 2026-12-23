@@ -8,9 +8,9 @@
 //! says so too.
 
 use gpui_kit::{Context, SharedString, Task};
-use rho_ui_core::{Runtime, RuntimeSignInState};
+use rho_ui_core::{DaemonError, Runtime, RuntimeSignInState};
 
-use super::{Auths, Begun, CodeTry, LoginOf, Phase};
+use super::{Auths, Begun, CodeTry, Ended, LoginOf, Phase};
 use crate::machines::MachineId;
 
 /// Whether asking if `runtime`'s agent is signed in changes nothing.
@@ -114,8 +114,7 @@ impl Auths {
     }
 
     /// Asks again after the agent whose sign-in `of` ended without signing
-    /// it in: it can empty one that expired as it starts a new one. A check
-    /// begun before that says nothing of it.
+    /// it in: it can empty one that expired as it starts a new one.
     pub(super) fn check_after(
         &mut self,
         machine: &MachineId,
@@ -126,11 +125,22 @@ impl Auths {
             return;
         };
         if asks_freely(runtime) {
-            if let Some(entry) = self.entry_mut(machine) {
-                entry.agents.entry(runtime).or_default().check = None;
-            }
-            self.check_agent(machine, runtime, cx);
+            self.check_afresh(machine, runtime, cx);
         }
+    }
+
+    /// [`Self::check_agent`], in place of a check under way, which began
+    /// before what may have changed the answer.
+    pub(crate) fn check_afresh(
+        &mut self,
+        machine: &MachineId,
+        runtime: Runtime,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(entry) = self.entry_mut(machine) {
+            entry.agents.entry(runtime).or_default().check = None;
+        }
+        self.check_agent(machine, runtime, cx);
     }
 
     /// Asks `machine`'s daemon whether `runtime`'s agent is signed in,
@@ -210,7 +220,16 @@ impl Auths {
                 .login_to_runtime(runtime)
                 .await
                 .map(Begun::Login)
-                .map_err(|error| error.to_string())
+                .map_err(|error| match error {
+                    DaemonError::LoginBusy(_) => {
+                        let agent = runtime.name();
+                        let why = format!(
+                            "Another sign-in to {agent} is already under way. Retry once it ends."
+                        );
+                        Ended::Busy(why.into())
+                    }
+                    error => Ended::of(&error),
+                })
         });
     }
 
