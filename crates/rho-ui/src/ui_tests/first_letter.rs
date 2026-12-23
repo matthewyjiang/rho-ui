@@ -88,6 +88,8 @@ fn the_rest_of_an_mcp_key_starts_no_message() {
         ..Script::default()
     };
     let mut ui = Harness::start("first-letter-mcp", script);
+    // GPUI tells of a focus that moves only in the active window.
+    ui.act(|window, _| window.activate_window());
     ui.cx.update(|cx| cx.set_global(AsPage));
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")

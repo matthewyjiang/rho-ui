@@ -29,7 +29,7 @@ fn open_reviewer(ui: &mut Harness) {
     ui.settle();
 }
 
-fn click_at(ui: &mut Harness, at: gpui_kit::Point<Pixels>) {
+pub(super) fn click_at(ui: &mut Harness, at: gpui_kit::Point<Pixels>) {
     ui.act(|window, cx| {
         window.pointer_move(at, None, cx);
         window.pointer_down(at, MouseButton::Left, cx);
@@ -38,7 +38,7 @@ fn click_at(ui: &mut Harness, at: gpui_kit::Point<Pixels>) {
 }
 
 /// Clicks in the window's left margin, outside every dialog.
-fn click_outside(ui: &mut Harness) {
+pub(super) fn click_outside(ui: &mut Harness) {
     click_at(ui, gpui_kit::point(px(20.), px(400.)));
 }
 

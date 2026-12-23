@@ -272,9 +272,6 @@ pub(crate) struct DraftView {
     /// has.
     default_mode: Option<PermissionMode>,
     focus: ViewFocus,
-    /// The sign-in of the session the draft was sent in, whose key the user
-    /// may be typing as the session's view takes over.
-    sent_sign_in: Option<Box<SignInSlot>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -428,8 +425,7 @@ impl DraftView {
             kept: Kept::default(),
             restored: None,
             default_mode: None,
-            focus: ViewFocus::new(input, cx),
-            sent_sign_in: None,
+            focus: ViewFocus::new(input, window, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -553,37 +549,15 @@ impl DraftView {
         self.focus.on_message(window, cx)
     }
 
-    /// Whether the user is typing a provider's key in the draft's sign-in
-    /// card, or has pressed beside one half typed. As the card goes, the
-    /// rest of the key must reach nothing.
-    pub(crate) fn typing_key(&self, window: &Window, cx: &App) -> bool {
-        let sign_in = match &self.state {
-            SessionState::Open { sign_in, .. } => Some(sign_in),
-            SessionState::Asleep(_)
-            | SessionState::Opening
-            | SessionState::Failed
-            | SessionState::Started => self.sent_sign_in.as_ref(),
-        };
-        sign_in.is_some_and(|sign_in| {
-            sign_in.has_keyboard(window, cx)
-                || (sign_in.has_key(cx) && self.focus.quiet().is_focused(window))
-        })
-    }
-
     /// Puts the keyboard where a message is written ([`Self::focus_target`])
     /// as the draft moves, which a clone that lands has it do too, whatever
-    /// the user is typing: a dialog keeps the keyboard, and a key goes on to
-    /// nothing ([`Self::typing_key`]). Call it before the session goes.
+    /// the user is typing: a dialog keeps the keyboard, and the rest of a
+    /// secret reaches nothing ([`crate::view_focus::guard_secret`]).
     fn take_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) {
             return;
         }
-        let to = if self.typing_key(window, cx) {
-            self.focus.quiet().clone()
-        } else {
-            self.focus_target(window, cx)
-        };
-        window.focus(&to, cx);
+        window.focus(&self.focus_target(window, cx), cx);
     }
 
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -1456,15 +1430,11 @@ impl DraftView {
             }
             (
                 SessionState::Open {
-                    session,
-                    settings,
-                    sign_in,
-                    ..
+                    session, settings, ..
                 },
                 true,
             ) => {
                 self.kept = Kept::of(settings.read(cx));
-                self.sent_sign_in = Some(sign_in);
                 cx.emit(DraftEvent::Start { session, prompt });
             }
             // The draft's session stays, with its settings, until the

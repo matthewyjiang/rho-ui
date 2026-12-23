@@ -259,12 +259,15 @@ impl McpStatus {
 
     /// The list closed: what a reload did, and what was typed in its key
     /// fields, go with it.
-    fn closed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn closed(&mut self, cx: &mut Context<'_, Self>) {
         self.open = false;
         if let Reload::Did(_) = self.reload {
             self.reload = Reload::Idle;
         }
-        self.clear_key_fields(window, cx);
+        // Dropped, not emptied: the user may be typing on
+        // ([`crate::view_focus::guard_secret`]). One being saved stays, to
+        // say if the daemon refuses it.
+        self.key_fields.retain(|field| field.is_saving(cx));
         cx.notify();
     }
 
@@ -646,12 +649,12 @@ impl Render for McpStatus {
         let changed = this.clone();
         Popover::new("mcp-status")
             .anchor(Anchor::BottomRight)
-            .on_open_change(move |&open, window, cx| {
+            .on_open_change(move |&open, _, cx| {
                 let _ = changed.update(cx, |this, cx| {
                     if open {
                         this.opened();
                     } else {
-                        this.closed(window, cx);
+                        this.closed(cx);
                     }
                 });
             })
