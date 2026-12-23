@@ -145,7 +145,7 @@ pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
-pub use mcp_login::{McpLogin, McpLoginError};
+pub use mcp_login::{McpLogin, McpLoginError, McpReturn, MCP_CALLBACK_PATH};
 pub use mcp_probe::McpProbeError;
 pub use mcp_serve::{
     GrantAccess, GrantWorkspaces, McpServe, McpServeClient, McpServeDelivery,

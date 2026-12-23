@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{export::Exports, git::git, FakeDaemon, MeshMethods, Script};
+use super::{export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script};
 
 impl FakeDaemon {
     /// Starts one with a session "tally" in `folder`, which it makes: a git
@@ -31,6 +31,8 @@ impl FakeDaemon {
             // "old" is long enough to scroll.
             replay_turns: 20,
             exports: Exports::Held,
+            // Its server "github" needs a sign-in.
+            mcp_config: McpConfigSeed::SignIn,
             ..Script::default()
         });
         fake.enable_uploads();

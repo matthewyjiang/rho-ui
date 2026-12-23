@@ -21,6 +21,7 @@
 
 mod auth;
 mod files;
+mod oauth_return;
 mod pulse;
 mod qr;
 mod script;
@@ -36,14 +37,10 @@ use std::{
 };
 
 use axum::{extract::Query, routing::get, Router};
-use rho_ui_core::{server::wire, DaemonError, Network, SshLink, SshTarget};
+use rho_ui_core::{server::wire, DaemonError, Network, SshLink, SshTarget, MCP_CALLBACK_PATH};
 use serde::Deserialize;
 
 use self::{auth::Token, files::Web};
-
-/// The port it listens on unless told: any free one would do, but one that
-/// stays put keeps a bookmark or a tunnel working across restarts.
-const DEFAULT_PORT: u16 = 8765;
 
 const USAGE: &str = "usage: rho-ui serve [--port PORT] [--bind ADDRESS] [--web DIR]
 
@@ -65,7 +62,7 @@ struct Options {
 
 /// Parses the arguments after `serve`. Returns the usage text on bad input.
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let mut address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT);
+    let mut address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), wire::DEFAULT_PORT);
     let mut dir = None;
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -113,8 +110,9 @@ async fn ssh(host: &str) -> Result<SshLink, DaemonError> {
     SshTarget::new(host).link().await
 }
 
-/// The routes: the page's files, open to anyone, and the endpoints the
-/// page uses, behind the token, `shared` among them.
+/// The routes: the page's files and the one a sign-in's browser comes back
+/// to, open to anyone, and the endpoints the page uses, behind the token,
+/// `shared` among them.
 fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) -> Router {
     let shared = shared.map(Arc::new);
     Router::new()
@@ -128,6 +126,8 @@ fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) ->
                 async move { opened }
             }),
         )
+        .route(MCP_CALLBACK_PATH, get(oauth_return::page))
+        .route(oauth_return::SCRIPT_PATH, get(oauth_return::script))
         .fallback_service(files::serve(web))
         .layer(axum::middleware::from_fn_with_state(token, auth::check))
 }

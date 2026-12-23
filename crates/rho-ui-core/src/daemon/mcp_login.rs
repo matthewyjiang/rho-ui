@@ -7,12 +7,28 @@
 //! login's do, [`super::DaemonEvent::LoginPrompt`] and
 //! [`super::DaemonEvent::LoginFinished`], and [`Daemon::cancel_login`]
 //! stops it.
+//!
+//! A page can't listen, so it names an address `rho-ui serve` may answer
+//! ([`McpReturn::Address`]) and hands over what comes back to it itself.
 
 use rho_protocol::{
     methods, ClientEnvironment, ErrorCode, LoginId, McpLoginCompleteParams, McpLoginParams,
 };
 
 use super::{Daemon, DaemonError};
+
+/// The path a sign-in's browser comes back to, the only one rho takes.
+pub const MCP_CALLBACK_PATH: &str = "/oauth/callback";
+
+/// Where a sign-in's browser comes back to.
+#[derive(Clone, Debug)]
+pub enum McpReturn {
+    /// A listener on this machine, whose redirects [`McpLogin`] gives.
+    #[cfg(not(target_family = "wasm"))]
+    Listener,
+    /// `http://127.0.0.1:PORT/oauth/callback`, which whoever asks watches.
+    Address(String),
+}
 
 /// Why a sign-in didn't start.
 #[derive(Debug, thiserror::Error)]
@@ -31,31 +47,49 @@ pub enum McpLoginError {
 }
 
 /// A sign-in under way: its ID, and the listener its browser comes back
-/// to, whose redirects go to [`Daemon::complete_mcp_login`]. In a browser,
-/// where rho-ui can't listen, the daemon listens on its own machine, so the
-/// sign-in finishes only in a browser there.
+/// to, whose redirects go to [`Daemon::complete_mcp_login`].
 #[derive(Debug)]
 pub struct McpLogin {
     /// What its prompt, its end, and a cancel name it by.
     pub login: LoginId,
-    /// Where its browser comes back to.
+    /// What listens for its browser, for [`McpReturn::Listener`].
     #[cfg(not(target_family = "wasm"))]
-    pub redirects: crate::RedirectListener,
+    pub redirects: Option<crate::RedirectListener>,
 }
 
 impl Daemon {
-    /// Starts server `identity`'s sign-in.
+    /// Starts server `identity`'s sign-in, whose browser comes back to `back`.
     ///
     /// # Errors
     ///
     /// Fails if no loopback port is free, the daemon predates sign-ins,
     /// refuses this one, or the connection is gone.
-    pub async fn mcp_login(&self, identity: &str) -> Result<McpLogin, McpLoginError> {
+    pub async fn mcp_login(
+        &self,
+        identity: &str,
+        back: McpReturn,
+    ) -> Result<McpLogin, McpLoginError> {
         let params = McpLoginParams::new(identity, ClientEnvironment::clone(&self.environment));
         #[cfg(not(target_family = "wasm"))]
-        let redirects = crate::RedirectListener::bind().map_err(McpLoginError::Listen)?;
-        #[cfg(not(target_family = "wasm"))]
-        let params = params.with_redirect_uri(redirects.redirect_uri());
+        let mut redirects = None;
+        #[cfg_attr(
+            target_family = "wasm",
+            expect(
+                clippy::infallible_destructuring_match,
+                reason = "a page has one way back, the desktop two"
+            )
+        )]
+        let address = match back {
+            #[cfg(not(target_family = "wasm"))]
+            McpReturn::Listener => {
+                let listener = crate::RedirectListener::bind().map_err(McpLoginError::Listen)?;
+                let address = listener.redirect_uri().to_owned();
+                redirects = Some(listener);
+                address
+            }
+            McpReturn::Address(address) => address,
+        };
+        let params = params.with_redirect_uri(address);
         match self.client.request::<methods::McpLogin>(&params).await {
             Ok(started) => Ok(McpLogin {
                 login: started.login,

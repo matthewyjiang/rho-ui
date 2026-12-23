@@ -18,7 +18,8 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 - [Browsers on iPhone and Chrome on Android](./notifications#in-a-browser) don't let a page send notifications.
 - The browser keeps [some shortcuts](./browser#keyboard) for itself.
 - On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.
-- [Signing in to an MCP server](./mcp-sign-in) takes a browser on the machine whose Rho uses it.
+- An animated WebP shows only its first frame.
+- On a phone, [signing in to an MCP server](./mcp-sign-in) fails if the phone closes the connection while you approve. Finish it on a computer.
 
 ## Text and touch
 

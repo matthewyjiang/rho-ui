@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Rho UI</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; min-height: 100dvh; display: grid; place-content: center; justify-items: center;
+             gap: 1em; padding: 1em; box-sizing: border-box; font: 15px system-ui, sans-serif; text-align: center;
+             background: light-dark(#fff, #1e1e22); color: light-dark(#2a2a30, #dcdce4); }
+      p { margin: 0; max-width: 28em; }
+      button { font: inherit; padding: 0.4em 1em; }
+    </style>
+  </head>
+  <body>
+    <p id="says" role="status">Handing the sign-in to Rho UI…</p>
+    <button id="copy" hidden>Copy address</button>
+    <noscript><p>Copy this tab's address and paste it into Rho UI.</p></noscript>
+    <script src="/oauth/return.js"></script>
+  </body>
+</html>

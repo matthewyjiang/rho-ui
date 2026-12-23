@@ -223,21 +223,25 @@ impl FakeDaemon {
     /// If no sign-in is under way, or the client's listener doesn't take
     /// the redirect.
     pub fn approve_mcp_login(&self) {
-        let back = {
+        if let Some(back) = self.mcp_login_return() {
+            follow(&back);
+        } else {
             let mut state = self.service.lock();
-            let under_way = state
-                .mcp
-                .logins
-                .under_way
-                .as_ref()
-                .expect("a sign-in under way");
-            let Some(uri) = &under_way.redirect_uri else {
-                state.finish_mcp_login();
-                return;
-            };
-            format!("{uri}?code={GRANTED_CODE}&state={}", under_way.state)
-        };
-        follow(&back);
+            assert!(state.mcp.logins.under_way.is_some(), "a sign-in under way");
+            state.finish_mcp_login();
+        }
+    }
+
+    /// The address the browser goes to once the person approves the sign-in
+    /// under way, if that isn't the daemon's own listener.
+    pub fn mcp_login_return(&self) -> Option<String> {
+        let state = self.service.lock();
+        let under_way = state.mcp.logins.under_way.as_ref()?;
+        let uri = under_way.redirect_uri.as_ref()?;
+        Some(format!(
+            "{uri}?code={GRANTED_CODE}&state={}",
+            under_way.state
+        ))
     }
 
     /// A browser tab of an earlier sign-in comes back to the client's

@@ -66,6 +66,21 @@ listed_sha256() {
   done
 }
 
+# Says how to install the desktop's libraries, which rho-ui needs to start and
+# a Linux server often lacks, as docs/guide/browser.md does.
+missing_libraries() {
+  if command -v dnf >/dev/null 2>&1; then
+    install="sudo dnf install libxcb libxkbcommon libxkbcommon-x11"
+  elif command -v apt >/dev/null 2>&1; then
+    install="sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0"
+  else
+    echo "rho-ui needs libxcb, libxkbcommon and libxkbcommon-x11: install them, then run this again"
+    return
+  fi
+  echo "rho-ui needs libraries this system lacks. Install them, then run this again:"
+  echo "  $install"
+}
+
 # Checks that the rho-ui at $1 runs here before it replaces anything, so a
 # Linux older than the build's glibc keeps the rho-ui it had. `--help`
 # exits with 2 before any window opens (main.rs).
@@ -74,6 +89,11 @@ check_runs() {
   output="$("$1" --help 2>&1)" || status=$?
   if [ "$status" -ne 2 ]; then
     echo "$output" >&2
+    case "$output" in
+      *"loading shared libraries: libxcb"* | *"loading shared libraries: libxkbcommon"*)
+        missing_libraries >&2
+        ;;
+    esac
     echo "error: this rho-ui build doesn't run here (above), so nothing was installed" >&2
     return 1
   fi

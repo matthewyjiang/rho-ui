@@ -1,11 +1,15 @@
 """The steps. Each opens the page anew, and fails too if the page panics,
 stops, or puts an error in the console. How to add one: docs/testing.md."""
 
+import hashlib
 import io
+import random
 from pathlib import Path
 
 import pytest
 from PIL import Image
+
+from page import Page, middle
 
 on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
 on_a_phone = pytest.mark.parametrize("computer", ["phone"], indirect=True)
@@ -32,7 +36,9 @@ def test_enter_sends_a_prompt_once(page, daemon):
 
 def test_a_chosen_file_goes_with_the_message(page, machine, daemon):
     report = machine.home / "report.pdf"
-    report.write_bytes(bytes(300_000))  # Two parts: one holds 256 KiB.
+    # Two parts, as one holds 256 KiB, and no two stretches of it alike.
+    content = random.Random(1).randbytes(300_000)
+    report.write_bytes(content)
     open_session(page)
     page.type("read it")
     page.choose("composer-attach", report)
@@ -40,6 +46,7 @@ def test_a_chosen_file_goes_with_the_message(page, machine, daemon):
     page.click("composer-send")
     page.wait("the message", lambda: daemon.prompts("tally") == 1)
     assert daemon.upload_sessions() == ["tally"]
+    assert daemon.uploaded() == [hashlib.sha256(content).hexdigest()]
 
 
 def test_a_terminal_runs_what_is_typed(page, machine):
@@ -65,6 +72,25 @@ def test_a_gif_cut_short_in_a_reply_shows(page, machine):
     page.type("pictures")
     page.press("Enter")
     page.wait_drawn("picture")
+
+
+def test_a_webp_draws_and_a_damaged_one_can_still_be_sent(page, machine, daemon):
+    image, webp = Image.new("RGB", (40, 40), "red"), io.BytesIO()
+    image.paste("white", (0, 0, 20, 20))
+    image.save(webp, "WEBP", exif=b"Exif\0\0orientation")
+    (machine.folder / "plot.png").write_bytes(webp.getvalue())
+    open_session(page)
+    page.type("pictures")
+    page.press("Enter")
+    page.wait_drawn("picture")
+
+    damaged = machine.home / "damaged.webp"
+    header, exif, _ = webp.getvalue().rpartition(b"EXIF")
+    damaged.write_bytes(header + exif + b"\xf0\xff\xff\xff")
+    page.choose("composer-attach", damaged)
+    page.wait("the browser to refuse it", lambda: any("doesn't draw" in said for said in page.console))
+    page.click("composer-send")
+    page.wait("the message", lambda: daemon.prompts("tally") == 2)
 
 
 @on_each_computer
@@ -205,3 +231,66 @@ def test_a_conversation_is_exported(page, machine, daemon):
     assert saved.value.suggested_filename == "Conversation.html"
     assert Path(saved.value.path()).read_bytes() == export
     page.wait("the dialog to close", lambda: not page.find("export-save"))
+
+
+def start_mcp_sign_in(page, daemon):
+    """Starts signing in to the MCP server "github", and returns the address
+    its provider sends the browser back to."""
+    page.click("open-settings")
+    listed = lambda: next((e for e in page.seen()["elements"]
+                           if e["label"] == "MCP & hooks" and "sidebar-item" in e["path"]), None)
+    page.tab.mouse.click(*middle(page.wait_still("the page listed", listed)["box"]))
+    page.click("mcp-sign-in-github")
+    page.wait("the sign-in", lambda: page.find("mcp-login-prompt"))
+    return daemon.mcp_return()
+
+
+def test_a_sign_in_comes_back_to_the_tab_that_started_it(page, second_page, daemon):
+    address = start_mcp_sign_in(page, daemon)
+    back = page.context.new_page()
+    # No tab waits for this one, so it is offered to copy.
+    back.goto(address.replace("state=", "state=not-"))
+    back.get_by_role("button", name="Copy address").wait_for()
+    assert not daemon.mcp_signed_in()
+    back.goto(address)
+    back.get_by_text("You can close this tab").wait_for()
+    assert "?" not in back.url, "the code left the address"
+    page.wait("the dialog to go", lambda: not page.find("mcp-login-prompt"))
+    assert daemon.mcp_signed_in()
+    assert not second_page.find("dialog") and not second_page.find("notification")
+
+
+def test_a_sign_in_elsewhere_is_pasted(page, daemon, machine):
+    # Another origin than the one the browser comes back to.
+    page.open(machine.url.replace("127.0.0.1", "localhost"))
+    address = start_mcp_sign_in(page, daemon)
+    back = page.context.new_page()
+    back.goto(address)
+    back.get_by_role("button", name="Copy address").click()
+    back.get_by_role("button", name="Copied").wait_for()
+    page.tab.bring_to_front()
+    page.click("mcp-login-return")
+    page.press("Mod+v")
+    page.wait("the dialog to go", lambda: not page.find("mcp-login-prompt"))
+    assert daemon.mcp_signed_in()
+
+
+def test_a_guest_neither_starts_nor_finishes_a_sign_in(page, daemon, machine):
+    # The owner's tab doesn't hear the return here, so only the guest could.
+    page.open(machine.url.replace("127.0.0.1", "localhost"))
+    address = start_mcp_sign_in(page, daemon)
+    server = machine.url.split("#")[0]
+    guest = Page(page.context, "linux")
+    connections = []
+    guest.tab.on("websocket", lambda made: connections.append(made.url))
+    # Rho serves a guest's page, and feeds it the session.
+    guest.tab.route("**/guest", lambda asked: asked.fulfill(response=asked.fetch(url=server)))
+    feed = {"messages": [{"role": "Assistant", "text": "Hello"}], "writable": True, "truncated": False}
+    guest.tab.route("**/guest/feed", lambda asked: asked.fulfill(json=feed))
+    guest.tab.goto(f"{server}guest#key")
+    guest.wait("the session", lambda: guest.find("guest-send"))
+    back = page.context.new_page()
+    back.goto(address)
+    back.get_by_role("button", name="Copy address").wait_for()
+    assert not daemon.mcp_signed_in()
+    assert connections == [], "a guest's page has no way to Rho"

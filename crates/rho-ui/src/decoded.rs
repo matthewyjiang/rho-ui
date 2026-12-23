@@ -19,7 +19,7 @@ use std::{collections::HashMap, future::Future, sync::Arc};
 use base64::Engine as _;
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{
-    canvas, AnyElement, App, Asset, AssetLogger, Bounds, Context, ElementId, Entity, Global, Image,
+    canvas, AnyElement, App, Asset, Bounds, Context, ElementId, Entity, Global, Image,
     ImageCacheError, ImageFormat, ImageSource, IntoElement, Pixels, RenderImage, SharedString,
     SharedUri, Subscription, SvgRenderer, Window,
 };
@@ -133,12 +133,14 @@ fn trim(cx: &mut App) {
         }
     }
     for picture in gone {
-        cx.remove_asset::<AssetLogger<Decoder>>(&picture.image);
+        cx.remove_asset::<Decoder>(&picture.image);
     }
 }
 
 /// Decodes an image as GPUI does, off the UI thread where there is another,
-/// but a GIF by [`gif_frames`], which knows where a damaged one ends.
+/// but a GIF by [`gif_frames`], which knows where a damaged one ends, and in
+/// a page, a WebP by the browser. Not GPUI's `AssetLogger`, as one refused
+/// on purpose is no error.
 enum Decoder {}
 
 impl Asset for Decoder {
@@ -150,7 +152,14 @@ impl Asset for Decoder {
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let svg = cx.svg_renderer();
+        #[cfg(target_family = "wasm")]
+        let by_browser =
+            (image.format() == ImageFormat::Webp).then(|| crate::web::webp::decode(image.bytes()));
         async move {
+            #[cfg(target_family = "wasm")]
+            if let Some(decoded) = by_browser {
+                return decoded.await;
+            }
             attempt(|| decode(&image, svg))
                 .unwrap_or_else(|| Err(ImageCacheError::Asset("its data doesn't decode".into())))
         }
@@ -162,6 +171,10 @@ fn decode(image: &Image, svg: SvgRenderer) -> Result<Arc<RenderImage>, ImageCach
         return Err(not_drawn());
     }
     if image.format() != ImageFormat::Gif {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this is where images are decoded"
+        )]
         return Ok(image.to_image_data(svg)?);
     }
     let mut frames: Vec<image::Frame> = gif_frames(image.bytes()).collect();
@@ -319,7 +332,7 @@ fn show(
     let _: Entity<Place> = window.use_keyed_state(("decoded-picture", image.id()), cx, |_, cx| {
         Place::new(image, cx)
     });
-    let drawn = match window.use_asset::<AssetLogger<Decoder>>(image, cx)? {
+    let drawn = match window.use_asset::<Decoder>(image, cx)? {
         Ok(drawn) => drawn,
         Err(error) => return Some(Err(error)),
     };
@@ -525,7 +538,7 @@ pub(crate) mod test {
 
     /// Whether GPUI has `image` decoded.
     pub(crate) fn is_kept(image: &Arc<Image>, cx: &App) -> bool {
-        cx.has_asset::<AssetLogger<Decoder>>(image)
+        cx.has_asset::<Decoder>(image)
     }
 
     /// How many pictures are decoded, on screen or not.

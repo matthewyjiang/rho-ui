@@ -75,7 +75,8 @@ impl Default for Token {
 }
 
 /// Lets a WebSocket through if it offers the token and comes from a page
-/// of this server's. Any other request is for the page's files, but one to
+/// of this server's. Any other request is for the page's files, or for the
+/// fixed page a sign-in comes back to (`oauth_return.rs`), but one to
 /// `wire::PULSE`: a page asks there whether its token is still the
 /// server's, as a browser doesn't say why a WebSocket failed.
 ///

@@ -12,6 +12,7 @@
 
 mod copy;
 pub(crate) mod files;
+mod mcp_return;
 mod notifications;
 mod paste;
 mod reduce_motion;
@@ -21,6 +22,7 @@ mod seen;
 mod start_word;
 mod tab;
 mod typing;
+pub(crate) mod webp;
 
 use std::{borrow::Cow, rc::Rc, time::Duration};
 
@@ -140,6 +142,7 @@ pub(crate) fn main() {
         cx.update(|cx| {
             notifications::init(cx);
             tab::listen(cx);
+            mcp_return::init(cx);
             open_app(launch, &db, settings, custom, cx);
             files::listen(cx);
             paste::listen(cx);

@@ -26,19 +26,21 @@
 //! the page and any code until the login ends. An MCP sign-in's browser
 //! comes back to a listener rho-ui runs on this machine, whose redirect it
 //! hands the daemon, so a daemon on another machine signs a server in as
-//! one here does.
+//! one here does. A page can't listen, so its dialog hands over what it
+//! hears or is given ([`Auths::complete_mcp`]).
 
 pub(crate) mod agents;
 
 use std::collections::{BTreeMap, HashMap};
 
-use gpui_kit::{Context, EventEmitter, SharedString, Task};
+use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, McpLogin, McpLoginError, ProviderEntry, Runtime, UncheckedKey,
+    LoginOutcome, LoginPrompt, McpLogin, McpLoginError, McpReturn, ProviderEntry, Runtime,
+    UncheckedKey,
 };
 
-use crate::machines::MachineId;
+use crate::{machines::MachineId, mcp_return};
 
 /// What is known of a list one machine's daemon gives.
 #[derive(PartialEq, Eq)]
@@ -234,6 +236,8 @@ pub(crate) enum Ended {
     Failed(SharedString),
     /// It didn't start, as another client's is under way.
     Busy,
+    /// The connection it was on is gone, and it with that.
+    Lost,
 }
 
 impl Ended {
@@ -243,6 +247,7 @@ impl Ended {
             Self::Cancelled => "The sign-in was cancelled.".into(),
             Self::Failed(why) => why.clone(),
             Self::Busy => ANOTHER_UNDER_WAY.into(),
+            Self::Lost => "The connection was lost. Try again.".into(),
         }
     }
 }
@@ -282,9 +287,6 @@ fn emit_ended(
 /// Why a login doesn't start while another is under way.
 const ANOTHER_UNDER_WAY: &str =
     "Another sign-in is already under way. Wait for it to end, then retry.";
-
-/// Why a login ended with its connection.
-const CONNECTION_LOST: &str = "The connection was lost. Try again.";
 
 /// What a daemon answered a login's start with.
 enum Begun {
@@ -474,12 +476,7 @@ impl Auths {
         });
         // Whoever waits on its login hears it ended.
         if let Some(login) = gone.login {
-            emit_ended(
-                machine,
-                login.of,
-                Err(Ended::Failed(CONNECTION_LOST.into())),
-                cx,
-            );
+            emit_ended(machine, login.of, Err(Ended::Lost), cx);
         }
         cx.notify();
     }
@@ -696,12 +693,14 @@ impl Auths {
 
     /// Starts MCP server `identity`'s OAuth sign-in on `machine`, as a
     /// person asked, unless a login is under way there. Its browser comes
-    /// back to a listener here, whose redirects go to the daemon until the
-    /// login ends ([`forward_redirects`]).
+    /// back to `back`: a listener here, whose redirects go to the daemon
+    /// until the login ends ([`forward_redirects`]), or an address whose
+    /// return comes by [`Self::complete_mcp`].
     pub(crate) fn sign_in_mcp(
         &mut self,
         machine: &MachineId,
         identity: &str,
+        back: McpReturn,
         cx: &mut Context<'_, Self>,
     ) {
         let identity = identity.to_owned();
@@ -711,12 +710,41 @@ impl Auths {
             cx,
             async move |daemon| {
                 daemon
-                    .mcp_login(&identity)
+                    .mcp_login(&identity, back)
                     .await
                     .map(Begun::Mcp)
                     .map_err(Ended::from)
             },
         );
+    }
+
+    /// Hands `machine`'s daemon the address `returned` that the browser of
+    /// MCP server `identity`'s sign-in came back to, and says whether the
+    /// daemon took it. `None`, with nothing sent, for an address that isn't
+    /// that sign-in's.
+    pub(crate) fn complete_mcp(
+        &self,
+        machine: &MachineId,
+        identity: &str,
+        returned: &str,
+        cx: &App,
+    ) -> Option<Task<bool>> {
+        let entry = self.entry(machine)?;
+        let login = entry.login.as_ref()?;
+        if login.mcp_server() != Some(identity) {
+            return None;
+        }
+        let Phase::Prompted { id, prompt, .. } = &login.phase else {
+            return None;
+        };
+        let returned = mcp_return::of_sign_in(&prompt.url, returned)?;
+        let (daemon, id) = (entry.daemon.clone(), id.clone());
+        Some(cx.spawn(async move |_| {
+            daemon
+                .complete_mcp_login(&id, returned.as_str())
+                .await
+                .is_ok()
+        }))
     }
 
     /// Starts login `of` on `machine` with `begin`, unless a login is under
@@ -1001,7 +1029,7 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
 /// until one signs it in. One the daemon refuses, as a browser tab of an
 /// earlier sign-in or another local program might send, leaves the login
 /// waiting for the right one; the daemon's time limit ends it otherwise.
-/// In a browser, where the daemon listens itself, there is nothing to hand.
+/// In a browser, where nothing listens, there is nothing to hand.
 fn forward_redirects(daemon: &Daemon, started: McpLogin, cx: &mut Context<'_, Auths>) -> Task<()> {
     #[cfg(target_family = "wasm")]
     {
@@ -1010,10 +1038,10 @@ fn forward_redirects(daemon: &Daemon, started: McpLogin, cx: &mut Context<'_, Au
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        let McpLogin {
-            login,
-            mut redirects,
-        } = started;
+        let McpLogin { login, redirects } = started;
+        let Some(mut redirects) = redirects else {
+            return Task::ready(());
+        };
         let daemon = daemon.clone();
         cx.spawn(async move |_, _| {
             while let Some(url) = redirects.next().await {
