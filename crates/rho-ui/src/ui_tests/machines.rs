@@ -67,6 +67,8 @@ fn trust_only_accepts_the_host_key_not_the_machine() {
             == Some(true)
     });
     shots(&mut ui, "trust");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("trust-phone");
     ui.click("add-machine");
     ui.wait_until("login refused", |window, _, _| {
         is_visible(window, "use-pairing-code")
@@ -76,6 +78,7 @@ fn trust_only_accepts_the_host_key_not_the_machine() {
     shots(&mut ui, "code");
     ui.click("install-command");
     shots(&mut ui, "install");
+    scale_window(&mut ui, 100, (1200., 800.));
     super::bridge::choose_reach(&mut ui, "SSH");
     ui.act(|window, _| assert_eq!(window.find("new-machine-host").value(), Some("node0")));
     super::bridge::paste_into(&mut ui, "new-machine-host", "node1");

@@ -256,6 +256,7 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     assert!(kept(&mut ui, "nas").is_some());
     assert!(late.bridge.paired().is_empty(), "lab wasn't confirmed");
     super::configured::wait_gone(&mut ui, "confirm-ok");
+    ui.click("machine-inspector-close");
     ui.click("machines-view-list");
     let add = SharedString::from(format!("list-add-{}", late.fake.daemon_id()));
     ui.wait_until("lab in list", |window, _, _| is_usable(window, add.clone()));

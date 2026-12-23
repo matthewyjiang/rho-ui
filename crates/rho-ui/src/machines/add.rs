@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use futures::{channel::oneshot, lock::Mutex};
-use gpui_kit::{App, AppContext as _, Global, Task};
+use gpui_kit::{App, Global, Task};
 use rho_ui_core::{BridgeToken, DaemonId, KeychainError};
 
 use super::{KnownDaemons, MachineId, RemoteMachine};

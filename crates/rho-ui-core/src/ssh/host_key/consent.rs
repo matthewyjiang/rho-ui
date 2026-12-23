@@ -93,6 +93,7 @@ fn known(route: &Resolved, key: &PublicKey) -> Result<bool, SshProblem> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Kind {
     Directory,
     File,

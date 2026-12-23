@@ -12,9 +12,8 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window,
+    div, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{server::wire::SshProblem, BridgeAddress, BridgePaste};
 
